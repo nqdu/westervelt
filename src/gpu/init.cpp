@@ -14,7 +14,6 @@ void init (bool has_gpu)
 
     // compute_stream = default_stream;
     // create new stream for copy_stream
-
     COMPUTE_STREAM = 0;
     cudaStreamCreate((cudaStream_t*)&COPY_STREAM);
 }
