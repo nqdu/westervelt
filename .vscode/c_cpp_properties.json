@@ -1,0 +1,40 @@
+{
+    "configurations": [
+        {
+            "name": "Linux",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "/opt/openmpi-5.0.6/include",
+                "~/software/hdf5/serial/include",
+                "/usr/local/cuda/include",
+                "~/software/metis-5.1.0/32/include",
+                "~/software/kokkos/4.7.4/include",
+                "~/software/petsc-3.25.0/double/int64/include",
+                "external/yaml-cpp/include"
+            ],
+            "defines": [],
+            "compilerPath": "/usr/bin/g++",
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++20",
+            "intelliSenseMode": "linux-gcc-x64"
+        },
+
+        {
+            "name": "Mac",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "/opt/homebrew/include",
+                "~/software/hdf5-mpi/include",
+                "~/software/metis-5.1.0/32/include"
+            ],
+            "defines": [],
+            //"compilerPath": "/usr/local/cuda/bin/nvcc",
+            "compilerPath": "/usr/bin/g++",
+            //"compilerPath": "/scinet/niagara/software/2019b/opt/base/gcc/8.3.0/bin/gcc",
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++17",
+            "intelliSenseMode": "macos-gcc-arm64"
+        }
+    ],
+    "version": 4
+}

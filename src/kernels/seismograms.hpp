@@ -1,0 +1,26 @@
+#ifndef _WAVESEM_KERNELS_SEISMOGRAMS_HPP
+#define _WAVESEM_KERNELS_SEISMOGRAMS_HPP
+
+#include "tensor.hpp"
+
+namespace WaveSem3D
+{
+namespace kernels
+{
+
+void compute_seismogram_dof(int it, View<Real,2> field,
+                            View<int,2> conn,
+                            View<int,1> recv_elemnts,
+                            View<Real,2> recv_terms,
+                            View<Real,3> seismo);
+
+
+void compute_seismogram_elemwise(int it, View<Real,3> field,
+                                 View<int,1> recv_elemnts,
+                                 View<Real,2> recv_terms,
+                                 View<Real,3> seismo);
+
+} // namespace kernels
+} // namespace WaveSem3D
+
+#endif
