@@ -1,0 +1,413 @@
+#include "mesh/Mesh.hpp"
+
+#include "constants.hpp"
+#include "share/misc/KDTree.hpp"
+
+namespace WaveSem3D {
+
+/**
+ * @brief allocate space for boundary faces only on host 
+ * 
+ * @param nfaces_in # of faces
+ */
+void BoundaryFaces::
+initialize(int nfaces_in)
+{
+    using constants ::NGLLSF;
+    nfaces = nfaces_in;
+    gll_nodes.resize(nfaces * NGLLSF);
+    face_ielem.resize(nfaces);
+    jacoSFw.resize(nfaces * NGLLSF);
+    norm.resize(nfaces * NGLLSF * constants::NDIM);
+}
+
+/**
+ * @brief sort by physics-based order: physics 1, physics 2, ..., physics n, and then by element index
+ * @param elem_counts elem counts for each material type
+ * @param elem_offset elem offset for each material type
+ * @param nphysics # of physics types
+ */
+void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nphysics)
+{
+    // classify an element into its physics/material batch: material m owns the
+    // contiguous range [elem_offset[m], elem_offset[m] + elem_counts[m]).
+    // Elements that match no batch (shouldn't happen for valid mesh data) sort
+    // last, after all real materials.
+    auto material_of = [&](int ielem) {
+        for(int m = 0; m < nphysics; ++m) {
+            if(ielem >= elem_offset[m] && ielem < elem_offset[m] + elem_counts[m]) {
+                return m;
+            }
+        }
+        std::string info = "Element " + std::to_string(ielem) + " does not belong to any material batch";
+        mpi::abort(info);
+        return nphysics; // unreachable: mpi::abort terminates; keeps the lambda well-defined
+    };
+
+    // sort key per face: (physics order, element index, original face index)
+    struct FaceKey { int imat, ielem, iface; };
+    std::vector<FaceKey> keys(nfaces);
+    for(int i = 0; i < nfaces; ++i) {
+        const int ielem = face_ielem[i];
+        keys[i] = FaceKey{material_of(ielem), ielem, i};
+    }
+
+    // sort by physics 1, physics 2, ..., physics n, and then by element index
+    std::sort(keys.begin(), keys.end(), [](const FaceKey &a, const FaceKey &b) {
+        if(a.imat != b.imat) return a.imat < b.imat;
+        return a.ielem < b.ielem;
+    });
+
+    // create new arrays to hold sorted data
+    std::vector<int> sorted_gll_nodes(nfaces * constants::NGLLSF);
+    std::vector<int> sorted_face_ielem(nfaces);
+    std::vector<Real> sorted_jacoSFw(nfaces * constants::NGLLSF);
+    std::vector<Real> sorted_norm(nfaces * constants::NGLLSF * constants::NDIM);
+
+    // fill the new arrays with sorted data
+    using constants::NGLLSF;
+    using constants::NDIM;
+    for(int i = 0; i < nfaces; ++i) {
+        const int original_index = keys[i].iface;
+        sorted_face_ielem[i] = face_ielem[original_index];
+        for(int j = 0; j < NGLLSF; ++j) {
+            int idx = i * NGLLSF + j;
+            sorted_gll_nodes[idx] = gll_nodes[original_index * NGLLSF + j];
+            sorted_jacoSFw[idx] = jacoSFw[original_index * NGLLSF + j];
+            for(int d = 0; d < NDIM; ++d) {
+                sorted_norm[idx * NDIM + d] = norm[(original_index * NGLLSF + j) * NDIM + d];
+            }
+        }
+    }
+
+    // save face_ptr for each physics/material type, shape(nmaterials + 1), CSR
+    // index: material m's faces are keys[face_ptr[m] .. face_ptr[m+1]). keys is
+    // sorted by (imat, ielem), so each material occupies one contiguous block;
+    // materials with zero faces get a zero-width range (face_ptr[m] == face_ptr[m+1]).
+    face_ptr.assign(nphysics + 1, nfaces);
+    face_ptr[0] = 0;
+    int next_mat = 0;
+    for(int i = 0; i < nfaces; ++i) {
+        while(next_mat < keys[i].imat) {
+            face_ptr[next_mat + 1] = i;
+            ++next_mat;
+        }
+    }
+    while(next_mat < nphysics) {
+        face_ptr[next_mat + 1] = nfaces;
+        ++next_mat;
+    }
+
+    // copy to the original arrays
+    memcpy(gll_nodes.data(), sorted_gll_nodes.data(), sizeof(int) * nfaces * NGLLSF);
+    memcpy(face_ielem.data(), sorted_face_ielem.data(), sizeof(int) * nfaces);
+    memcpy(jacoSFw.data(), sorted_jacoSFw.data(), sizeof(Real) * nfaces * NGLLSF);
+    memcpy(norm.data(), sorted_norm.data(), sizeof(Real) * nfaces * NGLLSF * NDIM);
+
+}
+
+/**
+ * @brief copy boundary faces data to device
+ * 
+ */
+void BoundaryFaces::to_device()
+{
+    // create device mirrors
+}
+
+/**
+ * @brief allocate space for Coupling faces only on host
+ * 
+ * @param nfaces_in # of faces
+ */
+void CouplingFaces::
+initialize(int nfaces_in)
+{
+    using constants ::NGLLSF;
+    nfaces = nfaces_in;
+    gll_nodes1.resize(nfaces*NGLLSF);
+    face_ielem1.resize(nfaces);
+    gll_nodes2.resize(nfaces*NGLLSF);
+    face_ielem2.resize(nfaces);
+    jacoSFw.resize(nfaces*NGLLSF);
+    norm.resize(nfaces*NGLLSF*constants::NDIM);
+}
+
+void CouplingFaces::to_device()
+{
+}
+
+/**
+ * @brief initialize mesh by allocating memories on host 
+ * 
+ * @param nelmnts_in # of elements 
+ */
+void Mesh:: 
+initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
+{
+    using namespace constants;
+
+    // copy input variables
+    nelmnts = nelmnts_in; 
+    physics_batches = layout;
+
+    // resize connectivity matrix and jacobian
+    conn.resize(nelmnts * NGLLEM);
+    jacomat.resize(nelmnts * NDIM * NDIM * NGLLEM);
+    jacodet.resize(nelmnts * NGLLEM);
+
+    // element material type
+    elem_phy_type.resize(nelmnts);
+    elem_mat_id.resize(nelmnts);
+
+    // resize flags
+    is_abs.resize(nelmnts);
+    g2abs_map.resize(nelmnts);
+
+    // colors
+    colors.resize(nelmnts);
+
+    // coordinates
+    skelcoord.resize(nelmnts * NCTRLEM * NDIM);
+
+    // check if has material
+    int nmaterials = layout.size();
+    elem_offset.resize(nmaterials);
+    has_physics.resize(nmaterials);
+    elem_counts.resize(nmaterials);
+    for(int imat = 0; imat < nmaterials; imat ++) {
+        elem_offset[imat] = layout[imat].start_index;
+
+        // get locally no of special elements
+        int nspec_mat = layout[imat].cnt_reg_mpi + layout[imat].cnt_reg_inner +
+                           layout[imat].cnt_pml_mpi + layout[imat].cnt_pml_inner;
+        
+        // check globally if has this material
+        int nspec_mat_glob = 0;
+        mpi::allreduce(&nspec_mat,&nspec_mat_glob,1,MPI_SUM);
+        has_physics[imat] = (nspec_mat_glob > 0);
+
+        // store element counts
+        elem_counts[imat] = nspec_mat;
+    }
+}
+/**
+ * @brief copy mesh data to device
+ */
+void Mesh::to_device()
+{
+    // using exec = Kokkos::DefaultExecutionSpace;
+    // conn = Kokkos::create_mirror_view_and_copy(exec(), h_conn);
+    // jacomat = Kokkos::create_mirror_view_and_copy(exec(), h_jacomat);
+    // jacodet = Kokkos::create_mirror_view_and_copy(exec(), h_jacodet);
+    for(auto &[name,bdry] : boundary_surfaces) {
+        bdry.to_device();
+    }
+    for(auto &bdry : coupling_surfaces) {
+        bdry.to_device();
+    }
+}
+
+/**
+ * @brief allocating PML arrays
+ * 
+ * @param nelmnts_abs_in # of PML elements
+ */
+void Mesh::
+initialize_abs(int nelmnts_abs_in,bool enable_pml,bool enable_taper)
+{
+    using constants::NGLLEM;
+    nelmnts_abs = nelmnts_abs_in;
+    this -> ENABLE_PML = enable_pml;
+    this -> ENABLE_SPONGE = enable_taper;
+
+    if(ENABLE_PML || ENABLE_SPONGE) {
+        abs_damping_x.resize(nelmnts_abs * NGLLEM);
+        abs_damping_y.resize(nelmnts_abs * NGLLEM);
+        abs_damping_z.resize(nelmnts_abs * NGLLEM);
+    }
+    
+    if(ENABLE_SPONGE) {
+    }
+}
+
+/**
+ * @brief create kdtree by using the md-points 
+ */
+void Mesh:: 
+create_KDTree_()
+{
+    using namespace constants; 
+
+    // create kdtree by using the mid-point coordinates
+    std::vector<std::array<double,3>> md_pts(nelmnts);
+
+    for(int iel = 0; iel < nelmnts; iel ++){
+    for(int idim = 0; idim < NDIM; idim ++) {
+        double s = 0.;
+        for(int ic = 0; ic < NCTRLEM; ic ++){
+            long idx = iel * NCTRLEM * NDIM + ic * NDIM + idim;
+            s += skelcoord[idx];
+        }
+        md_pts[iel][idim] = s / NCTRLEM;
+    }}
+    kdtree_.build(md_pts);
+}
+
+/**
+ * @brief build global to local dof mapping for this material
+ * 
+ * @param mat_type material type index
+ * @param global_id_lookup lookup table for global to local dof mapping
+ * @return int number of dof for this material
+ */
+int Mesh::
+build_material_dof_table(
+    int mat_type,
+    int *global_id_lookup
+) const 
+{   
+    // set -1 to all
+    std::fill(global_id_lookup, global_id_lookup + ndof, -1);
+    auto h_conn = View(conn.data(),nelmnts,constants::NGLLEM);
+
+    // now loop each elemnt in this material
+    int ndof_mat = 0;
+    int start_elem = elem_offset[mat_type];
+    int nelem_mat = elem_counts[mat_type];
+    for(int ielem = start_elem; ielem < start_elem + nelem_mat; ielem ++){
+        for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
+            int gid = h_conn(ielem,igll3);
+            if(global_id_lookup[gid] == -1) {
+                global_id_lookup[gid] = ndof_mat;
+                ndof_mat += 1;
+            }
+        }
+    }
+
+    return ndof_mat;
+}
+
+/**
+ * @brief Build material-specific connectivity array from global connectivity
+ * 
+ * @param mat_type Material type index
+ * @param global_id_lookup Lookup table mapping global DOF IDs to material-local IDs
+ * @param conn_mat Output connectivity array for this material
+ */
+void Mesh::
+build_material_connectivity(
+    int mat_type,
+    const int *global_id_lookup,
+    std::vector<int> &conn_mat
+) const
+{
+    using namespace constants;
+    conn_mat.resize(elem_counts[mat_type] * NGLLEM);
+    int start_elem = elem_offset[mat_type];
+    int nelem_mat = elem_counts[mat_type];
+    for(int ielem = 0; ielem < nelem_mat; ielem ++){
+        int glob_ielem = ielem + start_elem;
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+            int gid = conn[glob_ielem * NGLLEM + igll3];
+            conn_mat[ielem * NGLLEM + igll3] = global_id_lookup[gid];
+        }
+    }
+}
+
+/**
+ * @brief Build global connectivity arrays, ndofs = sum of dofs for all materials, and global id = local id + offset for this material
+ * @param conn_global Output global connectivity array, shape (nelmnts, NGLLEM), with global DOF IDs
+ * @return int total number of DOFs across all materials
+ */
+int Mesh::
+build_global_connectivity(
+   std::vector<int> &conn_global
+) const
+{
+    using namespace constants;
+    conn_global.resize(nelmnts * NGLLEM);
+
+    std::vector<int> global_id_lookup(ndof);
+
+    // loop each material and fill in the global connectivity
+    const int nmaterials = physics_batches.size();
+    std::vector<int> dof_per_mat(nmaterials + 1, 0);
+    for(int im = 0; im < nmaterials; im ++) {
+        int ndof_mat = this -> build_material_dof_table(im, global_id_lookup.data()); 
+        dof_per_mat[im + 1] = ndof_mat + dof_per_mat[im];
+
+        // build material connectivity for this material, which will be used to fill in the global connectivity
+        int start_elem = elem_offset[im];
+        int nelem_mat = elem_counts[im];
+        std::vector<int> conn_mat(nelem_mat * NGLLEM);
+        this -> build_material_connectivity(im, global_id_lookup.data(), conn_mat);
+
+        for(int ielem = 0; ielem < nelem_mat; ielem ++){
+            int glob_ielem = ielem + start_elem;
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+                int id = conn_mat[ielem * NGLLEM + igll3];
+                conn_global[glob_ielem * NGLLEM + igll3] = id + dof_per_mat[im]; // global id = local id + offset for this material
+            }
+        }
+    }
+
+    // get all dofs dof_all = ndof_el + ndof_ac + ndof_poror + ...
+    int ndof_all = dof_per_mat[nmaterials];
+
+    return ndof_all;
+}
+
+/**
+ * @brief create global neighbor info for MPI communication, which will be used to create PETSc VecScatter for vector communication
+ * @param g_nbr_ptr Output neighbor pointer array for global DOF indices, shape(num_nbrs + 1), g_nbr_ptr[i] is the starting index of neighbor i in g_nbr_indices
+ * @param g_nbr_indices Output neighbor indices for global DOF indices, shape(g_nbr_ptr[num_nbrs]), global DOF indices of the neighboring points to communicate
+ */
+void Mesh::create_global_neighbor_info(
+    std::vector<int> &g_nbr_ptr,
+    std::vector<int> &g_nbr_indices
+) const
+{
+    g_nbr_ptr.resize(num_nbrs + 1);
+    g_nbr_ptr[0] = 0;
+
+    // loop each material and fill in the global connectivity
+    const int nmaterials = physics_batches.size();
+    std::vector<int> dof_per_mat(nmaterials + 1, 0);
+    std::vector<int> global_id_lookup(ndof);
+
+    // node id
+    std::vector<int> filtered_id; filtered_id.reserve(ndof * 2); // 
+    std::vector<int> npts_nbr(num_nbrs, 0);
+    for(int im = 0; im < nmaterials; im ++) {
+        int ndof_mat = this -> build_material_dof_table(im, global_id_lookup.data()); 
+        dof_per_mat[im + 1] = ndof_mat + dof_per_mat[im];
+
+        // loop each neighbor and fill in the global neighbor indices
+        for(int ineigh = 0; ineigh < num_nbrs; ineigh ++) {
+            int start = nbr_ptr[ineigh];
+            int end = nbr_ptr[ineigh + 1];
+            for(int ipt = start; ipt < end; ipt ++) {
+                int ig = nbr_indices[ipt];
+                int inode = global_id_lookup[ig];
+                if(inode >= 0) { // if this dof is in this material
+                    filtered_id.push_back(inode + dof_per_mat[im]); // global id = local id + offset for this material
+                    npts_nbr[ineigh] ++;
+                }
+            }
+        }
+    }
+
+    // fill in g_nbr_ptr
+    for(int ineigh = 0; ineigh < num_nbrs; ineigh ++) {
+        g_nbr_ptr[ineigh + 1] = g_nbr_ptr[ineigh] + npts_nbr[ineigh];
+    }
+
+    // loop each neighbor and fill in the global neighbor indices
+    g_nbr_indices.resize(filtered_id.size());
+    for(size_t i = 0; i < filtered_id.size(); i ++) {
+        g_nbr_indices[i] = filtered_id[i];
+    }
+}
+
+} // end namespace WaveSem3D

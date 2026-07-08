@@ -1,0 +1,237 @@
+#ifndef _WAVESEM_MESH_H
+#define _WAVESEM_MESH_H
+
+#include "tensor.hpp"
+#include "share/mpi/mpi.hpp"
+#include "share/misc/KDTree.hpp"
+
+
+#include <vector>
+#include <map>
+
+namespace WaveSem3D {
+
+/**
+ * @brief Boundary faces class
+ */
+struct BoundaryFaces {
+
+    int nfaces = 0; // no. of faces in each side of this boundary
+    
+    // element/ igll3 pair
+    std::vector<int> gll_nodes; // gll index for inner media on each face, shape(nfaces,NGLLSF)
+    std::vector<int> face_ielem; // element index, shape(nfaces) for inner medium
+
+    // jacobian2D and normal vector
+    std::vector<Real> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
+    std::vector<Real> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point to outer medium
+
+    // face id for each physics type, shape(nphysics + 1), csr vector
+    std::vector<int> face_ptr; // face id range: for physics i, [face_ptr[i],face_ptr[i+1])
+
+    BoundaryFaces() : nfaces(0) {};
+    void initialize(int nfaces_in);
+    void to_device();
+    void sort(const int *elem_counts, const int *elem_offset, int nphysics);
+};
+
+
+enum class CouplingSurfaceType {
+    AC_EL = 0, // air/fluid-solid coupling
+    EL_EL = 1, // solid-solid coupling
+    COUNT=2
+};
+
+/**
+ * @brief Coupling interface class
+ */
+struct CouplingFaces {
+    int nfaces; // no. of faces in each side of this coupling boundary
+    
+    // element/ igll3 pair for material a
+    std::vector<int> gll_nodes1; // gll index for material 1, shape(nfaces,NGLLSF)
+    std::vector<int> face_ielem1; // element index, shape(nfaces) for material a
+
+    // media b
+    std::vector<int> gll_nodes2; // gll index for material b, shape(nfaces,NGLLSF)
+    std::vector<int> face_ielem2; // element index, shape(nfaces), for material b
+
+    // jacobian2D and normal vector
+    std::vector<Real> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
+    std::vector<Real> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point from a to b
+
+    CouplingFaces() : nfaces(0) {};
+    void initialize(int nfaces_in);
+    void to_device();
+};
+
+struct PhysicsBatch {
+    int start_index = 0; // Index in x_loc
+    
+    // The 4 Split Counts
+    int cnt_reg_mpi   = 0; // regular mpi elements
+    int cnt_pml_mpi   = 0; // pml mpi elements
+    int cnt_reg_inner = 0; // regular inner elements
+    int cnt_pml_inner = 0; // pml inner elements
+};
+
+
+/**
+ * @brief Mesh class for Spectral-Element Method
+ */
+class Mesh {
+
+public:
+    int nelmnts,ndof; // no. of elements and dof in this slice
+    bool is_spherical{false}; // is spherical coordinates
+
+    // scaling parameters
+    Real SCALE_LENGTH;
+    Real EARTH_RADIUS;
+
+    // element offset for each physics type
+    std::vector<PhysicsBatch> physics_batches; 
+    std::vector<int> elem_offset; // shape(nphysics), element offset for each physics type
+    std::vector<uint8_t> has_physics; // shape(nphysics)
+    std::vector<int> elem_counts;     // element counts for each physics type, shape(nphysics)
+
+    // Material flag
+    std::vector<int> elem_phy_type; // shape(nelmnts), physics type for each element
+    std::vector<int> elem_mat_id; // shape(nelmnts), material tag for each element
+    std::vector<int> mat_id_list; // list of material ids used in this mesh
+
+    // Absorbing layer flag
+    int nelmnts_abs;
+    std::vector<uint8_t> is_abs; // shape(nelmnts)
+    std::vector<int> abs_map; // shape(nelmnts_abs)
+    std::vector<int> g2abs_map; // shape(nelmnts) -1 if not in absorbing layer
+
+    // coloring
+    int maxcolors; // maximum colors
+    std::vector<int> colors; // shape(nelmnts)
+
+    // connectivity matrix, shape (nelmnts,NGLLEM)
+    std::vector<int> conn;
+    
+    // jacobians
+    // rmat3 jacomat; // shape(nelmnts,NDIM*NDIM,NGLLEM)
+    std::vector<Real> jacomat; // shape(nelmnts,NDIM,NDIM,NGLLEM)
+    std::vector<Real> jacodet; // shape(nelmnts,NGLLEM)
+
+    // PML
+    bool ENABLE_PML;
+    std::vector<Real> abs_damping_x,abs_damping_y,abs_damping_z; // damping profile (d/dmax) shape(nelmnts_abs,NGLLEM)
+    Real abs_thickness_x,abs_thickness_y,abs_thickness_z; // PML thickness in each direction
+
+    // sponge variables
+    bool ENABLE_SPONGE;
+
+    // absorbing layer inner and outer boundary 
+    int npts_abs_inner,npts_abs_outer; // no. of pml nodes
+    std::vector<int> abs_inner_nodes, abs_outer_nodes; // shape(npts,2)
+
+    // skeleton coordiantes
+    std::vector<double> skelcoord;// control points, shape(nelemts,NCTRLEM,NDIM)
+
+    // physical coordinates, shape (nptstot,NDIM)
+    std::vector<Real> globcoord; // shape (nptstot,NDIM)
+
+    // Boundary surfaces
+    std::unordered_map<std::string,BoundaryFaces> boundary_surfaces; // boundary surfaces, key is surface name, value is boundary face info for this surface
+    
+    // coupling surfaces
+    std::array<CouplingFaces, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surfaces; // coupling surfaces for different coupling types, index by CouplingSurfaceType
+    const std::array<std::string, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surface_names = {"ac_el","el_el"};
+    
+    // processor communication boundaries, csr matrix 
+    int num_nbrs; // number of neighbor processors
+    std::vector<int> nbr_ptr; // shape(num_nbrs+1), neighbor_ptr[i] is the starting index of neighbor i in neighbor_indices
+    std::vector<int> nbr_ranks; // shape(num_nbrs), neighbor_ranks[i] is the rank of neighbor i
+    std::vector<int> nbr_indices; // shape(nbr_ptr[num_nbrs])
+
+
+    // functions
+    void initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout);
+    void initialize_abs(int nelmnts_abs_in,bool enable_pml,bool enable_taper);
+
+    // functions to detect elemnts
+    static int 
+    detect_elements(int nspec,std::vector<int> &material_elements,
+                    std::vector<int> &ielem2material,
+                    const uint8_t *is_material);
+
+    void
+    get_local_coordinates(
+        int ielem,double xin,double yin, double zin,
+        double &xi,double &eta,double &gamma,double &dist) const;
+    
+    std::vector<double>
+    locate_points(const double *xin, const double *yin,
+                    const double *zin,int npts) const;
+
+    int get_nelmts_by_material(int mat_type) const;
+
+    // jacobians functions
+    void
+    compute_jacobian(int ielem,const double *gll_loc,
+                    double *loc, double *deriv,
+                    double &jaco) const;
+    void compute_jacobian();
+    void
+    compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem, 
+                    const std::vector<int> &bdry_igll3,
+                    std::vector<Real> &jacoSFw, 
+                    std::vector<Real> &normal) const;
+
+    // PML inner nodes
+    void find_abs_inner_nodes();
+
+    // PML physical exterior boundary surface
+    void prepare_pml_physical_bdry();
+    
+    void compute_attenuation_reference_model();
+    void compute_attenuation_model();
+    void set_reference_sls_model(const Real *tau_ref,const Real *om_ref);
+
+    // mesh info
+    void get_media_info(std::array<Real,10> &info,bool print_out) const;
+    void check_quality() const;
+    void check_distance(Real &dmin_glob,Real &dmax_glob) const;
+    void check_elemsize(Real &dmin_glob,Real &dmax_glob) const;
+    
+    int build_material_dof_table(
+        int mat_type,
+        int *global_id_lookup
+    ) const;
+
+    void build_material_connectivity(
+        int mat_type,
+        const int *global_id_lookup,
+        std::vector<int> &conn_mat
+    ) const;
+
+    int build_global_connectivity(
+        std::vector<int> &conn_global
+    ) const;
+
+    void create_global_neighbor_info(
+        std::vector<int> &g_nbr_ptr,
+        std::vector<int> &g_nbr_indices
+    ) const;
+
+    //IO function
+    void write() const;
+    void read();
+
+    void synchronize(Real* __restrict matrixin,int cols) const;
+    void to_device();
+
+private:
+    kdt::KDTree kdtree_; // to search the nearest k elements
+    void create_KDTree_();
+};
+
+} // end namespace wavesem2d
+
+
+#endif

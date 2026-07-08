@@ -25,7 +25,11 @@
                 "${workspaceFolder}/**",
                 "/opt/homebrew/include",
                 "~/software/hdf5-mpi/include",
-                "~/software/metis-5.1.0/32/include"
+                "~/software/metis-5.1.0/32/include",
+                "/opt/homebrew/opt/open-mpi/include",
+                "~/software/fmt/include",
+                "~/software/mdspan/include",
+                "~/code/c_fortran/westervelt/external/yaml-cpp/include"
             ],
             "defines": [],
             //"compilerPath": "/usr/local/cuda/bin/nvcc",

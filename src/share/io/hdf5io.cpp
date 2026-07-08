@@ -1,0 +1,1274 @@
+#include "share/io/hdf5io.hpp"
+
+#include <mpi.h>
+#include <iostream>
+#include <cstring>
+
+// macros for hdf5 error handling
+#define CHECK_HDF5_STATUS(status) { \
+    if (status < 0) { \
+        std::cerr << "HDF5 error at line " << __LINE__ << std::endl; \
+        MPI_Abort(MPI_COMM_WORLD, status); \
+    } \
+}   
+
+
+namespace WaveSem3D
+{
+
+/**
+ * @brief Opens an existing dataset or creates a new one if it does not exist.
+ *
+ * This function checks if a dataset with the given name exists in the file.
+ * If it exists, it opens and returns its identifier. Otherwise, it creates
+ * a new dataset with the specified dimensions and datatype.
+ *
+ * @param file         HDF5 file identifier.
+ * @param dset_name    Name of the dataset.
+ * @param ndims        Number of dimensions.
+ * @param h5type       HDF5 datatype identifier.
+ * @param global_dims  Array specifying the size of each dimension.
+ * @return hid_t       Dataset identifier on success, negative value on failure.
+ */
+hid_t HDF5File::create_or_open_dataset(
+    const std::string &dname,
+    int ndims, hid_t h5type, const hsize_t *global_dims)
+{
+    const char *dset_name = dname.c_str();
+    if (H5Lexists(file_id, dset_name, H5P_DEFAULT) > 0)
+        return H5Dopen2(file_id, dset_name, H5P_DEFAULT);
+
+    hid_t space = H5Screate_simple(ndims, global_dims, NULL);
+    CHECK_HDF5_STATUS(space);
+
+    hid_t dcpl = H5P_DEFAULT;
+
+    hid_t dset = H5Dcreate2(file_id, dset_name, h5type, space,
+                            H5P_DEFAULT, dcpl, H5P_DEFAULT);
+    CHECK_HDF5_STATUS(dset);
+    H5Sclose(space);
+    return dset;
+}
+
+/**
+ * @brief Opens an existing group or creates a new one if it does not exist.
+ * 
+ * @param file HDF5 file id
+ * @param group_name group name
+ * @return hid_t group id
+ */
+void HDF5File::create_group(const std::string &group_name)
+{
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can create groups
+    hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    CHECK_HDF5_STATUS(group);
+    CHECK_HDF5_STATUS(H5Gclose(group));
+#else
+    // Serial HDF5: only rank 0 creates groups
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+    
+    if(myrank == 0) {
+        hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        CHECK_HDF5_STATUS(group);
+        CHECK_HDF5_STATUS(H5Gclose(group));
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+void HDF5File::delete_group(const std::string &group_name)
+{
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can delete groups
+    CHECK_HDF5_STATUS(H5Ldelete(file_id, group_name.c_str(), H5P_DEFAULT));
+#else
+    // Serial HDF5: only rank 0 deletes groups
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+    
+    if(myrank == 0) {
+        CHECK_HDF5_STATUS(H5Ldelete(file_id, group_name.c_str(), H5P_DEFAULT));
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+// Pretty-print all still-open HDF5 objects for a file.
+static void 
+display_open_objects(hid_t file_id, const char* tag,int myrank)
+{
+
+    // How many objects (incl. the file itself) are open?
+    ssize_t total = H5Fget_obj_count(file_id, H5F_OBJ_ALL);
+    if (total < 0) { perror("H5Fget_obj_count"); return; }
+
+    if (total <= 1) return; // only the file is open
+    if (myrank == 0) printf("[HDF5] %s: open object count = %zd\n", tag ? tag : "", total);
+
+    // Fetch their IDs
+    hid_t ids[1024];
+    ssize_t n = H5Fget_obj_ids(file_id, H5F_OBJ_ALL, (int) (sizeof(ids)/sizeof(ids[0])), ids);
+    if (n < 0) { perror("H5Fget_obj_ids"); return; }
+
+    for (ssize_t i = 0; i < n; ++i) {
+        H5I_type_t t = H5Iget_type(ids[i]);
+
+        char name[512];
+        ssize_t len = H5Iget_name(ids[i], name, (int)sizeof(name));
+        if (len < 0) name[0] = '\0';
+
+        const char* tname =
+            t == H5I_FILE       ? "FILE" :
+            t == H5I_GROUP      ? "GROUP" :
+            t == H5I_DATASET    ? "DATASET" :
+            t == H5I_DATATYPE   ? "DATATYPE" :
+            t == H5I_DATASPACE  ? "DATASPACE" :
+            t == H5I_ATTR       ? "ATTRIBUTE" :
+            t == H5I_GENPROP_LST? "PLIST" :
+#ifdef H5I_MAP
+            t == H5I_MAP        ? "MAP" :
+#endif
+            "OTHER";
+
+        // Ref count can hint at double-opens
+        int refs = H5Iget_ref(ids[i]);
+        if (myrank == 0) {
+            printf("  OPEN: %-9s id=%ld refs=%d name='%s'\n",
+                   tname, (long)ids[i], refs, (len > 0 ? name : ""));
+        }
+    }
+}
+
+
+/**
+ * @brief release all resources for this HDF5 file
+ * 
+ */
+void HDF5File::close()
+{
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks close their file handles
+    display_open_objects(file_id, "Before closing file", 0);
+    CHECK_HDF5_STATUS(H5Fclose(file_id));
+#else
+    // Serial HDF5: only rank 0 closes the file
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+    
+    if(myrank == 0) {
+        display_open_objects(file_id, "Before closing file", 0);
+        CHECK_HDF5_STATUS(H5Fclose(file_id));
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+/**
+ * @brief open a HDF5 file with serial fallback support
+ * 
+ * @param filename filename of this HDF5 file
+ * @param mode open mode, "r": readonly, "w": create new one, "rw":read and write 
+ */
+void HDF5File::open(const std::string &filename,const std::string &mode)
+{
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+    
+    // Check if mode is valid
+    if(!(mode == "r" || mode == "w" || mode == "rw")) {
+        if(myrank == 0) printf("HDF5 openning mode should be one of [r,w,rw]!\n");
+        exit(1);
+    }
+
+    // Ensure all ranks are synchronized before opening file
+    MPI_Barrier(MPI_COMM_WORLD);
+    
+    // Try to use parallel HDF5 if available, otherwise fall back to serial I/O
+    hid_t plist_id = H5Pcreate(H5P_FILE_ACCESS);
+    
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5 is available
+    H5Pset_fapl_mpio(plist_id, MPI_COMM_WORLD, MPI_INFO_NULL);
+    
+    if(mode == "w"){
+        file_id = H5Fcreate(filename.data(), H5F_ACC_TRUNC, H5P_DEFAULT, plist_id);
+    }
+    else if(mode == "r"){
+        file_id = H5Fopen(filename.data(), H5F_ACC_RDONLY, plist_id);
+    }
+    else{
+        file_id = H5Fopen(filename.data(), H5F_ACC_RDWR, plist_id);
+    }
+#else
+    // Serial HDF5 - only rank 0 opens the file initially
+    file_id = H5I_INVALID_HID;  // Initialize for all ranks
+    
+    if(myrank == 0) {
+        if(mode == "w"){
+            file_id = H5Fcreate(filename.data(), H5F_ACC_TRUNC, H5P_DEFAULT, plist_id);
+        }
+        else if(mode == "r"){
+            file_id = H5Fopen(filename.data(), H5F_ACC_RDONLY, plist_id);
+        }
+        else{
+            file_id = H5Fopen(filename.data(), H5F_ACC_RDWR, plist_id);
+        }
+        
+        if(file_id == H5I_INVALID_HID) {
+            printf("cannot open file %s\n", filename.data());
+            MPI_Abort(MPI_COMM_WORLD, -1);
+        }
+    }
+    
+    // Broadcast whether open succeeded (don't broadcast hid_t itself,
+    // it's only valid on rank 0 for serial HDF5)
+    int open_ok = (myrank == 0) ? (file_id != H5I_INVALID_HID ? 1 : 0) : 0;
+    MPI_Bcast(&open_ok, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    
+    if(!open_ok) {
+        if(myrank == 0) printf("cannot open file %s\n", filename.data());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+#endif
+
+    H5Pclose(plist_id);
+    MPI_Barrier(MPI_COMM_WORLD);
+}
+
+/**
+ * @brief constructor with filename and mode
+ * 
+ * @param filename filename of this HDF5 file
+ * @param mode open mode, "r": readonly, "w": create new one, "rw":read and write 
+ */
+HDF5File::HDF5File(const std::string &filename,const std::string &mode)
+{
+    this -> open(filename,mode);
+}
+
+/**
+ * @brief inquire variable information from hdf5 file
+ * 
+ * @param dataname dataset name
+ * @param dset dataset handle
+ * @param dims dataset dimensions
+ */
+hid_t HDF5File::
+inquire_var(const std::string &dataname,
+            std::vector<hsize_t> &dims) const
+{
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can inquire
+    auto dset = H5Dopen(this->file_id,dataname.c_str(),H5P_DEFAULT);
+    if(dset < 0) {
+        return dset;
+    }
+
+    // get dataspace
+    hid_t space = H5Dget_space(dset);
+    int ndims = H5Sget_simple_extent_ndims(space);
+    dims.resize(ndims);
+    H5Sget_simple_extent_dims(space,dims.data(),NULL);
+    H5Sclose(space);
+
+    return dset;
+#else
+    // Serial HDF5: only rank 0 inquires, then broadcasts
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+    
+    hid_t dset = H5I_INVALID_HID;
+    int ndims = 0;
+    
+    if(myrank == 0) {
+        dset = H5Dopen(this->file_id,dataname.c_str(),H5P_DEFAULT);
+        if(dset >= 0) {
+            // get dataspace
+            hid_t space = H5Dget_space(dset);
+            ndims = H5Sget_simple_extent_ndims(space);
+            dims.resize(ndims);
+            H5Sget_simple_extent_dims(space,dims.data(),NULL);
+            H5Sclose(space);
+        }
+    }
+    
+    // Broadcast whether dataset was found and its dimensions
+    int dset_ok = (myrank == 0 && dset >= 0) ? 1 : 0;
+    MPI_Bcast(&dset_ok, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    MPI_Bcast(&ndims, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    
+    if(!dset_ok) {
+        return H5I_INVALID_HID;
+    }
+    
+    if(ndims > 0) {
+        dims.resize(ndims);
+        MPI_Bcast(dims.data(), ndims * (int)sizeof(hsize_t), MPI_BYTE, 0, MPI_COMM_WORLD);
+    }
+    
+    return dset;
+#endif
+}
+
+/**
+ * @brief inquire all object names in a group
+ * 
+ * @param groupname group name
+ * @param obj_names output object names
+ */
+void HDF5File::
+inquire_grp(const std::string &groupname,
+            std::vector<std::string> &obj_names) const
+{
+    obj_names.clear();
+
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can inquire
+    if (H5Lexists(file_id, groupname.c_str(), H5P_DEFAULT) <= 0) return;
+
+    auto grp = H5Gopen(this->file_id, groupname.c_str(), H5P_DEFAULT);
+    if(grp < 0) return;
+
+    hsize_t num_objs;
+    H5Gget_num_objs(grp, &num_objs);
+
+    for(hsize_t i = 0; i < num_objs; i++) {
+        ssize_t name_len = H5Gget_objname_by_idx(grp, i, NULL, 0);
+        if(name_len < 0) {
+            obj_names.clear();
+            H5Gclose(grp);
+            return;
+        }
+
+        std::vector<char> buffer(name_len + 1);
+        H5Gget_objname_by_idx(grp, i, buffer.data(), name_len + 1);
+        obj_names.emplace_back(buffer.data(), name_len);
+    }
+
+    H5Gclose(grp);
+#else
+    // Serial HDF5: only rank 0 inquires, then broadcasts
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+
+    int num_names = 0;
+
+    if(myrank == 0) {
+        if (H5Lexists(file_id, groupname.c_str(), H5P_DEFAULT) > 0) {
+            auto grp = H5Gopen(this->file_id, groupname.c_str(), H5P_DEFAULT);
+            if(grp >= 0) {
+                hsize_t num_objs;
+                H5Gget_num_objs(grp, &num_objs);
+
+                for(hsize_t i = 0; i < num_objs; i++) {
+                    ssize_t name_len = H5Gget_objname_by_idx(grp, i, NULL, 0);
+                    if(name_len < 0) {
+                        obj_names.clear();
+                        break;
+                    }
+
+                    std::vector<char> buffer(name_len + 1);
+                    H5Gget_objname_by_idx(grp, i, buffer.data(), name_len + 1);
+                    obj_names.emplace_back(buffer.data(), name_len);
+                }
+
+                H5Gclose(grp);
+            }
+        }
+        num_names = (int)obj_names.size();
+    }
+
+    // Broadcast number of names
+    MPI_Bcast(&num_names, 1, MPI_INT, 0, MPI_COMM_WORLD);
+
+    if(myrank != 0) {
+        obj_names.resize(num_names);
+    }
+
+    // Broadcast each name
+    for(int i = 0; i < num_names; i++) {
+        int name_len = (myrank == 0) ? (int)obj_names[i].length() : 0;
+        MPI_Bcast(&name_len, 1, MPI_INT, 0, MPI_COMM_WORLD);
+
+        std::vector<char> buffer(name_len);
+        if(myrank == 0) {
+            std::memcpy(buffer.data(), obj_names[i].data(), name_len);
+        }
+        MPI_Bcast(buffer.data(), name_len, MPI_CHAR, 0, MPI_COMM_WORLD);
+
+        if(myrank != 0) {
+            obj_names[i] = std::string(buffer.data(), name_len);
+        }
+    }
+#endif
+}
+
+/**
+ * @brief get the start and count for each dimension of a distributed array, only the shape[0] can be different
+ * 
+ * @param ndims number of dimensions
+ * @param local_shape shape of each dimension on this proc
+ * @param dataset dataset name, for error message
+ * @param out_rank only output shape by this rank, < 0 for all ranks
+ * @param start output start for each dimension, shape (ndims)
+ * @param count output count for each dimension, shape (ndims)
+ * 
+ * @return std::vector<hsize_t> global shape
+ */
+static std::vector<hsize_t>
+get_slab_loc(
+    int ndims,const hsize_t *local_shape,
+    const std::string &dataset,int out_rank,
+    hsize_t *start, hsize_t *count
+)
+{
+    // mpi info 
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+    // allocae space for shape at all procs
+    std::vector<size_t> shape_all(nprocs*ndims); // shape(nprocs,ndims)
+
+    // get shape of all procs
+    const MPI_Datatype mysize_t = MPI_UINT64_T;
+    MPI_Allgather(local_shape,ndims,mysize_t,shape_all.data(),
+                    ndims,mysize_t,MPI_COMM_WORLD);
+    
+    // only keep first dimension of out_rank 
+    if(out_rank >= 0 && out_rank < nprocs) {
+        for(int i = 0; i < nprocs;i ++) {
+            if(i == out_rank) continue;
+            shape_all[i*ndims] = 0;
+        }
+    }
+
+    // check shape[1:] are the same for all procs
+    bool flag = true;
+    for(int idim = 1; idim < ndims; idim ++) {
+        for(int i = 0; i< nprocs;i++) {
+            if(shape_all[i*ndims + idim] != shape_all[idim]) {
+                flag = false;
+                break;
+            }
+        }
+    }
+    if(!flag) {
+        printf("the shape[1:] of dataset %s should be same for each proc!\n",dataset.data());
+        printf("shape for each proc:\n");
+        for(int idim = 1; idim < ndims; idim ++) {
+            printf("shape [%d] :\n",idim);
+            for(int i = 0; i< nprocs;i++) {
+                printf("%lu ",shape_all[i*ndims + idim]);
+            }
+            printf("\n");
+        }
+        exit(-1);
+    }
+
+    // get global shape 
+    std::vector<hsize_t> dim_all(ndims,0);
+    dim_all[0] = 0;
+    for(int i = 0; i < nprocs;i ++) dim_all[0] += shape_all[i*ndims];
+    for(int i = 1; i < ndims; i ++) dim_all[i] = shape_all[i];
+
+    hsize_t offset = 0;
+    for(int i = 0;i < myrank;i++){
+        offset += shape_all[i*ndims];
+    }
+
+    for (int i = 0; i < ndims; ++i) { 
+        start[i] = (i == 0 ? offset : 0);
+        count[i] = (i == 0 ? local_shape[0] : dim_all[i]);
+    }
+
+    return dim_all;
+}
+
+
+/**
+ * @brief write multi-dimensional data to hdf5 file with serial fallback for non-parallel HDF5
+ * 
+ * @param dataname dataset name
+ * @param data output data
+ * @param shape  shape of each dimension, int 
+ * @param hdtype hdf5 datatype
+ * @param writer_rank only write data by this rank, other ranks will skip writing. If < 0 all rank will participate
+ */
+void HDF5File::
+put_var_impl(const std::string &dataname,const void *data,
+         int ndims,const hsize_t *shape,hid_t hdtype,int writer_rank)
+{
+    // mpi info
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+#ifdef WSEM_DEBUG
+    if(myrank == 0) {
+        printf("Writing dataset %s ...\n",dataname.data());
+    }
+#endif
+
+    hsize_t start[H5S_MAX_RANK], count[H5S_MAX_RANK];
+    auto glob_dims = get_slab_loc(ndims,shape,dataname,writer_rank,start,count);
+
+#ifdef H5_HAVE_PARALLEL
+    // Use parallel HDF5
+    
+    // open or create dataset to write
+    hid_t dset = this->create_or_open_dataset(dataname, ndims, hdtype, glob_dims.data());
+    CHECK_HDF5_STATUS(dset);
+
+    // select hyperslabs 
+    hid_t fspace = H5Dget_space(dset);
+    H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL);
+    hid_t mspace = H5Screate_simple(ndims, count, NULL);
+
+    hid_t dxpl = H5Pcreate(H5P_DATASET_XFER);
+    H5Pset_dxpl_mpio(dxpl, H5FD_MPIO_COLLECTIVE);
+    herr_t st = H5Dwrite(dset, hdtype, mspace, fspace, dxpl, data);
+    CHECK_HDF5_STATUS(st);
+
+    // close space
+    CHECK_HDF5_STATUS(H5Pclose(dxpl));
+    CHECK_HDF5_STATUS(H5Sclose(mspace));
+    CHECK_HDF5_STATUS(H5Sclose(fspace));
+    CHECK_HDF5_STATUS(H5Dclose(dset));
+    
+#else
+    // Serial HDF5 fallback: gather all data to rank 0, then write at once
+    
+    // Element size and number of elements per "row" (product of trailing dims)
+    size_t elem_size = H5Tget_size(hdtype);
+    hsize_t row_elems = 1;
+    for(int i = 1; i < ndims; i++) {
+        row_elems *= glob_dims[i];
+    }
+
+    // count[0] is the number of rows this rank contributes
+    // (get_slab_loc already zeroes count[0] for non-writer ranks when writer_rank >= 0)
+    int local_nelems = (int)(count[0] * row_elems);
+    int local_bytes  = local_nelems * (int)elem_size;
+
+    // Gather the per-rank byte counts on rank 0
+    std::vector<int> recv_counts(nprocs, 0);
+    MPI_Gather(&local_bytes, 1, MPI_INT, recv_counts.data(), 1, MPI_INT, 0, MPI_COMM_WORLD);
+
+    // Compute displacements on rank 0
+    std::vector<int> displs(nprocs, 0);
+    int total_bytes = 0;
+    if(myrank == 0) {
+        for(int i = 0; i < nprocs; i++) {
+            displs[i] = total_bytes;
+            total_bytes += recv_counts[i];
+        }
+    }
+
+    // Gather all data to rank 0
+    std::vector<char> recv_buffer;
+    if(myrank == 0) {
+        recv_buffer.resize(total_bytes);
+    }
+    MPI_Gatherv(data, local_bytes, MPI_BYTE,
+                recv_buffer.data(), recv_counts.data(), displs.data(), MPI_BYTE,
+                0, MPI_COMM_WORLD);
+
+    // Rank 0 creates/opens the dataset and writes
+    if(myrank == 0) {
+        hid_t dset = this->create_or_open_dataset(dataname, ndims, hdtype, glob_dims.data());
+        CHECK_HDF5_STATUS(dset);
+
+        herr_t st = H5Dwrite(dset, hdtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, recv_buffer.data());
+        CHECK_HDF5_STATUS(st);
+
+        CHECK_HDF5_STATUS(H5Dclose(dset));
+    }
+
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+/**
+ * @brief read multi-dimensional data from hdf5 file with serial fallback for non-parallel HDF5
+ * 
+ * @param dataname dataset name
+ * @param data output data
+ * @param shape  shape of each dimension, int 
+ * @param hdtype hdf5 datatype
+ * @param in_rank only read data by this rank, other ranks will skip reading. If < 0 all rank will participate
+ */
+void HDF5File::
+get_var_impl(const std::string &dataname,void *data,
+         int ndims,const hsize_t *shape,hid_t hdtype,int in_rank) const
+{
+    // mpi info 
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+#ifdef WSEM_DEBUG
+    if(myrank == 0) {
+        printf("Reading dataset %s ...\n", dataname.data());
+    }
+#endif
+
+    // get global dims
+    hsize_t start[H5S_MAX_RANK], count[H5S_MAX_RANK];
+    auto glob_dims = get_slab_loc(ndims,shape,dataname,in_rank,start,count);
+
+#ifdef H5_HAVE_PARALLEL
+    // Use parallel HDF5
+    
+    // open dataset and check dimension
+    std::vector<hsize_t> glob_dims_inq;
+    hid_t dset = this -> inquire_var(dataname,glob_dims_inq);
+    CHECK_HDF5_STATUS(dset);
+
+    // check dimension
+    if (glob_dims_inq != glob_dims) {
+        if(myrank == 0)
+            printf("Error when reading dataset %s: inconsistent global dimensions!\n", dataname.data());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+
+    // select hyperslabs 
+    hid_t fspace = H5Dget_space(dset);
+    H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL);
+    hid_t mspace = H5Screate_simple(ndims, count, NULL);
+
+    hid_t dxpl = H5Pcreate(H5P_DATASET_XFER);
+    H5Pset_dxpl_mpio(dxpl, H5FD_MPIO_COLLECTIVE);
+    herr_t st = H5Dread(dset, hdtype, mspace, fspace, dxpl, data);
+    CHECK_HDF5_STATUS(st);
+
+    // close
+    CHECK_HDF5_STATUS(H5Pclose(dxpl));
+    CHECK_HDF5_STATUS(H5Sclose(mspace));
+    CHECK_HDF5_STATUS(H5Sclose(fspace));
+    CHECK_HDF5_STATUS(H5Dclose(dset));
+    
+#else
+    // Serial HDF5 fallback: rank 0 reads and distributes data
+    
+    // inquire_var is collective (contains MPI_Bcast), so all ranks must call it
+    std::vector<hsize_t> glob_dims_inq;
+    hid_t dset = this -> inquire_var(dataname, glob_dims_inq);
+    
+    if(myrank == 0) {
+        CHECK_HDF5_STATUS(dset);
+        
+        // check dimension
+        if (glob_dims_inq != glob_dims) {
+            printf("Error when reading dataset %s: inconsistent global dimensions!\n", dataname.data());
+            MPI_Abort(MPI_COMM_WORLD, -1);
+        }
+    }
+    
+    // Gather all first dimensions from all ranks (needed for offset calculation)
+    std::vector<size_t> all_first_dims(nprocs);
+    MPI_Gather(shape, 1, MPI_UINT64_T, all_first_dims.data(), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+    
+    // Calculate total data size in bytes
+    hsize_t local_nelems = 1;
+    for(int i = 0; i < ndims; i++) {
+        local_nelems *= count[i];
+    }
+    size_t elem_size = H5Tget_size(hdtype);
+    size_t local_bytes = local_nelems * elem_size;
+    
+    // Process each rank sequentially
+    for(int irank = 0; irank < nprocs; irank++) {
+        // Skip if this rank is excluded by in_rank
+        if(in_rank >= 0 && irank != in_rank) continue;
+        
+        // Non-zero ranks send their shape to rank 0 first
+        hsize_t rank_shape[H5S_MAX_RANK];
+        if(myrank == irank && irank != 0) {
+            MPI_Send(shape, ndims, MPI_UINT64_T, 0, 2, MPI_COMM_WORLD);
+        }
+        
+        // Rank 0 receives shape and calculates buffer size
+        size_t rank_bytes = local_bytes;  // Default to rank 0's size
+        std::vector<char> send_buffer;
+        
+        // Rank 0 reads data for rank irank
+        if(myrank == 0) {
+            // Get shape info from target rank
+            if(irank == 0) {
+                std::memcpy(rank_shape, shape, ndims * sizeof(hsize_t));
+            } else {
+                MPI_Recv(rank_shape, ndims, MPI_UINT64_T, irank, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            }
+            
+            // Calculate this rank's data size
+            hsize_t rank_nelems = 1;
+            for(int i = 0; i < ndims; i++) {
+                rank_nelems *= (i == 0 ? rank_shape[0] : glob_dims[i]);
+            }
+            rank_bytes = rank_nelems * elem_size;
+            send_buffer.resize(rank_bytes);
+            
+            // Get this rank's start and count info
+            hsize_t rank_start[H5S_MAX_RANK], rank_count[H5S_MAX_RANK];
+            
+            // Calculate offset for this rank using pre-gathered dimensions
+            hsize_t offset = 0;
+            for(int i = 0; i < irank; i++) {
+                offset += all_first_dims[i];
+            }
+            
+            for(int i = 0; i < ndims; i++) {
+                rank_start[i] = (i == 0 ? offset : 0);
+                rank_count[i] = (i == 0 ? rank_shape[0] : glob_dims[i]);
+            }
+            
+            // Select hyperslab and read
+            hid_t fspace = H5Dget_space(dset);
+            H5Sselect_hyperslab(fspace, H5S_SELECT_SET, rank_start, NULL, rank_count, NULL);
+            hid_t mspace = H5Screate_simple(ndims, rank_count, NULL);
+            
+            herr_t st = H5Dread(dset, hdtype, mspace, fspace, H5P_DEFAULT, send_buffer.data());
+            CHECK_HDF5_STATUS(st);
+            
+            H5Sclose(mspace);
+            H5Sclose(fspace);
+            
+            // Send data to rank irank
+            if(irank != 0) {
+                MPI_Send(send_buffer.data(), rank_bytes, MPI_BYTE, irank, 3, MPI_COMM_WORLD);
+            } else {
+                // Rank 0 copies data directly
+                std::memcpy(data, send_buffer.data(), local_bytes);
+            }
+        } else if(myrank == irank && irank != 0) {
+            // Non-zero rank receives data (shape already sent earlier)
+            MPI_Recv(data, local_bytes, MPI_BYTE, 0, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        }
+        
+        // Synchronize before processing next rank
+        MPI_Barrier(MPI_COMM_WORLD);
+    }
+    
+    // Rank 0 closes the dataset
+    if(myrank == 0) {
+        CHECK_HDF5_STATUS(H5Dclose(dset));
+    }
+    
+    // Final barrier
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+static H5O_type_t
+get_obj_type(hid_t loc_id, const std::string &name) {
+    if (H5Lexists(loc_id, name.c_str(), H5P_DEFAULT) <= 0) {
+        return H5O_TYPE_UNKNOWN;
+    }
+
+    hid_t obj_id = H5Oopen(loc_id, name.c_str(), H5P_DEFAULT);
+    CHECK_HDF5_STATUS(obj_id);
+
+    H5O_info_t obj_info;
+    herr_t status;
+#if H5_VERSION_GE(1, 12, 0)
+    status = H5Oget_info(obj_id, &obj_info, H5O_INFO_BASIC);
+#else
+    status = H5Oget_info(obj_id, &obj_info);
+#endif
+    CHECK_HDF5_STATUS(status);
+
+    H5O_type_t obj_type = obj_info.type;
+
+    H5Oclose(obj_id);
+
+    return obj_type;
+}
+
+/**
+ * @brief write attribute into a group or a dataset
+ * @tparam T typename numerical numbers
+ * @param attrname name of this attribute
+ * @param data data
+ * @param n size of data
+ * @param datatype hdf5 datatype
+ * @param vname location of this attribute, could be a group or a dataset
+ */
+void HDF5File::
+put_attr_impl(const std::string &attrname,const void *data,size_t n,
+                hid_t datatype, const std::string &vname)
+{
+    // mpi info 
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+#ifdef WSEM_DEBUG
+    if(myrank == 0) {
+        printf("Writing attribute %s ...\n", attrname.data());
+    }
+#endif
+
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can write attributes
+    
+    H5O_type_t vname_type = get_obj_type(file_id, vname);
+    bool is_group = (vname_type == H5O_TYPE_GROUP);
+    bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+    if (!is_group && !is_dset) {
+        if (myrank == 0)
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+    
+    // open vname 
+    hid_t vname_id;
+    if(vname_type == H5O_TYPE_GROUP){
+        vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+    else{
+        vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+
+    // write attribute
+    hsize_t attr_dims[1] = {n};
+    auto attr_dataspace = H5Screate_simple(1, attr_dims, NULL);
+    auto attr_id = H5Acreate2(vname_id,attrname.data(),datatype,attr_dataspace, H5P_DEFAULT, H5P_DEFAULT);
+    CHECK_HDF5_STATUS(H5Awrite(attr_id,datatype,data));
+
+    // close
+    CHECK_HDF5_STATUS(H5Aclose(attr_id));
+    CHECK_HDF5_STATUS(H5Sclose(attr_dataspace));
+    if(vname_type == H5O_TYPE_GROUP){
+        CHECK_HDF5_STATUS(H5Gclose(vname_id));
+    }
+    else{
+        CHECK_HDF5_STATUS(H5Dclose(vname_id));
+    }
+    
+#else
+    // Serial HDF5: only rank 0 writes attributes
+    
+    if(myrank == 0) {
+        H5O_type_t vname_type = get_obj_type(file_id, vname);
+        bool is_group = (vname_type == H5O_TYPE_GROUP);
+        bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+        if (!is_group && !is_dset) {
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+            MPI_Abort(MPI_COMM_WORLD, -1);
+        }
+        
+        // open vname 
+        hid_t vname_id;
+        if(vname_type == H5O_TYPE_GROUP){
+            vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+        else{
+            vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+
+        // write attribute
+        hsize_t attr_dims[1] = {n};
+        auto attr_dataspace = H5Screate_simple(1, attr_dims, NULL);
+        auto attr_id = H5Acreate2(vname_id,attrname.data(),datatype,attr_dataspace, H5P_DEFAULT, H5P_DEFAULT);
+        CHECK_HDF5_STATUS(H5Awrite(attr_id,datatype,data));
+
+        // close
+        CHECK_HDF5_STATUS(H5Aclose(attr_id));
+        CHECK_HDF5_STATUS(H5Sclose(attr_dataspace));
+        if(vname_type == H5O_TYPE_GROUP){
+            CHECK_HDF5_STATUS(H5Gclose(vname_id));
+        }
+        else{
+            CHECK_HDF5_STATUS(H5Dclose(vname_id));
+        }
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+/**
+ * @brief read attribute from a group or a dataset
+ * @param attrname name of this attribute
+ * @param data output buffer
+ * @param n size of data
+ * @param vname location of this attribute, could be a group or a dataset
+ */
+void HDF5File::
+get_attr(const std::string &attrname,void *data,size_t n,
+               const std::string &vname) const
+{
+    // mpi info 
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+#ifdef WSEM_DEBUG
+    if(myrank == 0) {
+        printf("Reading attribute %s ...\n", attrname.data());
+    }
+#endif
+
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can read attributes
+    
+    H5O_type_t vname_type = get_obj_type(file_id, vname);
+    bool is_group = (vname_type == H5O_TYPE_GROUP);
+    bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+    if (!is_group && !is_dset) {
+        if (myrank == 0)
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+
+    // open vname 
+    hid_t vname_id;
+    if(vname_type == H5O_TYPE_GROUP){
+        vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+    else{
+        vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+
+    // read attribute
+    auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
+    auto attr_space = H5Aget_space(attr_id);
+    hsize_t attr_dims[1];
+    H5Sget_simple_extent_dims(attr_space, attr_dims, NULL);
+    auto datatype =  H5Aget_type(attr_id);
+    CHECK_HDF5_STATUS(H5Aread(attr_id,datatype,data));
+
+    // close
+    CHECK_HDF5_STATUS(H5Aclose(attr_id));
+    CHECK_HDF5_STATUS(H5Sclose(attr_space));
+    CHECK_HDF5_STATUS(H5Tclose(datatype));
+
+    if(vname_type == H5O_TYPE_GROUP){
+        CHECK_HDF5_STATUS(H5Gclose(vname_id));
+    }
+    else{
+        CHECK_HDF5_STATUS(H5Dclose(vname_id));
+    }
+    
+#else
+    // Serial HDF5: only rank 0 reads, then broadcasts
+    
+    size_t elem_size = 0;
+    
+    if(myrank == 0) {
+        H5O_type_t vname_type = get_obj_type(file_id, vname);
+        bool is_group = (vname_type == H5O_TYPE_GROUP);
+        bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+        if (!is_group && !is_dset) {
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+            MPI_Abort(MPI_COMM_WORLD, -1);
+        }
+
+        // open vname 
+        hid_t vname_id;
+        if(vname_type == H5O_TYPE_GROUP){
+            vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+        else{
+            vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+
+        // read attribute
+        auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
+        auto attr_space = H5Aget_space(attr_id);
+        hsize_t attr_dims[1];
+        H5Sget_simple_extent_dims(attr_space, attr_dims, NULL);
+        auto datatype =  H5Aget_type(attr_id);
+        elem_size = H5Tget_size(datatype);
+        CHECK_HDF5_STATUS(H5Aread(attr_id,datatype,data));
+
+        // close
+        CHECK_HDF5_STATUS(H5Aclose(attr_id));
+        CHECK_HDF5_STATUS(H5Sclose(attr_space));
+        CHECK_HDF5_STATUS(H5Tclose(datatype));
+
+        if(vname_type == H5O_TYPE_GROUP){
+            CHECK_HDF5_STATUS(H5Gclose(vname_id));
+        }
+        else{
+            CHECK_HDF5_STATUS(H5Dclose(vname_id));
+        }
+    }
+    
+    // Broadcast element size and then data using point-to-point communication
+    uint64_t bcast_elem_size_u64 = (uint64_t)elem_size;
+    
+    if(myrank == 0) {
+        for(int i = 1; i < nprocs; i++) {
+            MPI_Send(&bcast_elem_size_u64, 1, MPI_UINT64_T, i, 999, MPI_COMM_WORLD);
+        }
+    } else {
+        MPI_Recv(&bcast_elem_size_u64, 1, MPI_UINT64_T, 0, 999, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    }
+    
+    // All ranks calculate total bytes
+    size_t total_bytes = n * (size_t)bcast_elem_size_u64;
+    
+    // Check that total_bytes fits in an int for MPI
+    if(total_bytes > INT_MAX) {
+        if(myrank == 0) {
+            printf("Error: attribute data size %zu exceeds MPI limit\n", total_bytes);
+        }
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+    
+    // Send/receive the actual data
+    int count = (int)total_bytes;
+    if(myrank == 0) {
+        for(int i = 1; i < nprocs; i++) {
+            MPI_Send(data, count, MPI_BYTE, i, 1000, MPI_COMM_WORLD);
+        }
+    } else {
+        MPI_Recv(data, count, MPI_BYTE, 0, 1000, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+/**
+ * @brief write string attribute into a group or a dataset
+ * @param attrname name of this attribute
+ * @param info data
+ * @param vname location of this attribute, could be a group or a dataset
+ */
+void HDF5File::
+put_attr(const std::string &attrname,const std::string &info,
+               const std::string &vname) 
+{
+    // mpi info 
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can write attributes
+    
+    H5O_type_t vname_type = get_obj_type(file_id, vname);
+    bool is_group = (vname_type == H5O_TYPE_GROUP);
+    bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+    if (!is_group && !is_dset) {
+        if (myrank == 0)
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+
+    // open vname 
+    hid_t vname_id;
+    if(vname_type == H5O_TYPE_GROUP){
+        vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+    else{
+        vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+
+    // write data type attributes
+    auto attr_dataspace = H5Screate(H5S_SCALAR);
+    auto attr_type = H5Tcopy(H5T_C_S1);
+    H5Tset_size(attr_type, info.size());
+    auto attr_id = H5Acreate2(vname_id, attrname.data(), attr_type, attr_dataspace, H5P_DEFAULT, H5P_DEFAULT);
+    CHECK_HDF5_STATUS(H5Awrite(attr_id, attr_type, info.data()));
+
+
+    // close 
+    CHECK_HDF5_STATUS(H5Aclose(attr_id));
+    CHECK_HDF5_STATUS(H5Tclose(attr_type));
+    CHECK_HDF5_STATUS(H5Sclose(attr_dataspace));
+    if(vname_type == H5O_TYPE_GROUP){
+        CHECK_HDF5_STATUS(H5Gclose (vname_id));
+    }
+    else{
+        CHECK_HDF5_STATUS(H5Dclose(vname_id));
+    }
+    
+#else
+    // Serial HDF5: only rank 0 writes attributes
+    
+    if(myrank == 0) {
+        H5O_type_t vname_type = get_obj_type(file_id, vname);
+        bool is_group = (vname_type == H5O_TYPE_GROUP);
+        bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+        if (!is_group && !is_dset) {
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+            MPI_Abort(MPI_COMM_WORLD, -1);
+        }
+
+        // open vname 
+        hid_t vname_id;
+        if(vname_type == H5O_TYPE_GROUP){
+            vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+        else{
+            vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+
+        // write data type attributes
+        auto attr_dataspace = H5Screate(H5S_SCALAR);
+        auto attr_type = H5Tcopy(H5T_C_S1);
+        H5Tset_size(attr_type, info.size());
+        auto attr_id = H5Acreate2(vname_id, attrname.data(), attr_type, attr_dataspace, H5P_DEFAULT, H5P_DEFAULT);
+        CHECK_HDF5_STATUS(H5Awrite(attr_id, attr_type, info.data()));
+
+
+        // close 
+        CHECK_HDF5_STATUS(H5Aclose(attr_id));
+        CHECK_HDF5_STATUS(H5Tclose(attr_type));
+        CHECK_HDF5_STATUS(H5Sclose(attr_dataspace));
+        if(vname_type == H5O_TYPE_GROUP){
+            CHECK_HDF5_STATUS(H5Gclose (vname_id));
+        }
+        else{
+            CHECK_HDF5_STATUS(H5Dclose(vname_id));
+        }
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+/**
+ * @brief read string attribute from a group or a dataset
+ * @param attrname name of this attribute
+ * @param info output string
+ * @param vname location of this attribute, could be a group or a dataset
+ */
+void HDF5File::
+get_attr(const std::string &attrname,std::string &info,
+               const std::string &vname) const
+{
+    // mpi info 
+    int nprocs,myrank;
+    MPI_Comm_size(MPI_COMM_WORLD,&nprocs);
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+
+#ifdef H5_HAVE_PARALLEL
+    // Parallel HDF5: all ranks can read attributes
+    
+    H5O_type_t vname_type = get_obj_type(file_id, vname);
+    bool is_group = (vname_type == H5O_TYPE_GROUP);
+    bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+    if (!is_group && !is_dset) {
+        if (myrank == 0)
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+
+    // open vname 
+    hid_t vname_id;
+    if(vname_type == H5O_TYPE_GROUP){
+        vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+    else{
+        vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+
+    // read data type attributes
+    auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
+    size_t sdim = H5Aget_storage_size(attr_id);
+    sdim += 1;
+    char *buffer = new char [sdim];
+    auto attr_dataspace =  H5Aget_space(attr_id);
+    auto attr_type = H5Aget_type(attr_id);
+    CHECK_HDF5_STATUS(H5Aread(attr_id,attr_type,buffer));
+    buffer[sdim-1] = '\0';
+    info = std::string(buffer);
+
+    // close 
+    CHECK_HDF5_STATUS(H5Tclose(attr_type));
+    CHECK_HDF5_STATUS(H5Sclose (attr_dataspace));
+    CHECK_HDF5_STATUS(H5Aclose (attr_id));
+    if(vname_type == H5O_TYPE_GROUP){
+        CHECK_HDF5_STATUS(H5Gclose(vname_id));
+    }
+    else{
+        CHECK_HDF5_STATUS(H5Dclose(vname_id));
+    }
+
+    delete[] buffer;
+    
+#else
+    // Serial HDF5: only rank 0 reads, then broadcasts
+    
+    size_t str_len = 0;
+    
+    if(myrank == 0) {
+        H5O_type_t vname_type = get_obj_type(file_id, vname);
+        bool is_group = (vname_type == H5O_TYPE_GROUP);
+        bool is_dset  = (vname_type == H5O_TYPE_DATASET);
+        if (!is_group && !is_dset) {
+            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+            MPI_Abort(MPI_COMM_WORLD, -1);
+        }
+
+        // open vname 
+        hid_t vname_id;
+        if(vname_type == H5O_TYPE_GROUP){
+            vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+        else{
+            vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+        }
+
+        // read data type attributes
+        auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
+        size_t sdim = H5Aget_storage_size(attr_id);
+        sdim += 1;
+        char *buffer = new char [sdim];
+        auto attr_dataspace =  H5Aget_space(attr_id);
+        auto attr_type = H5Aget_type(attr_id);
+        CHECK_HDF5_STATUS(H5Aread(attr_id,attr_type,buffer));
+        buffer[sdim-1] = '\0';
+        info = std::string(buffer);
+        str_len = info.length();
+
+        // close 
+        CHECK_HDF5_STATUS(H5Tclose(attr_type));
+        CHECK_HDF5_STATUS(H5Sclose (attr_dataspace));
+        CHECK_HDF5_STATUS(H5Aclose (attr_id));
+        if(vname_type == H5O_TYPE_GROUP){
+            CHECK_HDF5_STATUS(H5Gclose(vname_id));
+        }
+        else{
+            CHECK_HDF5_STATUS(H5Dclose(vname_id));
+        }
+
+        delete[] buffer;
+    }
+    
+    // Use Send/Recv for broadcasting string length and content
+    uint64_t str_len_u64 = (uint64_t)str_len;
+    
+    if(myrank == 0) {
+        for(int i = 1; i < nprocs; i++) {
+            MPI_Send(&str_len_u64, 1, MPI_UINT64_T, i, 1001, MPI_COMM_WORLD);
+        }
+    } else {
+        MPI_Recv(&str_len_u64, 1, MPI_UINT64_T, 0, 1001, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        info.resize((size_t)str_len_u64);
+    }
+    
+    // Send/receive string content
+    if(myrank == 0) {
+        for(int i = 1; i < nprocs; i++) {
+            MPI_Send(const_cast<char*>(info.data()), (int)str_len_u64, MPI_CHAR, i, 1002, MPI_COMM_WORLD);
+        }
+    } else {
+        MPI_Recv(const_cast<char*>(info.data()), (int)str_len_u64, MPI_CHAR, 0, 1002, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    }
+    
+    MPI_Barrier(MPI_COMM_WORLD);
+#endif
+}
+
+} // namespace WaveSem3D

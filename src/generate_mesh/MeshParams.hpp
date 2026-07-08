@@ -1,0 +1,129 @@
+#ifndef _WAVESEM_MESHPARAMS_H
+#define _WAVESEM_MESHPARAMS_H
+
+#include "tensor.hpp"
+#include "mesh/Mesh.hpp"
+
+#include <vector>
+#include <string>
+#include <map>
+#include <unordered_map>
+#include <memory>
+
+
+namespace WaveSem3D {
+
+class Interface{
+public:
+    double xmin,xmax,ymin,ymax;
+    int nx,ny;
+    std::vector<double> xctrol,yctrol;
+    std::vector<double> zctrol; // shape(ny,nx)
+
+    // functions
+    Interface(){};
+    Interface(const std::string &interfile);
+    void set_boundary(double XMIN,double XMAX,double YMIN, double YMAX,int NX,int NY);
+    void set_constant_z(double z);
+    void interpolate(const double *x,const double *y,
+                     double* __restrict z,int n) const;
+};
+
+struct MeshParams
+{
+
+public:
+    bool use_doubling_layer;
+    double XMIN,XMAX,YMIN,YMAX,ZMIN,ZMAX;
+    int nelemx,nelemy;
+    int nelmnts; // # of elements
+
+    // scale parameters
+    double SCALE_LENGTH;
+    
+    // layers
+    std::vector<Interface> interfaces;
+    std::vector<int> nelemz_per_layer;
+
+    // ABC 
+    int ABS_TYPE; // == 0 no abs layer, == 1 sponge, == 2 enable PML
+    std::array<int,6> NESIDE; // number of elements in absorbing layer on each side, order: xmin,xmax,ymin,ymax,zmin,zmax
+    std::vector<uint8_t> is_abs_xmin, is_abs_xmax;
+    std::vector<uint8_t> is_abs_ymin, is_abs_ymax;
+    std::vector<uint8_t> is_abs_zmin, is_abs_zmax;
+    std::vector<uint8_t> is_abs; // shape(nelmnts), true if this element is in absorbing layer
+
+    // material type
+    std::vector<int> elem_phy_type; // PhysicsType for each elements shape(nelems) (FLUID,SOLID,PORO ...)
+    std::vector<int> elem_mat_id; // material tag for each element shape(nelems), =0,1,2,3
+    std::map<int,int> domain_phy_type; // physics type = FLUID,SOLID,PORO ..., shape(nmaterials)
+
+    // free surface
+    std::unordered_map<std::string,std::vector<std::tuple<int,int>>> surface_map; // important surface map, key is surface name, value is list of (ielem,iside) for this surface
+
+    // discontinuities
+    std::vector<int> discon_elems_2d; // elements on discontinuities.  //this array is only allocated for rank 0
+
+    // mesh info
+    std::vector<double> xmesh0, ymesh0, zmesh0; // coordinates, shape(nelmnts,NCTRL^3)
+    std::vector<int> ibool_skel; // ibool for skeleton, shape(nelmnts,NCTRL^3)
+
+
+    std::vector<int> eparts; // shape(nelmnts) partition vector
+    std::vector<int> ielem_index_global; // global index of element in each proc
+
+    std::vector<int> contact_points_2d; // contact points for each proc, shape(:,8) = (irank,neighbor_rank,ielem,ielem_neighbor,c0,c1,c2,c3).
+                                       // ielem/ielem_neighbor are global element ids; c0-c3 hold the local control-point indices of the shared
+                                       // corner anchor nodes (-1 padded). #valid corner slots gives the contact type: ==1 corner, ==2 edge, ==4 surface.
+    std::vector<uint8_t> is_inner_elemnts; // shape(nelmnts)
+
+    // functions
+public:
+    void read_mesh_file();
+    void initialize(int nspec_in);
+    void partition();
+    void get_coupling_surfaces(Mesh &mesh) const;
+    void get_boundary_surfaces(Mesh &mesh) const;
+    void generate_database(Mesh &mesh,const std::string &outfile);
+
+    // external interface
+    void read_external_mesh();
+
+    void get_mesh_structrue(Mesh &mesh);
+    void interp_parameters(Mesh &mesh);
+
+    void set_abs_parameters(Mesh &mesh);
+    std::array<Real,6>
+    compute_pml_profiles(const Mesh &mesh, View<Real,2> prof_x1, View<Real,2> prof_x2,
+                        View<Real,2> prof_y1, View<Real,2> prof_y2, 
+                        View<Real,2> prof_z1, View<Real,2> prof_z2,
+                    std::vector<std::tuple<int,int>> &abs_outer_nodes);
+    void get_MPI_boundaries(Mesh &mesh);
+
+    MeshParams() = default;
+
+private:
+    
+    // PML 
+    
+    // read interfaces and get z coordinates for each element and control point
+    void read_interfaces_and_init_();
+
+    // coordinates
+    void create_coordinates_();
+
+    // create material tables
+    void create_material_tables_();
+
+    // find important surfaces, used only for internal mesh generation, not used for external mesh
+    void find_abs_elements_();
+    void find_free_surface_();
+    void find_fixed_surface_();
+    void find_discontinuity_surface_();
+};
+
+} // namespace WaveSem3D
+
+
+
+#endif

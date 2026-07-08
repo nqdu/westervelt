@@ -19,18 +19,15 @@ namespace libgll {
 // location of GLL nodes/weights on x/y/z
 using namespace constants;
 
-// backing storage for GLL weights, viewed through ViewFixed below
-extern ViewFixed<Real, NGLL> wgll;
-
 // derivative, hprime(i,j) = l_j'(xi_i) ,hprime_wgllT(j,i) = hprime(i,j) * wgll(i)
 // hprimeT(j,i) = hprime(i,j) , for transposed access in interpolation
-extern ViewFixed<Real, NGLL, NGLL> hprime, hprimeT, hprime_wgllT;
+extern std::array<Real,NGLLSF> hprime, hprimeT, hprime_wgllT;
 
 // wgll times in an element: wgll_elem(i,j,k) = wgll[i] * wgll[j] * wgll[k]
-extern ViewFixed<Real, NGLLEM> wgll_elem;
+extern std::array<Real, NGLLEM> wgll_elem;
 
 // higher-precision (double) buffers used while computing GLL nodes/weights
-extern ViewFixed<double, NGLL> h_knots, h_wgll;
+extern std::array<double, NGLL> h_knots, h_wgll;
 
 // functions defined
 

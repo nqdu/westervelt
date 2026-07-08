@@ -78,21 +78,16 @@ static double legendre(int n,double x){
 
 namespace libgll {
 
-// storage arrays
-std::array<Real, NGLL> wgll_storage_{};
-std::array<Real, NGLL * NGLL> hprime_storage_{}, hprimeT_storage_{}, hprime_wgllT_storage_{};
-std::array<Real, NGLLEM> wgll_elem_storage_{};
-std::array<double, NGLL> knots_storage_{}, weights_storage_{};
+// derivative, hprime(i,j) = l_j'(xi_i) ,hprime_wgllT(j,i) = hprime(i,j) * wgll(i)
+// hprimeT(j,i) = hprime(i,j) , for transposed access in interpolation
+std::array<Real,NGLLSF> hprime, hprimeT, hprime_wgllT;
 
-// backing storage, viewed through the ViewFixed wrappers declared in the header
+// wgll times in an element: wgll_elem(i,j,k) = wgll[i] * wgll[j] * wgll[k]
+std::array<Real, NGLLEM> wgll_elem;
 
-ViewFixed<Real, NGLL> wgll(wgll_storage_.data());
-ViewFixed<Real, NGLL, NGLL> hprime(hprime_storage_.data());
-ViewFixed<Real, NGLL, NGLL> hprimeT(hprimeT_storage_.data());
-ViewFixed<Real, NGLL, NGLL> hprime_wgllT(hprime_wgllT_storage_.data());
-ViewFixed<Real, NGLLEM> wgll_elem(wgll_elem_storage_.data());
-ViewFixed<double, NGLL> h_knots(knots_storage_.data());
-ViewFixed<double, NGLL> h_wgll(weights_storage_.data());
+// higher-precision (double) buffers used while computing GLL nodes/weights
+std::array<double, NGLL> knots, wgll;
+
 
 
 /**
@@ -164,27 +159,27 @@ void gauss_legendre_lobatto(double* knots, double* weights, int length)
 void initialize()
 {
     // GLL nodes/weights computed in double precision, even if Real == float
-    gauss_legendre_lobatto(h_knots.data_handle(), h_wgll.data_handle(), NGLL);
+    gauss_legendre_lobatto(knots.data(), wgll.data(), NGLL);
 
     // hprime[i][j] = lj'(xi_i)
     double poly[NGLL],hprime_db[NGLL];
     for(int i = 0; i < NGLL; i ++) {
-        lagrange_poly(h_knots(i),NGLL,h_knots.data_handle(),poly,hprime_db);
+        lagrange_poly(knots[i],NGLL,knots.data(),poly,hprime_db);
         for(int j = 0; j < NGLL; j ++) {
-            hprime(i,j) = (Real) hprime_db[j];
-            hprimeT(j,i) = (Real) hprime_db[j];
+            hprime[i*NGLL + j] = (Real) hprime_db[j];
+            hprimeT[j*NGLL + i] = (Real) hprime_db[j];
         }
     }
 
     // wgll in Real precision
     for(int i = 0; i < NGLL; i ++) {
-        wgll(i) = (Real) h_wgll(i);
+        wgll[i] = (Real) wgll[i];
     }
 
     // cache hprimex[i,j] * wgllx[i] for computing acceleration terms
     for(int i = 0; i < NGLL; i ++) {
     for(int j = 0; j < NGLL; j ++) {
-        hprime_wgllT(j,i) = hprime(i,j) * wgll(i);
+        hprime_wgllT[j*NGLL + i] = hprime[i*NGLL + j] * wgll[i];
     }}
 
     // ND factor
@@ -193,10 +188,10 @@ void initialize()
         int j = ij / NGLL, i = ij % NGLL;
 
 #if WAVESEM_DIM == 3
-        wgll_elem(igll) = wgll(i) * wgll(j) * wgll(k);
+        wgll_elem[igll] = wgll[i] * wgll[j] * wgll[k];
 #else
         j = k;
-        wgll_elem(igll) = wgll(i) * wgll(j);
+        wgll_elem[igll] = wgll[i] * wgll[j];
 #endif
     }
 }

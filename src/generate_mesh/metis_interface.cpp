@@ -1,0 +1,404 @@
+#include <metis.h>
+#include <vector>
+
+#include <fmt/format.h>
+
+#include "tensor.hpp"
+#include "constants.hpp"
+#include "mesh/PhysicsType.hpp"
+
+namespace WaveSem3D {
+
+static idx_t max_host_value(View<const int, 2> view) {
+    idx_t max_value = 0;
+    for(size_t row = 0; row < view.extent(0); ++row) {
+        for(size_t col = 0; col < view.extent(1); ++col) {
+            max_value = std::max<idx_t>(max_value, view(row, col));
+        }
+    }
+    return max_value;
+}
+
+/**
+ * @brief get max contact edges for each partition
+ * 
+ * @param[in] nelems # of elements
+ * @param[in] xadj, adjncy csr structure for the element index of each neighbor
+ * @param[in] eptr,eind csr structure for the neighbors for each node
+ * @param[in] eparts partition index for each element, shape()
+ * @param[in] npart # of partitions
+ * @param[out] max_contact_planes for each partition, shape(nparts)
+ */
+static void 
+contact_info(idx_t nelems,const idx_t *xadj,const idx_t *adjncy,
+            const idx_t *eptr,const idx_t *eind,
+            const idx_t *eparts,idx_t nparts, idx_t *max_contact_planes)
+{
+    using constants::NCTRL;
+    memset(max_contact_planes,0,nparts*sizeof(idx_t));
+
+    // control-point indices of the 8 corners of the hexahedron (only corners are considered as
+    // contacts, so this count matches the corner-based fill loop below)
+    int corner_ids[8];
+    {
+        int nc = 0;
+        for(int iz : {0, NCTRL - 1})
+        for(int iy : {0, NCTRL - 1})
+        for(int ix : {0, NCTRL - 1})
+            corner_ids[nc++] = iz * NCTRL * NCTRL + iy * NCTRL + ix;
+    }
+
+    for(idx_t ielem = 0; ielem < nelems;ielem++){ // loop every element
+        idx_t start = xadj[ielem], end = xadj[ielem + 1];
+        for(idx_t ineig = start; ineig < end; ineig ++){ // loop neighbour element
+            idx_t neigh = adjncy[ineig]; // get neighbor element index
+            if(eparts[ielem] == eparts[neigh]) continue; // make sure two elements are in different partition
+
+            idx_t nb_conn = 0;
+            for(int ic = 0; ic < 8; ic ++){ // only corner nodes
+                idx_t inode = eind[eptr[ielem] + corner_ids[ic]];
+                for(idx_t inode_n = eptr[neigh];inode_n < eptr[neigh+1];inode_n++){
+                    if(inode == eind[inode_n]){ // these two elements share this corner
+                        nb_conn ++;
+                        break;
+                    }
+                }
+            }
+
+            if(nb_conn > 0) {
+                max_contact_planes[eparts[ielem]] += 1;
+            }
+        }
+    }
+}
+
+/**
+ * @brief partition hexahedral mesh by using metis
+ * 
+ * @param ibool skeleton connectivity matrix, shape(nelems,8), start from 1
+ * @param is_abs if =1 is PML  else = 0
+ * @param imaterial_type material type for each element, shape(nelems)
+ * @param discon_elems elements on discontinuities. shape(ne,2), each pair should be in the same rank
+ * @param npart # of parts the mesh is divided into
+ * @param[out] eparts the partition index for each element, shape(nelems)
+ * @param[out] contact_points, shape(num_contacts,8) = (irank,neighbor_rank,ielem,ielem_neighbor,c0,c1,c2,c3).
+ *             ielem/ielem_neighbor are global element ids; c0-c3 are the local control-point indices of the
+ *             shared *corner* anchor nodes (-1 padded). The number of valid corner slots gives the contact
+ *             type: ==1 corner shared, ==2 edge shared, ==4 surface shared.
+ */
+void 
+partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
+                const int *imaterial_type,
+                 int npart,View<const int, 2> discon_elems,
+                 int* __restrict eparts,std::vector<int> &contact_points0)
+{
+    // load control points 
+    using constants::NCTRL;
+    using constants::NCTRLEM, constants::NCTRLSF;
+
+    // get # of elements and # of nodes
+    idx_t nelems = static_cast<idx_t>(ibool.extent(0));
+    idx_t npointot = max_host_value(ibool) + 1;
+    
+    // store mesh in the csr data structure
+    idx_t *eptr = new idx_t [nelems + 1]();
+    idx_t *eind = new idx_t [nelems * NCTRLEM]();
+    for(idx_t ielem = 0; ielem < nelems; ielem++){
+        idx_t istart = eptr[ielem];
+        eptr[ielem + 1] = istart + NCTRLEM;
+        for(idx_t ipt = 0; ipt < NCTRLEM; ipt++) {
+            eind[istart + ipt] = ibool(ielem,ipt);
+        }
+    }
+
+    // convert mesh to dual graph
+    idx_t *xadj,*adjncy;
+    idx_t ncomm = 1; // structural  if not set to 1
+    idx_t numflags = 0;
+    int status = METIS_MeshToDual(&nelems,&npointot,eptr,eind,&ncomm,
+                                   &numflags,&xadj,&adjncy);
+
+    // add weights according to different type of mesh
+    idx_t *vwgt = new idx_t [nelems]();
+    for(idx_t ielem = 0; ielem < nelems; ielem++){
+        switch (imaterial_type[ielem])
+        {
+        case (int) PhysicsType::FLUID :
+            vwgt[ielem] = 10;
+        
+        case (int) PhysicsType::SOLID :
+            vwgt[ielem] = 40;
+            break;
+        case (int) PhysicsType::POROUS :
+            vwgt[ielem] = 60;
+            break;
+        default:
+            vwgt[ielem] = 40;
+            break;
+        }
+        if(is_abs[ielem]){
+            vwgt[ielem] = (idx_t)(vwgt[ielem] * 5.5);
+        }
+    }
+
+    // for multiphysics boundary, more weights need to be considered for coupling 
+    int ns = static_cast<int>(discon_elems.extent(0));
+    for(int i = 0; i < ns; i ++){
+        int ielem1 = discon_elems(i,0), ielem2 = discon_elems(i,1);
+        vwgt[ielem1] = (idx_t) (vwgt[ielem1] * 1.2);
+        vwgt[ielem2] = (idx_t) (vwgt[ielem2] * 1.2);
+    }
+
+    // get edge weights
+    idx_t total_edges = xadj[nelems];
+    idx_t *adjwgt = new idx_t [total_edges]();    
+    for(idx_t i = 0; i < total_edges; i ++){
+        adjwgt[i] = 1;
+    }
+    // increase weights on multiphyics boundary edges
+    for(int i = 0; i < ns; i ++) {
+        int ielem1 = discon_elems(i,0), ielem2 = discon_elems(i,1);
+
+        // find the edge index
+        for(idx_t j = xadj[ielem1]; j < xadj[ielem1 + 1]; j ++){
+            if(adjncy[j] == ielem2){
+                adjwgt[j] = 5000;
+                break;
+            }
+        }
+
+        for(idx_t j = xadj[ielem2]; j < xadj[ielem2 + 1]; j ++){
+            if(adjncy[j] == ielem1){
+                adjwgt[j] = 5000;
+                break;
+            }
+        }
+    }
+
+    // set metis partition options
+    idx_t metisOptions[METIS_NOPTIONS];
+    METIS_SetDefaultOptions(metisOptions);
+    metisOptions[METIS_OPTION_NUMBERING] = 0;
+    metisOptions[METIS_OPTION_PTYPE] = METIS_PTYPE_KWAY; // Recursive
+    metisOptions[METIS_OPTION_CTYPE] = METIS_CTYPE_SHEM; // Sorted heavy-edge matching
+    // metisOptions[METIS_OPTION_RTYPE] = METIS_RTYPE_GREEDY; // greedy algorithm
+
+    // partition graph
+    idx_t ncon = 1,edgecut = 0,npart_temp = npart;
+    idx_t *eparts_temp = new idx_t [nelems];
+    Real *ubvec = new Real[ncon];
+    ubvec[0] = 1.10;
+    status = METIS_PartGraphRecursive(&nelems,&ncon,xadj,adjncy,vwgt,NULL,adjwgt,
+                                &npart_temp,NULL,ubvec,metisOptions,&edgecut,eparts_temp);
+    if (status != METIS_OK) {
+        fmt::print("\n***METIS returned with an error.\n");
+        exit(1);
+    }
+    else{
+        fmt::print("\nMETIS partitioning successed!\n");
+    }
+
+    // fill eparts to 0 if not partitioned
+    for(idx_t ielem = 0; ielem < nelems; ielem++) {
+        if(npart <=1){
+            eparts[ielem] = 0;
+        }
+        else{
+            eparts[ielem] = eparts_temp[ielem];
+        }
+    }
+
+    // make sure the boundary elements are in the same partition
+    int ncuts_found = 0;
+    for(int i = 0; i < ns; i ++){
+        int ielem1 = discon_elems(i,0), ielem2 = discon_elems(i,1);
+        idx_t rank1 = eparts[ielem1], rank2 = eparts[ielem2];
+        if(rank1 != rank2){
+            eparts[ielem2] = rank1;
+            ncuts_found ++;
+        }
+    }
+    if(ncuts_found > 0){
+        fmt::print("\n[ALERT] Manually forced {} elements to align ranks.\n", ncuts_found);
+        fmt::print("        Load balance may be degraded.\n");
+    }
+
+    // check load balance
+    double *part_weights = new double [npart]();
+    idx_t *part_counts = new idx_t [npart]();
+    double total_weight_all = 0;
+    for(idx_t ielem = 0; ielem < nelems; ielem++) {
+        idx_t p = eparts[ielem]; // The partition METIS assigned
+        double w = (double)vwgt[ielem] / 10.;        // The weight of this element
+        part_weights[p] += w;
+        part_counts[p]++;
+        total_weight_all += w;
+    }
+
+    // 3. Calculate statistics
+    double ideal_weight = total_weight_all / npart;
+    double max_imbalance = 0.0;
+    fmt::print("\n=== METIS Load Balance Report ===\n");
+    fmt::print("Ideal Weight per Rank: {:.2f}\n", ideal_weight);
+    fmt::print("{:<6} {:<12} {:<12} {:<10}\n", "Rank", "# Elements", "Total_Weight", "Ratio");
+    fmt::print("---------------------------------------------\n");
+
+    for(idx_t i = 0; i < npart; i++) {
+        double ratio = part_weights[i] / ideal_weight;
+        
+        // Track the worst imbalance
+        if (ratio > max_imbalance) max_imbalance = ratio;
+
+        fmt::print("{:<6} {:<12} {:<12.4f} {:.4f}\n", 
+               i, part_counts[i], part_weights[i], ratio);
+    }
+    fmt::print("---------------------------------------------\n");
+    fmt::print("Max Imbalance Ratio: {:.4f} (Target was usually <= 1.05)\n", max_imbalance);
+
+    // find all contact surfaces
+    idx_t *max_planes_rank = new idx_t [npart];
+    contact_info(nelems,xadj,adjncy,eptr,eind,eparts_temp,npart,max_planes_rank);
+    int num_contacts = 0;
+    for (int ipart = 0; ipart < npart;ipart++) num_contacts += max_planes_rank[ipart];
+    // contact_points layout (8 columns, hardcoded):
+    // (irank, neighbor_rank, ielem, ielem_neighbor, c0,c1,c2,c3), where ielem/ielem_neighbor are
+    // global element ids and c0-c3 are the local control-point indices of the shared *corner* anchor
+    // nodes (-1 padded). A shared face/edge/corner has at most 4 shared corners.
+    constexpr int NCONTACT_COL = 8;
+    contact_points0.resize(num_contacts * NCONTACT_COL);
+    auto contact_points = View<int, 2>(contact_points0.data(), num_contacts, NCONTACT_COL);
+    for(int irow = 0; irow < num_contacts; ++irow) {
+        for(int icol = 0; icol < NCONTACT_COL; ++icol) {
+            contact_points(irow, icol) = -1;
+        }
+    }
+
+    // control-point indices of the 8 corners of the hexahedron (same set used in contact_info)
+    int corner_ids[8];
+    {
+        int nc = 0;
+        for(int iz : {0, NCTRL - 1})
+        for(int iy : {0, NCTRL - 1})
+        for(int ix : {0, NCTRL - 1})
+            corner_ids[nc++] = iz * NCTRL * NCTRL + iy * NCTRL + ix;
+    }
+
+    // get all contact points
+    int ncount = 0;
+    int local_index_buffer[8];
+    for(int ielem = 0; ielem < nelems;ielem++){ // loop every element
+        int ipart = eparts[ielem];
+        for(idx_t j = xadj[ielem]; j < xadj[ielem + 1]; j ++){ // loop neighbour element
+            int ielem_ng = adjncy[j];
+            if(ipart == eparts[ielem_ng]) continue; // make sure 2 elements are in the different partition
+
+            // find matching corner nodes and their local control-point indices
+            int nb_count = 0;
+            for(int ic = 0; ic < 8; ic ++) {
+                int k = corner_ids[ic];
+                int inode = ibool(ielem,k);
+
+                // check against neighbor element
+                for(idx_t inode_n = eptr[ielem_ng];inode_n < eptr[ielem_ng+1];inode_n++){
+                    if(inode == eind[inode_n]){ // these two elements share this corner
+                        local_index_buffer[nb_count] = k;
+                        nb_count ++;
+                        break;
+                    }
+                }
+            }
+
+            if(nb_count > 0) { // there is at least a contact point
+                contact_points(ncount,0) = ipart;            // this partition
+                contact_points(ncount,1) = eparts[ielem_ng]; // neighbor partition
+                contact_points(ncount,2) = ielem;            // this (global) element id
+                contact_points(ncount,3) = ielem_ng;         // neighbor (global) element id
+
+                for(int i = 0; i < nb_count; i++){
+                    contact_points(ncount, 4 + i) = local_index_buffer[i]; // shared corner control-point index
+                }
+                ncount ++ ;
+            }
+        }
+    }
+
+    //free 
+    delete[] eptr; delete[] eind;
+    delete[] vwgt; delete[] eparts_temp;
+    delete[] max_planes_rank;
+    delete[] adjwgt;
+    delete[] part_weights;
+    delete[] part_counts;
+    delete[] ubvec;
+    METIS_Free(xadj); METIS_Free(adjncy);
+}
+
+/**
+ * @brief find discontinuities in a media
+ * @param ibool mesh connectivity, shape (nelmnts,8)
+ * @param medium_index medium index for each element, shape(nelments)
+ * @param ntype # of media types
+ * @param discon_elem arrays to cache  elements on each discon
+ */
+void find_media_discon(View<const int,2> ibool,const int *medium_index,
+                       int ntype,std::vector<std::vector<std::tuple<int,int>>> &discon_elem)
+{
+    // load control points 
+    using constants::NCTRL;
+    const idx_t nctrlcube = NCTRL * NCTRL * NCTRL;
+    const idx_t nctrlsq = NCTRL * NCTRL;
+
+    // get # of elements and # of nodes
+    idx_t nelems = static_cast<idx_t>(ibool.extent(0));
+    idx_t npointot = max_host_value(ibool) + 1;
+    
+    // store mesh in the csr data structure
+    idx_t *eptr = new idx_t [nelems + 1]();
+    idx_t *eind = new idx_t [nelems * nctrlcube]();
+    for(idx_t ielem = 0; ielem < nelems; ielem++){
+        idx_t istart = eptr[ielem];
+        eptr[ielem + 1] = istart + nctrlcube;
+        for(idx_t ipt = 0; ipt < nctrlcube; ipt++) {
+            eind[istart + ipt] = ibool(ielem,ipt);
+        }
+    }
+
+    // convert mesh to dual graph
+    idx_t *xadj,*adjncy;
+    idx_t ncomm = nctrlsq; // two neighbor elements must share a surface
+    idx_t numflags = 0;
+    int status = METIS_MeshToDual(&nelems,&npointot,eptr,eind,&ncomm,
+                                   &numflags,&xadj,&adjncy);
+    if (status != METIS_OK) {
+        fmt::print("\n***METIS returned with an error.\n");
+        exit(1);
+    }
+                
+    // loop around all elements to find discon elements, and how many types around it
+    discon_elem.resize(ntype * (ntype-1) / 2);
+    for(int it1 = 0; it1 < ntype; it1 ++ ){
+    for(int ielem = 0; ielem < nelems; ielem ++){
+        if(it1 != medium_index[ielem]) continue;
+        for(int it2 = it1 + 1; it2 < ntype; it2 ++) {
+            int idx = ((2 * ntype - it1 - 1) * it1 / 2) + (it2 - it1 - 1);
+            int istart =  xadj[ielem];
+            int iend = xadj[ielem + 1];
+            auto &d = discon_elem[idx];
+            for(int ii = istart; ii < iend; ii ++){ // loop neighbour element
+                int ielem_n = adjncy[ii];
+                if(medium_index[ielem_n] != it2) continue;
+
+                // cache the two element index 
+                d.push_back(std::make_tuple(ielem,ielem_n));
+            }
+        }
+    }}
+
+
+    // free space
+    delete[] eptr; delete[] eind;
+    METIS_Free(xadj); METIS_Free(adjncy);
+                            
+}
+
+} //WaveSem3D

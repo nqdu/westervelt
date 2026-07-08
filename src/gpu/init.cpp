@@ -1,4 +1,4 @@
-#include "gpu.hpp"
+#include "gpu/gpu.hpp"
 
 namespace WaveSem3D
 {
@@ -15,7 +15,7 @@ void init (bool has_gpu)
     // compute_stream = default_stream;
     // create new stream for copy_stream
     COMPUTE_STREAM = 0;
-    cudaStreamCreate((cudaStream_t*)&COPY_STREAM);
+    // cudaStreamCreate((cudaStream_t*)&COPY_STREAM);
 }
 
 } // namespace gpu
