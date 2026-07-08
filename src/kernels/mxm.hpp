@@ -25,7 +25,7 @@ using constants::NDIM;
  * unrolled sums.
  */
 template <typename T>
-WAVESEM_INLINE void
+void
 compute_dudxi(const T* __restrict ux,
               const T* __restrict uy,
               const T* __restrict uz,
@@ -77,7 +77,7 @@ compute_dudxi(const T* __restrict ux,
  *        the derivative (e.g. du/dxi_{icomp} for comp in {0,1,2}).
  */
 template <typename T>
-WAVESEM_INLINE void
+void
 compute_dudxi_single(
     const T* __restrict u1,
     const T* __restrict u2,
@@ -135,7 +135,7 @@ compute_dudxi_single(
  *        the derivative (e.g. du/dxi_{icomp} for comp in {0,1,2}).
  */
 template <typename T>
-WAVESEM_INLINE void
+void
 compute_dchidxi_single(
     const T* __restrict chi,
     const T* __restrict h,

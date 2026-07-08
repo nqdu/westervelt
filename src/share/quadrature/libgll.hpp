@@ -6,6 +6,8 @@
 #include "constants.hpp"
 #include "numerical.hpp"
 
+#include <array>
+
 
 // constants namespace
 namespace WaveSem3D {
@@ -27,7 +29,8 @@ extern std::array<Real,NGLLSF> hprime, hprimeT, hprime_wgllT;
 extern std::array<Real, NGLLEM> wgll_elem;
 
 // higher-precision (double) buffers used while computing GLL nodes/weights
-extern std::array<double, NGLL> h_knots, h_wgll;
+extern std::array<double, NGLL> knots, wgll;
+extern std::array<Real,NGLL> wgll_real;
 
 // functions defined
 

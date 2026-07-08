@@ -87,6 +87,7 @@ std::array<Real, NGLLEM> wgll_elem;
 
 // higher-precision (double) buffers used while computing GLL nodes/weights
 std::array<double, NGLL> knots, wgll;
+    std::array<Real,NGLL> wgll_real;
 
 
 
@@ -173,7 +174,7 @@ void initialize()
 
     // wgll in Real precision
     for(int i = 0; i < NGLL; i ++) {
-        wgll[i] = (Real) wgll[i];
+        wgll_real[i] = (Real) wgll[i];
     }
 
     // cache hprimex[i,j] * wgllx[i] for computing acceleration terms

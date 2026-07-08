@@ -24,9 +24,9 @@ namespace kernels
  * @param offset      offset to convert spec index to element index
  * @param offset_pml offset to convert spec index to abs element index for PML
  */
-void compute_strain_el(const View<Real,2> displ,
-                       const View<Real,4> jacomat,
-                       const View<int,2>  conn,
+void compute_strain_el(View<const Real,2> displ,
+                       View<const Real,4> jacomat,
+                       View<const int,2>  conn,
                        View<Real,3>       strain,
                        View<Real,4>       pml_grad,
                        int ispec_start, int nspec_used,
@@ -35,27 +35,19 @@ void compute_strain_el(const View<Real,2> displ,
     constexpr int NDIM = constants::NDIM;
     constexpr int NGLL = libgll::NGLL;
     constexpr int NGLLEM = constants::NGLLEM;
-    auto hprime = libgll::hprime;
+    const Real* h = libgll::hprime.data();
 
     if (nspec_used <= 0) return;
 
     constexpr int NGLL2 = NGLL * NGLL;
 
-    // cache hprime locally; it is independent of the element being processed
-    Real hp_local[NGLL][NGLL];
-    for(int r = 0; r < NGLL; ++r) {
-        for(int c = 0; c < NGLL; ++c) {
-            hp_local[r][c] = hprime(r, c);
-        }
-    }
-    const Real* h = &hp_local[0][0];
-
+    #pragma omp parallel for
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ispec_pml = ispec - offset_pml;
         const int ielem = ispec + offset;
 
         // gather this element's displacement once
-        Real u_local[NDIM][NGLLEM];
+        alignas(64) Real u_local[NDIM][NGLLEM];
         for(int q = 0; q < NGLLEM; ++q) {
             const int inode = conn(ispec, q);
             for(int d = 0; d < NDIM; ++d) {
@@ -155,23 +147,15 @@ void compute_internal_force_el(
     constexpr int NDIM = constants::NDIM;
     constexpr int NGLL = libgll::NGLL;
     constexpr int NGLLEM = constants::NGLLEM;
-    auto hprime_wgllT = libgll::hprime_wgllT;
-    auto wgll = libgll::wgll;
+    const Real* __restrict h = libgll::hprime_wgllT.data();
+    const Real* __restrict wgll = libgll::wgll_real.data();
     static_assert(NDIM == 3, "compute_strain_el is hardcoded for NDIM == 3");
 
     if (nspec_used <= 0) return;
 
     constexpr int NGLL2 = NGLL * NGLL;
 
-    // cache hprime_wgllT locally; it is independent of the element being processed
-    Real hpwT_local[NGLL][NGLL];
-    for(int r = 0; r < NGLL; ++r) {
-        for(int c = 0; c < NGLL; ++c) {
-            hpwT_local[r][c] = hprime_wgllT(r, c);
-        }
-    }
-    const Real* h = &hpwT_local[0][0];
-
+    #pragma omp parallel for
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
 
@@ -216,11 +200,11 @@ void compute_internal_force_el(
 
                 Real weight = jacodet(ielem, qp);
                 if (ic == 0) {
-                    weight *= wgll(kp) * wgll(jp);
+                    weight *= wgll[kp] * wgll[jp];
                 } else if (ic == 1) {
-                    weight *= wgll(ip) * wgll(kp);
+                    weight *= wgll[ip] * wgll[kp];
                 } else {
-                    weight *= wgll(ip) * wgll(jp);
+                    weight *= wgll[ip] * wgll[jp];
                 }
 
                 sh_u[0][qp] = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
@@ -250,10 +234,26 @@ void compute_internal_force_el(
 
         // scatter force
         for(int q = 0; q < NGLLEM; ++q) {
+            const int k   = q / NGLL2;
+            const int ij = q - k * NGLL2;
+            const int j   = ij / NGLL;
+            const int i   = ij - j * NGLL;
             const int inode = conn(ispec, q);
-            force(inode, 0) -= tempx[q];
-            force(inode, 1) -= tempy[q];
-            force(inode, 2) -= tempz[q];
+            bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
+
+            if(!is_on_edge) {
+                force(inode, 0) -= tempx[q];
+                force(inode, 1) -= tempy[q];
+                force(inode, 2) -= tempz[q];
+            }
+            else{
+                #pragma omp atomic
+                force(inode, 0) -= tempx[q];
+                #pragma omp atomic
+                force(inode, 1) -= tempy[q];
+                #pragma omp atomic
+                force(inode, 2) -= tempz[q];
+            }
         }
     }
 }

@@ -19,7 +19,7 @@ struct IsoLinearElastic {
     IsoLinearElastic(const View<Real,2> &kappa_in,
                      const View<Real,2> &mu_in);
 
-    WAVESEM_INLINE void compute_stress(
+   void compute_stress(
         int ispec,int q,
                         Real exx, Real eyy, Real ezz,
                         Real eyz, Real exz, Real exy,
@@ -27,7 +27,7 @@ struct IsoLinearElastic {
                         Real& syz, Real& sxz, Real& sxy) const;
 };
 
-WAVESEM_INLINE void IsoLinearElastic::compute_stress(
+void IsoLinearElastic::compute_stress(
   int ispec,int q,
       Real exx, Real eyy, Real ezz,
       Real eyz, Real exz, Real exy,
@@ -52,7 +52,7 @@ struct AnisoLinearElastic {
     AnisoLinearElastic();
     explicit AnisoLinearElastic(const View<Real,3> &c21_in);
 
-    WAVESEM_INLINE void compute_stress(
+    void compute_stress(
         int ispec,int q,
                         Real exx, Real eyy, Real ezz,
                         Real eyz, Real exz, Real exy,
@@ -60,7 +60,7 @@ struct AnisoLinearElastic {
                         Real& syz, Real& sxz, Real& sxy) const;
 };
 
-WAVESEM_INLINE void AnisoLinearElastic::compute_stress(
+void AnisoLinearElastic::compute_stress(
   int ispec,int q,
       Real exx, Real eyy, Real ezz,
       Real eyz, Real exz, Real exy,
@@ -126,7 +126,7 @@ struct ViscoElastic {
                  const View<Real,3> &Dfac_m_in,
                  const View<Real,4> &att_mem_eps_in);
 
-    WAVESEM_INLINE void compute_stress(
+    void compute_stress(
         int ispec,int q,
             Real exx, Real eyy, Real ezz,
             Real eyz, Real exz, Real exy,
@@ -134,7 +134,7 @@ struct ViscoElastic {
             Real& syz, Real& sxz, Real& sxy) const;
 };
 
-WAVESEM_INLINE void ViscoElastic::compute_stress(
+void ViscoElastic::compute_stress(
     int ispec,int q,
       Real exx, Real eyy, Real ezz,
       Real eyz, Real exz, Real exy,
