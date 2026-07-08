@@ -1,0 +1,84 @@
+#include "tensor.hpp"
+#include "gpu/gpu.hpp"
+#include "gpu/utils.cuh"
+
+namespace WaveSem3D
+{
+
+namespace {
+__global__ void halo_pack_buffer_kernel(
+    View<int, 1> nbr_indices,
+    View<Real, 2> buf_sd,
+    View<const Real, 2> data
+)
+{
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int comm_size = nbr_indices.extent(0);
+    int ndim = buf_sd.extent(1);
+    if (idx < comm_size * ndim) {
+        const int i = idx / ndim;
+        const int ii = idx - i * ndim;
+        const int inode = nbr_indices[i];
+        buf_sd(i,ii)= data(inode,ii);
+    }
+}
+
+__global__ void halo_unpack_buffer_kernel(
+    View<const int, 1> nbr_indices,
+    View<const Real, 2> buf_rv,
+    View<Real, 2> data
+)
+{
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int comm_size = nbr_indices.extent(0);
+    int ndim = buf_rv.extent(1);
+    if (idx < comm_size * ndim) {
+        const int i = idx / ndim;
+        const int ii = idx - i * ndim;
+        const int inode = nbr_indices[i];
+        atomicAdd(&data(inode, ii), buf_rv(i, ii));
+    }
+}
+
+} // namespace
+
+namespace kernels{
+
+void halo_pack_buffer_gpu(
+    View<int, 1> nbr_indices,
+    View<Real, 2> buf_sd,
+    View<const Real, 2> data
+)
+{
+    int comm_size = nbr_indices.extent(0);
+    int ndim = buf_sd.extent(1);
+
+    int threads_per_block = 256;
+    int num_blocks = (comm_size * ndim + threads_per_block - 1) / threads_per_block;
+    cudaStream_t stream = (cudaStream_t) (gpu::stream_compute);
+
+    halo_pack_buffer_kernel<<<num_blocks, threads_per_block, 0, stream>>>(
+        nbr_indices, buf_sd, data
+    );
+}
+
+void halo_unpack_buffer_gpu(
+    View<const int, 1> nbr_indices,
+    View<const Real, 2> buf_rv,
+    View<Real, 2> data
+)
+{
+    int comm_size = nbr_indices.extent(0);
+    int ndim = buf_rv.extent(1);
+
+    int threads_per_block = 256;
+    int num_blocks = (comm_size * ndim + threads_per_block - 1) / threads_per_block;
+    cudaStream_t stream = (cudaStream_t) (gpu::stream_compute);
+
+    halo_unpack_buffer_kernel<<<num_blocks, threads_per_block, 0, stream>>>(
+        nbr_indices, buf_rv, data
+    );
+}
+
+} // namespace kernels
+} // namespace WaveSem3D

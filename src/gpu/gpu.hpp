@@ -1,6 +1,8 @@
 #ifndef _WAVESEM_GPU_H
 #define _WAVESEM_GPU_H
 
+#include <cstdint>
+
 namespace WaveSem3D
 {
 
@@ -9,12 +11,26 @@ namespace gpu {
 extern bool GPU_MODE;
 constexpr int NGLL3PAD = 128; // padded number of GLL points per element (for GPU memory alignment)
 
-extern long COMPUTE_STREAM, COPY_STREAM;
+// streams used
+extern int64_t stream_compute;
+extern int64_t stream_copy;
 
-struct GPUResource {
+namespace detail {
+
+struct gpuResourceManager {
+    gpuResourceManager() = default;
+    ~gpuResourceManager();
+
     void init();
-    
 };
+
+gpuResourceManager manager_;
+
+};
+
+
+void initialize (bool has_gpu); // global initialization of GPU resources, including streams and device selection
+
 
 } // namespace gpu
 

@@ -8,9 +8,11 @@
                 "~/software/hdf5/serial/include",
                 "/usr/local/cuda/include",
                 "~/software/metis-5.1.0/32/include",
-                "~/software/kokkos/4.7.4/include",
                 "~/software/petsc-3.25.0/double/int64/include",
-                "external/yaml-cpp/include"
+                "~/software/yaml-cpp/include",
+                "/usr/local/cuda/include",
+                "~/software/mdspan/include",
+                "~/software/fmt/include"
             ],
             "defines": [],
             "compilerPath": "/usr/bin/g++",
