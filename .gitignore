@@ -1,53 +1,75 @@
-# Build directories
-build/
-build*/
-out/
-cmake-build-*/
-
-# CMake
-CMakeCache.txt
-CMakeFiles/
-cmake_install.cmake
-CTestTestfile.cmake
-Makefile
-compile_commands.json
-install_manifest.txt
-_deps/
-
-# external dependencies
-external/
-
-# Object / compiled files
+# Compiled object files
 *.o
 *.obj
-*.lo
-*.slo
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Static libraries
+*.lib
 *.a
-*.so
-*.so.*
-*.dylib
+
+# python compiled files
+*.pyc
+__pycache__/
+
+# Compiled Dynamic libraries
 *.dll
+*.so
+*.dylib
+
+# Executables
 *.exe
 *.out
+*.app
+
+# Fortran module files
 *.mod
 *.smod
 
-# CUDA
-*.ptx
-*.cubin
-*.fatbin
+# Debug files
+*.dSYM/
+*.stackdump
 
-# Python / misc tooling
-__pycache__/
-*.pyc
+# Build directories
+/build/
+/bin/
+/lib/
+/CMakeFiles/
+/cmake-build-*/
 
-# Editor / IDE
-.idea/
+/EXAMPLES/*/OUTPUT_FILES/
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+CTestTestfile.cmake
+install_manifest.txt
+
+# IDE files
 *.swp
-*~
-
-# macOS
-.DS_Store
+*.swo
+*.user
+*.workspace
+*.project
+*.idea/
+# .vscode/
 
 # Logs
 *.log
+
+# ai generated files
+.cache/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# externally managed dependencies
+external/
+
+docs/superpowers
+.worktrees/

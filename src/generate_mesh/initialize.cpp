@@ -168,9 +168,10 @@ create_coordinates_()
     }
 
     // get zmax
+    using constants::NCTRLEM;
     ZMAX = zmesh(0,0);
-    for(size_t ielem = 0; ielem < zmesh.extent(0); ++ielem) {
-        for(size_t ictrl = 0; ictrl < zmesh.extent(1); ++ictrl) {
+    for(int ielem = 0; ielem < nelmnts; ++ielem) {
+        for(int ictrl = 0; ictrl < NCTRLEM; ++ictrl) {
             ZMAX = std::max(ZMAX, zmesh(ielem, ictrl));
         }
     }
@@ -189,8 +190,8 @@ create_coordinates_()
     }
 
     // scale all parameters
-    for(size_t ielem = 0; ielem < xmesh.extent(0); ++ielem) {
-        for(size_t ictrl = 0; ictrl < xmesh.extent(1); ++ictrl) {
+    for(int ielem = 0; ielem < nelmnts; ++ielem) {
+        for(int ictrl = 0; ictrl < NCTRLEM; ++ictrl) {
             xmesh(ielem, ictrl) /= SCALE_LENGTH;
             ymesh(ielem, ictrl) /= SCALE_LENGTH;
             zmesh(ielem, ictrl) /= SCALE_LENGTH;
@@ -387,6 +388,7 @@ initialize(int nspec_in)
     is_abs_ymin.resize(nelmnts);
     is_abs_zmax.resize(nelmnts);
     is_abs_zmin.resize(nelmnts);
+    ielem_index_global.resize(0);
 
     is_inner_elemnts.resize(nelmnts);
 

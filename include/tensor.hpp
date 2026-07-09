@@ -65,9 +65,9 @@ using ViewBase = Mdspan; // Kokkos mdspan already provides operator().
  * (rank 5).
  */
 template<typename T, std::size_t rank>
-class View : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::dextents<std::int64_t, rank>>>
+class View : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::dextents<std::size_t, rank>>>
 {
-    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::dextents<std::int64_t, rank>>>;
+    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::dextents<std::size_t, rank>>>;
 
 public:
     using Base::Base;
@@ -90,9 +90,9 @@ View(T*, Indices...) -> View<T, sizeof...(Indices)>;
  * they cannot be deduced via CTAD — always specify them explicitly.
  */
 template<typename T, std::size_t... Extents>
-class ViewFixed : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::int64_t, Extents...>>>
+class ViewFixed : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::size_t, Extents...>>>
 {
-    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::int64_t, Extents...>>>;
+    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::size_t, Extents...>>>;
 
 public:
     using Base::Base;

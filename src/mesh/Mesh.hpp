@@ -1,6 +1,7 @@
 #ifndef _WAVESEM_MESH_H
 #define _WAVESEM_MESH_H
 
+#include "numerical.hpp"
 #include "tensor.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/misc/KDTree.hpp"

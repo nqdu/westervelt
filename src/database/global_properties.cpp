@@ -1,0 +1,187 @@
+#include "material/database.hpp"
+#include "constants.hpp"
+#include "share/io/IO.hpp"
+
+namespace WaveSem3D
+{
+
+const auto &valid_properties_ = IO::VALID_MATERIAL_NAMES;
+
+/**
+ * @brief Assemble global properties for fluid material
+ * @param elem_offset offset of element index in global array
+ * @param name name of the property to assemble
+ * @param glob_data pointer to global data array
+ */
+void MaterialFluid ::
+assemble_global_properties(
+    int elem_offset,
+    const std::string &name,
+    Real *__restrict glob_data)
+{
+    using namespace constants;
+
+    if(valid_properties_.find(name) == valid_properties_.end()) {
+        throw std::runtime_error("MaterialFluid::assemble_global_properties error: invalid property name!");
+    }
+
+
+    // loop over all elements
+    for(int ispec = 0; ispec < nelmnts; ispec ++) {
+    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+        size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
+        Real value;
+        if(name == "rho") {
+            // density
+            value = h_xrho(ispec,igll3);
+        }
+        else if(name == "vp") {
+            // P wave velocity
+            Real rho = h_xrho(ispec,igll3);
+            Real kappa = h_xkappa(ispec,igll3);
+            value = std::sqrt(kappa / rho);
+        }
+        else if (name == "vs") {
+            // S wave velocity
+            value = 0.; // vs = 0 for fluid
+        }
+        else if(name == "Qk") {
+            // bulk attenuation factor
+            if(ATTENUATION) {
+                value = 1.0 / h_xQkinv(ispec,igll3);
+            }
+            else {
+                value = std::numeric_limits<Real>::infinity();
+            }
+        }
+        else {
+            value = std::numeric_limits<Real>::quiet_NaN();
+        }
+
+        // set value 
+        glob_data[idx_glob] = value;
+    }}
+}
+
+/**
+ * @brief Assemble global properties for solid material
+ * @param elem_offset offset of element index in global array
+ * @param name name of the property to assemble
+ * @param glob_data pointer to global data array, shape(nelmnts,NGLLEM)
+ */
+void MaterialSolid ::
+assemble_global_properties(
+    int elem_offset,
+    const std::string &name,
+    Real *__restrict glob_data)
+{
+    using namespace constants;
+    if(valid_properties_.find(name) == valid_properties_.end()) {
+        throw std::runtime_error("MaterialSolid::assemble_global_properties error: invalid property name!");
+    }
+
+    // loop over all elements
+    for(int ispec = 0; ispec < nelmnts; ispec ++) {
+    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+        size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
+        Real value;
+        if(name == "rho") {
+            // density
+            value = h_xrho(ispec,igll3);
+        }
+        else if(name == "vp") {
+            // P wave velocity (approximate for anisotropic)
+            Real kappa = h_xkappa(ispec,igll3);
+            Real mu = h_xmu(ispec,igll3);
+            Real rho = h_xrho(ispec,igll3);
+            value = std::sqrt((kappa + 4.0 * mu / 3.0) / rho);
+        }
+        else if(name == "vs") {
+            // S wave velocity (approximate for anisotropic)
+            Real mu = h_xmu(ispec,igll3);
+            Real rho = h_xrho(ispec,igll3);
+            value = std::sqrt(mu / rho);
+        }
+        else if(name.substr(0,1) == "c") {
+            // stiffness coefficients
+            int cij_index = -1;
+            if(name == "c11") cij_index = 0;
+            else if(name == "c12") cij_index = 1;
+            else if(name == "c13") cij_index = 2;
+            else if(name == "c14") cij_index = 3;
+            else if(name == "c15") cij_index = 4;
+            else if(name == "c16") cij_index = 5;
+            else if(name == "c22") cij_index = 6;
+            else if(name == "c23") cij_index = 7;
+            else if(name == "c24") cij_index = 8;
+            else if(name == "c25") cij_index = 9;
+            else if(name == "c26") cij_index = 10;
+            else if(name == "c33") cij_index = 11;
+            else if(name == "c34") cij_index = 12;
+            else if(name == "c35") cij_index = 13;
+            else if(name == "c36") cij_index = 14;
+            else if(name == "c44") cij_index = 15;
+            else if(name == "c45") cij_index = 16;
+            else if(name == "c46") cij_index = 17;
+            else if(name == "c55") cij_index = 18;
+            else if(name == "c56") cij_index = 19;
+            else if(name == "c66") cij_index = 20;
+            else {
+                throw std::runtime_error("MaterialSolid::assemble_global_properties error: invalid stiffness name!");
+            }
+
+            value = h_xcij(ispec,cij_index,igll3);
+        }
+        else if(name == "Qm") {
+            // shear attenuation factor
+            if(ATTENUATION)
+                value = 1.0 / h_xQminv(ispec,igll3);
+            else
+                value = std::numeric_limits<Real>::infinity();
+        }
+        else if(name == "Qk") {
+            // bulk attenuation factor
+            if(ATTENUATION) {
+                value = 1.0 / h_xQkinv(ispec,igll3);
+            }
+            else {
+                value = std::numeric_limits<Real>::infinity();
+            }
+        }
+        else {
+            value = std::numeric_limits<Real>::quiet_NaN();
+        }
+        // set value 
+        glob_data[idx_glob] = value;
+    }}
+}
+
+/**
+ * @brief Assemble a global property array from all material in the library
+ * @param name The name of the property to assemble
+ * @param glob_data Pointer to the array where the global property data will be stored
+ */
+void MaterialDatabase :: 
+assemble_global_property(
+    const std::string &name,
+    const Mesh &mesh,
+    Real *glob_data) const
+{
+
+    if(valid_properties_.find(name) == valid_properties_.end()) {
+        throw std::runtime_error("MaterialDatabase::assemble_global_property error: invalid property name!");
+    }
+
+    // finally
+    for(auto &item : map_) {
+        const auto mat_ptr = item.second.get();
+        int id = static_cast<int>(item.first);
+        mat_ptr->assemble_global_properties(
+            mesh.elem_offset(id),
+            name,
+            glob_data);
+    }
+}
+
+
+} // namespace WaveSem3D

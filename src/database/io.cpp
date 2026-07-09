@@ -1,0 +1,526 @@
+#include "database/database.hpp"
+#include "constants.hpp"
+#include "share/io/IO.hpp"
+#include "share/io/hdf5io.hpp"
+#include "share/io/VTKWriter.hpp"
+#include <fmt/core.h>
+
+// macros for writing
+#define NAME(var) group_name + # var
+#define WRITE_EL(var,scale,name) { \
+   for(int i = 0; i < nelmnts; i++) { \
+       for(int j = 0; j < NGLLEM; j++) { \
+           buffer(i,j) = var(i,j) * (Real)(1.); \
+       } \
+   } \
+   fs.put_var(group_name + name, buffer.data_handle(), {nelmnts, NGLLEM}); \
+}
+
+// macros for reading
+#define READ_EL(var,scale,name) { \
+   fs.get_var(group_name + name, buffer.data_handle(), {nelmnts, NGLLEM}); \
+   for(int i = 0; i < nelmnts; i++) { \
+       for(int j = 0; j < NGLLEM; j++) { \
+           var(i,j) = buffer(i,j) / (Real)(1.0); \
+       } \
+   } \
+}
+
+namespace WaveSem3D
+{
+
+/**
+ * @brief Write GLL type material to a HDF5 file, default path is OUTPUT_DIR + "/model.h5"
+ * @param filename The name of the file to write to
+ */
+void MaterialSolid:: 
+write_gll() const
+{
+    using IO::DATABASE_FILE;
+    using namespace constants;
+
+    // check if file exists and open it
+    const std::string filename = DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"rw");
+    }
+    else {
+        fs.open(filename,"w");
+    }
+
+    // check if the group is existing
+    const std::string group_name = "solid/";
+    std::vector<std::string> obj_names;
+    fs.inquire_grp(group_name, obj_names);
+    if(obj_names.size() > 0) {
+        fs.delete_group(group_name);
+    }
+    fs.create_group(group_name.c_str());
+    
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // write flags into it
+    fs.put_attr("ANISOTROPY", &ANISOTROPY, 1,group_name);
+    fs.put_attr("ATTENUATION", &ATTENUATION, 1,group_name);
+    fs.put_attr("SPHERICAL", &SPHERICAL, 1,group_name);
+    fs.put_var(NAME(nelmnts), &nelmnts, {1});
+
+    // write reference sls model
+    if(ATTENUATION) {
+        fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
+        fs.put_var(NAME(Qminv), xQminv.data_handle(), {nelmnts, NGLLEM});
+        fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
+        fs.put_var(NAME(scale_mu), scale_mu.data_handle(), {nelmnts, NGLLEM});
+        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.put_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, NSLS, NGLLEM});
+    }
+
+    // write elastic model
+    WRITE_EL(xrho,1.,"rho");
+    if(ANISOTROPY) {
+        std::vector<Real> cij_vec(nelmnts * 21 * NGLLEM);
+        View<Real,3> cij(cij_vec.data(), nelmnts, 21, NGLLEM);
+        std::copy(xcij.data_handle(), xcij.data_handle() + xcij.size(), cij.data_handle());
+        if(SPHERICAL) {
+            this -> rotate_cijkl(cij, false);
+
+            // write rotation matrix
+            fs.put_var(NAME(rot_matrix), rot_matrix.data_handle(), {nelmnts, NDIM*NDIM, NGLLEM});
+
+        }
+        fs.put_var(NAME(cij), cij.data_handle(), {nelmnts, 21, NGLLEM});
+    }
+    else {
+        WRITE_EL(xmu,SCALE_MODULUS,"mu");
+        WRITE_EL(xkappa,SCALE_MODULUS,"kappa");
+    }
+
+
+    // close file
+    fs.close();
+}
+
+/**
+ * @brief Write GLL type material to a HDF5 file, default path is OUTPUT_DIR + "/model.h5"
+ */
+void MaterialFluid::write_gll() const
+{
+
+    using IO::OUTPUT_DIR;
+    using namespace constants;
+
+    // check if file exists and open it
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"rw");
+    }
+    else {
+        fs.open(filename,"w");
+    }
+
+    // check if the group is existing
+    const std::string group_name = "./fluid/";
+    std::vector<std::string> obj_names;
+    fs.inquire_grp(group_name, obj_names);
+    if(obj_names.size() > 0) {
+        fs.delete_group(group_name);
+    }
+    fs.create_group(group_name.c_str());
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // write flags into it
+    fs.put_attr("ATTENUATION", &ATTENUATION, 1, group_name);
+    fs.put_var(NAME(nelmnts), &nelmnts, {1});
+
+    // write reference sls model
+    if(ATTENUATION) {
+        // arrays
+        fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
+        fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
+        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+    }
+
+    // write fluid model
+    WRITE_EL(xrho,SCALE_DENSITY,"rho");
+    WRITE_EL(xkappa,SCALE_MODULUS,"kappa");
+
+    // close file
+    fs.close();
+}
+
+/**
+ * @brief Read GLL type material from a HDF5 file
+ * @param filename The name of the file to read from
+ */
+void MaterialSolid::read_gll() 
+{
+    using IO::OUTPUT_DIR;
+    using namespace constants;
+
+    // open file
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"r");
+    }
+    else {
+        throw std::runtime_error("File not found: " + filename);
+    }
+
+    // read data here
+    const std::string group_name = "./solid/";
+
+    // read flags
+    fs.get_attr("ANISOTROPY", &ANISOTROPY, 1, group_name);
+    fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);
+    fs.get_attr("SPHERICAL", &SPHERICAL, 1, group_name);
+    fs.get_var(group_name + "nelmnts", &nelmnts, {1});
+
+    // initialize arrays
+    this -> initialize(nelmnts,ANISOTROPY,ATTENUATION,SPHERICAL);
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // read model
+    READ_EL(xrho,SCALE_DENSITY,"rho");
+    if(ANISOTROPY) {
+        fs.get_var(NAME(cij), xcij.data_handle(), {nelmnts, 21, NGLLEM});
+        this -> create_voigt_average();
+        if(SPHERICAL) { 
+            // read rotation matrix and rotate
+            fs.get_var(NAME(rot_matrix), rot_matrix.data_handle(), {nelmnts, NDIM*NDIM, NGLLEM});
+            std::vector<Real> cij_vec(nelmnts * 21 * NGLLEM);
+            View<Real,3> cij(cij_vec.data(), nelmnts, 21, NGLLEM);
+            std::copy(xcij.data_handle(), xcij.data_handle() + xcij.size(), cij.data_handle());
+            this -> rotate_cijkl(cij, true);
+            xcij = cij;
+        }
+    }
+    else {
+        READ_EL(xmu,SCALE_MODULUS,"mu");
+        READ_EL(xkappa,SCALE_MODULUS,"kappa");
+    }
+
+
+    // attenuation
+    if(ATTENUATION) {
+        fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(Qminv), xQminv.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+    }
+
+    fs.close();
+
+    // get material info
+    this -> get_info(true);
+}
+
+/**
+ * @brief Read GLL type material from a HDF5 file
+ */
+void MaterialFluid::read_gll() 
+{
+    using IO::OUTPUT_DIR;
+    using namespace constants;
+
+    // open file
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"r");
+    }
+    else {
+        throw std::runtime_error("File not found: " + filename);
+    }
+
+    // read data here
+    const std::string group_name = "./fluid/";
+
+    // read flags
+    fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);
+    fs.get_var(NAME(nelmnts), &nelmnts, {1});
+
+    // initialize arrays
+    this -> initialize(nelmnts,ATTENUATION);
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM); 
+
+    // read model
+    READ_EL(xrho,SCALE_DENSITY,"rho");
+    READ_EL(xkappa,SCALE_MODULUS,"kappa");
+
+    // attenuation
+    if(ATTENUATION) {
+        fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+        
+    }
+
+    fs.close();
+
+    // get material info
+    this -> get_info(true);
+
+}
+
+/**
+ * @brief Write the material database to a HDF5 file
+ */
+void MaterialDatabase::
+write()
+{
+    int myrank = mpi::rank();
+    if(myrank == 0) {
+        fmt::print("\nWriting material database...\n");
+    }
+
+    // clear previous database file
+    using IO::DATABASE_FILE;
+    if(IO::sys_inquire(DATABASE_FILE)) {
+        if(myrank == 0) {
+            std::remove(DATABASE_FILE.c_str());
+        }
+    }
+    mpi::barrier_all();
+
+    // write materials that exists in the database
+    int max_size_mat = static_cast<int>(PhysicsType::SIZE);
+    bool *has_mat = new bool[max_size_mat]();
+    for(int i = 0; i < max_size_mat; i ++) {
+        has_mat[i] = false;
+    }
+
+    // write databases
+    for(auto &item : map_){
+        // rescale to physical units before writing
+        item.second->rescale(SCALE_RHO,SCALE_MODULUS,false);
+        item.second->write_gll();
+
+        // rescale back to non-dimensional units
+        item.second->rescale(SCALE_RHO,SCALE_MODULUS,true);
+
+        // check material type
+        int mat_id = item.first;
+        has_mat[mat_id] = true;
+    }
+    mpi::barrier_all();
+
+    // open file
+    using namespace constants;
+    HDF5File fs;
+    fs.open(DATABASE_FILE,"rw");
+
+    // write material existence flags
+    fs.put_attr("has_physics", has_mat, max_size_mat);
+    delete [] has_mat;
+
+    // write scale factors
+    fs.put_attr("SCALE_RHO", &SCALE_RHO, 1);
+    fs.put_attr("SCALE_MODULUS", &SCALE_MODULUS, 1);
+
+    // write reference SLS model
+    fs.put_attr("HAS_ATT", &HAS_ATT, 1);
+    if(HAS_ATT){
+        fs.put_attr("./tau_ref_sls", tau_ref_sls.data(), NSLS);
+        fs.put_attr("./w_sls", w_sls.data(), NSLS);
+    }
+
+    // write PML profiles
+    fs.put_attr("ABS_TYPE", &ABS_TYPE, 1);
+    int nelmnts_abs = 0;
+    if(ABS_TYPE == 2 && pml_alpha.size() > 0) {
+        nelmnts_abs = pml_alpha.extent(0);
+    }
+    else if(ABS_TYPE == 1 && sponge_taper.size() > 0) {
+        nelmnts_abs = sponge_taper.extent(0);
+    }
+    fs.put_var("nelmnts_abs", &nelmnts_abs, {1});
+    if(ABS_TYPE == 2) { // PML
+        fs.put_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        fs.put_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        fs.put_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+    
+#ifdef USE_CURVSYS
+        fs.put_var("Rtrans",Rtrans.data(),{nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM});
+        fs.put_var("Rsum",Rsum.data(),{nelmnts_abs,NDIM,NDIM,NGLLEM});
+#endif
+    }
+    else if (ABS_TYPE == 1) { // sponge
+        int nelmnts_abs = sponge_taper.extent(0);
+        fs.put_var("./sponge_taper", sponge_taper.data_handle(), {nelmnts_abs, NGLLEM});
+    }
+    else {
+        // do nothing
+    }
+
+    // close 
+    fs.close();
+}
+
+/**
+ * @brief Read the material database from a HDF5 file
+ */
+void MaterialDatabase::
+read()
+{
+    using IO::DATABASE_FILE;
+    using namespace constants;
+
+    int myrank = mpi::rank();
+    if(myrank == 0) {
+        fmt::print("\nReading material database...\n");
+    }
+    mpi::barrier_all();
+
+    // read tags
+    HDF5File fs;
+    if(IO::sys_inquire(DATABASE_FILE)) {
+        fs.open(DATABASE_FILE,"r");
+    }
+    else {
+        throw std::runtime_error("MaterialDatabase::read error: file not found " + DATABASE_FILE);
+    }
+
+    // read reference SLS model
+    fs.get_attr("HAS_ATT", &HAS_ATT, 1);
+    if(HAS_ATT){
+        fs.get_attr("./tau_ref_sls", tau_ref_sls.data(), NSLS);
+        fs.get_attr("./w_sls", w_sls.data(), NSLS);
+    }
+
+    using namespace constants;
+
+    // read PML profiles
+    std::vector<hsize_t> dims;
+    fs.get_attr("ABS_TYPE", &ABS_TYPE, 1);
+    int nelmnts_abs;
+    fs.get_var("nelmnts_abs", &nelmnts_abs, {1});
+    if(ABS_TYPE == 2) { // PML  
+        pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
+        pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", nelmnts_abs, NDIM, NGLLEM);
+        fs.get_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        fs.get_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        fs.get_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+    
+#ifdef USE_CURVSYS
+        // read transform matrix
+        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", nelmnts_abs, NDIM, NDIM*NDIM, NGLLEM);
+        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", nelmnts_abs, NDIM, NDIM, NGLLEM);
+        fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, NDIM,NDIM*NDIM,NGLLEM});
+        fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,
+#endif
+
+    }
+    else if (ABS_TYPE == 1) { // sponge
+        sponge_taper = dm_.add<Real>("MaterialDatabase/sponge_taper", nelmnts_abs, NGLLEM);
+        fs.get_var("./sponge_taper", sponge_taper.data_handle(), {nelmnts_abs, NGLLEM});
+    }
+    else {
+        
+    }
+
+    // read material existence flags
+    const int max_size_mat = static_cast<int>(PhysicsType::SIZE);
+    bool *has_mat = new bool[max_size_mat]();
+    fs.get_attr("has_physics", has_mat, max_size_mat);
+
+    // read scale factors
+    fs.get_attr("SCALE_RHO", &SCALE_RHO, 1);
+    fs.get_attr("SCALE_MODULUS", &SCALE_MODULUS, 1);
+
+    fs.close();
+
+    // if material exists, create material object
+    for(int i = 0; i < max_size_mat; i ++) {
+        if(has_mat[i]) {
+            switch (i)
+            {
+            case static_cast<int>(PhysicsType::FLUID):
+                {
+                    auto mat = std::make_unique<MaterialFluid>();
+                    this -> add_material(std::move(mat));
+                    break;
+                }
+
+            case static_cast<int>(PhysicsType::SOLID):
+                {
+                    auto mat = std::make_unique<MaterialSolid>();
+                    this -> add_material(std::move(mat));
+                }
+                break;
+            case static_cast<int>(PhysicsType::POROUS):
+                {
+                    // porous material not implemented yet
+                }
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    // read gll model
+    for(auto &item : map_){
+        item.second->read_gll();
+
+        // what we've read is in physical units, rescale to non-dimensional units
+        item.second->rescale(SCALE_RHO,SCALE_MODULUS,true);
+    }
+    
+    // clean up
+    delete [] has_mat;
+
+    // barrier
+    mpi::barrier_all();
+}
+
+/**
+ * @brief Write the material database to a VTK file
+ * @param vtkfile The name of the VTK file
+ * @param mat_names The names of the materials
+ * @param high_resolution Whether to write high resolution data
+ */
+void MaterialDatabase::
+write_vtk(
+    const Mesh &mesh,
+    const std::string &vtkfile,
+    const std::vector<std::string> &mat_names,
+    bool high_resolution) const
+{
+    VTKWriter vtkwriter(mesh);
+    vtkwriter.write_header(
+        vtkfile,
+        high_resolution
+    );
+
+    std::vector<Real> buffer(mesh.nelmnts * constants::NGLLEM);
+    for(const auto &name : mat_names) {
+        this->assemble_global_property(
+            name,
+            mesh,
+            buffer.data()
+        );
+        vtkwriter.write_elemwise_data(
+            buffer.data(),
+            name,
+            vtkfile,
+            false
+        );
+    }
+}
+
+#undef NAME
+#undef WRITE_EL
+#undef READ_EL
+
+}  // namespace WaveSem3D

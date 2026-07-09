@@ -51,15 +51,16 @@ partition(){
             is_pml[ielem] = is_abs[ielem] && (ABS_TYPE == 2);
         }
 
-        auto contact_points = View<int, 2>(contact_points_2d.data(), contact_points_2d.size()/8, 8);
         partition_metis(ibool_skel,is_pml.data(),
                         elem_phy_type.data(),
                         nprocs,discon_elems,
                         eparts.data(),contact_points_2d);
 
+        auto contact_points = View<int, 2>(contact_points_2d.data(), contact_points_2d.size()/8, 8);
+        
         // get inner elements flag
         std::fill(is_inner_elemnts.begin(), is_inner_elemnts.end(), true);
-        for(size_t im = 0; im < contact_points.extent(0); im++){
+        for(size_t im = 0; im < (size_t)contact_points.extent(0); im++){
             is_inner_elemnts[contact_points(im,2)] = false;
         }
     }
@@ -85,44 +86,6 @@ partition(){
  * @return int # of colors used
  */
 int create_mesh_coloring(View<const int, 2> ibool, int *colors);
-
-/**
- * @brief Get the node map for a specific material
- * @param node_map global node map, shape(nelmnts,NGLLEM)
- * @param mat_elemnts element list for this material
- * @param node_map_mat global node map for this material, shape(nelmnts_mat,NGLLEM)
- */
-// static void 
-// get_node_map_material(
-//     const imat2 &node_map,
-//     const int *mat_elemnts,
-//     imat2 &node_map_mat
-// )
-// {
-//     using constants::NGLLEM;
-//     int nelmnts = node_map.rows();
-//     int nelmnts_mat = node_map_mat.rows();
-
-//     // temp variables
-//     int ndof = node_map.maxCoeff() + 1;
-//     ivec mask_node(ndof); mask_node.setConstant(-1);
-
-//     // fill in
-//     int idx = 0;
-//     for(int ielem_mat = 0; ielem_mat < nelmnts_mat; ++ ielem_mat){
-//         int ielem = mat_elemnts[ielem_mat];
-//         for(int ipt = 0; ipt < NGLLEM; ipt++){
-//             if(mask_node[node_map(ielem,ipt)] == -1){
-//                 mask_node[node_map(ielem,ipt)] = idx;
-//                 node_map_mat(ielem_mat,ipt) = idx;
-//                 idx += 1;
-//             }
-//             else{
-//                 node_map_mat(ielem_mat,ipt) = mask_node[node_map(ielem,ipt)];
-//             }
-//         }
-//     }
-// }
 
 /**
  * @brief Sort global element index based on material type and element type
@@ -328,7 +291,6 @@ get_mesh_structrue(Mesh &mesh)
         mesh.jacodet(ielem,igll3) = jacol;
         for(int i = 0; i < NDIM; i++){
             for(int j = 0; j < NDIM; j++){
-                size_t idx2 = ielem * NDIM * NDIM * NGLLEM + i * NDIM * NGLLEM + j * NGLLEM + igll3;
                 mesh.jacomat(ielem,i,j,igll3) = deriv[i*NDIM+j];
             }
         }

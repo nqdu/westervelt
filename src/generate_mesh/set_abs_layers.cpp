@@ -282,7 +282,6 @@ set_abs_parameters(Mesh &mesh)
     // set damping profiles
     for(int ielem = 0; ielem < mesh.nelmnts_abs; ++ielem) {
         for(int igll3 = 0; igll3 < NGLLEM; ++igll3) {
-            size_t idx = ielem * NGLLEM + igll3;
             mesh.abs_damping_x(ielem,igll3) = prof_x1(ielem, igll3) + prof_x2(ielem, igll3);
             mesh.abs_damping_y(ielem,igll3) = prof_y1(ielem, igll3) + prof_y2(ielem, igll3);
             mesh.abs_damping_z(ielem,igll3) = prof_z1(ielem, igll3) + prof_z2(ielem, igll3);

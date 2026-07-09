@@ -1,0 +1,150 @@
+#include "material/database.hpp"
+#include "constants.hpp"
+#include "tensor.hpp"
+#include "share/mpi/mpi.hpp"
+#include "share/io/IO.hpp"
+
+#include "yaml-cpp/yaml.h"
+
+#include <cmath>
+#include <fmt/core.h>
+
+namespace WaveSem3D
+{
+
+/**
+ * @brief Compute auxiliary absorption profiles for the mesh
+ * @param mesh The mesh object containing element and PML information
+ */
+void MaterialDatabase::
+compute_abs_aux_profiles(const Mesh &mesh)
+{
+    int myrank = mpi::rank();
+    if(myrank == 0) {
+        fmt::print("\nComputing auxiliary absorption profiles...\n");
+    }
+
+    using namespace constants;
+
+    // get PML thickness
+    const Real scale = 1.;
+    Real abs_thick_x = mesh.abs_thickness_x * scale;
+    Real abs_thick_y = mesh.abs_thickness_y * scale;
+    Real abs_thick_z = mesh.abs_thickness_z * scale;
+
+    // check ABS type
+    if(mesh.ENABLE_PML) {
+        ABS_TYPE = 2;
+    }
+    else if(mesh.ENABLE_SPONGE) {
+        ABS_TYPE = 1;
+    }
+    else {
+        ABS_TYPE = 0;
+    }
+
+    // load file 
+    using IO::DATA_DIR;
+    const std::string filename = IO::CONFIG_PAR_FILE;
+    YAML::Node config = YAML::LoadFile(filename);
+    const auto &sponge_node = config["materials"]["sponge"];
+    Real main_freq = sponge_node["f0"].as<Real>();
+    Real order = sponge_node["order"].as<Real>(); 
+
+    // scale main frequency
+    Real scale_velo = std::sqrt(SCALE_MODULUS / SCALE_RHO);
+    Real freq_scale = scale_velo / mesh.SCALE_LENGTH ;
+    main_freq *= freq_scale;
+
+    // compute alpha_max 
+    Real alpha_max = M_PI * main_freq; 
+    if(mesh.ENABLE_SPONGE) {
+        sponge_taper = HostArray<Real,2>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
+
+        // taper profiles
+        for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                Real dx = alpha_max * std::pow(mesh.abs_damping_x(ielem,igll3), order);
+                Real dy = alpha_max * std::pow(mesh.abs_damping_y(ielem,igll3), order);
+                Real dz = alpha_max * std::pow(mesh.abs_damping_z(ielem,igll3), order);
+                Real t = dx + dy + dz;
+                Real factor = 2.0 / (1. + t / alpha_max);
+                dx *= factor;
+                dy *= factor;
+                dz *= factor;
+                t = dx + dy + dz;
+                sponge_taper(ielem,igll3) = std::exp(-0.1 * t * t);
+            }
+        }
+
+        return;
+    }
+
+    // assemble global properties
+    HostArray<Real,2> vp("MaterialDatabase/vp", mesh.nelmnts,NGLLEM);
+    this -> assemble_global_property("vp",mesh,vp.data());
+
+    // read PML parameters
+    const auto &pml_node = config["materials"]["pml"];
+    order = pml_node["order"].as<Real>();
+    main_freq = pml_node["f0"].as<Real>();
+    Real k0 = pml_node["k0"].as<Real>();
+    Real k1 = pml_node["k1"].as<Real>();
+
+    // find vpmax in PML region
+    Real vpmax = 0.0;
+    for(int idx = 0; idx < mesh.nelmnts_abs; idx ++) {
+        int ielem = mesh.abs_map[idx];
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+            Real vptmp = vp(ielem,igll3);
+            if(vptmp > vpmax) {
+                vpmax = vptmp;
+            }
+        }
+    }
+    Real vpmax_glob = 0.0;
+    mpi::allreduce(&vpmax,&vpmax_glob,1,MPI_MAX);
+    vpmax = vpmax_glob;
+
+    // compute profiles 
+    if(mesh.ENABLE_PML) {
+        // allocate space
+        pml_alpha = HostArray<Real,3>("MaterialDatabase/pml_alpha", mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_kappa = HostArray<Real,3>("MaterialDatabase/pml_kappa", mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = HostArray<Real,3>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
+        for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                pml_alpha(ielem,0,igll3) = (1. - mesh.abs_damping_x(ielem,igll3)) * alpha_max;
+                pml_alpha(ielem,1,igll3) = (1. - mesh.abs_damping_y(ielem,igll3)) * alpha_max * 0.99;
+                pml_alpha(ielem,2,igll3) = (1. - mesh.abs_damping_z(ielem,igll3)) * alpha_max * 1.01;
+
+                pml_kappa(ielem,0,igll3) = k0 + k1 * mesh.abs_damping_x(ielem,igll3);
+                pml_kappa(ielem,1,igll3) = k0 + k1 * mesh.abs_damping_y(ielem,igll3);
+                pml_kappa(ielem,2,igll3) = k0 + k1 * mesh.abs_damping_z(ielem,igll3);
+            }
+        }
+
+        // compute beta 
+        const double R_PML = 1e-3;
+        Real d0 = -(order + 1) * vpmax * std::log(R_PML) / (2.0);
+        for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                Real dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
+                Real dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);
+                Real dz = d0 / abs_thick_z * std::pow(mesh.abs_damping_z(ielem,igll3), order);
+                pml_beta(ielem,0,igll3) = pml_alpha(ielem,0,igll3) + dx / pml_kappa(ielem,0,igll3);
+                pml_beta(ielem,1,igll3) = pml_alpha(ielem,1,igll3) + dy / pml_kappa(ielem,1,igll3);
+                pml_beta(ielem,2,igll3) = pml_alpha(ielem,2,igll3) + dz / pml_kappa(ielem,2,igll3);
+            }
+        }
+
+#ifdef USE_CURVSYS
+        // initialize transform matrices
+        Rtrans = HostArray<Real,4>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM);
+        Rsum = HostArray<Real,4>("MaterialDatabase/Rsum", mesh.nelmnts_abs,NDIM,NDIM,NGLLEM);
+#endif
+
+    }
+}
+
+} // namespace WaveSem3D

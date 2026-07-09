@@ -3,8 +3,8 @@ add_executable(xmesh3D gen_mesh.cpp)
 target_link_libraries(xmesh3D PRIVATE gen_mesh mesh shared ${EXTERNAL_LIBS})
 
 # xgen_database: generate material database from input model
-add_executable(xgen_database gen_database.cpp)
-target_link_libraries(xgen_database PRIVATE material mesh shared ${EXTERNAL_LIBS})
+# add_executable(xgen_database gen_database.cpp)
+# target_link_libraries(xgen_database PRIVATE material mesh shared ${EXTERNAL_LIBS})
 
 # # cube2sph: transform cube data to spherical data
 # add_executable(xcube2sph cube2sph_trans.cpp)
@@ -32,10 +32,10 @@ target_link_libraries(xinterp_slice mesh shared ${EXTERNAL_LIBS})
 # target_link_libraries(xpde_smooth tomo mesh gpu shared ${METIS_LIBRARIES} ${HDF5_C_LIBRARIES} ${MPI_C_LIBRARIES}
 #                     ${MKL_LIBRARIES} ${BLAS_LIBRARIES} ${GPULIBS} yaml-cpp )
 
-# xfwd_el: forward elastic modeling
-add_executable(xfwd_el xfwd_el.cpp)
-target_link_libraries(xfwd_el solver kernels material mesh shared ${EXTERNAL_LIBS} )
+# # xfwd_el: forward elastic modeling
+# add_executable(xfwd_el xfwd_el.cpp)
+# target_link_libraries(xfwd_el solver kernels material mesh shared ${EXTERNAL_LIBS} )
 
-# xfwd_ac: forward acoustic modeling
-add_executable(xfwd_ac xfwd_ac.cpp)
-target_link_libraries(xfwd_ac solver kernels material mesh shared ${EXTERNAL_LIBS} )
+# # xfwd_ac: forward acoustic modeling
+# add_executable(xfwd_ac xfwd_ac.cpp)
+# target_link_libraries(xfwd_ac solver kernels material mesh shared ${EXTERNAL_LIBS} )

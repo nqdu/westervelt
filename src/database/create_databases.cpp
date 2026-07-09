@@ -1,0 +1,251 @@
+#include "material/database.hpp"
+#include "share/mpi/mpi.hpp"
+#include "constants.hpp"
+#include "share/io/IO.hpp"
+
+#include "yaml-cpp/yaml.h"
+
+#include <fstream>
+#include <fmt/core.h>
+
+namespace WaveSem3D
+{
+
+/**
+ * @brief check if the model file contains attenuation/anisotropy information
+ * 
+ * @param filename model file name
+ * @param att output, true if contains attenuation info
+ * @param aniso output, true if contains anisotropy info
+ */
+static void 
+check_file(
+    const std::string &filename,
+    bool &att,bool &aniso,
+    int &intp_flag
+)
+{
+    std::ifstream fp(filename);
+    if(!fp.is_open()) {
+        throw std::runtime_error("MaterialDatabase::check_file error: cannot open file " + filename);
+    }
+
+    // read line by line
+    double dummy_db;
+    int dummy_int;
+    for(int i = 0; i < 6; i ++) {
+        if(!(fp >> dummy_db)) {
+            throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
+        }
+    }
+    for(int i = 0; i < 3; i ++) {
+        if(!(fp >> dummy_int)) {
+            throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
+        }
+    }
+
+    // next is tag
+    int tag_mat, tag_att;
+    if(!(fp >> tag_mat >> tag_att)) {
+        throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
+    }
+
+    // check now 
+    if(tag_mat == 0 || tag_mat == 1) {
+        aniso = false;
+    }
+    else {
+        aniso = true;
+    }
+    intp_flag = tag_mat;
+
+    // att 
+    att = (tag_att == 1);
+}
+
+/**
+ * @brief build material database from mesh and parameter file
+ * @param mesh Mesh class
+ * @param filename Parameter file name, like config.yaml
+ */
+void MaterialDatabase::
+build(
+    const Mesh &mesh)
+{
+    using namespace constants;
+
+    // mpi info
+    int myrank = mpi::rank();
+    if (myrank == 0) {
+
+        fmt::print("build material database...\n");
+        fmt::print("====================================\n\n");
+    }
+
+    // read parameter file
+    YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
+    const auto &node = config["materials"]["domain"];
+
+    // read scaling factors
+    SCALE_RHO = config["scaling"]["density"].as<Real>();
+    SCALE_MODULUS = config["scaling"]["modulus"].as<Real>();
+
+    // first check all material file, let me know if it contains att/aniso
+    int nmat_ids = mesh.mat_id_list.size();
+    std::map<int,std::string> tomo_files;
+    std::map<int,int> tomo_intp_flags;
+    bool att = true, aniso = true;
+    for(int i = 0; i < nmat_ids; i ++) {
+        int mat_id = mesh.mat_id_list[i];
+
+        // find file name
+        bool has_file = false;
+        std::string filename;
+        for(const auto &item : node) {
+            int tag = item["tag"].as<int>();
+            if(tag == mat_id) {
+                filename = item["filename"].as<std::string>();
+                filename = IO::DATA_DIR + "/" + filename;
+                has_file = true;
+                break;
+            }
+        }
+        if(!has_file) {
+            throw std::runtime_error("MaterialDatabase::build error: material id " + std::to_string(mat_id) + " not found in config file.");
+        }
+        tomo_files[mat_id] = filename;
+
+        // check filename 
+        bool att1, aniso1;
+        int intp_flag;
+        check_file(filename,att1,aniso1,intp_flag);
+        att = att && att1;
+        aniso = aniso && aniso1;
+        tomo_intp_flags[mat_id] = intp_flag;
+    }
+    HAS_ATT = att;
+
+    // create material objects and add to database
+    for(int imat = 0; imat < static_cast<int>(PhysicsType::SIZE); imat ++) {
+        if(mesh.has_physics[imat]) {
+            if(myrank == 0) {
+                fmt::print("MaterialDatabase::build info: material type {} will be created.\n",imat);
+            }
+
+            switch (imat)
+            {
+            case static_cast<int>(PhysicsType::FLUID):
+                {
+                    int nelmnts_ac = mesh.elem_counts[imat];
+                    auto mat = std::make_unique<MaterialFluid>();
+                    mat->initialize(nelmnts_ac,att);
+                    this -> add_material(std::move(mat));
+                }
+                break;
+            case static_cast<int>(PhysicsType::SOLID):
+                {
+                    int nelmnts_el = mesh.elem_counts[imat];
+                    auto mat = std::make_unique<MaterialSolid>();
+                    mat->initialize(nelmnts_el,aniso,att,mesh.is_spherical);
+                    this -> add_material(std::move(mat));
+                }
+                break;
+            
+            case static_cast<int>(PhysicsType::POROUS):
+                throw std::runtime_error("MaterialDatabase::build error: POROUS material not implemented yet.");
+                break;
+            
+            default:
+                throw std::runtime_error("MaterialDatabase::build error: unknown material type " + std::to_string(imat));
+                break;
+            }
+        }
+    }
+
+    // now loop every domain
+    if(myrank == 0) {
+        fmt::print("\nMaterialDatabase::build info: material attenuation = {}, anisotropy = {}\n",
+            att, aniso);
+        fmt::print("\ninterpolating material parameters from external files...\n");
+    }
+    mpi::barrier_all();
+
+    // interpolate
+    for(int i = 0; i < nmat_ids; i ++) {
+        int mat_id = mesh.mat_id_list[i];
+        std::string filename = tomo_files[mat_id];
+
+        // mask elements
+        HostArray<bool,1> interp_me("MaterialDatabase/interp_me", mesh.nelmnts);
+        for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+            interp_me(ielem) = false;
+        }
+        for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+            if(mesh.elem_mat_id[ielem] == mat_id) {
+                interp_me(ielem) = true;
+            }
+        }
+
+        // interpolate
+        this -> interp_from_external_file(
+            mesh,filename,
+            interp_me.data(),
+            tomo_intp_flags[mat_id]
+        );
+    }
+    mpi::barrier_all();
+
+    // rescale materials
+    if (myrank == 0) {
+        fmt::print("\nMaterialDatabase::build info: rescaling material parameters with SCALE_RHO = {}, SCALE_MODULUS = {}\n",
+            SCALE_RHO, SCALE_MODULUS);
+    }
+    for(auto &item : map_){
+        item.second->rescale(
+            SCALE_RHO,
+            SCALE_MODULUS
+        );;
+    }
+
+    // read attenutaion model if exists
+    if(att) {
+        h_tau_ref_sls = HostArray<Real,1>("MaterialDatabase/tau_ref_sls", NSLS);
+        h_w_sls = HostArray<Real,1>("MaterialDatabase/w_sls", NSLS);
+        auto node_att = config["materials"]["attenuation"];
+        bool user_att = node_att["user_att"] ? node_att["user_att"].as<bool>() : false;
+        if(user_att) {
+            if(myrank == 0) {
+                fmt::print("\nMaterialDatabase::build info: using user-provided attenuation model...\n");
+            }
+            // read w_sls and tau_sls
+            std::vector<double> w_sls_vec, tau_sls_vec;
+            w_sls_vec = node_att["w_sls"].as<std::vector<double>>();
+            tau_sls_vec = node_att["tau_sls"].as<std::vector<double>>();
+            if(w_sls_vec.size() != NSLS || tau_sls_vec.size() != NSLS) {
+                throw std::runtime_error("MaterialDatabase::build error: size of w_sls and tau_sls do not match");
+            }
+
+            // copy to tau_ref_sls and w_sls
+            for(int i = 0; i < NSLS; i ++) {
+                h_tau_ref_sls(i) = tau_sls_vec[i];
+                h_w_sls(i) = w_sls_vec[i];
+            }
+        }
+        else {
+            if(myrank == 0) {
+                fmt::print("\nMaterialDatabase::build info: using automatic attenuation model...\n");
+            }
+            this -> compute_global_att_ref(mesh);
+        }
+
+        // set sls model to materials
+        this -> create_attenuation_arrays();
+    }
+
+    // create abs profile
+    this -> compute_abs_aux_profiles(mesh);
+
+    // scale the materials
+}
+
+} // namespace WaveSem3D

@@ -7,12 +7,16 @@
 #include "constants.hpp"
 #include "mesh/PhysicsType.hpp"
 
+#include <tuple>
+
 namespace WaveSem3D {
 
 static idx_t max_host_value(View<const int, 2> view) {
     idx_t max_value = 0;
-    for(size_t row = 0; row < view.extent(0); ++row) {
-        for(size_t col = 0; col < view.extent(1); ++col) {
+    int nelmnts = view.extent(0);
+    int nctrlcube = view.extent(1);
+    for(int row = 0; row < nelmnts; ++row) {
+        for(int col = 0; col < nctrlcube; ++col) {
             max_value = std::max<idx_t>(max_value, view(row, col));
         }
     }

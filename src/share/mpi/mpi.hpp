@@ -58,6 +58,9 @@ MPI_Datatype DataType()
     else if constexpr (std::is_same_v<T, char>){
         mytype = MPI_CHAR;
     }
+    else if constexpr (std::is_same_v<T, uint8_t>){ // uint8_t
+        mytype = MPI_UINT8_T;
+    }
     else if constexpr (std::is_same_v<T, bool>){
         mytype = MPI_CXX_BOOL;
     }

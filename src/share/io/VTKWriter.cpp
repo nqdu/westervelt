@@ -222,7 +222,7 @@ void VTKWriter ::write_header(
     // connectivity matrix for corners
     std::vector<int> ibool_skel_vec(nelmnts * NCTRLEM, 0);
     auto ibool_skel = View<int, 2>(ibool_skel_vec.data(), nelmnts, NCTRLEM);
-    auto h_conn = View(mesh_.conn.data(), nelmnts, NGLLEM);
+    auto h_conn = View(mesh_.conn.data_handle(), nelmnts, NGLLEM);
     int numdofid = nelmnts * ibool_skel.extent(1);
     fs.put_var(grp + "/NumberOfConnectivityIds",&numdofid,{1});
 
@@ -234,7 +234,7 @@ void VTKWriter ::write_header(
    int ndof = mesh_.ndof;
     if(high_resolution) {
         fs.put_var(grp + "/NumberOfPoints",&ndof,{1});
-        fs.put_var(grp + "/Points",mesh_.globcoord.data(),{ndof,NDIM});
+        fs.put_var(grp + "/Points",mesh_.globcoord.data_handle(),{ndof,NDIM});
         for(int ielem = 0; ielem < nelmnts; ielem ++){
             for(size_t i = 0; i < glob2skel.size(); i ++) {
                 ibool_skel(ielem,i) = h_conn(ielem,glob2skel[i]);
@@ -261,7 +261,7 @@ void VTKWriter ::write_header(
             if(corner_matrix[iel*NGLLEM + igll3]) {
                 int inode = h_conn(iel,igll3);
                 for(int j = 0; j < NDIM; j ++) {
-                    xyz[ipt*NDIM + j] = mesh_.globcoord[inode*NDIM + j] * mesh_.SCALE_LENGTH;
+                    xyz[ipt*NDIM + j] = mesh_.globcoord(inode,j) * mesh_.SCALE_LENGTH;
                 }
                 indexMap[inode] = ipt;
                 ipt += 1;
@@ -321,7 +321,7 @@ void VTKWriter ::write_elemwise_data(
     HDF5File fs(vtkfile,"rw");
     std::string grp = "./VTKHDF/PointData";
 
-    auto h_conn = View(mesh_.conn.data(), mesh_.nelmnts, NGLLEM);
+    auto h_conn = View(mesh_.conn.data_handle(), mesh_.nelmnts, NGLLEM);
 
     // get corners for low resolution
     int nelmnts = mesh_.nelmnts;

@@ -25,9 +25,8 @@ compute_jacobian(int ielem,const double *gll_loc,
                 double *loc, double *deriv,
                 double &jaco_loc) const
 {
-    size_t offset = ielem * constants::NCTRLEM * constants::NDIM;
     compute_jacobian_one_element(
-        skelcoord.data_handle() + offset,
+        &skelcoord(ielem,0,0),
         const_cast<double*>(gll_loc),
         loc,deriv,
         jaco_loc

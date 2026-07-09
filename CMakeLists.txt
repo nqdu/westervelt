@@ -202,6 +202,9 @@ set(METIS_LIBRARIES metis)
 # WRAP all fetch content libraries in a single target
 add_library(ExternalLibraries INTERFACE)
 target_link_libraries(ExternalLibraries INTERFACE
+    ${MPI_C_LIBRARIES}
+    ${HDF5_C_LIBRARIES}
+    ${METIS_LIBRARIES}
     yaml-cpp
     fmt
     metis
@@ -225,7 +228,7 @@ add_subdirectory(${PROJECT_SOURCE_DIR}/src/generate_mesh)
 # add_subdirectory(${PROJECT_SOURCE_DIR}/src/solver)
 # add_subdirectory(${PROJECT_SOURCE_DIR}/src/cube2sph)
 # add_subdirectory(${PROJECT_SOURCE_DIR}/src/tomography)
-# add_subdirectory(${PROJECT_SOURCE_DIR}/app)
+add_subdirectory(${PROJECT_SOURCE_DIR}/app)
 # # add_subdirectory(${PROJECT_SOURCE_DIR}/src/adjoint)
 if(BUILD_TESTING)
   #add_subdirectory(${PROJECT_SOURCE_DIR}/tests)
