@@ -1,6 +1,6 @@
-#include "material/database.hpp"    
+#include "database/database.hpp"    
 #include "share/mpi/mpi.hpp"
-#include "share/gll/libgll.hpp"
+#include "share/quadrature/libgll.hpp"
 #include "share/io/IO.hpp"
 
 int main (int argc, char** argv) {
@@ -10,7 +10,6 @@ int main (int argc, char** argv) {
 
     // Initialize MPI
     mpi::initialize(&argc, &argv);
-    Kokkos::initialize(argc, argv);
     {
         // Initialize global vars
         wsem::libgll::initialize();
@@ -35,8 +34,6 @@ int main (int argc, char** argv) {
             false
         );
     }
-
-    Kokkos::finalize();
 
     // finalize MPI
     mpi::finalize();
