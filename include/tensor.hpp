@@ -18,8 +18,6 @@
     namespace WaveSem3D { namespace mdspan_ns = Kokkos; }
 #endif
 
-#include "numerical.hpp"
-
 namespace WaveSem3D
 {
 namespace detail

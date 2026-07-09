@@ -84,28 +84,28 @@ read_external_mesh()
     
     // read skeleton
     using constants::NCTRLEM;
-    ibool_skel.resize(nelmnts * NCTRLEM);
-    auto ibool_sk = View(ibool_skel.data(), nelmnts, NCTRLEM);
+    ibool_skel_store_.resize(nelmnts * NCTRLEM);
+    ibool_skel = View(ibool_skel_store_.data(), nelmnts, NCTRLEM);
     for(int ielem = 0; ielem < nelmnts; ielem ++) {
         for(int ictrl = 0; ictrl < NCTRLEM; ictrl ++) {
             int ip = HEX_GMSH_TABLE[ictrl];
-            fio >> ibool_sk(ielem,ip);
+            fio >> ibool_skel(ielem,ip);
         }
     }
 
     // copy to xmesh/ymesh/zmesh
-    xmesh0.resize(nelmnts * NCTRLEM);
-    ymesh0.resize(nelmnts * NCTRLEM);
-    zmesh0.resize(nelmnts * NCTRLEM);
-    auto xmesh = View(xmesh0.data(), nelmnts, NCTRLEM);
-    auto ymesh = View(ymesh0.data(), nelmnts, NCTRLEM);
-    auto zmesh = View(zmesh0.data(), nelmnts, NCTRLEM);
+    xmesh_store_.resize(nelmnts * NCTRLEM);
+    ymesh_store_.resize(nelmnts * NCTRLEM);
+    zmesh_store_.resize(nelmnts * NCTRLEM);
+    xmesh = View(xmesh_store_.data(), nelmnts, NCTRLEM);
+    ymesh = View(ymesh_store_.data(), nelmnts, NCTRLEM);
+    zmesh = View(zmesh_store_.data(), nelmnts, NCTRLEM);
     for(int ielem = 0; ielem < nelmnts; ielem ++) {
         for(int ictrl = 0; ictrl < NCTRLEM; ictrl ++) {
-            int ipt = ibool_sk(ielem,ictrl);
-            xmesh0[ielem * NCTRLEM + ictrl] = xx[ipt];
-            ymesh0[ielem * NCTRLEM + ictrl] = yy[ipt];
-            zmesh0[ielem * NCTRLEM + ictrl] = zz[ipt];
+            int ipt = ibool_skel(ielem,ictrl);
+            xmesh(ielem,ictrl) = xx[ipt];
+            ymesh(ielem,ictrl) = yy[ipt];
+            zmesh(ielem,ictrl) = zz[ipt];
 
         }
     }

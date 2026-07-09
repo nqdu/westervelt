@@ -125,11 +125,6 @@ create_coordinates_()
         x1D(ix,i) = XMIN + ix * dx + dx / (NCTRL-1) * i;
     }}
     
-    // mesh coordinates
-    auto xmesh = View(xmesh0.data(), nelmnts, NCTRL * NCTRL * NCTRL);
-    auto ymesh = View(ymesh0.data(), nelmnts, NCTRL * NCTRL * NCTRL);
-    auto zmesh = View(zmesh0.data(), nelmnts, NCTRL * NCTRL * NCTRL);
-
     // get z 
     int icount = 0;
     for(int ilayer = 0; ilayer < nlayers; ilayer++){
@@ -406,9 +401,12 @@ initialize(int nspec_in)
 
     // resize x/y/z mesh coordiate system
     using constants:: NCTRLEM;
-    xmesh0.resize(nelmnts * NCTRLEM);
-    ymesh0.resize(nelmnts * NCTRLEM);
-    zmesh0.resize(nelmnts * NCTRLEM);
+    xmesh_store_.resize(nelmnts * NCTRLEM);
+    ymesh_store_.resize(nelmnts * NCTRLEM);
+    zmesh_store_.resize(nelmnts * NCTRLEM);
+    xmesh = View(xmesh_store_.data(), nelmnts, NCTRLEM);
+    ymesh = View(ymesh_store_.data(), nelmnts, NCTRLEM);
+    zmesh = View(zmesh_store_.data(), nelmnts, NCTRLEM);
 }
 
 void MeshParams::
@@ -600,13 +598,14 @@ read_mesh_file()
 
     // compute skeleton connectivity and index
     using constants::NCTRLEM;
-    ibool_skel.resize(nelmnts * NCTRLEM);
+    ibool_skel_store_.resize(nelmnts * NCTRLEM);
+    ibool_skel = View(ibool_skel_store_.data(), nelmnts, NCTRLEM);
     if(myrank == 0){
-        get_unique(xmesh0.data(),ymesh0.data(),zmesh0.data(),
-                    ibool_skel.data(),nelmnts*NCTRLEM);
-        get_indirect_connectivity(ibool_skel.data(),nelmnts,NCTRLEM);
+        get_unique(xmesh.data_handle(),ymesh.data_handle(),zmesh.data_handle(),
+                    ibool_skel.data_handle(),nelmnts*NCTRLEM);
+        get_indirect_connectivity(ibool_skel.data_handle(),nelmnts,NCTRLEM);
     }
-    mpi::bcast(ibool_skel.data(),static_cast<int>(ibool_skel.size()),0);   
+    mpi::bcast(ibool_skel.data_handle(),static_cast<int>(ibool_skel.size()),0);
 
     // create material tables
     this -> create_material_tables_();

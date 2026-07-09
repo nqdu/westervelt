@@ -146,14 +146,11 @@ check_quality() const
     int myrank = mpi::rank();
     std::vector<double> aspect(nelmnts),skew(nelmnts);
 
-    // views    
-    auto skelcoord0 = View(&skelcoord[0], nelmnts, constants::NCTRLEM, constants::NDIM);
-
     // now loop to find the aspect ratio
     double max_len,min_len;
     for(int ielem = 0; ielem < nelmnts; ielem ++){
-        aspect[ielem] = get_aspect_ratio(&skelcoord0(ielem,0,0),max_len,min_len);
-        skew[ielem] = get_sknewness(&skelcoord0(ielem,0,0));
+        aspect[ielem] = get_aspect_ratio(&skelcoord(ielem,0,0),max_len,min_len);
+        skew[ielem] = get_sknewness(&skelcoord(ielem,0,0));
     }
 
     // get max aspec ratio
@@ -241,9 +238,9 @@ check_distance(Real &dmin_glob,Real &dmax_glob) const
     Real dmax = -1.0;
 
     // backup x/y/z
-    auto x = [&](int inode) -> Real { return globcoord[inode*NDIM + 0]; };
-    auto y = [&](int inode) -> Real { return globcoord[inode*NDIM + 1]; };
-    auto z = [&](int inode) -> Real { return globcoord[inode*NDIM + 2]; };
+    auto x = [&](int inode) -> Real { return globcoord(inode,0); };
+    auto y = [&](int inode) -> Real { return globcoord(inode,1); };
+    auto z = [&](int inode) -> Real { return globcoord(inode,2); };
 
     // loop acoustic and elastic media to find mesh qualities
     for(int ielem = 0; ielem < nelmnts; ielem ++){
@@ -251,24 +248,24 @@ check_distance(Real &dmin_glob,Real &dmax_glob) const
     for(int iy = 0; iy < NGLL; iy++){
     for(int ix = 0; ix < NGLL; ix++){
         int igll3 = INDEX2GLL(iz,iy,ix);
-        int inode = conn[ielem*NGLLEM + igll3];
+        int inode = conn(ielem,igll3);
         Real x0 = x(inode), y0 = y(inode), z0 = z(inode);
         if(iz > 0){
-            int idz = INDEX2GLL(iz-1,iy,ix), inodez = conn[ielem*NGLLEM + idz];
+            int idz = INDEX2GLL(iz-1,iy,ix), inodez = conn(ielem, idz);
             Real dz = hypot3(x0-x(inodez),y0-y(inodez),z0-z(inodez));
             dmin = std::min(dmin,dz);
             dmax = std::max(dmax,dz);
         }
 
         if(iy > 0){
-            int idy = INDEX2GLL(iz,iy-1,ix), inodey = conn[ielem*NGLLEM + idy];
+            int idy = INDEX2GLL(iz,iy-1,ix), inodey = conn(ielem, idy);
             Real dy = hypot3(x0-x(inodey),y0-y(inodey),z0-z(inodey));
             dmin = std::min(dmin,dy);
             dmax = std::max(dmax,dy); 
         }
 
         if(ix > 0){
-            int idx = INDEX2GLL(iz,iy,ix-1), inodex = conn[ielem*NGLLEM + idx];
+            int idx = INDEX2GLL(iz,iy,ix-1), inodex = conn(ielem, idx);
             Real dx = hypot3(x0-x(inodex),y0-y(inodex),z0-z(inodex));
             dmin = std::min(dmin,dx);
             dmax = std::max(dmax,dx);
@@ -295,9 +292,9 @@ check_elemsize(Real &dmin_glob,Real &dmax_glob) const
     using namespace constants;
     
     // backup x/y/z
-    auto x = [&](int inode) -> Real { return globcoord[inode*NDIM + 0]; };
-    auto y = [&](int inode) -> Real { return globcoord[inode*NDIM + 1]; };
-    auto z = [&](int inode) -> Real { return globcoord[inode*NDIM + 2]; };
+    auto x = [&](int inode) -> Real { return globcoord(inode,0); };
+    auto y = [&](int inode) -> Real { return globcoord(inode,1); };
+    auto z = [&](int inode) -> Real { return globcoord(inode,2); };
 
     // compute min distance and max velocity
     Real dmin = std::numeric_limits<Real> ::infinity(); 
@@ -309,24 +306,24 @@ check_elemsize(Real &dmin_glob,Real &dmax_glob) const
     for(int iy = 0; iy < NGLLY; iy += NGLLY-1){
     for(int ix = 0; ix < NGLLX; ix += NGLLX-1){
         int igll3 = INDEX2GLL(iz,iy,ix);
-        int inode = conn[ielem*NGLLEM + igll3];
+        int inode = conn(ielem,igll3);
         Real x0 = x(inode), y0 = y(inode), z0 = z(inode);
         if(iz > 0){
-            int idz = INDEX2GLL(0,iy,ix), inodez = conn[ielem*NGLLEM + idz];
+            int idz = INDEX2GLL(0,iy,ix), inodez = conn(ielem, idz);
             Real dz = hypot3(x0-x(inodez),y0-y(inodez),z0-z(inodez));
             dmin = std::min(dmin,dz);
             dmax = std::max(dmax,dz);
         }
 
         if(iy > 0){
-            int idy = INDEX2GLL(iz,0,ix), inodey = conn[ielem*NGLLEM + idy];
+            int idy = INDEX2GLL(iz,0,ix), inodey = conn(ielem, idy);
             Real dy = hypot3(x0-x(inodey),y0-y(inodey),z0-z(inodey));
             dmin = std::min(dmin,dy);
             dmax = std::max(dmax,dy); 
         }
 
         if(ix > 0){
-            int idx = INDEX2GLL(iz,iy,0), inodex = conn[ielem*NGLLEM + idx];
+            int idx = INDEX2GLL(iz,iy,0), inodex = conn(ielem, idx);
             Real dx = hypot3(x0-x(inodex),y0-y(inodex),z0-z(inodex));
             dmin = std::min(dmin,dx);
             dmax = std::max(dmax,dx);

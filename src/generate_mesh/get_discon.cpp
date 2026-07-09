@@ -91,9 +91,6 @@ get_coupling_surfaces(Mesh &mesh) const
     }
     using namespace constants;
 
-    auto discon_elems = View<const int, 2>(discon_elems_2d.data(), discon_elems_2d.size() / 2, 2);
-    auto ibool_skel_view = View<const int, 2>(ibool_skel.data(), nelmnts,NCTRLEM);
-
     // get #of discon faces
     int nfaces_ac_el = 0,nfaces_el_el = 0;
     std::vector<int> face_ac_el, face_el_el;
@@ -222,7 +219,7 @@ get_coupling_surfaces(Mesh &mesh) const
             // find contact faces/ielem/igll3 
             int ix1[2],iy1[2],iz1[2];
             int ix2[2],iy2[2],iz2[2];
-            get_contact_faces(ielemg1,ielemg2,ibool_skel_view,
+            get_contact_faces(ielemg1,ielemg2,ibool_skel,
                              ix1,iy1,iz1,ix2,iy2,iz2);
 
             // save in mesh for ielem_1
@@ -234,7 +231,7 @@ get_coupling_surfaces(Mesh &mesh) const
             for(int k = iz1[0]; k <= iz1[1]; k ++){
             for(int j = iy1[0]; j <= iy1[1]; j ++){
             for(int i = ix1[0]; i <= ix1[1]; i ++){
-                discon->gll_nodes1[n*NGLLSF + n1] = INDEX2GLL(k,j,i);
+                discon->gll_nodes1(n,n1) = INDEX2GLL(k,j,i);
                 n1 += 1;
             }}}
 
@@ -246,7 +243,7 @@ get_coupling_surfaces(Mesh &mesh) const
             for(int k = iz2[0]; k <= iz2[1]; k ++){
             for(int j = iy2[0]; j <= iy2[1]; j ++){
             for(int i = ix2[0]; i <= ix2[1]; i ++){
-                discon->gll_nodes2[n*NGLLSF + n1] = INDEX2GLL(k,j,i);
+                discon->gll_nodes2(n,n1) = INDEX2GLL(k,j,i);
                 n1 += 1;
             }}}
             
@@ -323,7 +320,7 @@ get_boundary_surfaces(Mesh &mesh) const
             for(int iy = yid[0]; iy <= yid[1]; iy ++ ) {
             for(int ix = xid[0]; ix <= xid[1]; ix ++) {
                 int igll3 = iz * NGLLSF + iy * NGLLX + ix;
-                bdry_sf.gll_nodes[iface * NGLLSF + igll2] = igll3;
+                bdry_sf.gll_nodes(iface,igll2) = igll3;
                 igll2 += 1;
             }}}
             iface += 1;

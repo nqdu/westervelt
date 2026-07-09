@@ -91,9 +91,9 @@ locate_points(const double *xin, const double *yin,
     double limit[NDIM][2] = {{inf,-inf},{inf,-inf},{inf,-inf}};
     for(int ielem = 0; ielem < nelmnts; ielem ++){
         for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
-            int ipt = conn[ielem*NGLLEM + igll3];
+            int ipt = conn(ielem,igll3);
             for(int idim = 0; idim < NDIM; idim ++){
-                double coord = globcoord[ipt*NDIM + idim];
+                double coord = globcoord(ipt,idim);
                 if(coord < limit[idim][0]) limit[idim][0] = coord;
                 if(coord > limit[idim][1]) limit[idim][1] = coord;
             }

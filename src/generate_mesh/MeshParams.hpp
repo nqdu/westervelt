@@ -62,11 +62,11 @@ public:
     std::unordered_map<std::string,std::vector<std::tuple<int,int>>> surface_map; // important surface map, key is surface name, value is list of (ielem,iside) for this surface
 
     // discontinuities
-    std::vector<int> discon_elems_2d; // elements on discontinuities.  //this array is only allocated for rank 0
+    View<int,2> discon_elems; // elements on discontinuities, shape(n_discon,2) = (ielem,iside)
 
     // mesh info
-    std::vector<double> xmesh0, ymesh0, zmesh0; // coordinates, shape(nelmnts,NCTRL^3)
-    std::vector<int> ibool_skel; // ibool for skeleton, shape(nelmnts,NCTRL^3)
+    View<double,2> xmesh,ymesh,zmesh; // coordinates, shape(nelmnts,NCTRL^3)
+    View<int,2> ibool_skel; // ibool for mesh, shape(nelmnts,NCTRL^3)
 
 
     std::vector<int> eparts; // shape(nelmnts) partition vector
@@ -120,6 +120,11 @@ private:
     void find_free_surface_();
     void find_fixed_surface_();
     void find_discontinuity_surface_();
+
+    // store vectors to mesh
+    std::vector<double> xmesh_store_,ymesh_store_,zmesh_store_; // shape(nelmnts*NCTRL^3)
+    std::vector<int> ibool_skel_store_; // shape(nelmnts*NCTRL^3)
+    std::vector<int> discon_elems_store_; // shape(n_discon*2
 };
 
 } // namespace WaveSem3D

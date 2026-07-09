@@ -65,7 +65,8 @@ build(
     // -------------------------------------------------------------
     // Communication metadata
     // -------------------------------------------------------------
-    nbr_indices.resize(comm_size);
+    nbr_indices_store_.resize(comm_size);
+    nbr_indices = View(nbr_indices_store_.data(), comm_size);
     for(int i = 0; i < comm_size; i++) {
         nbr_indices[i] = filter_indices[i];
     }
@@ -91,8 +92,10 @@ build(
     // -------------------------------------------------------------
     // Send/receive buffers (packed CSR layout: indexed by neighbor_ptr offsets)
     // -------------------------------------------------------------
-    buf_sd.resize(comm_size * ndim);
-    buf_rv.resize(comm_size * ndim);
+    buf_sd_store_.resize(comm_size * ndim);
+    buf_rv_store_.resize(comm_size * ndim);
+    buf_sd = View(buf_sd_store_.data(), comm_size, ndim);
+    buf_rv = View(buf_rv_store_.data(), comm_size, ndim);
 
     if(GPU_MODE) {
         this -> build_gpu();
@@ -108,20 +111,18 @@ build_gpu()
     dev_ptr = std::make_unique<PhysicsHaloDevice>();
 
     // allocate device buffers (comm_size and ndim are already set in build())
-    gpuErrchk(gpu::allocate(dev_ptr->buf_sd, comm_size * ndim));
-    gpuErrchk(gpu::allocate(dev_ptr->buf_rv, comm_size * ndim));
-    gpuErrchk(gpu::allocate(dev_ptr->nbr_indices, comm_size));
+    dev_ptr->nbr_indices = dev_ptr->dm_device.add<int>("nbr_indices",comm_size);
+    dev_ptr->buf_sd = dev_ptr->dm_device.add<Real>("buf_sd",comm_size,ndim);
+    dev_ptr->buf_rv = dev_ptr->dm_device.add<Real>("buf_rv",comm_size,ndim);
 
     // allocate pinned host buffers for staging
 #ifndef USE_GPU_AWARE_MPI
-    gpuErrchk(gpu::allocateHost(dev_ptr->h_buf_sd, comm_size * ndim));
-    gpuErrchk(gpu::allocateHost(dev_ptr->h_buf_rv, comm_size * ndim));
+    dev_ptr->h_buf_sd = dev_ptr->dm_host.add<Real>("h_buf_sd",comm_size,ndim);
+    dev_ptr->h_buf_rv = dev_ptr->dm_host.add<Real>("h_buf_rv",comm_size,ndim);
 #endif
 
     // copy neighbor indices to device (host -> device)
-    gpuErrchk(gpu::copy(dev_ptr->nbr_indices, nbr_indices.data(), comm_size, 0));
-
-    dev_ptr->is_build_ = true;
+    gpuErrchk(gpu::copy(dev_ptr->nbr_indices.data_handle(), nbr_indices.data_handle(), comm_size, 0));
 
 #endif
 }
@@ -136,20 +137,6 @@ PhysicsHalo::~PhysicsHalo()
         MPI_Comm_free(&comm_);
         comm_ = MPI_COMM_NULL;
     }
-}
-
-PhysicsHaloDevice::~PhysicsHaloDevice()
-{
-    if(is_build_ && gpu::GPU_MODE) {
-#ifdef USE_GPU
-        gpu::deallocate(buf_sd,buf_rv,nbr_indices);
-#ifndef USE_GPU_AWARE_MPI
-        gpu::deallocate(h_buf_sd,h_buf_rv);
-#endif
-
-#endif
-    }
-
 }
 
 static void 
@@ -186,8 +173,8 @@ async_send(View<const Real, 2> data)
     if (num_nbrs == 0) return;
 
     kernels::halo_pack_buffer(
-        View(nbr_indices.data(), comm_size),
-        View(buf_sd.data(), comm_size, ndim),
+        nbr_indices,
+        buf_sd,
         data
     );
 
@@ -197,7 +184,7 @@ async_send(View<const Real, 2> data)
     // -------------------------------------------------------------
     exchange(
         num_nbrs, nbr_ptr.data(), nbr_ranks.data(), ndim,
-        buf_sd.data(), buf_rv.data(),
+        buf_sd.data_handle(), buf_rv.data_handle(),
         req_sd, req_rv,
         comm_
     );
@@ -211,8 +198,8 @@ async_send_gpu(View<const Real, 2> data)
     if(num_nbrs == 0) return;
 
     kernels::halo_pack_buffer_gpu(
-        View(dev_ptr->nbr_indices, comm_size),
-        View(dev_ptr->buf_sd, comm_size, ndim),
+        dev_ptr->nbr_indices,
+        dev_ptr->buf_sd,
         data
     );
 
@@ -220,17 +207,22 @@ async_send_gpu(View<const Real, 2> data)
     // Stage to pinned host memory if not GPU-aware; otherwise pass device pointer
     // directly. Either way, ensure the pack kernel has finished before MPI reads it.
     // -------------------------------------------------------------
-    Real *buf_sd_ptr = dev_ptr->buf_sd;
-    Real *buf_rv_ptr = dev_ptr->buf_rv;
+    Real *buf_sd_ptr = dev_ptr->buf_sd.data_handle();
+    Real *buf_rv_ptr = dev_ptr->buf_rv.data_handle();
 
     // get compute_stream
     cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
 
 #ifndef USE_GPU_AWARE_MPI
     // deep_copy fences the default execution space for us.
-    gpu::copyAsync(dev_ptr->h_buf_sd, dev_ptr->buf_sd, comm_size * ndim, 1, compute_stream);
-    buf_sd_ptr = dev_ptr->h_buf_sd;
-    buf_rv_ptr = dev_ptr->h_buf_rv;
+    gpu::copyAsync(
+        dev_ptr->h_buf_sd.data_handle(), 
+        dev_ptr->buf_sd.data_handle(), 
+        comm_size * ndim, 1, 
+        compute_stream
+    );
+    buf_sd_ptr = dev_ptr->h_buf_sd.data_handle();
+    buf_rv_ptr = dev_ptr->h_buf_rv.data_handle();
 #endif
 
     // sync compute stream to ensure pack kernel and copyAsync are finished before MPI reads the buffer
@@ -266,8 +258,8 @@ async_update(View<Real, 2> data)
     // Unpack receive buffer in CSR layout: data(local_idx, :) += buf_rv(istart + ipt, :)
     // -------------------------------------------------------------
     kernels::halo_unpack_buffer(
-        View(nbr_indices.data(), comm_size),
-        View(buf_rv.data(), comm_size, ndim),
+        nbr_indices,
+        buf_rv,
         data
     );
 
@@ -289,7 +281,12 @@ async_update_gpu(View<Real, 2> data)
 
 #ifndef USE_GPU_AWARE_MPI
     // copy from pinned host memory to device
-    gpu::copyAsync(dev_ptr->buf_rv, dev_ptr->h_buf_rv, comm_size * ndim, 0, compute_stream);
+    gpu::copyAsync(
+        dev_ptr->buf_rv.data_handle(), 
+        dev_ptr->h_buf_rv.data_handle(), 
+        comm_size * ndim, 0, 
+        compute_stream
+    );
 #endif
 
     // sync compute stream to ensure copyAsync is finished before unpack kernel reads the buffer
@@ -299,8 +296,8 @@ async_update_gpu(View<Real, 2> data)
     // Unpack receive buffer in CSR layout: data(local_idx, :) += buf_rv(istart + ipt, :)
     // -------------------------------------------------------------
     kernels::halo_unpack_buffer_gpu(
-        View(dev_ptr->nbr_indices, comm_size),
-        View(dev_ptr->buf_rv, comm_size, ndim),
+        dev_ptr->nbr_indices,
+        dev_ptr->buf_rv,
         data
     );
 

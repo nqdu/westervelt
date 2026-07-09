@@ -109,18 +109,18 @@ write() const
     std::vector<Real> globcoord1(ndof * NDIM);
     std::vector<double> skelcoord1(nelmnts * NCTRLEM * NDIM);
     for(size_t i = 0; i < globcoord1.size(); i++) {
-        globcoord1[i] = globcoord[i] * (Real)SCALE_LENGTH;
+        globcoord1[i] = globcoord.data_handle()[i] * (Real)SCALE_LENGTH;
     }
     for(size_t i = 0; i < skelcoord1.size(); i++) {
-        skelcoord1[i] = skelcoord[i] * (double)SCALE_LENGTH;
+        skelcoord1[i] = skelcoord.data_handle()[i] * (double)SCALE_LENGTH;
     }
     fs.put_var("globcoord", globcoord1.data(), {ndof, NDIM});
     fs.put_var("skelcoord", skelcoord1.data(), {nelmnts, NCTRLEM,NDIM});
 
     // derivatives
-    fs.put_var("connectivity", conn.data(), {nelmnts, NGLLEM});
-    fs.put_var("jacodet", jacodet.data(), {nelmnts, NGLLEM});
-    fs.put_var("jacomat", jacomat.data(), {nelmnts, NDIM, NDIM, NGLLEM});
+    fs.put_var("connectivity", conn.data_handle(), {nelmnts, NGLLEM});
+    fs.put_var("jacodet", jacodet.data_handle(), {nelmnts, NGLLEM});
+    fs.put_var("jacomat", jacomat.data_handle(), {nelmnts, NDIM, NDIM, NGLLEM});
 
     // write coupling surfaces
     for(int icoup = 0; icoup < (int) CouplingSurfaceType::COUNT; icoup ++) {
@@ -132,12 +132,12 @@ write() const
             fs.create_group(name);
             name = name + "/";
             fs.put_var(name + "nfaces", &nfaces, {1});
-            fs.put_var(name + "gll_nodes1", bdry.gll_nodes1.data(), {nfaces, NGLLSF});
-            fs.put_var(name + "face_ielem1", bdry.face_ielem1.data(), {nfaces});
-            fs.put_var(name + "gll_nodes2", bdry.gll_nodes2.data(), {nfaces, NGLLSF});
-            fs.put_var(name + "face_ielem2", bdry.face_ielem2.data(), {nfaces});
-            fs.put_var(name + "jacoSFw", bdry.jacoSFw.data(), {nfaces, NGLLSF});
-            fs.put_var(name + "norm", bdry.norm.data(), {nfaces, NGLLSF, NDIM});
+            fs.put_var(name + "gll_nodes1", bdry.gll_nodes1.data_handle(), {nfaces, NGLLSF});
+            fs.put_var(name + "face_ielem1", bdry.face_ielem1.data_handle(), {nfaces});
+            fs.put_var(name + "gll_nodes2", bdry.gll_nodes2.data_handle(), {nfaces, NGLLSF});
+            fs.put_var(name + "face_ielem2", bdry.face_ielem2.data_handle(), {nfaces});
+            fs.put_var(name + "jacoSFw", bdry.jacoSFw.data_handle(), {nfaces, NGLLSF});
+            fs.put_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
         }
     }
 
@@ -145,9 +145,9 @@ write() const
     fs.put_attr("ENABLE_PML",&ENABLE_PML,1);
     fs.put_attr("ENABLE_SPONGE",&ENABLE_SPONGE,1);
     if(ENABLE_PML || ENABLE_SPONGE) {
-        fs.put_var("abs_damping_x", abs_damping_x.data(), {nelmnts_abs, NGLLEM});
-        fs.put_var("abs_damping_y", abs_damping_y.data(), {nelmnts_abs, NGLLEM});
-        fs.put_var("abs_damping_z", abs_damping_z.data(), {nelmnts_abs, NGLLEM});
+        fs.put_var("abs_damping_x", abs_damping_x.data_handle(), {nelmnts_abs, NGLLEM});
+        fs.put_var("abs_damping_y", abs_damping_y.data_handle(), {nelmnts_abs, NGLLEM});
+        fs.put_var("abs_damping_z", abs_damping_z.data_handle(), {nelmnts_abs, NGLLEM});
         fs.put_attr("abs_thickness_x",&abs_thickness_x,1);
         fs.put_attr("abs_thickness_y",&abs_thickness_y,1);
         fs.put_attr("abs_thickness_z",&abs_thickness_z,1);
@@ -160,10 +160,10 @@ write() const
         fs.create_group(name);
         name += "/";
         fs.put_var(name + "nfaces", &nfaces, {1});
-        fs.put_var(name + "gll_nodes", bdry.gll_nodes.data(), {nfaces, NGLLSF});
-        fs.put_var(name + "face_ielem", bdry.face_ielem.data(), {nfaces});
-        fs.put_var(name + "jacoSFw", bdry.jacoSFw.data(), {nfaces, NGLLSF});
-        fs.put_var(name + "norm", bdry.norm.data(), {nfaces, NGLLSF, NDIM});
+        fs.put_var(name + "gll_nodes", bdry.gll_nodes.data_handle(), {nfaces, NGLLSF});
+        fs.put_var(name + "face_ielem", bdry.face_ielem.data_handle(), {nfaces});
+        fs.put_var(name + "jacoSFw", bdry.jacoSFw.data_handle(), {nfaces, NGLLSF});
+        fs.put_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
         // save face_ptr for each physics type
         fs.put_var(name + "face_ptr", bdry.face_ptr.data(), {nphysics + 1});
@@ -172,8 +172,8 @@ write() const
     // abc inner/ outer points
     fs.put_var("npts_abs_inner", &npts_abs_inner, {1});
     fs.put_var("npts_abs_outer", &npts_abs_outer, {1});
-    fs.put_var("abs_inner_nodes", abs_inner_nodes.data(), {npts_abs_inner, 2});
-    fs.put_var("abs_outer_nodes", abs_outer_nodes.data(), {npts_abs_outer, 2});
+    fs.put_var("abs_inner_nodes", abs_inner_nodes.data_handle(), {npts_abs_inner, 2});
+    fs.put_var("abs_outer_nodes", abs_outer_nodes.data_handle(), {npts_abs_outer, 2});
 
     // write communication boundaries
     int comm_size = nbr_indices.size();
@@ -288,7 +288,7 @@ read()
     }
 
     // allocate space for coordinates
-    globcoord.resize(ndof*NDIM);
+    globcoord = this->add<Real>("globcoord", ndof, NDIM);
 
     // read material flag
     fs.get_var("is_abs", is_abs.data(), {nelmnts});
@@ -308,19 +308,19 @@ read()
 
     // coordinates
     if(myrank == 0) fmt::print("\nreading coordinates ...\n");
-    fs.get_var("globcoord", globcoord.data(), {ndof, NDIM});
+    fs.get_var("globcoord", globcoord.data_handle(), {ndof, NDIM});
     for(int inode = 0; inode < ndof; inode++) {
         for(int idim = 0; idim < NDIM; idim++) {
-            globcoord[inode*NDIM + idim] /= SCALE_LENGTH;
+            globcoord.data_handle()[inode*NDIM + idim] /= SCALE_LENGTH;
         }
     }
     Real coord[NDIM*2];
     for(int idim = 0; idim < NDIM; idim ++) {
-        coord[idim] = globcoord[0*NDIM + idim];
-        coord[idim + NDIM] = globcoord[0*NDIM + idim];
+        coord[idim] = globcoord(0,idim);
+        coord[idim + NDIM] = globcoord(0,idim);
         for(int inode = 1; inode < ndof; inode++) {
-            coord[idim] = std::min(coord[idim], globcoord[inode*NDIM + idim]);
-            coord[idim + NDIM] = std::max(coord[idim + NDIM], globcoord[inode*NDIM + idim]);
+            coord[idim] = std::min(coord[idim], globcoord(inode,idim));
+            coord[idim + NDIM] = std::max(coord[idim + NDIM], globcoord(inode,idim));
         }
     }
 
@@ -340,18 +340,18 @@ read()
     }
 
     // control points
-    fs.get_var("skelcoord", skelcoord.data(), {nelmnts, NCTRLEM,NDIM});
+    fs.get_var("skelcoord", skelcoord.data_handle(), {nelmnts, NCTRLEM,NDIM});
     for(size_t i = 0; i < skelcoord.size(); i++) {
-        skelcoord[i] /= (double)SCALE_LENGTH;
+        skelcoord.data_handle()[i] /= (double)SCALE_LENGTH;
     }
 
     // create KDTree
     this -> create_KDTree_();
 
     // derivatives
-    fs.get_var("connectivity", conn.data(), {nelmnts, NGLLEM});
-    fs.get_var("jacodet", jacodet.data(), {nelmnts, NGLLEM});
-    fs.get_var("jacomat", jacomat.data(), {nelmnts, NDIM, NDIM, NGLLEM});
+    fs.get_var("connectivity", conn.data_handle(), {nelmnts, NGLLEM});
+    fs.get_var("jacodet", jacodet.data_handle(), {nelmnts, NGLLEM});
+    fs.get_var("jacomat", jacomat.data_handle(), {nelmnts, NDIM, NDIM, NGLLEM});
 
     // read coupling surfaces
     std::vector<std::string> obj_names;
@@ -366,12 +366,12 @@ read()
             std::string name = "coupling_" + coupling_surface_names[icoup] + "/";
             fs.get_var(name + "nfaces", &nfaces, {1});
             discon.initialize(nfaces);
-            fs.get_var(name + "gll_nodes1", discon.gll_nodes1.data(), {nfaces, NGLLSF});
-            fs.get_var(name + "face_ielem1", discon.face_ielem1.data(), {nfaces});
-            fs.get_var(name + "gll_nodes2", discon.gll_nodes2.data(), {nfaces, NGLLSF});
-            fs.get_var(name + "face_ielem2", discon.face_ielem2.data(), {nfaces});
-            fs.get_var(name + "jacoSFw", discon.jacoSFw.data(), {nfaces, NGLLSF});
-            fs.get_var(name + "norm", discon.norm.data(), {nfaces, NGLLSF, NDIM});
+            fs.get_var(name + "gll_nodes1", discon.gll_nodes1.data_handle(), {nfaces, NGLLSF});
+            fs.get_var(name + "face_ielem1", discon.face_ielem1.data_handle(), {nfaces});
+            fs.get_var(name + "gll_nodes2", discon.gll_nodes2.data_handle(), {nfaces, NGLLSF});
+            fs.get_var(name + "face_ielem2", discon.face_ielem2.data_handle(), {nfaces});
+            fs.get_var(name + "jacoSFw", discon.jacoSFw.data_handle(), {nfaces, NGLLSF});
+            fs.get_var(name + "norm", discon.norm.data_handle(), {nfaces, NGLLSF, NDIM});
         }
     }
 
@@ -391,10 +391,10 @@ read()
         std::string name = "bdry_" + surface_name + "/";
         fs.get_var(name + "nfaces", &nfaces, {1});
         bdry.initialize(nfaces);
-        fs.get_var(name + "gll_nodes", bdry.gll_nodes.data(), {nfaces, NGLLSF});
-        fs.get_var(name + "face_ielem", bdry.face_ielem.data(), {nfaces});
-        fs.get_var(name + "jacoSFw", bdry.jacoSFw.data(), {nfaces, NGLLSF}); 
-        fs.get_var(name + "norm", bdry.norm.data(), {nfaces, NGLLSF, NDIM});
+        fs.get_var(name + "gll_nodes", bdry.gll_nodes.data_handle(), {nfaces, NGLLSF});
+        fs.get_var(name + "face_ielem", bdry.face_ielem.data_handle(), {nfaces});
+        fs.get_var(name + "jacoSFw", bdry.jacoSFw.data_handle(), {nfaces, NGLLSF}); 
+        fs.get_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
         // sort the boundary faces 
         bdry.sort(elem_counts.data(),elem_offset.data(),nphysics);
@@ -413,9 +413,9 @@ read()
         fs.get_attr("abs_thickness_x",&abs_thickness_x,1);
         fs.get_attr("abs_thickness_y",&abs_thickness_y,1);
         fs.get_attr("abs_thickness_z",&abs_thickness_z,1);
-        fs.get_var("abs_damping_x", abs_damping_x.data(), {nelmnts_abs, NGLLEM});
-        fs.get_var("abs_damping_y", abs_damping_y.data(), {nelmnts_abs, NGLLEM});
-        fs.get_var("abs_damping_z", abs_damping_z.data(), {nelmnts_abs, NGLLEM});
+        fs.get_var("abs_damping_x", abs_damping_x.data_handle(), {nelmnts_abs, NGLLEM});
+        fs.get_var("abs_damping_y", abs_damping_y.data_handle(), {nelmnts_abs, NGLLEM});
+        fs.get_var("abs_damping_z", abs_damping_z.data_handle(), {nelmnts_abs, NGLLEM});
     }
 
     if(ENABLE_SPONGE) {
@@ -424,10 +424,10 @@ read()
     // abc inner/ outer points
     fs.get_var("npts_abs_inner", &npts_abs_inner, {1});
     fs.get_var("npts_abs_outer", &npts_abs_outer, {1});
-    abs_inner_nodes.resize(npts_abs_inner * 2);
-    abs_outer_nodes.resize(npts_abs_outer * 2);
-    fs.get_var("abs_inner_nodes", abs_inner_nodes.data(), {npts_abs_inner, 2});
-    fs.get_var("abs_outer_nodes", abs_outer_nodes.data(), {npts_abs_outer, 2});
+    abs_inner_nodes = this->add<int>("abs_inner_nodes", npts_abs_inner, 2);
+    abs_outer_nodes = this->add<int>("abs_outer_nodes", npts_abs_outer, 2);
+    fs.get_var("abs_inner_nodes", abs_inner_nodes.data_handle(), {npts_abs_inner, 2});
+    fs.get_var("abs_outer_nodes", abs_outer_nodes.data_handle(), {npts_abs_outer, 2});
 
     // read communication boundaries
     if(myrank == 0) fmt::print("\nreading Communication layers ...\n");

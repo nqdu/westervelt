@@ -450,8 +450,8 @@ get_MPI_boundaries(Mesh &mesh)
 
         enumerate_contact(
             ielem,ielemg,corners,ncorner,
-            View<const int, 2>(ibool_skel.data(), nelmnts, NCTRL * NCTRL * NCTRL),
-            View<const int, 2>(mesh.conn.data(), mesh.nelmnts, constants::NGLLEM),
+            ibool_skel,
+            mesh.conn,
             keyed[loc]
         );
     }

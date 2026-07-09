@@ -3,6 +3,8 @@
 #include "constants.hpp"
 #include "share/misc/KDTree.hpp"
 
+#include <cstring>
+
 namespace WaveSem3D {
 
 /**
@@ -14,11 +16,14 @@ void BoundaryFaces::
 initialize(int nfaces_in)
 {
     using constants ::NGLLSF;
+
+    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+
     nfaces = nfaces_in;
-    gll_nodes.resize(nfaces * NGLLSF);
-    face_ielem.resize(nfaces);
-    jacoSFw.resize(nfaces * NGLLSF);
-    norm.resize(nfaces * NGLLSF * constants::NDIM);
+    gll_nodes = dm_ptr->add<int>("gll_nodes", nfaces,NGLLSF);
+    face_ielem = dm_ptr->add<int>("face_ielem", nfaces);
+    jacoSFw = dm_ptr->add<Real>("jacoSFw", nfaces,NGLLSF);
+    norm = dm_ptr->add<Real>("norm", nfaces,NGLLSF,constants::NDIM);
 }
 
 /**
@@ -72,10 +77,10 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
         sorted_face_ielem[i] = face_ielem[original_index];
         for(int j = 0; j < NGLLSF; ++j) {
             int idx = i * NGLLSF + j;
-            sorted_gll_nodes[idx] = gll_nodes[original_index * NGLLSF + j];
-            sorted_jacoSFw[idx] = jacoSFw[original_index * NGLLSF + j];
+            sorted_gll_nodes[idx] = gll_nodes(original_index,j);
+            sorted_jacoSFw[idx] = jacoSFw(original_index,j);
             for(int d = 0; d < NDIM; ++d) {
-                sorted_norm[idx * NDIM + d] = norm[(original_index * NGLLSF + j) * NDIM + d];
+                sorted_norm[idx * NDIM + d] = norm(original_index,j,d);
             }
         }
     }
@@ -99,10 +104,10 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
     }
 
     // copy to the original arrays
-    memcpy(gll_nodes.data(), sorted_gll_nodes.data(), sizeof(int) * nfaces * NGLLSF);
-    memcpy(face_ielem.data(), sorted_face_ielem.data(), sizeof(int) * nfaces);
-    memcpy(jacoSFw.data(), sorted_jacoSFw.data(), sizeof(Real) * nfaces * NGLLSF);
-    memcpy(norm.data(), sorted_norm.data(), sizeof(Real) * nfaces * NGLLSF * NDIM);
+    memcpy(gll_nodes.data_handle(), sorted_gll_nodes.data(), sizeof(int) * nfaces * NGLLSF);
+    memcpy(face_ielem.data_handle(), sorted_face_ielem.data(), sizeof(int) * nfaces);
+    memcpy(jacoSFw.data_handle(), sorted_jacoSFw.data(), sizeof(Real) * nfaces * NGLLSF);
+    memcpy(norm.data_handle(), sorted_norm.data(), sizeof(Real) * nfaces * NGLLSF * NDIM);
 
 }
 
@@ -125,12 +130,15 @@ initialize(int nfaces_in)
 {
     using constants ::NGLLSF;
     nfaces = nfaces_in;
-    gll_nodes1.resize(nfaces*NGLLSF);
-    face_ielem1.resize(nfaces);
-    gll_nodes2.resize(nfaces*NGLLSF);
-    face_ielem2.resize(nfaces);
-    jacoSFw.resize(nfaces*NGLLSF);
-    norm.resize(nfaces*NGLLSF*constants::NDIM);
+
+    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+
+    gll_nodes1 = dm_ptr->add<int>("gll_nodes1", nfaces,NGLLSF);
+    face_ielem1 = dm_ptr->add<int>("face_ielem1", nfaces);
+    gll_nodes2 = dm_ptr->add<int>("gll_nodes2", nfaces,NGLLSF);
+    face_ielem2 = dm_ptr->add<int>("face_ielem2", nfaces);
+    jacoSFw = dm_ptr->add<Real>("jacoSFw", nfaces,NGLLSF);
+    norm = dm_ptr->add<Real>("norm", nfaces,NGLLSF,constants::NDIM);
 }
 
 void CouplingFaces::to_device()
@@ -152,9 +160,9 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
     physics_batches = layout;
 
     // resize connectivity matrix and jacobian
-    conn.resize(nelmnts * NGLLEM);
-    jacomat.resize(nelmnts * NDIM * NDIM * NGLLEM);
-    jacodet.resize(nelmnts * NGLLEM);
+    conn = this->add<int>("conn", nelmnts, NGLLEM);
+    jacomat = this->add<Real>("jacomat", nelmnts, NDIM, NDIM, NGLLEM);
+    jacodet = this->add<Real>("jacodet", nelmnts, NGLLEM);
 
     // element material type
     elem_phy_type.resize(nelmnts);
@@ -168,7 +176,7 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
     colors.resize(nelmnts);
 
     // coordinates
-    skelcoord.resize(nelmnts * NCTRLEM * NDIM);
+    skelcoord = this->add<double>("skelcoord", nelmnts, NCTRLEM, NDIM);
 
     // check if has material
     int nmaterials = layout.size();
@@ -222,9 +230,9 @@ initialize_abs(int nelmnts_abs_in,bool enable_pml,bool enable_taper)
     this -> ENABLE_SPONGE = enable_taper;
 
     if(ENABLE_PML || ENABLE_SPONGE) {
-        abs_damping_x.resize(nelmnts_abs * NGLLEM);
-        abs_damping_y.resize(nelmnts_abs * NGLLEM);
-        abs_damping_z.resize(nelmnts_abs * NGLLEM);
+        abs_damping_x = this->add<Real>("abs_damping_x", nelmnts_abs, NGLLEM);
+        abs_damping_y = this->add<Real>("abs_damping_y", nelmnts_abs, NGLLEM);
+        abs_damping_z = this->add<Real>("abs_damping_z", nelmnts_abs, NGLLEM);
     }
     
     if(ENABLE_SPONGE) {
@@ -246,8 +254,7 @@ create_KDTree_()
     for(int idim = 0; idim < NDIM; idim ++) {
         double s = 0.;
         for(int ic = 0; ic < NCTRLEM; ic ++){
-            long idx = iel * NCTRLEM * NDIM + ic * NDIM + idim;
-            s += skelcoord[idx];
+            s += skelcoord(iel,ic,idim);
         }
         md_pts[iel][idim] = s / NCTRLEM;
     }}
@@ -258,7 +265,7 @@ create_KDTree_()
  * @brief build global to local dof mapping for this material
  * 
  * @param mat_type material type index
- * @param global_id_lookup lookup table for global to local dof mapping
+ * @param global_id_lookup lookup table for global to local dof mapping, shape(mesh.ndof)
  * @return int number of dof for this material
  */
 int Mesh::
@@ -269,7 +276,6 @@ build_material_dof_table(
 {   
     // set -1 to all
     std::fill(global_id_lookup, global_id_lookup + ndof, -1);
-    auto h_conn = View(conn.data(),nelmnts,constants::NGLLEM);
 
     // now loop each elemnt in this material
     int ndof_mat = 0;
@@ -277,7 +283,7 @@ build_material_dof_table(
     int nelem_mat = elem_counts[mat_type];
     for(int ielem = start_elem; ielem < start_elem + nelem_mat; ielem ++){
         for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
-            int gid = h_conn(ielem,igll3);
+            int gid = conn(ielem,igll3);
             if(global_id_lookup[gid] == -1) {
                 global_id_lookup[gid] = ndof_mat;
                 ndof_mat += 1;
@@ -309,7 +315,7 @@ build_material_connectivity(
     for(int ielem = 0; ielem < nelem_mat; ielem ++){
         int glob_ielem = ielem + start_elem;
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-            int gid = conn[glob_ielem * NGLLEM + igll3];
+            int gid = conn(glob_ielem,igll3);
             conn_mat[ielem * NGLLEM + igll3] = global_id_lookup[gid];
         }
     }
@@ -322,11 +328,10 @@ build_material_connectivity(
  */
 int Mesh::
 build_global_connectivity(
-   std::vector<int> &conn_global
+   View<int,2> conn_glob
 ) const
 {
     using namespace constants;
-    conn_global.resize(nelmnts * NGLLEM);
 
     std::vector<int> global_id_lookup(ndof);
 
@@ -347,7 +352,7 @@ build_global_connectivity(
             int glob_ielem = ielem + start_elem;
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
                 int id = conn_mat[ielem * NGLLEM + igll3];
-                conn_global[glob_ielem * NGLLEM + igll3] = id + dof_per_mat[im]; // global id = local id + offset for this material
+                conn_glob(glob_ielem, igll3) = id + dof_per_mat[im]; // global id = local id + offset for this material
             }
         }
     }

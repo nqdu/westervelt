@@ -2,7 +2,7 @@
 #define _WAVESEM_HALOSYNC_H
 
 #include "constants.hpp"
-#include "tensor.hpp"
+#include "DataManager.hpp"
 #include "share/mpi/mpi.hpp"
 
 #include <memory>
@@ -12,12 +12,12 @@ namespace WaveSem3D {
 // gpu counterpart of the halo exchange, using pinned host buffers for staging
 struct PhysicsHaloDevice {
 
-    bool is_build_ = false;
-    Real *buf_sd = nullptr, *buf_rv = nullptr; // raw pointer to device buffer, shape(comm_size,ndim)
-    int *nbr_indices = nullptr; // shape(comm_size)
-    Real *h_buf_sd = nullptr, *h_buf_rv = nullptr; // raw pointer to host pinned buffer, shape(comm_size,ndim)
+    View<int,1> nbr_indices;
+    View<Real,2> buf_sd,buf_rv; // shape(comm_size,ndim), send and receive buffers
+    View<Real,2> h_buf_sd,h_buf_rv; // shape(comm_size,ndim), send and receive buffers on host pinned memory
 
-    ~PhysicsHaloDevice();
+    DataManager dm_device = DataManager(detail::MemorySpace::Device);
+    DataManager dm_host = DataManager(detail::MemorySpace::Pinned);
 };
 
 struct PhysicsHalo
@@ -34,9 +34,9 @@ struct PhysicsHalo
     std::vector<MPI_Request> req_sd,req_rv; /// shape(num_nbrs)
 
     // buffers for sending and receiving data, shape(comm_size,ndim)
-    std::vector<int> nbr_indices; // shape(comm_size), nbr_indices[i] is the local index of the i-th point to communicate
-    std::vector<Real> buf_sd,buf_rv; // shape(comm_size,ndim), send and receive buffers
-
+    View<int,1> nbr_indices;
+    View<Real,2> buf_sd,buf_rv; // shape(comm_size,ndim), send and receive buffers
+    
     // device
     std::unique_ptr<PhysicsHaloDevice> dev_ptr = nullptr;
 
@@ -62,6 +62,10 @@ struct PhysicsHalo
 
 private:
     MPI_Comm comm_ = MPI_COMM_NULL;
+
+    // storage
+    std::vector<int> nbr_indices_store_;
+    std::vector<Real> buf_sd_store_, buf_rv_store_;
 };
 
 } // namespace WaveSem3D

@@ -27,7 +27,7 @@ compute_jacobian(int ielem,const double *gll_loc,
 {
     size_t offset = ielem * constants::NCTRLEM * constants::NDIM;
     compute_jacobian_one_element(
-        skelcoord.data() + offset,
+        skelcoord.data_handle() + offset,
         const_cast<double*>(gll_loc),
         loc,deriv,
         jaco_loc
@@ -50,12 +50,6 @@ void Mesh ::compute_jacobian()
     double deriv[NDIM*NDIM];
     double locs[NDIM];
 
-    // views
-    auto h_conn = View(conn.data(), nelmnts, NGLLEM);
-    auto h_jacomat = View(jacomat.data(), nelmnts, NDIM, NDIM, NGLLEM);
-    auto h_jacodet = View(jacodet.data(), nelmnts, NGLLEM);
-    auto globcoord0 = View(globcoord.data(), ndof,NDIM);
-
     // update jacobians
     for(int ielem = 0; ielem < nelmnts; ielem ++){
     for(int iz = 0; iz < NGLLZ; iz ++){
@@ -65,18 +59,18 @@ void Mesh ::compute_jacobian()
         int igll3 = INDEX2GLL(iz,iy,ix);
         double gll_loc[NDIM] = {knots[ix],knots[iy],knots[iz]};
         double jacol;
-        int inode = h_conn(ielem,igll3);
+        int inode = conn(ielem,igll3);
         this -> compute_jacobian(ielem,gll_loc,locs,deriv,jacol);
 
-        for(int i = 0; i < NDIM; i ++) globcoord0(inode,i) = locs[i];
+        for(int i = 0; i < NDIM; i ++) globcoord(inode,i) = locs[i];
 
         // copy to jacobian matrix
-        h_jacomat(ielem,0,0,igll3) = deriv[0]; h_jacomat(ielem,0,1,igll3) = deriv[1];
-        h_jacomat(ielem,0,2,igll3) = deriv[2]; h_jacomat(ielem,1,0,igll3) = deriv[3];
-        h_jacomat(ielem,1,1,igll3) = deriv[4]; h_jacomat(ielem,1,2,igll3) = deriv[5];
-        h_jacomat(ielem,2,0,igll3) = deriv[6]; h_jacomat(ielem,2,1,igll3) = deriv[7];
-        h_jacomat(ielem,2,2,igll3) = deriv[8];
-        h_jacodet(ielem,igll3) = jacol;
+        jacomat(ielem,0,0,igll3) = deriv[0]; jacomat(ielem,0,1,igll3) = deriv[1];
+        jacomat(ielem,0,2,igll3) = deriv[2]; jacomat(ielem,1,0,igll3) = deriv[3];
+        jacomat(ielem,1,1,igll3) = deriv[4]; jacomat(ielem,1,2,igll3) = deriv[5];
+        jacomat(ielem,2,0,igll3) = deriv[6]; jacomat(ielem,2,1,igll3) = deriv[7];
+        jacomat(ielem,2,2,igll3) = deriv[8];
+        jacodet(ielem,igll3) = jacol;
     }}}}
 
     to_device();
@@ -92,10 +86,12 @@ void Mesh ::compute_jacobian()
  * @param[out] normal normal vectors 
  */
 void Mesh::
-compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem, 
-                const std::vector<int> &bdry_igll30,
-                std::vector<Real> &jacoSFw0, 
-                std::vector<Real> &normal0) const
+compute_jacobianSF(
+    int nfaces,View<const int,1> bdry_ielem, 
+    View<const int,2> bdry_igll3,
+    View<Real,2> jacoSFw, 
+    View<Real,3> normal
+) const
 {
     using namespace constants;
     using libgll::knots, libgll::wgll;
@@ -103,13 +99,6 @@ compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem,
     auto INDEX2GLL = [](int k, int j, int i){
         return k * NGLLX * NGLLY + j * NGLLX + i;
     };
-
-    auto h_conn = View(&conn[0], nelmnts, NGLLEM);
-    auto h_skelcoord = View(skelcoord.data(), nelmnts, NCTRLEM, NDIM);
-    auto jacoSFw = View(jacoSFw0.data(), nfaces, NGLLSF);
-    auto normal = View(normal0.data(), nfaces, NGLLSF, NDIM);
-    auto bdry_igll3 = View(bdry_igll30.data(), nfaces, NGLLSF);
-    auto globcoord0 = View(globcoord.data(), ndof, NDIM);
 
     // control nodes and polynomial
     const int nc2 = NCTRL * NCTRL;
@@ -134,9 +123,9 @@ compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem,
         for(int iy = yid[0]; iy <= yid[1]; iy++){
         for(int ix = xid[0]; ix <= xid[1]; ix++){
             int idx = iz * NCTRL * NCTRL + iy * NCTRL + ix;
-            nodex[n] = h_skelcoord(ielem,idx,0);
-            nodey[n] = h_skelcoord(ielem,idx,1); 
-            nodez[n] = h_skelcoord(ielem,idx,2);
+            nodex[n] = skelcoord(ielem,idx,0);
+            nodey[n] = skelcoord(ielem,idx,1); 
+            nodez[n] = skelcoord(ielem,idx,2);
             n += 1;
         }}}
 
@@ -178,33 +167,33 @@ compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem,
             double jaco = std::sqrt(nx*nx + ny * ny + nz * nz);
 
             // make sure the normal vector is outside the element
-            int inode = h_conn(ielem,bdry_igll3(iface,igll2));
+            int inode = conn(ielem,bdry_igll3(iface,igll2));
             int inode1;
             switch (iside)
             {
             case 0:
-                inode1 = h_conn(ielem,INDEX2GLL(0,0,NGLLX-1));
+                inode1 = conn(ielem,INDEX2GLL(0,0,NGLLX-1));
                 /* code */
                 break;
             case 1:
-                inode1 = h_conn(ielem,INDEX2GLL(0,0,0));
+                inode1 = conn(ielem,INDEX2GLL(0,0,0));
                 break;
             case 2:
-                inode1 = h_conn(ielem,INDEX2GLL(0,NGLLY-1,0));
+                inode1 = conn(ielem,INDEX2GLL(0,NGLLY-1,0));
                 break; 
             case 3:
-                inode1 = h_conn(ielem,INDEX2GLL(0,0,0));
+                inode1 = conn(ielem,INDEX2GLL(0,0,0));
                 break;
             case 4:
-                inode1 = h_conn(ielem,INDEX2GLL(NGLLZ - 1,0,0));
+                inode1 = conn(ielem,INDEX2GLL(NGLLZ - 1,0,0));
                 break;
             default:
-                inode1 = h_conn(ielem,INDEX2GLL(0,0,0));
+                inode1 = conn(ielem,INDEX2GLL(0,0,0));
                 break;
             }
-            Real v[3] = {globcoord0(inode1,0) - globcoord0(inode,0),
-                            globcoord0(inode1,1) - globcoord0(inode,1),
-                            globcoord0(inode1,2) - globcoord0(inode,2)};
+            Real v[3] = {globcoord(inode1,0) - globcoord(inode,0),
+                            globcoord(inode1,1) - globcoord(inode,1),
+                            globcoord(inode1,2) - globcoord(inode,2)};
             Real sig = 1.;
             if(v[0] * nx + v[1] * ny + v[2] * nz > 0.) sig = -1;
 

@@ -13,9 +13,9 @@ namespace gpu
 {
 
 using gpuError_t = cudaError_t;
-auto gpuSuccess_t = cudaSuccess;
+inline constexpr auto gpuSuccess_t = cudaSuccess;
 using gpuStream_t = cudaStream_t;
-using gpuGetErrorString = decltype(&cudaGetErrorString);
+inline constexpr auto gpuGetErrorString = cudaGetErrorString;
 
 
 // #elif __hipcc__
@@ -27,7 +27,7 @@ namespace detail {
  * compute nextpow2 for 
  */
 // Aligns any size up to the nearest multiple of 'alignment' (e.g., 128 bytes)
-size_t alignUp(size_t size, size_t alignment = 128) {
+inline size_t alignUp(size_t size, size_t alignment = 128) {
     return (size + alignment - 1) & ~(alignment - 1);
 }
 } // namespace detail
@@ -66,7 +66,7 @@ gpuError_t allocate2D(T *&ptr, size_t height, size_t width)
     size_t dpitch = detail::alignUp(spitch); // Align to 128 bytes
 
     // 1. Allocate pitched 2D memory
-    return cudaMallocPitch((void**)&ptr, &pitch, width, height);
+    return cudaMallocPitch((void**)&ptr, &dpitch, width, height);
 
 }
 

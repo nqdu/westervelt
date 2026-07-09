@@ -5,9 +5,10 @@
 #include "share/mpi/mpi.hpp"
 #include "share/misc/KDTree.hpp"
 
+#include "DataManager.hpp"
+#include <unordered_map>
 
 #include <vector>
-#include <map>
 
 namespace WaveSem3D {
 
@@ -19,12 +20,12 @@ struct BoundaryFaces {
     int nfaces = 0; // no. of faces in each side of this boundary
     
     // element/ igll3 pair
-    std::vector<int> gll_nodes; // gll index for inner media on each face, shape(nfaces,NGLLSF)
-    std::vector<int> face_ielem; // element index, shape(nfaces) for inner medium
+    View<int,2> gll_nodes; // gll index for inner media on each face, shape(nfaces,NGLLSF)
+    View<int,1> face_ielem; // element index, shape(nfaces) for inner medium
 
     // jacobian2D and normal vector
-    std::vector<Real> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
-    std::vector<Real> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point to outer medium
+    View<Real,2> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
+    View<Real,3> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point to outer medium
 
     // face id for each physics type, shape(nphysics + 1), csr vector
     std::vector<int> face_ptr; // face id range: for physics i, [face_ptr[i],face_ptr[i+1])
@@ -33,6 +34,10 @@ struct BoundaryFaces {
     void initialize(int nfaces_in);
     void to_device();
     void sort(const int *elem_counts, const int *elem_offset, int nphysics);
+
+private:
+private:
+    std::unique_ptr<DataManager> dm_ptr;
 };
 
 
@@ -49,20 +54,23 @@ struct CouplingFaces {
     int nfaces; // no. of faces in each side of this coupling boundary
     
     // element/ igll3 pair for material a
-    std::vector<int> gll_nodes1; // gll index for material 1, shape(nfaces,NGLLSF)
-    std::vector<int> face_ielem1; // element index, shape(nfaces) for material a
+    View<int,2> gll_nodes1; // gll index for material 1, shape(nfaces,NGLLSF)
+    View<int,1> face_ielem1; // element index, shape(nfaces) for material a
 
     // media b
-    std::vector<int> gll_nodes2; // gll index for material b, shape(nfaces,NGLLSF)
-    std::vector<int> face_ielem2; // element index, shape(nfaces), for material b
+    View<int,2> gll_nodes2; // gll index for material b, shape(nfaces,NGLLSF)
+    View<int,1> face_ielem2; // element index, shape(nfaces), for material b
 
     // jacobian2D and normal vector
-    std::vector<Real> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
-    std::vector<Real> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point from a to b
+    View<Real,2> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
+    View<Real,3> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point from a to b
 
     CouplingFaces() : nfaces(0) {};
     void initialize(int nfaces_in);
     void to_device();
+
+private:
+    std::unique_ptr<DataManager> dm_ptr; // DataManager for coupling face data
 };
 
 struct PhysicsBatch {
@@ -111,16 +119,16 @@ public:
     std::vector<int> colors; // shape(nelmnts)
 
     // connectivity matrix, shape (nelmnts,NGLLEM)
-    std::vector<int> conn;
+    View<int,2> conn;
     
     // jacobians
     // rmat3 jacomat; // shape(nelmnts,NDIM*NDIM,NGLLEM)
-    std::vector<Real> jacomat; // shape(nelmnts,NDIM,NDIM,NGLLEM)
-    std::vector<Real> jacodet; // shape(nelmnts,NGLLEM)
+    View<Real,4> jacomat; // shape(nelmnts,NDIM,NDIM,NGLLEM)
+    View<Real,2> jacodet; // shape(nelmnts,NGLLEM)
 
     // PML
     bool ENABLE_PML;
-    std::vector<Real> abs_damping_x,abs_damping_y,abs_damping_z; // damping profile (d/dmax) shape(nelmnts_abs,NGLLEM)
+    View<Real,2> abs_damping_x,abs_damping_y,abs_damping_z; // damping profile (d/dmax) shape(nelmnts_abs,NGLLEM)
     Real abs_thickness_x,abs_thickness_y,abs_thickness_z; // PML thickness in each direction
 
     // sponge variables
@@ -128,13 +136,14 @@ public:
 
     // absorbing layer inner and outer boundary 
     int npts_abs_inner,npts_abs_outer; // no. of pml nodes
-    std::vector<int> abs_inner_nodes, abs_outer_nodes; // shape(npts,2)
+    View<int,2> abs_inner_nodes,abs_outer_nodes; // shape(npts,2)
 
     // skeleton coordiantes
-    std::vector<double> skelcoord;// control points, shape(nelemts,NCTRLEM,NDIM)
+    View<double,3> skelcoord; // control points, shape(nelemts,NCTRLEM,NDIM)
+    // std::vector<double> skelcoord;// control points, shape(nelemts,NCTRLEM,NDIM)
 
     // physical coordinates, shape (nptstot,NDIM)
-    std::vector<Real> globcoord; // shape (nptstot,NDIM)
+    View<Real,2> globcoord; // shape (nptstot,NDIM)
 
     // Boundary surfaces
     std::unordered_map<std::string,BoundaryFaces> boundary_surfaces; // boundary surfaces, key is surface name, value is boundary face info for this surface
@@ -149,6 +158,11 @@ public:
     std::vector<int> nbr_ranks; // shape(num_nbrs), neighbor_ranks[i] is the rank of neighbor i
     std::vector<int> nbr_indices; // shape(nbr_ptr[num_nbrs])
 
+    // external code allocates through here
+    template<typename T, typename... Extents>
+    auto add(const std::string& name, Extents... exts) {
+        return dm_.add<T>(name, exts...);
+    }
 
     // functions
     void initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout);
@@ -178,10 +192,10 @@ public:
                     double &jaco) const;
     void compute_jacobian();
     void
-    compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem, 
-                    const std::vector<int> &bdry_igll3,
-                    std::vector<Real> &jacoSFw, 
-                    std::vector<Real> &normal) const;
+    compute_jacobianSF(int nfaces,View<const int,1> bdry_ielem, 
+                    View<const int,2> bdry_igll3,
+                    View<Real,2> jacoSFw, 
+                    View<Real,3> normal) const;
 
     // PML inner nodes
     void find_abs_inner_nodes();
@@ -211,7 +225,7 @@ public:
     ) const;
 
     int build_global_connectivity(
-        std::vector<int> &conn_global
+        View<int,2> conn_glob
     ) const;
 
     void create_global_neighbor_info(
@@ -229,9 +243,12 @@ public:
 private:
     kdt::KDTree kdtree_; // to search the nearest k elements
     void create_KDTree_();
+
+    // DataManager for mesh data, to manage the memory on host and device
+    DataManager dm_ = DataManager(detail::MemorySpace::Host);
 };
 
-} // end namespace wavesem2d
+} // end namespace WaveSem3D
 
 
 #endif

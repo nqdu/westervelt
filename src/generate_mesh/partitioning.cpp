@@ -30,14 +30,13 @@ partition(){
         // get discons 
         int ntypes = domain_phy_type.size();
         std::vector<std::vector<std::tuple<int,int>>> dis_elm;
-        auto ibool_skel_view = View<const int, 2>(ibool_skel.data(), nelmnts, NCTRLEM);
-        find_media_discon(ibool_skel_view,elem_mat_id.data(),ntypes,dis_elm);
+        find_media_discon(ibool_skel,elem_mat_id.data(),ntypes,dis_elm);
         int ns = 0;
         for(int it = 0; it < ntypes * (ntypes-1)/2; it ++){
             ns += dis_elm[it].size();
         }
-        discon_elems_2d.resize(ns*2);
-        auto discon_elems = View(discon_elems_2d.data(), ns, 2);
+        discon_elems_store_.resize(ns * 2);
+        discon_elems = View(discon_elems_store_.data(), ns, 2);
         ns = 0;
         for(int it = 0; it < ntypes * (ntypes-1)/2; it ++){
         for(auto &p : dis_elm[it]) {
@@ -53,7 +52,7 @@ partition(){
         }
 
         auto contact_points = View<int, 2>(contact_points_2d.data(), contact_points_2d.size()/8, 8);
-        partition_metis(ibool_skel_view,is_pml.data(),
+        partition_metis(ibool_skel,is_pml.data(),
                         elem_phy_type.data(),
                         nprocs,discon_elems,
                         eparts.data(),contact_points_2d);
@@ -295,17 +294,13 @@ get_mesh_structrue(Mesh &mesh)
     Mesh::detect_elements(mesh.nelmnts,mesh.abs_map,mesh.g2abs_map,mesh.is_abs.data());
 
     // copy coordinates of anchor points to mesh's skeleton
-    auto skelcoord = View(mesh.skelcoord.data(), mesh.nelmnts, NCTRLEM, NDIM);
-    auto xmesh = View(xmesh0.data(), nelmnts, NCTRLEM);
-    auto ymesh = View(ymesh0.data(), nelmnts, NCTRLEM);
-    auto zmesh = View(zmesh0.data(), nelmnts, NCTRLEM);
     using libgll::knots;
     for(int ielem = 0; ielem < mesh.nelmnts; ielem++){
         int ielemg = ielem_index_global[ielem];
         for(int ipt = 0; ipt < NCTRLEM; ipt++){
-            skelcoord(ielem,ipt,0) = xmesh(ielemg,ipt);
-            skelcoord(ielem,ipt,1) = ymesh(ielemg,ipt);
-            skelcoord(ielem,ipt,2) = zmesh(ielemg,ipt);
+            mesh.skelcoord(ielem,ipt,0) = xmesh(ielemg,ipt);
+            mesh.skelcoord(ielem,ipt,1) = ymesh(ielemg,ipt);
+            mesh.skelcoord(ielem,ipt,2) = zmesh(ielemg,ipt);
         }
     }
 
@@ -329,36 +324,36 @@ get_mesh_structrue(Mesh &mesh)
         );
 
         // set values
-        size_t idx = ielem * NGLLEM + igll3;
-        mesh.jacodet[idx] = jacol;
+  
+        mesh.jacodet(ielem,igll3) = jacol;
         for(int i = 0; i < NDIM; i++){
             for(int j = 0; j < NDIM; j++){
                 size_t idx2 = ielem * NDIM * NDIM * NGLLEM + i * NDIM * NGLLEM + j * NGLLEM + igll3;
-                mesh.jacomat[idx2] = deriv[i*NDIM+j];
+                mesh.jacomat(ielem,i,j,igll3) = deriv[i*NDIM+j];
             }
         }
 
         // get coordinates
-        xnodes[idx] = locs[0];
-        ynodes[idx] = locs[1];
-        znodes[idx] = locs[2];
+        xnodes[ielem * NGLLEM + igll3] = locs[0];
+        ynodes[ielem * NGLLEM + igll3] = locs[1];
+        znodes[ielem * NGLLEM + igll3] = locs[2];
     }}}}
 
     // get local numbering
     int nptstot = get_unique(xnodes.data(),ynodes.data(),znodes.data(),
-                            mesh.conn.data(),mesh.nelmnts * NGLLEM);
-    get_indirect_connectivity(mesh.conn.data(),mesh.nelmnts,NGLLEM);
+                            mesh.conn.data_handle(),mesh.nelmnts * NGLLEM);
+    get_indirect_connectivity(mesh.conn.data_handle(),mesh.nelmnts,NGLLEM);
     mesh.ndof = nptstot;
-    mesh.globcoord.resize(nptstot * NDIM);
+    mesh.globcoord = mesh.add<Real>("globcoord",nptstot,NDIM);
 
     // copy coordinates to mesh.globcoord
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+        int inode = mesh.conn(ielem,igll3);
         size_t idx = ielem * NGLLEM + igll3;
-        int inode = mesh.conn[idx];
-        mesh.globcoord[inode * NDIM + 0] = xnodes[idx];
-        mesh.globcoord[inode * NDIM + 1] = ynodes[idx];
-        mesh.globcoord[inode * NDIM + 2] = znodes[idx];
+        mesh.globcoord(inode,0) = xnodes[idx];
+        mesh.globcoord(inode,1) = ynodes[idx];
+        mesh.globcoord(inode,2) = znodes[idx];
     }}
 
     // get coloring
@@ -366,7 +361,7 @@ get_mesh_structrue(Mesh &mesh)
         fmt::print("\ncreate mesh coloring ...\n");
     }
     mesh.maxcolors = create_mesh_coloring(
-        View<const int, 2>(mesh.conn.data(), mesh.nelmnts, NGLLEM),
+        View<const int, 2>(mesh.conn.data_handle(), mesh.nelmnts, NGLLEM),
         mesh.colors.data());
     
     // syncrhonize 

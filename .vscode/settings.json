@@ -142,7 +142,7 @@
     "C_Cpp.default.compilerArgs": [
         "-Wall",
         "-DWAVESEM_DIM=3",
-        // "-DUSE_GPU",
+        "-DUSE_GPU",
     ],
     "C_Cpp.doxygen.generateOnType":true,
     "C_Cpp.doxygen.generatedStyle":"/**"

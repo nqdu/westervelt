@@ -42,11 +42,6 @@ compute_pml_profiles(
         return value;
     };
 
-    // get mesh coordinates
-    auto xmesh = View(xmesh0.data(), nelmnts, NCTRLEM);
-    auto ymesh = View(ymesh0.data(), nelmnts, NCTRLEM);
-    auto zmesh = View(zmesh0.data(), nelmnts, NCTRLEM);
-
     // get PML inner boundary
     double pml_x0 = XMIN, pml_x1 = XMAX;
     double pml_y0 = YMIN, pml_y1 = YMAX;
@@ -93,8 +88,8 @@ compute_pml_profiles(
         return a;
     };
 
-    auto h_conn = View(mesh.conn.data(), mesh.nelmnts, NGLLEM);
-    auto globcoord = View(mesh.globcoord.data(), mesh.globcoord.size() / NDIM, NDIM);
+    auto h_conn = mesh.conn;
+    auto globcoord = mesh.globcoord;
 
     // compute profile
     abs_outer_nodes.reserve(mesh.nelmnts_abs * NGLLEM);
@@ -268,10 +263,11 @@ set_abs_parameters(Mesh &mesh)
     auto it = std::unique(abs_outer_nodes.begin(),abs_outer_nodes.end());
     abs_outer_nodes.resize(std::distance(abs_outer_nodes.begin(),it));
     mesh.npts_abs_outer = abs_outer_nodes.size();
-    mesh.abs_outer_nodes.resize(mesh.npts_abs_outer*2);
+    mesh.abs_outer_nodes = mesh.add<int>("abs_outer_nodes",mesh.npts_abs_outer,2);
+
     for(int ipt = 0; ipt < mesh.npts_abs_outer; ipt ++){
-        mesh.abs_outer_nodes[ipt*2] = std::get<0>(abs_outer_nodes[ipt]);
-        mesh.abs_outer_nodes[ipt*2+1] = std::get<1>(abs_outer_nodes[ipt]);
+        mesh.abs_outer_nodes(ipt,0) = std::get<0>(abs_outer_nodes[ipt]);
+        mesh.abs_outer_nodes(ipt,1) = std::get<1>(abs_outer_nodes[ipt]);
     }
 
     // preparing boundaries
@@ -287,9 +283,9 @@ set_abs_parameters(Mesh &mesh)
     for(int ielem = 0; ielem < mesh.nelmnts_abs; ++ielem) {
         for(int igll3 = 0; igll3 < NGLLEM; ++igll3) {
             size_t idx = ielem * NGLLEM + igll3;
-            mesh.abs_damping_x[idx] = prof_x1(ielem, igll3) + prof_x2(ielem, igll3);
-            mesh.abs_damping_y[idx] = prof_y1(ielem, igll3) + prof_y2(ielem, igll3);
-            mesh.abs_damping_z[idx] = prof_z1(ielem, igll3) + prof_z2(ielem, igll3);
+            mesh.abs_damping_x(ielem,igll3) = prof_x1(ielem, igll3) + prof_x2(ielem, igll3);
+            mesh.abs_damping_y(ielem,igll3) = prof_y1(ielem, igll3) + prof_y2(ielem, igll3);
+            mesh.abs_damping_z(ielem,igll3) = prof_z1(ielem, igll3) + prof_z2(ielem, igll3);
         }
     }
 
