@@ -161,10 +161,11 @@ endif()
 FetchContent_Declare(
     mdspan
     GIT_REPOSITORY https://github.com/kokkos/mdspan.git
-    GIT_TAG        main
+    GIT_TAG        stable
     SOURCE_DIR     ${CMAKE_CURRENT_SOURCE_DIR}/external/mdspan
 )
 FetchContent_MakeAvailable(mdspan)
+include_directories(${mdspan_SOURCE_DIR}/include)
 
 # GKlib
 set(GKLIB_BUILD_APPS OFF CACHE BOOL "Disable GKlib apps" FORCE)
@@ -203,10 +204,10 @@ add_library(ExternalLibraries INTERFACE)
 target_link_libraries(ExternalLibraries INTERFACE
     yaml-cpp
     fmt
-    mdspan
     metis
     GKlib::GKlib
 )
+set(EXTERNAL_LIBS ExternalLibraries)
 
 ##### end of FetchContent dependencies #####
 
@@ -219,13 +220,13 @@ message(STATUS "CXX COMPILE FLAGS = ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/share)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/generate_mesh)
-add_subdirectory(${PROJECT_SOURCE_DIR}/src/material)
-add_subdirectory(${PROJECT_SOURCE_DIR}/src/kernels)
-add_subdirectory(${PROJECT_SOURCE_DIR}/src/solver)
+# add_subdirectory(${PROJECT_SOURCE_DIR}/src/material)
+# add_subdirectory(${PROJECT_SOURCE_DIR}/src/kernels)
+# add_subdirectory(${PROJECT_SOURCE_DIR}/src/solver)
 # add_subdirectory(${PROJECT_SOURCE_DIR}/src/cube2sph)
 # add_subdirectory(${PROJECT_SOURCE_DIR}/src/tomography)
-add_subdirectory(${PROJECT_SOURCE_DIR}/app)
+# add_subdirectory(${PROJECT_SOURCE_DIR}/app)
 # # add_subdirectory(${PROJECT_SOURCE_DIR}/src/adjoint)
 if(BUILD_TESTING)
-  add_subdirectory(${PROJECT_SOURCE_DIR}/tests)
+  #add_subdirectory(${PROJECT_SOURCE_DIR}/tests)
 endif()

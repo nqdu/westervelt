@@ -115,7 +115,6 @@ create_coordinates_()
     auto x1D = View(x1D_vec.data(), nelemx, NCTRL);
     auto y1D = View(y1D_vec.data(), nelemy, NCTRL);
     double dy = (YMAX - YMIN) / nelemy;
-    double dy = (YMAX - YMIN) / nelemy;
     double dx = (XMAX - XMIN) / nelemx;
     for(int iy = 0; iy < nelemy; iy++){
     for(int i = 0; i < NCTRL; i ++) {

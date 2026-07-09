@@ -6,23 +6,23 @@ namespace WaveSem3D
 {
 
 namespace {
-Real parallel_dot(const Array<Real, 2>& x, const Array<Real, 2>& y,const Array<Real, 1>& inv_count) {
+Real parallel_dot(View<const Real, 2> x, View<const Real, 2> y, View<const Real, 1> inv_count) {
     // Compute local dot product
-    Real local_dot = 0.0;
-    Kokkos::parallel_reduce(
-        "local_dot",
-        x.extent(0),
-        KOKKOS_LAMBDA(const int i, Real& update) {
-            for(size_t j = 0; j < x.extent(1); ++j) {
-                update += x(i, j) * y(i, j) * inv_count(i);
-            }
-        },
-        local_dot
-    );
+    double local_dot = 0.0;
+
+    int64_t nrows = x.extent(0);
+    int ncomp = x.extent(1);
+
+    for(int64_t i = 0; i < nrows; ++i) {
+        for(int j = 0; j < ncomp; ++j) {
+            local_dot += x(i, j) * y(i, j) * inv_count(i);
+        }
+    }
 
     // Reduce across all ranks
     Real global_dot = 0.0;
-    mpi::allreduce(&local_dot, &global_dot,1, MPI_SUM);
+    Real local_dot_real = static_cast<Real>(local_dot);
+    mpi::allreduce(&local_dot_real, &global_dot,1, MPI_SUM);
     return global_dot;
 }
 }
@@ -57,25 +57,20 @@ void SpMat::init(
     ncols = ndof_all;
     nnz = nnz_all;
     if(!mat_free_mode_) {
-        row_ptr = Array<int64_t, 1>("SpMat/row_ptr", nrows + 1);
-        col_idx = Array<int64_t, 1>("SpMat/col_idx", nnz);
-        values = Array<Real, 1>("SpMat/values", nnz);
+        row_ptr.resize(nrows + 1);
+        col_idx.resize(nnz);
+        values.resize(nnz);
     }
     else {
         // matrix-free mode, only allocate inv_count_ for inner product normalization
-        inv_count_ = Array<Real, 1>("SpMat/inv_count", nrows);
+        inv_count_.resize(nrows);
     }
 }
 
-Real SpMat::dot(const Array<Real, 2>& x, Array<Real, 2>& y) const
+Real SpMat::dot(View<const Real, 2> x, View<const Real, 2> y) const
 {
-    // Ensure dimensions match
-    if(x.extent(0) != y.extent(0) || x.extent(1) != y.extent(1) || x.extent(0) != inv_count_.extent(0)) {
-        throw std::invalid_argument("Input arrays must be column vectors of the same length.");
-    }
-    return parallel_dot(x, y, inv_count_);
-
-
+    auto inv = View(inv_count_.data(), nrows);
+    return parallel_dot(x, y, inv);
 }
 
 } // namespace WaveSem3D

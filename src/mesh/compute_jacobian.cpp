@@ -61,9 +61,9 @@ void Mesh ::compute_jacobian()
     for(int iz = 0; iz < NGLLZ; iz ++){
     for(int iy = 0; iy < NGLLY; iy ++){
     for(int ix = 0; ix < NGLLX; ix++){
-        using libgll::h_knots;
+        using libgll::knots;
         int igll3 = INDEX2GLL(iz,iy,ix);
-        double gll_loc[NDIM] = {h_knots[ix],h_knots[iy],h_knots[iz]};
+        double gll_loc[NDIM] = {knots[ix],knots[iy],knots[iz]};
         double jacol;
         int inode = h_conn(ielem,igll3);
         this -> compute_jacobian(ielem,gll_loc,locs,deriv,jacol);
@@ -98,7 +98,7 @@ compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem,
                 std::vector<Real> &normal0) const
 {
     using namespace constants;
-    using libgll::h_knots, libgll::h_wgll;
+    using libgll::knots, libgll::wgll;
 
     auto INDEX2GLL = [](int k, int j, int i){
         return k * NGLLX * NGLLY + j * NGLLX + i;
@@ -144,7 +144,7 @@ compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem,
         for(int iz = 0; iz < NGLLZ; iz ++){
         for(int ix = 0; ix < NGLLX; ix ++){
             int igll2 = iz * NGLLX + ix;
-            double xi = h_knots[ix], eta = h_knots[iz];
+            double xi = knots[ix], eta = knots[iz];
 
             // compute shape function
             lagrange_poly(xi,NCTRL,control_local,poly_termx,poly_derix);
@@ -222,7 +222,7 @@ compute_jacobianSF(int nfaces,const std::vector<int> &bdry_ielem,
             normal(iface,igll2,0) = nx;
             normal(iface,igll2,1) = ny;
             normal(iface,igll2,2) = nz;
-            jacoSFw(iface,igll2) = jaco * h_wgll[ix] * h_wgll[iz];
+            jacoSFw(iface,igll2) = jaco * wgll[ix] * wgll[iz];
         }}
 
     }

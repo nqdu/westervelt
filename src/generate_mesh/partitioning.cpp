@@ -53,7 +53,6 @@ partition(){
         }
 
         auto contact_points = View<int, 2>(contact_points_2d.data(), contact_points_2d.size()/8, 8);
-        auto ibool_skel_view = View<const int, 2>(ibool_skel.data(), nelmnts, NCTRLEM);
         partition_metis(ibool_skel_view,is_pml.data(),
                         elem_phy_type.data(),
                         nprocs,discon_elems,
@@ -300,7 +299,7 @@ get_mesh_structrue(Mesh &mesh)
     auto xmesh = View(xmesh0.data(), nelmnts, NCTRLEM);
     auto ymesh = View(ymesh0.data(), nelmnts, NCTRLEM);
     auto zmesh = View(zmesh0.data(), nelmnts, NCTRLEM);
-    using libgll::h_knots;
+    using libgll::knots;
     for(int ielem = 0; ielem < mesh.nelmnts; ielem++){
         int ielemg = ielem_index_global[ielem];
         for(int ipt = 0; ipt < NCTRLEM; ipt++){
@@ -321,8 +320,8 @@ get_mesh_structrue(Mesh &mesh)
         int igll3 = iz * NGLLX * NGLLY + iy * NGLLX + ix;
         std::array<double,NDIM> locs;
         std::array<double,NDIM*NDIM> deriv;
-        std::array<double,NDIM> gll_locs{h_knots[ix],h_knots[iy],h_knots[iz]};
-        double jacol;
+        std::array<double,NDIM> gll_locs{knots[ix],knots[iy],knots[iz]};
+        double jacol = 0.0;
         mesh.compute_jacobian(
             ielem,gll_locs.data(),
             locs.data(),deriv.data(),

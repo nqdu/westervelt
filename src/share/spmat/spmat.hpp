@@ -3,6 +3,7 @@
 
 #include "numerical.hpp"
 #include "tensor.hpp"
+#include <vector>
 
 namespace WaveSem3D {
 
@@ -11,14 +12,14 @@ namespace WaveSem3D {
 struct SpMat {
     int64_t nrows, ncols, nnz;
 
-    Array<int64_t, 1> row_ptr; // shape = (nrows + 1)
-    Array<int64_t, 1> col_idx; // shape = (nnz)
-    Array<Real, 1> values;     // shape = (nnz)
+    std::vector<int64_t> row_ptr;
+    std::vector<int64_t> col_idx;
+    std::vector<Real> values;
 
 public:
     SpMat() = default;
 
-    Real dot(const Array<Real, 2>& x, Array<Real, 2>& y) const;
+    Real dot(View<const Real, 2> x, View<const Real, 2> y) const;
 
     void init(
         int nmaterials,
@@ -30,7 +31,7 @@ public:
 
 private:
     bool mat_free_mode_ = false;
-    Array<Real,1> inv_count_; // shape = (nrows), used for inner product normalization
+    std::vector<Real> inv_count_; // shape = (nrows), used for inner product normalization
 
 };
 
