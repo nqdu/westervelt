@@ -2,7 +2,7 @@
 #define _WAVESEM_MAT_BASE_H
 
 #include "numerical.hpp"
-#include "tensor.hpp"
+#include "DataManager.hpp"
 #include "mesh/PhysicsType.hpp"
 #include "database/material_device.hpp"
 
@@ -39,6 +39,9 @@ struct MaterialBase {
     get_info(bool disp) const = 0;
 
     virtual void rescale(Real scale_rho,Real scale_modulus,bool to_nodim = true) = 0;
+
+    // data manager for memory management
+    std::unique_ptr<DataManager> dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
 };
 
 

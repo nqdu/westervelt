@@ -1,4 +1,4 @@
-#include "material/database.hpp"
+#include "database/database.hpp"
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 #include "share/io/IO.hpp"
@@ -176,22 +176,25 @@ build(
         std::string filename = tomo_files[mat_id];
 
         // mask elements
-        HostArray<bool,1> interp_me("MaterialDatabase/interp_me", mesh.nelmnts);
+        bool *interp_me = new bool[mesh.nelmnts];
         for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
-            interp_me(ielem) = false;
+            interp_me[ielem] = false;
         }
         for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
             if(mesh.elem_mat_id[ielem] == mat_id) {
-                interp_me(ielem) = true;
+                interp_me[ielem] = true;
             }
         }
 
         // interpolate
         this -> interp_from_external_file(
             mesh,filename,
-            interp_me.data(),
+            interp_me,
             tomo_intp_flags[mat_id]
         );
+
+        // free memory
+        delete[] interp_me;
     }
     mpi::barrier_all();
 
@@ -209,8 +212,6 @@ build(
 
     // read attenutaion model if exists
     if(att) {
-        h_tau_ref_sls = HostArray<Real,1>("MaterialDatabase/tau_ref_sls", NSLS);
-        h_w_sls = HostArray<Real,1>("MaterialDatabase/w_sls", NSLS);
         auto node_att = config["materials"]["attenuation"];
         bool user_att = node_att["user_att"] ? node_att["user_att"].as<bool>() : false;
         if(user_att) {
@@ -227,8 +228,8 @@ build(
 
             // copy to tau_ref_sls and w_sls
             for(int i = 0; i < NSLS; i ++) {
-                h_tau_ref_sls(i) = tau_sls_vec[i];
-                h_w_sls(i) = w_sls_vec[i];
+                tau_ref_sls[i] = tau_sls_vec[i];
+                w_sls[i] = w_sls_vec[i];
             }
         }
         else {

@@ -1,9 +1,9 @@
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
-#include "material/database.hpp"
-#include "material/aniso_model.hpp"
-#include "share/gll/libgll.hpp"
-#include "material/attenuation_table.hpp"
+#include "database/database.hpp"
+#include "database/aniso_model.hpp"
+#include "share/quadrature/libgll.hpp"
+#include "database/attenuation_table.hpp"
 
 #include <iostream>
 #include <fstream>
@@ -20,18 +20,19 @@ namespace WaveSem3D {
  * @param x,y,z interpolated points
  * @return Real out interpolated parameters
  */
-static Real
-trilinear_interp(const Real *param_in,const HostArray<Real,1> &cordx,const HostArray<Real,1> &cordy,
-                const HostArray<Real,1> &cordz, Real x,Real y,Real z)
+static double
+trilinear_interp(
+    const double *param_in,const double *cordx,
+    const double *cordy,const double *cordz,
+    int nx,int ny,int nz,double x,double y,double z)
 {
     int iz,iy,ix;
-    int nx = cordx.size(), ny = cordy.size(),nz = cordz.size();
     auto idx = [nx, ny](int iz0, int iy0, int ix0) {
         return (iz0 * ny + iy0) * nx + ix0;
     };
-    Real xmin = cordx(0), ymin = cordy(0), zmin = cordz(0);
-    Real dx = (cordx(1) - cordx(0)), dy = (cordy(1) - cordy(0));
-    Real dz = (cordz(1) - cordz(0));
+    double xmin = cordx[0], ymin = cordy[0], zmin = cordz[0];
+    double dx = (cordx[1] - cordx[0]), dy = (cordy[1] - cordy[0]);
+    double dz = (cordz[1] - cordz[0]);
     ix = (x - xmin) / dx;
     iy = (y - ymin) / dy;
     iz = (z - zmin) / dz;
@@ -43,10 +44,10 @@ trilinear_interp(const Real *param_in,const HostArray<Real,1> &cordx,const HostA
     if(iz > nz - 2) iz = nz - 2;
 
     // coefs
-    Real tx,ty,tz;
-    tx = (x - cordx(ix)) / dx; 
-    ty = (y - cordy(iy)) / dy;
-    tz = (z - cordz(iz)) / dz;
+    double tx,ty,tz;
+    tx = (x - cordx[ix]) / dx; 
+    ty = (y - cordy[iy]) / dy;
+    tz = (z - cordz[iz]) / dz;
 
     // interpolating
     double c00 = param_in[idx(iz,iy,ix)] * (1 - tx) + param_in[idx(iz,iy,ix+1)] * tx;
@@ -56,7 +57,7 @@ trilinear_interp(const Real *param_in,const HostArray<Real,1> &cordx,const HostA
     double c0 = c00 * (1- ty) + c10 * ty;
     double c1 = c01 * (1- ty) + c11 * ty;
 
-    Real out  = c0 *(1 - tz) + c1 * tz;
+    double out  = c0 *(1 - tz) + c1 * tz;
 
     return out;
 }
@@ -69,10 +70,10 @@ trilinear_interp(const Real *param_in,const HostArray<Real,1> &cordx,const HostA
  * @param amax 
  * @return Real a between [amin,amax]
  */
-static Real
-set_params(Real a,Real amin,Real amax )
+static double
+set_params(double a,double amin,double amax )
 {
-    Real aout = a;
+    double aout = a;
     if(a < amin) aout = amin;
     if(a > amax) aout = amax;
     return aout;
@@ -87,10 +88,13 @@ set_params(Real a,Real amin,Real amax )
  * @param has_q # has attenuation
  */
 static void 
-read_tomo_header(const std::string &tomo_file,Real scale_length,
-                Real &xmin,Real &xmax,
-                 Real &ymin,Real &ymax,Real &zmin,Real &zmax,int &nx,
-                 int &ny,int &nz,int &has_q)
+read_tomo_header(
+    const std::string &tomo_file, double scale_length,
+    double &xmin,double &xmax,
+        double &ymin,double &ymax,
+        double &zmin,double &zmax,int &nx,
+        int &ny,int &nz,int &has_q
+)
 {
     int myrank = mpi::rank();
     int dummy;
@@ -131,7 +135,7 @@ read_tomo_header(const std::string &tomo_file,Real scale_length,
  */
 static void 
 read_model_tomo(const std::string &tomo_file,int npars,int size,
-                float* model)
+                double* model)
 {
     int myrank = mpi::rank();
     if(myrank == 0) {
@@ -177,75 +181,82 @@ interp_acoustic_model(const std::string &tomo_file,
                       MaterialFluid &mat,
                       const bool * interp_this_elem)
 {
-    float xmin,xmax,ymin,ymax,zmin,zmax; 
+    double xmin,xmax,ymin,ymax,zmin,zmax;
     int nx,ny,nz,has_q;
 
     // read meta data and compute coordinate system
     read_tomo_header(tomo_file,mesh.SCALE_LENGTH,xmin,xmax,ymin,ymax,zmin,zmax,nx,ny,nz,has_q);
     
     // compute coordinates
-    HostArray<Real,1> cordx("interp_acoustic_model/cordx", nx);
-    HostArray<Real,1> cordy("interp_acoustic_model/cordy", ny);
-    HostArray<Real,1> cordz("interp_acoustic_model/cordz", nz);
-    for(int ix = 0; ix < nx; ix++) cordx(ix) = xmin + (xmax - xmin) /(nx-1) * ix;
-    for(int iy = 0; iy < ny; iy++) cordy(iy) = ymin + (ymax - ymin) /(ny-1) * iy;
-    for(int iz = 0; iz < nz; iz++) cordz(iz) = zmin + (zmax - zmin) /(nz-1) * iz;
+    std::vector<double> cordx(nx),cordy(ny),cordz(nz);
+    for(int ix = 0; ix < nx; ix++) cordx[ix] = xmin + (xmax - xmin) /(nx-1) * ix;
+    for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
+    for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
     
     // allocate space for tomo model
     int size = nz * ny * nx;
     int npars = 2;
     if(has_q) npars += 1;
-    HostArray<float,2> model("interp_acoustic_model/model", npars,size);
+    std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
     // get min and max params
-    auto row_minmax = [&](int row, Real &vmin, Real &vmax) {
-        vmin = std::numeric_limits<Real>::infinity();
-        vmax = -std::numeric_limits<Real>::infinity();
+    auto row_minmax = [&](int row, double &vmin, double &vmax) {
+        vmin = std::numeric_limits<double>::infinity();
+        vmax = -std::numeric_limits<double>::infinity();
         for(int idx = 0; idx < size; idx ++) {
-            Real v = model(row,idx);
+            double v = model[row * size + idx];
             vmin = std::min(vmin, v);
             vmax = std::max(vmax, v);
         }
     };
 
-    Real vp_min, vp_max;
-    Real rho_min, rho_max;
+    double vp_min, vp_max;
+    double rho_min, rho_max;
     row_minmax(1, vp_min, vp_max);
     row_minmax(0, rho_min, rho_max);
-    Real Qk_min= 9999.,Qk_max = 9999.;
+    double Qk_min= 9999.,Qk_max = 9999.;
     if(has_q && mat.ATTENUATION){
         row_minmax(3, Qk_min, Qk_max);
     }
 
     // now loop each element 
-    const int offset = mesh.elem_offset(static_cast<int>(PhysicsType::FLUID));
+    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::FLUID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_ac = ielem - offset;
         for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
-            int inode = mesh.h_conn(ielem,igll3);
+            int inode = mesh.conn(ielem,igll3);
             Real x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
             Real z = mesh.globcoord(inode,2);
-
             // interp
-            Real vp,rho;
-            rho = trilinear_interp(model.data() + 0 * size,cordx,cordy,cordz,x,y,z);
-            vp = trilinear_interp(model.data() + 1 * size,cordx,cordy,cordz,x,y,z);
+            double vp,rho;
+            rho = trilinear_interp(
+                model.data() + 0 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,
+                x,y,z
+            );
+            vp = trilinear_interp(
+                model.data() + 1 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,
+                x,y,z
+            );
             rho = set_params(rho,rho_min,rho_max);
             vp = set_params(vp,vp_min,vp_max);
-            mat.h_xrho(ispec_ac,igll3) = rho;
-            mat.h_xkappa(ispec_ac,igll3) = vp * vp * rho;
+            mat.xrho(ispec_ac,igll3) = rho;
+            mat.xkappa(ispec_ac,igll3) = vp * vp * rho;
 
             if(has_q){
-                Real Qk;
-                Qk = trilinear_interp(model.data() + 2 * size,cordx,cordy,cordz,x,y,z); 
+                double Qk;
+                Qk = trilinear_interp(model.data() + 2 * size,cordx.data(),cordy.data(),cordz.data(),nx,ny,nz,x,y,z); 
                 Qk = set_params(Qk,Qk_min,Qk_max);
-                mat.h_xQkinv(ispec_ac,igll3) = 1.0 / Qk; 
+                mat.xQkinv(ispec_ac,igll3) = 1.0 / Qk; 
             }
             else{
                 if(mat.ATTENUATION) {
-                    mat.h_xQkinv(ispec_ac,igll3) = 1.0 / 9999.; 
+                    mat.xQkinv(ispec_ac,igll3) = 1.0 / 9999.; 
                 }
             }
         }
@@ -266,19 +277,17 @@ interp_iso_model(
     MaterialSolid &mat,
     const bool * interp_this_elem)
 {
-    float xmin,xmax,ymin,ymax,zmin,zmax; 
+    double xmin,xmax,ymin,ymax,zmin,zmax;
     int nx,ny,nz,has_q;
 
     // read meta data
     read_tomo_header(tomo_file,mesh.SCALE_LENGTH,xmin,xmax,ymin,ymax,zmin,zmax,nx,ny,nz,has_q);
 
     // compute coordinates
-    HostArray<Real,1> cordx("interp_iso_model/cordx", nx);
-    HostArray<Real,1> cordy("interp_iso_model/cordy", ny);
-    HostArray<Real,1> cordz("interp_iso_model/cordz", nz);
-    for(int ix = 0; ix < nx; ix++) cordx(ix) = xmin + (xmax - xmin) /(nx-1) * ix;
-    for(int iy = 0; iy < ny; iy++) cordy(iy) = ymin + (ymax - ymin) /(ny-1) * iy;
-    for(int iz = 0; iz < nz; iz++) cordz(iz) = zmin + (zmax - zmin) /(nz-1) * iz;
+    std::vector<double> cordx(nx),cordy(ny),cordz(nz);
+    for(int ix = 0; ix < nx; ix++) cordx[ix] = xmin + (xmax - xmin) /(nx-1) * ix;
+    for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
+    for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
 
     // allocate space for tomo model
     int npars = 3;
@@ -286,50 +295,62 @@ interp_iso_model(
     int size = nz * ny * nx;
 
     // allocate and read model
-    HostArray<float,2> model("interp_iso_model/model", npars,size);
+    std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
     // get min and max params
-    auto row_minmax = [&](int row, Real &vmin, Real &vmax) {
-        vmin = std::numeric_limits<Real>::infinity();
-        vmax = -std::numeric_limits<Real>::infinity();
+    auto row_minmax = [&](int row, double &vmin, double &vmax) {
+        vmin = std::numeric_limits<double>::infinity();
+        vmax = -std::numeric_limits<double>::infinity();
         for(int idx = 0; idx < size; idx ++) {
-            Real v = model(row,idx);
+            double v = model[row * size + idx];
             vmin = std::min(vmin, v);
             vmax = std::max(vmax, v);
         }
     };
-    Real rho_min, rho_max;
-    Real vp_min, vp_max;
-    Real vs_min, vs_max;
+    double rho_min, rho_max;
+    double vp_min, vp_max;
+    double vs_min, vs_max;
     row_minmax(0, rho_min, rho_max);
     row_minmax(1, vp_min, vp_max);
     row_minmax(2, vs_min, vs_max);
-    Real Qk_min= 9999.,Qk_max = 9999.;
-    Real Qm_min= 9999.,Qm_max = 9999.;
+    double Qk_min= 9999.,Qk_max = 9999.;
+    double Qm_min= 9999.,Qm_max = 9999.;
     if(has_q && mat.ATTENUATION){
         row_minmax(3, Qk_min, Qk_max);
         row_minmax(4, Qm_min, Qm_max);
     }
     
     // now loop each element 
-    const int offset = mesh.elem_offset(static_cast<int>(PhysicsType::SOLID));
+    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::SOLID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_el =  ielem - offset;
         for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
-            int inode = mesh.h_conn(ielem,igll3);
-            Real x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
-            Real z = mesh.globcoord(inode,2);
+            int inode = mesh.conn(ielem,igll3);
+            double x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
+            double z = mesh.globcoord(inode,2);
 
             // interp
-            Real rho = trilinear_interp(model.data() + 0 * size,cordx,cordy,cordz,x,y,z);
-            Real vp = trilinear_interp(model.data() + 1 * size,cordx,cordy,cordz,x,y,z);
-            Real vs = trilinear_interp(model.data() + 2 * size,cordx,cordy,cordz,x,y,z);
+            double rho = trilinear_interp(
+                model.data() + 0 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,x,y,z
+            );
+            double vp = trilinear_interp(
+                model.data() + 1 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,x,y,z
+            );
+            double vs = trilinear_interp(
+                model.data() + 2 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,x,y,z
+            );
             rho = set_params(rho,rho_min,rho_max);
             vp = set_params(vp,vp_min,vp_max);
             vs = set_params(vs,vs_min,vs_max);
-            mat.h_xrho(ispec_el,igll3) = rho;
+            mat.xrho(ispec_el,igll3) = rho;
 
             if(mat.ANISOTROPY) {
                 double mu = vs * vs * rho;
@@ -339,27 +360,35 @@ interp_iso_model(
 
                 // set cij model
                 for(int i = 0; i < 21; i ++) {
-                    mat.h_xcij(ispec_el,i,igll3) = c21[i];
+                    mat.xcij(ispec_el,i,igll3) = c21[i];
                 }
             }
             else {
-                mat.h_xmu(ispec_el,igll3) = vs * vs * rho;
-                mat.h_xkappa(ispec_el,igll3) = vp * vp * rho - 4.0 / 3 * mat.h_xmu(ispec_el,igll3);
+                mat.xmu(ispec_el,igll3) = vs * vs * rho;
+                mat.xkappa(ispec_el,igll3) = vp * vp * rho - 4.0 / 3 * mat.xmu(ispec_el,igll3);
             }
 
             if(has_q){
                 Real Qk,Qm;
-                Qk = trilinear_interp(model.data() + 3 * size,cordx,cordy,cordz,x,y,z); 
-                Qm = trilinear_interp(model.data() + 4 * size,cordx,cordy,cordz,x,y,z); 
+                Qk = trilinear_interp(
+                    model.data() + 3 * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,x,y,z
+                ); 
+                Qm = trilinear_interp(
+                    model.data() + 4 * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,x,y,z
+                );
                 Qk = set_params(Qk,Qk_min,Qk_max);
                 Qm = set_params(Qm,Qm_min,Qm_max);
-                mat.h_xQkinv(ispec_el,igll3) = 1.0 / Qk; 
-                mat.h_xQminv(ispec_el,igll3) = 1.0 / Qm;
+                mat.xQkinv(ispec_el,igll3) = 1.0 / Qk; 
+                mat.xQminv(ispec_el,igll3) = 1.0 / Qm;
             }
             else{
                 if(mat.ATTENUATION) {
-                    mat.h_xQkinv(ispec_el,igll3) = 1.0 / 9999.;
-                    mat.h_xQminv(ispec_el,igll3) = 1.0 / 9999.;
+                    mat.xQkinv(ispec_el,igll3) = 1.0 / 9999.;
+                    mat.xQminv(ispec_el,igll3) = 1.0 / 9999.;
                 }
             }
         }
@@ -380,19 +409,17 @@ interp_aniso_model(
     MaterialSolid &mat,
     const bool * interp_this_elem)
 {
-    float xmin,xmax,ymin,ymax,zmin,zmax; 
+    double xmin,xmax,ymin,ymax,zmin,zmax; 
     int nx,ny,nz,has_q;
 
     // read meta data
     read_tomo_header(tomo_file,mesh.SCALE_LENGTH,xmin,xmax,ymin,ymax,zmin,zmax,nx,ny,nz,has_q);
 
     // compute coordinates
-    HostArray<Real,1> cordx("interp_aniso_model/cordx", nx);
-    HostArray<Real,1> cordy("interp_aniso_model/cordy", ny);
-    HostArray<Real,1> cordz("interp_aniso_model/cordz", nz);
-    for(int ix = 0; ix < nx; ix++) cordx(ix) = xmin + (xmax - xmin) /(nx-1) * ix;
-    for(int iy = 0; iy < ny; iy++) cordy(iy) = ymin + (ymax - ymin) /(ny-1) * iy;
-    for(int iz = 0; iz < nz; iz++) cordz(iz) = zmin + (zmax - zmin) /(nz-1) * iz;
+    std::vector<double> cordx(nx),cordy(ny),cordz(nz);
+    for(int ix = 0; ix < nx; ix++) cordx[ix] = xmin + (xmax - xmin) /(nx-1) * ix;
+    for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
+    for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
 
     // allocate space for tomo model
     int npars = 22;
@@ -400,16 +427,17 @@ interp_aniso_model(
     int size = nz * ny * nx;
 
     // allocate and read model
-    HostArray<float,2> model("interp_aniso_model/model", npars,size);
+    std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
     // model limit
-    HostArray<Real,2> limit("interp_aniso_model/limit", npars,2);
+    std::vector<double> limit_vec(npars*2);
+    auto limit = View(limit_vec.data(),npars,2);
     for(int i = 0; i < npars; i ++) {
-        Real vmin = std::numeric_limits<Real>::infinity();
-        Real vmax = -std::numeric_limits<Real>::infinity();
+        double vmin = std::numeric_limits<double>::infinity();
+        double vmax = -std::numeric_limits<double>::infinity();
         for(int idx = 0; idx < size; idx ++) {
-            Real v = model(i,idx);
+            double v = model[i + idx * npars];
             vmin = std::min(vmin, v);
             vmax = std::max(vmax, v);
         }
@@ -419,41 +447,57 @@ interp_aniso_model(
     
     // now loop each element
     Real c21[21]; 
-    const int offset = mesh.elem_offset(static_cast<int>(PhysicsType::SOLID));
+    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::SOLID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_el = ielem - offset;
         for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
-            int inode = mesh.h_conn(ielem,igll3);
-            Real x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
-            Real z = mesh.globcoord(inode,2);
+            int inode = mesh.conn(ielem,igll3);
+            double x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
+            double z = mesh.globcoord(inode,2);
 
             // interp rho 
-            Real rho = trilinear_interp(model.data() + 0 * size,cordx,cordy,cordz,x,y,z);
+            double rho = trilinear_interp(
+                model.data() + 0 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,x,y,z
+            );
             rho = set_params(rho,limit(0,0),limit(0,1));
-            mat.h_xrho(ispec_el,igll3) = rho;
+            mat.xrho(ispec_el,igll3) = rho;
 
             // c21
             for(int i = 0; i < 21; i ++) {
-                c21[i] = trilinear_interp(model.data() + (i+1) * size,cordx,cordy,cordz,x,y,z);
+                c21[i] = trilinear_interp(
+                    model.data() + (i+1) * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,x,y,z
+                );
                 c21[i] = set_params(c21[i],limit(i+1,0),limit(i+1,1));
 
-                mat.h_xcij(ispec_el,i,igll3) = c21[i];
+                mat.xcij(ispec_el,i,igll3) = c21[i];
             }
             
             if(has_q){
                 Real Qk,Qm;
-                Qk = trilinear_interp(model.data() + 22 * size,cordx,cordy,cordz,x,y,z); 
-                Qm = trilinear_interp(model.data() + 23 * size,cordx,cordy,cordz,x,y,z); 
+                Qk = trilinear_interp(
+                    model.data() + 22 * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,x,y,z
+                ); 
+                Qm = trilinear_interp(
+                    model.data() + 23 * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,x,y,z
+                );
                 Qk = set_params(Qk,limit(22,0),limit(22,1));
                 Qm = set_params(Qm,limit(23,0),limit(23,1));
-                mat.h_xQkinv(ispec_el,igll3) = 1.0 / Qk; 
-                mat.h_xQminv(ispec_el,igll3) = 1.0 / Qm;
+                mat.xQkinv(ispec_el,igll3) = 1.0 / Qk; 
+                mat.xQminv(ispec_el,igll3) = 1.0 / Qm;
             }
             else{
                 if(mat.ATTENUATION) {
-                    mat.h_xQkinv(ispec_el,igll3) = 1.0 / 9999.;
-                    mat.h_xQminv(ispec_el,igll3) = 1.0 / 9999.;
+                    mat.xQkinv(ispec_el,igll3) = 1.0 / 9999.;
+                    mat.xQminv(ispec_el,igll3) = 1.0 / 9999.;
                 }
             }
         }
@@ -473,7 +517,7 @@ compute_global_att_ref(const Mesh &mesh)
     mesh.check_distance(dmin,dmax);
 
     // get vp in the mesh
-    HostArray<Real,1> vp_mesh("MaterialDatabase/vp_mesh", mesh.nelmnts*NGLLEM);
+    std::vector<Real> vp_mesh(mesh.nelmnts*NGLLEM);
     this -> assemble_global_property(
         "vp",
         mesh,
@@ -483,7 +527,7 @@ compute_global_att_ref(const Mesh &mesh)
     // find global min
     Real vpmin = std::numeric_limits<Real>::infinity();
     for(size_t i = 0; i < vp_mesh.size(); i ++) {
-        vpmin = std::min(vpmin, vp_mesh.data()[i]);
+        vpmin = std::min(vpmin, vp_mesh[i]);
     }
     Real vpmin_glob = vpmin;
     mpi::allreduce(&vpmin,&vpmin_glob,1,MPI_MIN);
@@ -494,8 +538,8 @@ compute_global_att_ref(const Mesh &mesh)
     vpmin = vpmin * scale_vp;
 
     // get min/max resolved period
-    using libgll::h_knots;
-    float percent = (h_knots[1] - h_knots[0]) / 2.0;
+    using libgll::knots;
+    float percent = (knots[1] - knots[0]) / 2.0;
     dmax = dmax / percent / NGLL * mesh.SCALE_LENGTH;
     Real min_period = dmax / vpmin * 5;
 
@@ -503,8 +547,8 @@ compute_global_att_ref(const Mesh &mesh)
     get_sls_ref_model(
         min_period,
         NSLS,
-        h_tau_ref_sls.data(),
-        h_w_sls.data()
+        tau_ref_sls.data(),
+        w_sls.data()
     );
 }
 
@@ -520,8 +564,8 @@ create_attenuation_arrays()
             auto mat_elastic = dynamic_cast<MaterialSolid*>(item.second.get());
             if(mat_elastic -> ATTENUATION){
                 mat_elastic -> compute_att_model(
-                    h_tau_ref_sls.data(),
-                    h_w_sls.data()
+                    tau_ref_sls.data(),
+                    w_sls.data()
                 );
             }
         }
@@ -529,8 +573,8 @@ create_attenuation_arrays()
             auto mat_fluid = dynamic_cast<MaterialFluid*>(item.second.get());
             if(mat_fluid -> ATTENUATION){
                 mat_fluid -> compute_att_model(
-                    h_tau_ref_sls.data(),
-                    h_w_sls.data()
+                    tau_ref_sls.data(),
+                    w_sls.data()
                 );
             }
         }

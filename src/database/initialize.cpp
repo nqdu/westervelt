@@ -1,7 +1,7 @@
-#include "material/material.hpp"
+#include "database/material.hpp"
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
-#include "material/aniso_model.hpp"
+#include "database/aniso_model.hpp"
 
 #include <set>
 #include <fmt/core.h>
@@ -30,14 +30,14 @@ initialize(int nelmnts_in,bool aniso,bool att,
     SPHERICAL = spherical;
 
     // allocate arrays
-    h_xrho = HostArray<Real,2>("MaterialSolid/xrho", nelmnts,NGLLEM);
-    h_xkappa = HostArray<Real,2>("MaterialSolid/xkappa", nelmnts,NGLLEM);
-    h_xmu = HostArray<Real,2>("MaterialSolid/xmu", nelmnts,NGLLEM);
+    xrho = dm_ptr->add<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
+    xkappa = dm_ptr->add<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
+    xmu = dm_ptr->add<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
     if(ANISOTROPY) {
-        h_xcij = HostArray<Real,3>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
+        xcij = dm_ptr->add<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
         int nrot = 0;
         if(spherical) nrot = 9;
-        h_rot_matrix = HostArray<Real,3>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
+        rot_matrix = dm_ptr->add<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
         // set value
         int ndim = nrot / NDIM;
         for(int ispec = 0; ispec < nelmnts; ispec ++){
@@ -45,9 +45,9 @@ initialize(int nelmnts_in,bool aniso,bool att,
                 for(int i = 0; i < ndim; i++){
                     for(int j = 0; j < NDIM; j++){
                         if(i == j) 
-                            h_rot_matrix(ispec,i*NDIM+j,igll3) = 1.0;
+                            rot_matrix(ispec,i*NDIM+j,igll3) = 1.0;
                         else
-                            h_rot_matrix(ispec,i*NDIM+j,igll3) = 0.0;
+                            rot_matrix(ispec,i*NDIM+j,igll3) = 0.0;
                     }
                 }
             }
@@ -57,12 +57,12 @@ initialize(int nelmnts_in,bool aniso,bool att,
     // attenuation
     ATTENUATION = att;
     if(ATTENUATION) {
-        h_xQkinv = HostArray<Real,2>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
-        h_xQminv = HostArray<Real,2>("MaterialSolid/xQminv", nelmnts,NGLLEM);
-        h_scale_kappa = HostArray<Real,2>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
-        h_scale_mu = HostArray<Real,2>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
-        h_Dfactor_k = HostArray<Real,3>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
-        h_Dfactor_m = HostArray<Real,3>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
+        xQkinv = dm_ptr->add<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
+        xQminv = dm_ptr->add<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
+        scale_kappa = dm_ptr->add<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
+        scale_mu = dm_ptr->add<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
+        Dfactor_k = dm_ptr->add<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        Dfactor_m = dm_ptr->add<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
     }
 }
 
@@ -72,7 +72,7 @@ initialize(int nelmnts_in,bool aniso,bool att,
  * @param to_global If true, rotate from local to global; otherwise, rotate from global to local
  */
 void MaterialSolid::
-rotate_cijkl(HostArray<Real,3> &c21, bool to_global) const
+rotate_cijkl(View<Real,3> c21, bool to_global) const
 {
     using namespace constants;
 
@@ -90,7 +90,7 @@ rotate_cijkl(HostArray<Real,3> &c21, bool to_global) const
             Real rot[NDIM*NDIM];
             for(int i = 0; i < NDIM; i++){
                 for(int j = 0; j < NDIM; j++){
-                    rot[i*NDIM+j] = h_rot_matrix(ispec,i*NDIM+j,igll3);
+                    rot[i*NDIM+j] = rot_matrix(ispec,i*NDIM+j,igll3);
                 }
             }
             // rotate
@@ -112,75 +112,12 @@ initialize(int nelmnts_in,bool att)
     ATTENUATION = att;
 
     // resize arrays
-    h_xrho = HostArray<Real,2>("MaterialFluid/xrho", nelmnts,NGLLEM);
-    h_xkappa = HostArray<Real,2>("MaterialFluid/xkappa", nelmnts,NGLLEM);
+    xrho = dm_ptr->add<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
+    xkappa = dm_ptr->add<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
     if(ATTENUATION) {
-        h_xQkinv = HostArray<Real,2>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
-        h_scale_kappa = HostArray<Real,2>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
-        h_Dfactor_k = HostArray<Real,3>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
-    }
-}
-
-void MaterialSolid::
-to_device()
-{
-    using namespace constants;
-
-    xrho = Array<Real,2>("MaterialSolid/xrho", nelmnts, NGLLEM);
-    xkappa = Array<Real,2>("MaterialSolid/xkappa", nelmnts, NGLLEM);
-    xmu = Array<Real,2>("MaterialSolid/xmu", nelmnts, NGLLEM);
-    Kokkos::deep_copy(xrho, h_xrho);
-    Kokkos::deep_copy(xkappa, h_xkappa);
-    Kokkos::deep_copy(xmu, h_xmu);
-
-    if(ANISOTROPY) {
-        xcij = Array<Real,3>("MaterialSolid/xcij", nelmnts, 21, NGLLEM);
-        Kokkos::deep_copy(xcij, h_xcij);
-
-        rot_matrix = Array<Real,3>(
-            "MaterialSolid/rot_matrix",
-            h_rot_matrix.extent(0),
-            h_rot_matrix.extent(1),
-            h_rot_matrix.extent(2)
-        );
-        Kokkos::deep_copy(rot_matrix, h_rot_matrix);
-    }
-
-    if(ATTENUATION) {
-        xQkinv = Array<Real,2>("MaterialSolid/xQkinv", nelmnts, NGLLEM);
-        xQminv = Array<Real,2>("MaterialSolid/xQminv", nelmnts, NGLLEM);
-        scale_kappa = Array<Real,2>("MaterialSolid/scale_kappa", nelmnts, NGLLEM);
-        scale_mu = Array<Real,2>("MaterialSolid/scale_mu", nelmnts, NGLLEM);
-        Dfactor_k = Array<Real,3>("MaterialSolid/Dfactor_k", nelmnts, NSLS, NGLLEM);
-        Dfactor_m = Array<Real,3>("MaterialSolid/Dfactor_m", nelmnts, NSLS, NGLLEM);
-
-        Kokkos::deep_copy(xQkinv, h_xQkinv);
-        Kokkos::deep_copy(xQminv, h_xQminv);
-        Kokkos::deep_copy(scale_kappa, h_scale_kappa);
-        Kokkos::deep_copy(scale_mu, h_scale_mu);
-        Kokkos::deep_copy(Dfactor_k, h_Dfactor_k);
-        Kokkos::deep_copy(Dfactor_m, h_Dfactor_m);
-    }
-}
-
-void MaterialFluid::
-to_device()
-{
-    using namespace constants;
-
-    xrho = Array<Real,2>("MaterialFluid/xrho", nelmnts, NGLLEM);
-    xkappa = Array<Real,2>("MaterialFluid/xkappa", nelmnts, NGLLEM);
-    Kokkos::deep_copy(xrho, h_xrho);
-    Kokkos::deep_copy(xkappa, h_xkappa);
-
-    if(ATTENUATION) {
-        xQkinv = Array<Real,2>("MaterialFluid/xQkinv", nelmnts, NGLLEM);
-        scale_kappa = Array<Real,2>("MaterialFluid/scale_kappa", nelmnts, NGLLEM);
-        Dfactor_k = Array<Real,3>("MaterialFluid/Dfactor_k", nelmnts, NSLS, NGLLEM);
-
-        Kokkos::deep_copy(xQkinv, h_xQkinv);
-        Kokkos::deep_copy(scale_kappa, h_scale_kappa);
-        Kokkos::deep_copy(Dfactor_k, h_Dfactor_k);
+        xQkinv = dm_ptr->add<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
+        scale_kappa = dm_ptr->add<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
+        Dfactor_k = dm_ptr->add<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
     }
 }
 
@@ -211,13 +148,13 @@ void MaterialSolid ::create_voigt_average()
             Real cij[21];
             // get model
             for(int i = 0; i < 21; i++) {
-                cij[i] = h_xcij(ispec,i,igll3);
+                cij[i] = xcij(ispec,i,igll3);
             }
             // voigt average
             voigt_model(cij,kappa,mu);
             // store back
-            h_xkappa(ispec,igll3) = kappa;
-            h_xmu(ispec,igll3) = mu;
+            xkappa(ispec,igll3) = kappa;
+            xmu(ispec,igll3) = mu;
         }
     }
 }
@@ -251,15 +188,15 @@ get_info(bool disp) const
     // loop over all elements
     for(int ispec = 0; ispec < nelmnts; ispec ++){
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-            Real rho = h_xrho(ispec,igll3);
+            Real rho = xrho(ispec,igll3);
             Real vp_modulus,vs_modulus,vp,vs;
             Real qk = 9999., qm = 9999.;
-            vp_modulus = h_xkappa(ispec,igll3) + 4.0 / 3.0 * h_xmu(ispec,igll3);
-            vs_modulus = h_xmu(ispec,igll3);
+            vp_modulus = xkappa(ispec,igll3) + 4.0 / 3.0 * xmu(ispec,igll3);
+            vs_modulus = xmu(ispec,igll3);
 
             if(ATTENUATION) {
-                qk = 1. / h_xQkinv(ispec,igll3);
-                qm = 1. / h_xQminv(ispec,igll3);
+                qk = 1. / xQkinv(ispec,igll3);
+                qm = 1. / xQminv(ispec,igll3);
 
                 info["min_qk"] = std::min(info["min_qk"] ? info["min_qk"] : qk, (double)qk);
                 info["max_qk"] = std::max(info["max_qk"] ? info["max_qk"] : qk, (double)qk);
@@ -333,12 +270,12 @@ get_info(bool disp) const
     // loop over all elements
     for(int ispec = 0; ispec < nelmnts; ispec ++){
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-            Real rho = h_xrho(ispec,igll3);
-            Real kappa = h_xkappa(ispec,igll3);
+            Real rho = xrho(ispec,igll3);
+            Real kappa = xkappa(ispec,igll3);
             Real vp = std::sqrt(kappa / rho);
             Real qk = 9999.;
             if(ATTENUATION) {
-                qk = 1. / h_xQkinv(ispec,igll3);
+                qk = 1. / xQkinv(ispec,igll3);
                 info["min_qk"] = std::min(info["min_qk"] ? info["min_qk"] : qk, (double)qk);
                 info["max_qk"] = std::max(info["max_qk"] ? info["max_qk"] : qk, (double)qk);
             }
@@ -393,16 +330,16 @@ rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
     }
 
     // rescale density
-    apply_scale(h_xrho.data(), h_xrho.size(), scale_rho);
+    apply_scale(xrho.data_handle(), xrho.size(), scale_rho);
 
 
     // rescale modulus
     if(ANISOTROPY){
-        apply_scale(h_xcij.data(), h_xcij.size(), scale_modulus);
+        apply_scale(xcij.data_handle(), xcij.size(), scale_modulus);
     }
     else{
-        apply_scale(h_xkappa.data(), h_xkappa.size(), scale_modulus);
-        apply_scale(h_xmu.data(), h_xmu.size(), scale_modulus);
+        apply_scale(xkappa.data_handle(), xkappa.size(), scale_modulus);
+        apply_scale(xmu.data_handle(), xmu.size(), scale_modulus);
     }
 }
 
@@ -418,8 +355,8 @@ rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
         scale_modulus = 1. / scale_modulus;
     }
 
-    apply_scale(h_xrho.data(), h_xrho.size(), scale_rho);
-    apply_scale(h_xkappa.data(), h_xkappa.size(), scale_modulus);
+    apply_scale(xrho.data_handle(), xrho.size(), scale_rho);
+    apply_scale(xkappa.data_handle(), xkappa.size(), scale_modulus);
 }
 
 static Real 
@@ -441,10 +378,10 @@ get_quantity_scale(Real &scale_rho,
 {
     // for density
     double rho_avg = 0.;
-    for(size_t i = 0; i < h_xrho.size(); i++){
-        rho_avg += h_xrho.data()[i];
+    for(size_t i = 0; i < xrho.size(); i++){
+        rho_avg += xrho.data_handle()[i];
     }
-    rho_avg /= h_xrho.size();
+    rho_avg /= xrho.size();
     scale_rho = get_mpi_mean(rho_avg);
 
     // loop over all elements to get modulus
@@ -456,13 +393,13 @@ get_quantity_scale(Real &scale_rho,
         if(ANISOTROPY){
             avg_c = 0.;
             for(int i = 0; i < 21; i++) {
-                avg_c += std::abs(h_xcij(ispec,i,igll3));
+                avg_c += std::abs(xcij(ispec,i,igll3));
             }
             avg_c /= 21.;
         }
         else {
-            double kappa = h_xkappa(ispec,igll3);
-            double mu = h_xmu(ispec,igll3);
+            double kappa = xkappa(ispec,igll3);
+            double mu = xmu(ispec,igll3);
             avg_c = (kappa + 4.0 /3 * mu) * 0.5;
         }
 
@@ -487,10 +424,10 @@ get_quantity_scale(Real &scale_rho,
 {
     // for density
     double rho_avg = 0.;
-    for(size_t i = 0; i < h_xrho.size(); i++){
-        rho_avg += h_xrho.data()[i];
+    for(size_t i = 0; i < xrho.size(); i++){
+        rho_avg += xrho.data_handle()[i];
     }
-    rho_avg /= h_xrho.size();
+    rho_avg /= xrho.size();
     scale_rho = get_mpi_mean(rho_avg);
 
     // loop over all elements to get modulus
@@ -498,7 +435,7 @@ get_quantity_scale(Real &scale_rho,
     double n = 0.;
     for(int ispec = 0; ispec < nelmnts; ispec ++){
     for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
-        double kappa = h_xkappa(ispec,igll3);
+        double kappa = xkappa(ispec,igll3);
 
         // renew
         n += 1;

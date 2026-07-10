@@ -1,4 +1,4 @@
-#include "material/database.hpp"
+#include "database/database.hpp"
 #include "constants.hpp"
 #include "share/io/IO.hpp"
 
@@ -33,12 +33,12 @@ assemble_global_properties(
         Real value;
         if(name == "rho") {
             // density
-            value = h_xrho(ispec,igll3);
+            value = xrho(ispec,igll3);
         }
         else if(name == "vp") {
             // P wave velocity
-            Real rho = h_xrho(ispec,igll3);
-            Real kappa = h_xkappa(ispec,igll3);
+            Real rho = xrho(ispec,igll3);
+            Real kappa = xkappa(ispec,igll3);
             value = std::sqrt(kappa / rho);
         }
         else if (name == "vs") {
@@ -48,7 +48,7 @@ assemble_global_properties(
         else if(name == "Qk") {
             // bulk attenuation factor
             if(ATTENUATION) {
-                value = 1.0 / h_xQkinv(ispec,igll3);
+                value = 1.0 / xQkinv(ispec,igll3);
             }
             else {
                 value = std::numeric_limits<Real>::infinity();
@@ -87,19 +87,19 @@ assemble_global_properties(
         Real value;
         if(name == "rho") {
             // density
-            value = h_xrho(ispec,igll3);
+            value = xrho(ispec,igll3);
         }
         else if(name == "vp") {
             // P wave velocity (approximate for anisotropic)
-            Real kappa = h_xkappa(ispec,igll3);
-            Real mu = h_xmu(ispec,igll3);
-            Real rho = h_xrho(ispec,igll3);
+            Real kappa = xkappa(ispec,igll3);
+            Real mu = xmu(ispec,igll3);
+            Real rho = xrho(ispec,igll3);
             value = std::sqrt((kappa + 4.0 * mu / 3.0) / rho);
         }
         else if(name == "vs") {
             // S wave velocity (approximate for anisotropic)
-            Real mu = h_xmu(ispec,igll3);
-            Real rho = h_xrho(ispec,igll3);
+            Real mu = xmu(ispec,igll3);
+            Real rho = xrho(ispec,igll3);
             value = std::sqrt(mu / rho);
         }
         else if(name.substr(0,1) == "c") {
@@ -130,19 +130,19 @@ assemble_global_properties(
                 throw std::runtime_error("MaterialSolid::assemble_global_properties error: invalid stiffness name!");
             }
 
-            value = h_xcij(ispec,cij_index,igll3);
+            value = xcij(ispec,cij_index,igll3);
         }
         else if(name == "Qm") {
             // shear attenuation factor
             if(ATTENUATION)
-                value = 1.0 / h_xQminv(ispec,igll3);
+                value = 1.0 / xQminv(ispec,igll3);
             else
                 value = std::numeric_limits<Real>::infinity();
         }
         else if(name == "Qk") {
             // bulk attenuation factor
             if(ATTENUATION) {
-                value = 1.0 / h_xQkinv(ispec,igll3);
+                value = 1.0 / xQkinv(ispec,igll3);
             }
             else {
                 value = std::numeric_limits<Real>::infinity();
@@ -177,7 +177,7 @@ assemble_global_property(
         const auto mat_ptr = item.second.get();
         int id = static_cast<int>(item.first);
         mat_ptr->assemble_global_properties(
-            mesh.elem_offset(id),
+            mesh.elem_offset[id],
             name,
             glob_data);
     }

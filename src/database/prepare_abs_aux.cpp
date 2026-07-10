@@ -1,4 +1,4 @@
-#include "material/database.hpp"
+#include "database/database.hpp"
 #include "constants.hpp"
 #include "tensor.hpp"
 #include "share/mpi/mpi.hpp"
@@ -59,7 +59,8 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // compute alpha_max 
     Real alpha_max = M_PI * main_freq; 
     if(mesh.ENABLE_SPONGE) {
-        sponge_taper = HostArray<Real,2>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
+
+        sponge_taper = dm_.add<Real>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
 
         // taper profiles
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
@@ -81,8 +82,9 @@ compute_abs_aux_profiles(const Mesh &mesh)
     }
 
     // assemble global properties
-    HostArray<Real,2> vp("MaterialDatabase/vp", mesh.nelmnts,NGLLEM);
-    this -> assemble_global_property("vp",mesh,vp.data());
+    std::vector<Real> vp_mesh(mesh.nelmnts * NGLLEM);
+    auto vp = View(vp_mesh.data(),mesh.nelmnts,NGLLEM);
+    this -> assemble_global_property("vp",mesh,vp.data_handle());
 
     // read PML parameters
     const auto &pml_node = config["materials"]["pml"];
@@ -109,9 +111,9 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // compute profiles 
     if(mesh.ENABLE_PML) {
         // allocate space
-        pml_alpha = HostArray<Real,3>("MaterialDatabase/pml_alpha", mesh.nelmnts_abs, NDIM, NGLLEM);
-        pml_kappa = HostArray<Real,3>("MaterialDatabase/pml_kappa", mesh.nelmnts_abs, NDIM, NGLLEM);
-        pml_beta = HostArray<Real,3>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 pml_alpha(ielem,0,igll3) = (1. - mesh.abs_damping_x(ielem,igll3)) * alpha_max;
@@ -140,8 +142,8 @@ compute_abs_aux_profiles(const Mesh &mesh)
 
 #ifdef USE_CURVSYS
         // initialize transform matrices
-        Rtrans = HostArray<Real,4>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM);
-        Rsum = HostArray<Real,4>("MaterialDatabase/Rsum", mesh.nelmnts_abs,NDIM,NDIM,NGLLEM);
+        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM);
+        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,NDIM,NDIM,NGLLEM);
 #endif
 
     }
