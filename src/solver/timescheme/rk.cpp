@@ -1,9 +1,9 @@
 #include "solver/timescheme/TimeScheme.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
+#include "gpu/gpu.hpp"
 
 #ifdef USE_GPU
-#include "gpu/gpu.hpp"
 #include "gpu/utils.cuh"
 #endif
 
