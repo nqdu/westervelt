@@ -163,6 +163,45 @@ fetch_dep_source(googletest https://github.com/google/googletest.git v1.14.0 goo
 # mdspan is header-only
 include_directories(${DEPS_SRC}/mdspan/include)
 
+# --- auto-generated wrapper CMakeLists for metis and gtest (no external/deps/ needed) ---
+
+file(MAKE_DIRECTORY ${DEPS_SRC}/.deps-build/metis-src)
+file(WRITE ${DEPS_SRC}/.deps-build/metis-src/CMakeLists.txt
+"cmake_minimum_required(VERSION 3.10)
+project(metis_wrapper C)
+set(METIS_SRC ${DEPS_SRC}/metis)
+if(NOT EXISTS \${METIS_SRC}/libmetis)
+    message(FATAL_ERROR \"METIS source not found at \${METIS_SRC}\")
+endif()
+file(GLOB METIS_SOURCE CONFIGURE_DEPENDS \"\${METIS_SRC}/libmetis/*.c\")
+add_library(metis STATIC \${METIS_SOURCE})
+target_include_directories(metis PRIVATE \${METIS_SRC}/include \${METIS_SRC}/libmetis \${CMAKE_INSTALL_PREFIX}/include)
+target_compile_definitions(metis PUBLIC IDXTYPEWIDTH=64 REALTYPEWIDTH=32)
+set_target_properties(metis PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
+install(TARGETS metis ARCHIVE DESTINATION lib)
+install(FILES \${METIS_SRC}/include/metis.h DESTINATION include)
+")
+
+file(MAKE_DIRECTORY ${DEPS_SRC}/.deps-build/gtest-src)
+file(WRITE ${DEPS_SRC}/.deps-build/gtest-src/CMakeLists.txt
+"cmake_minimum_required(VERSION 3.10)
+project(gtest_wrapper CXX)
+set(GTEST_SRC ${DEPS_SRC}/googletest)
+if(NOT EXISTS \${GTEST_SRC}/googletest/src/gtest-all.cc)
+    message(FATAL_ERROR \"googletest source not found at \${GTEST_SRC}\")
+endif()
+add_library(gtest STATIC \${GTEST_SRC}/googletest/src/gtest-all.cc)
+target_include_directories(gtest PRIVATE \${GTEST_SRC}/googletest \${GTEST_SRC}/googletest/include)
+target_include_directories(gtest INTERFACE \${GTEST_SRC}/googletest/include)
+add_library(gtest_main STATIC \${GTEST_SRC}/googletest/src/gtest_main.cc)
+target_include_directories(gtest_main PRIVATE \${GTEST_SRC}/googletest/include)
+target_include_directories(gtest_main INTERFACE \${GTEST_SRC}/googletest/include)
+target_link_libraries(gtest_main gtest)
+set_target_properties(gtest gtest_main PROPERTIES CXX_STANDARD 14 CXX_STANDARD_REQUIRED YES POSITION_INDEPENDENT_CODE ON)
+install(TARGETS gtest gtest_main ARCHIVE DESTINATION lib)
+install(DIRECTORY \${GTEST_SRC}/googletest/include/gtest DESTINATION include)
+")
+
 # Configure + build + install a vendored CMake dependency once, into DEPS_PREFIX.
 #   build_dep_once(<name> <source-subdir> <installed-lib-file> [extra -D args...])
 function(build_dep_once name srcdir libfile)
@@ -196,8 +235,8 @@ endfunction()
 build_dep_once(GKlib    GKlib      libGKlib.a    -DGKLIB_BUILD_APPS=OFF)
 build_dep_once(yaml-cpp yaml-cpp   libyaml-cpp.a -DYAML_CPP_BUILD_TOOLS=OFF -DYAML_CPP_BUILD_TESTS=OFF)
 build_dep_once(fmt      fmt        libfmt.a      -DFMT_TEST=OFF -DFMT_DOC=OFF)
-build_dep_once(metis    deps/metis libmetis.a)   # tiny wrapper CMakeLists
-build_dep_once(gtest    deps/gtest libgtest.a)
+build_dep_once(metis    .deps-build/metis-src libmetis.a)   # auto-generated wrapper
+build_dep_once(gtest    .deps-build/gtest-src libgtest.a)   # auto-generated wrapper
 
 # imported targets for the installed static libraries
 macro(add_imported_dep target libfile)
