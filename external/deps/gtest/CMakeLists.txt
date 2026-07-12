@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 project(gtest_wrapper CXX)
 
-set(GTEST_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../../external/googletest)
+set(GTEST_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../googletest)
 if(NOT EXISTS ${GTEST_SRC}/googletest/src/gtest-all.cc)
     message(FATAL_ERROR "googletest source not found at ${GTEST_SRC}")
 endif()
