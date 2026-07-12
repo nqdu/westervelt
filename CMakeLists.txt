@@ -198,8 +198,8 @@ endfunction()
 build_dep_once(GKlib    GKlib      libGKlib.a    -DGKLIB_BUILD_APPS=OFF)
 build_dep_once(yaml-cpp yaml-cpp   libyaml-cpp.a -DYAML_CPP_BUILD_TOOLS=OFF -DYAML_CPP_BUILD_TESTS=OFF)
 build_dep_once(fmt      fmt        libfmt.a      -DFMT_TEST=OFF -DFMT_DOC=OFF)
-build_dep_once(metis    deps/metis libmetis.a)   # tiny wrapper CMakeLists
-build_dep_once(gtest    deps/gtest libgtest.a)
+build_dep_once(metis    ../cmake/deps/metis libmetis.a)   # tiny wrapper CMakeLists
+build_dep_once(gtest    ../cmake/deps/gtest libgtest.a)
 
 # imported targets for the installed static libraries
 macro(add_imported_dep target libfile)
