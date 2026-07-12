@@ -57,7 +57,8 @@ void compute_rho_kl_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    compute_rho_kl_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    compute_rho_kl_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         dt, b_displ, a_accel, conn, xrho, rho_kl, ntotal, NGLLEM, NDIM);
 }
 
@@ -96,7 +97,8 @@ void compute_hess_kl_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    compute_hess_kl_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    compute_hess_kl_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         dt, conn, b_accel, a_accel, hess_kl, ntotal, NGLLEM, NDIM);
 }
 
@@ -149,7 +151,8 @@ void compute_noatt_kl_iso_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    compute_noatt_kl_iso_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    compute_noatt_kl_iso_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         dt, b_eps, a_eps, xkappa, xmu, kappa_kl, mu_kl, ntotal, NGLLEM);
 }
 
@@ -205,7 +208,8 @@ void compute_noatt_kl_aniso_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    compute_noatt_kl_aniso_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    compute_noatt_kl_aniso_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         dt, b_eps, a_eps, cij_kl, ntotal, NGLLEM);
 }
 
@@ -337,7 +341,8 @@ void compute_att_kl_iso_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    compute_att_kl_iso_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    compute_att_kl_iso_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         dt, NSLS, b_eps, a_eps, xkappa, xmu, scale_kappa, scale_mu,
         scale_kappa_dqi, scale_mu_dqi, Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi,
         M_st, kappa_kl, mu_kl, Qk_kl, Qm_kl, ntotal, NGLLEM);

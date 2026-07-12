@@ -40,6 +40,26 @@ void gauss_legendre_lobatto(double* knots, double* weights, int length);
 // initialize gll library: compute nodes/weights and derivative matrices
 void initialize();
 
+#ifdef USE_GPU
+// Device-resident mirrors of the host GLL tables above. The CUDA kernels cannot
+// dereference the host-side libgll arrays, so these device views (backed by
+// __constant__ memory) are populated once, after initialize(), by to_device()
+// and passed into the __global__ kernels. Defined in
+// src/share/quadrature/gll_device.cu (compiled into the shared library only when
+// ENABLE_GPU is set in CMake).
+extern ViewFixed<Real, NGLL, NGLL> d_hprime, d_hprimeT, d_hprime_wgllT;
+extern ViewFixed<Real, NGLLEM> d_wgll_elem;
+extern ViewFixed<Real, NGLL> d_wgll;
+
+// Copy the host GLL tables (hprime, hprimeT, hprime_wgllT, wgll_real, wgll_elem)
+// into device __constant__ memory and point the d_* views at those symbols.
+// Must be called once, after initialize().
+void to_device();
+#else
+// Host-only build: no-op stub so callers can invoke to_device() unconditionally.
+inline void to_device() {}
+#endif // USE_GPU
+
 } // namespace libgll
 
 

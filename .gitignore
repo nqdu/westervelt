@@ -73,3 +73,7 @@ external/
 
 docs/superpowers
 .worktrees/
+
+# one-time-built third-party dependencies (see CMakeLists build_dep_once)
+external/install/
+external/.deps-build/

@@ -1,0 +1,212 @@
+#include <gtest/gtest.h>
+
+#include "share/io/WavefieldIO.hpp"
+#include "share/mpi/mpi.hpp"
+
+#include <filesystem>
+#include <memory>
+#include <string>
+
+using WaveSem3D::Real;
+using WaveSem3D::View;
+using WaveSem3D::WavefieldIO;
+namespace detail = WaveSem3D::detail;
+
+class MPIEnvironment : public ::testing::Environment {
+public:
+    void SetUp() override {
+        int initialized;
+        MPI_Initialized(&initialized);
+        if(!initialized) {
+            WaveSem3D::mpi::initialize(nullptr, nullptr);
+        }
+    }
+    void TearDown() override {
+        int finalized;
+        MPI_Finalized(&finalized);
+        if(!finalized) {
+            WaveSem3D::mpi::finalize();
+        }
+    }
+};
+
+::testing::Environment *const mpi_env =
+    ::testing::AddGlobalTestEnvironment(new MPIEnvironment);
+
+namespace {
+
+void fill_host(View<Real,1> v, Real val)
+{
+    for(std::size_t i = 0; i < v.size(); i++) v(i) = val;
+}
+
+double index_dot(View<Real,1> v)
+{
+    double dot = 0.;
+    for(std::size_t i = 0; i < v.size(); i++) dot += static_cast<double>(i) * v(i);
+    return dot;
+}
+
+// Collated layout: fill the one-step device buf; WavefieldIO stages it internally.
+void fill_buf_collated(WavefieldIO &wf, Real val)
+{
+    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
+    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    fill_host(h_view, val);
+    detail::deep_copy(wf.buf, h_view);
+}
+
+double dot_buf_collated(WavefieldIO &wf)
+{
+    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
+    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    detail::deep_copy(h_view, wf.buf);
+    return index_dot(h_view);
+}
+
+// Decimated layout: fill/read the device buf; write() copies buf→buf_cpu internally.
+void fill_buf_decimated(WavefieldIO &wf, Real val)
+{
+    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
+    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    fill_host(h_view, val);
+    detail::deep_copy(wf.buf, h_view);
+}
+
+double dot_buf_decimated(WavefieldIO &wf)
+{
+    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
+    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    detail::deep_copy(h_view, wf.buf);
+    return index_dot(h_view);
+}
+
+std::string unique_path(const char *tag)
+{
+    const auto *info = ::testing::UnitTest::GetInstance()->current_test_info();
+    return std::string("/tmp/wsem_wfio_") + info->test_suite_name() + "_" +
+           info->name() + "_" + tag + ".bin";
+}
+
+void remove_rank_file(const std::string &base)
+{
+    int myrank = WaveSem3D::mpi::rank();
+    std::filesystem::remove(base + ".rank." + std::to_string(myrank));
+}
+
+} // namespace
+
+TEST(WavefieldIO, DecimatedBackwardRoundTrip)
+{
+    constexpr int n = 8;
+    constexpr int nt = 100;
+    constexpr int nt_dump = 5;
+    const int nsnap = nt / nt_dump;
+
+    std::string fname = unique_path("decim");
+    remove_rank_file(fname);
+
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt, nt_dump, 'w', 1);
+        ASSERT_EQ(wf.num_blocks(), nsnap);
+        for(int k = 0; k < nsnap; k++) {
+            fill_buf_decimated(wf, static_cast<Real>(k + 1));
+            wf.write();
+        }
+        wf.close();
+    }
+
+    double sum = 0.;
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt, nt_dump, 'r', 1, 'B');
+        for(int c = 0; c < nsnap; c++) {
+            wf.read();
+            sum += dot_buf_decimated(wf);
+        }
+        wf.close();
+    }
+
+    double expected = 0.;
+    for(int k = 0; k < nsnap; k++) expected += (k + 1) * (n * (n - 1) / 2.0);
+    EXPECT_NEAR(sum, expected, 1e-2);
+
+    remove_rank_file(fname);
+}
+
+TEST(WavefieldIO, CollatedBackwardRoundTripPartialTail)
+{
+    constexpr int n = 8;
+    constexpr int nt = 102;
+    constexpr int nt_dump = 5;
+
+    std::string fname = unique_path("collB");
+    remove_rank_file(fname);
+
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt, nt_dump, 'w', 0);
+        ASSERT_EQ(wf.num_blocks(), (nt + nt_dump - 1) / nt_dump);
+        ASSERT_EQ(wf.last_rows(), nt - (wf.num_blocks() - 1) * nt_dump);
+        for(int it = 0; it < nt; it++) {
+            fill_buf_collated(wf, static_cast<Real>(it));
+            wf.write();
+        }
+        wf.close();
+    }
+
+    double sum = 0.;
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt, nt_dump, 'r', 0, 'B');
+        for(int it = nt - 1; it >= 0; it--) {
+            wf.read();
+            sum += dot_buf_collated(wf);
+        }
+        wf.close();
+    }
+
+    double expected = 0.;
+    for(int it = 0; it < nt; it++) expected += it * (n * (n - 1) / 2.0);
+    EXPECT_NEAR(sum, expected, 1e-1);
+
+    remove_rank_file(fname);
+}
+
+TEST(WavefieldIO, CollatedForwardRoundTripPartialTail)
+{
+    constexpr int n = 8;
+    constexpr int nt = 102;
+    constexpr int nt_dump = 5;
+
+    std::string fname = unique_path("collF");
+    remove_rank_file(fname);
+
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt, nt_dump, 'w', 0);
+        for(int it = 0; it < nt; it++) {
+            fill_buf_collated(wf, static_cast<Real>(it));
+            wf.write();
+        }
+        wf.close();
+    }
+
+    double sum = 0.;
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt, nt_dump, 'r', 0, 'F');
+        for(int it = 0; it < nt; it++) {
+            wf.read();
+            sum += dot_buf_collated(wf);
+        }
+        wf.close();
+    }
+
+    double expected = 0.;
+    for(int it = 0; it < nt; it++) expected += it * (n * (n - 1) / 2.0);
+    EXPECT_NEAR(sum, expected, 1e-1);
+
+    remove_rank_file(fname);
+}

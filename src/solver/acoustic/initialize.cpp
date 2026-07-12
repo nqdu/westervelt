@@ -1,0 +1,517 @@
+#include "solver/acoustic/AcousticSolver.hpp"
+#include "share/mpi/mpi.hpp"
+#include "share/quadrature/libgll.hpp"
+#include "share/io/hdf5io.hpp"
+#include "share/io/IO.hpp"
+#include "mesh/SeisOBS.hpp"
+
+#include "gpu/gpu.hpp"
+
+#include "solver/utils/memory_variables.hpp"
+
+#include <fmt/format.h>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace WaveSem3D {
+
+namespace {
+
+void ensure_newmark_only(const SolverConfig &param, const char *where)
+{
+    if(param.TIME_SCHEME == 1) {
+        return;
+    }
+
+    throw std::runtime_error(
+        std::string("AcousticSolver supports Newmark only (TIME_SCHEME==1). ")
+        + where
+        + " received TIME_SCHEME="
+        + std::to_string(param.TIME_SCHEME)
+    );
+}
+
+} // namespace
+
+/**
+ * @brief  build AcousticSolver class, assign pointers and copy mesh info
+ * @param mesh_in Mesh class
+ * @param matdb_in MaterialDatabase class
+ * @param param_in Config Parameters
+ */
+void AcousticSolver::build(
+    const Mesh *mesh_in,
+    const MaterialDatabase *matdb_in,
+    const SolverConfig &param_in
+)
+{
+    ensure_newmark_only(param_in, "AcousticSolver::build");
+
+    if(mesh_in == nullptr) {
+        throw std::invalid_argument("AcousticSolver::build received null mesh");
+    }
+    if(matdb_in == nullptr) {
+        throw std::invalid_argument("AcousticSolver::build received null material database");
+    }
+
+    // assign pointers
+    int mat_type = static_cast<int>(PhysicsType::FLUID);
+    mesh_ = mesh_in;
+    mat_db_ = matdb_in;
+    mat_fluid_ = dynamic_cast<const MaterialFluid*>(matdb_in->get(PhysicsType::FLUID));
+    if(mat_fluid_ == nullptr) {
+        throw std::runtime_error("AcousticSolver::build could not access fluid material properties");
+    }
+    param = param_in;
+
+    // get gpu mode
+    gpu_mode_ = gpu::GPU_MODE;
+    // set data manager to use GPU
+    if(gpu_mode_) {
+        dm_ = DataManager(detail::MemorySpace::Device);
+        dm_host_ = DataManager(detail::MemorySpace::Pinned);
+    }
+    else{
+        dm_ = DataManager(detail::MemorySpace::Host);
+        // no need to allocate pinned memory if not using GPU
+    }
+
+    // copy mesh info to this class
+    nspec = mesh_->elem_counts[mat_type]; // fluid elements
+    auto layout = mesh_->physics_batches[mat_type];
+    elem_offset_ = layout.start_index;
+    cnt_reg_mpi_ = layout.cnt_reg_mpi;
+    cnt_pml_mpi_ = layout.cnt_pml_mpi;
+    cnt_reg_inner_ = layout.cnt_reg_inner;
+    cnt_pml_inner_ = layout.cnt_pml_inner;
+    nspec_abs = cnt_pml_mpi_ + cnt_pml_inner_;
+
+    // allocate space for dof_lookup and conn
+    int N = constants::NGLLEM;
+    if(gpu_mode_) {
+        N = gpu::NGLL3PAD;
+    }
+    dof_lookup = dm_.add<int>("AcousticSolver/dof_lookup", mesh_->ndof);
+    conn = dm_.add<int>("AcousticSolver/conn", nspec, N);
+    detail::memset(conn,0);
+    if(gpu_mode_) {
+        h_dof_lookup = dm_host_.add<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
+        h_conn = dm_host_.add<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
+    }
+    else {
+        // do not allocate host mirror if not using GPU
+        h_dof_lookup = dof_lookup;
+        h_conn = conn;
+    }
+
+    // build global to local dof mapping
+    ndof = mesh_->build_material_dof_table(
+        mat_type,
+        h_dof_lookup.data_handle()
+    );
+    detail::deep_copy(dof_lookup, h_dof_lookup);
+
+    // build local connectivity
+    std::vector<int> tmp;
+    mesh_->build_material_connectivity(
+        mat_type,
+        h_dof_lookup.data_handle(),
+        tmp
+    );
+    std::copy(tmp.begin(), tmp.end(), h_conn.data_handle());
+    detail::deep_copy2D(conn, h_conn);
+
+    // get scale factors
+    SCALE_MODULUS = mat_db_->SCALE_MODULUS;
+    SCALE_RHO = mat_db_->SCALE_RHO;
+
+    // scale dt to dimensionless
+    Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+    param.dt /= scale_t;
+}
+
+AcousticSolver:: AcousticSolver(
+    const Mesh *mesh_in,
+    const MaterialDatabase *matdb_in,
+    const SolverConfig &param_in
+)
+{
+    this->build(mesh_in, matdb_in, param_in);
+}
+
+/**
+ * @brief check input parameters, including CFL and maximum frequencies
+ *
+ */
+void AcousticSolver::
+check_simu_parameters() const
+{
+    // first get mesh resolution
+    Real dmax,dmin;
+    Real elsize_min,elsize_max;
+    mesh_->check_distance(dmin,dmax);
+    mesh_->check_elemsize(elsize_min,elsize_max);
+
+    // get min velocity in the mesh
+    auto info = mat_fluid_->get_info(false);
+    Real vmin,vmax;
+    vmax = info["max_vp"];
+    vmin = info["min_vp"];
+
+    int myrank = mpi::rank();
+    if(myrank == 0){
+        // print simulation informations (CFL, max frequency)
+        printf("\nFluid Simulation Parameters Check:\n");
+        printf("----------------------------\n");
+
+        // print dt/nt/t0 in physical unit
+        double scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+        printf("Time step dt = %g\n",param.dt * scale_t);
+        printf("No. of time steps nt = %d\n",param.nt);
+        printf("Start time t0 = %g\n",param.t0 * scale_t);
+
+        // compute CFL
+        double cflcoef = vmax * param.dt / dmin;
+        printf("CFL  = %g\n", cflcoef);
+
+        // compute the minimum period resolved
+        using constants::NGLLX;
+        double avg_size = elsize_max / (NGLLX - 1);
+        double pmax = avg_size / vmin * 5;
+        double maxf = 1. / pmax;
+        maxf /= scale_t;
+        printf("Maximum Frequency Resolved %g\n",maxf);
+    }
+
+    mpi::barrier_all();
+}
+
+namespace {
+
+void add_single_force_ac(
+    int ispec, int offset, int ie,
+    View<const Real,3> evts_terms_all,
+    const Mesh &mesh,
+    View<Real,2> evts_terms
+)
+{
+    using libgll::wgll, libgll::hprime_wgllT;
+    using namespace constants;
+
+    // interpolated at this point
+    int ielem = ispec + offset;
+    double delta[NDIM][NGLLEM];
+
+    // mapping mesh derivatives (host jacomat is packed NGLLEM in the last dim)
+    const Real *xix = &mesh.jacomat(ielem,0,0,0);
+    const Real *xiy = &mesh.jacomat(ielem,0,1,0);
+    const Real *xiz = &mesh.jacomat(ielem,0,2,0);
+    const Real *etax = &mesh.jacomat(ielem,1,0,0);
+    const Real *etay = &mesh.jacomat(ielem,1,1,0);
+    const Real *etaz = &mesh.jacomat(ielem,1,2,0);
+    const Real *gamax = &mesh.jacomat(ielem,2,0,0);
+    const Real *gamay = &mesh.jacomat(ielem,2,1,0);
+    const Real *gamaz = &mesh.jacomat(ielem,2,2,0);
+
+    // get delta function
+    for(int id = 0; id < NDIM; id++) {
+    for(int iz = 0; iz < NGLLZ; iz++) {
+    for(int iy = 0; iy < NGLLY; iy++) {
+    for(int ix = 0; ix < NGLLX; ix++) {
+        const int idx = iz * NGLLSF + iy * NGLLX + ix;
+        double tmp = 1. /(wgll[ix] * wgll[iy] * wgll[iz]);
+        delta[id][idx] = -tmp * evts_terms_all(ie,id,idx);
+    }}}}
+
+    // compute all terms
+    for(int iz = 0; iz < NGLLZ; iz++){
+    for(int iy = 0; iy < NGLLY; iy++){
+    for(int ix = 0; ix < NGLLX; ix++){
+        int igll3 = iz * NGLLSF + iy * NGLLX + ix;
+        double tempx{},tempy{},tempz{};
+        double wgllxy = wgll[ix] * wgll[iy];
+        double wgllxz = wgll[ix] * wgll[iz];
+        double wgllyz = wgll[iy] * wgll[iz];
+        for(int p = 0; p < NGLLX; p++) { // utilize NGLLX=NGLLY=NGLLZ
+            int idx = iz * NGLLSF + iy * NGLLX + p;
+            int idy = iz * NGLLSF + p * NGLLX + ix;
+            int idz = p * NGLLSF + iy * NGLLX + ix;
+            double tx = delta[0][idx] * xix[idx] + delta[1][idx] * xiy[idx]
+                       + delta[2][idx] * xiz[idx];
+            double ty = delta[0][idy] * etax[idy] + delta[1][idy] * etay[idy]
+                       + delta[2][idy] * etaz[idy];
+            double tz = delta[0][idz] * gamax[idz] + delta[1][idz] * gamay[idz]
+                       + delta[2][idz] * gamaz[idz];
+            tempx += tx * hprime_wgllT[ix * NGLL + p] * wgllyz;
+            tempy += ty * hprime_wgllT[iy * NGLL + p] * wgllxz;
+            tempz += tz * hprime_wgllT[iz * NGLL + p] * wgllxy;
+        }
+
+        // store the results
+        evts_terms(ie,igll3) = tempx + tempy + tempz;
+    }}}
+}
+
+} // namespace
+
+/**
+ * @brief locate source/receivers in fluid domain and map to SEM mesh
+ *
+ * @param system seismic source/receiver container
+ */
+void AcousticSolver::
+setup_sources_receivers(const SeisOBS &system)
+{
+    using namespace constants;
+
+    // get dt in physical unit
+    Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+    Real dt = param.dt * scale_t;
+    const int mat_type = static_cast<int>(PhysicsType::FLUID);
+
+    // get padded row length for device event/receiver terms
+    int N = NGLLEM;
+    if(gpu_mode_) {
+        N = gpu::NGLL3PAD;
+    }
+
+    // local source count for the fluid material
+    nevts = system.get_local_evts_count(*mesh_, mat_type);
+
+    // subslice source terms for the fluid material (all components)
+    std::vector<Real> h_stf_func_vec(nevts * NDIM * param.nt);
+    std::vector<Real> h_evts_terms_all_vec(nevts * NDIM * NGLLEM);
+    std::vector<int> h_evts_elemnts_vec(nevts);
+    auto h_stf_func = View(h_stf_func_vec.data(), nevts, NDIM, param.nt);
+    auto h_evts_terms_all = View(h_evts_terms_all_vec.data(), nevts, NDIM, NGLLEM);
+    auto h_evts_elemnts = View(h_evts_elemnts_vec.data(), nevts);
+    system.locate_sources_in_material(
+        *mesh_,
+        mat_type,
+        dt,param.nt,
+        h_evts_elemnts,
+        param.t0,
+        h_stf_func,
+        h_evts_terms_all
+    );
+    param.t0 /= scale_t;
+
+    // keep only the pressure/force component of the source time function
+    std::vector<Real> h_stf_temp_vec(nevts * param.nt);
+    auto h_stf_temp = View(h_stf_temp_vec.data(), nevts, param.nt);
+    for(int ie = 0; ie < nevts; ie ++) {
+        for(int it = 0; it < param.nt; it ++) {
+            h_stf_temp(ie,it) = h_stf_func(ie,0,it);
+        }
+    }
+
+    // get the global indices of the events that are located in this slice
+    std::vector<int> evts_index_glob;
+    int myrank = mpi::rank();
+    evts_index_glob.reserve(system.nevts);
+    for(int ie = 0; ie < system.nevts; ie ++) {
+        if(system.evts_ranks[ie] != myrank) continue;
+        int ielem = system.evts_map[ie];
+        bool is_in_media = (ielem >= elem_offset_) && (ielem < elem_offset_ + nspec);
+        if(!is_in_media) continue;
+        evts_index_glob.push_back(ie);
+    }
+
+    // build per-source terms (pressure/force + optional displacement source)
+    std::vector<Real> h_evts_terms_vec(nevts * NGLLEM, (Real)0.0);
+    std::vector<int> h_evts_displ_elemnts_vec(nevts, -1);
+    std::vector<Real> h_evts_displ_terms_vec(nevts * NDIM * param.nt, (Real)0.0);
+    auto h_evts_terms = View(h_evts_terms_vec.data(), nevts, NGLLEM);
+    auto h_evts_displ_elemnts = View(h_evts_displ_elemnts_vec.data(), nevts);
+    auto h_evts_displ_terms = View(h_evts_displ_terms_vec.data(), nevts, NDIM, param.nt);
+    for(int ie = 0; ie < nevts; ie ++) {
+        int ispec = h_evts_elemnts(ie);
+        for(int igll = 0; igll < NGLLEM; igll ++) {
+            int ie_glob = evts_index_glob[ie];
+            if(system.seisrcs[ie_glob].type == 0) { // pressure/force source
+                auto xkappa = mat_fluid_->xkappa;
+                h_evts_terms(ie,igll) = -h_evts_terms_all(ie,0,igll) / xkappa(ispec,igll);
+                h_evts_displ_elemnts(ie) = -1; // no displacement source
+            }
+            else { // single force or moment source
+                // back up the element index for the displacement source
+                h_evts_displ_elemnts(ie) = h_evts_elemnts(ie);
+                for(int idim = 0; idim < NDIM; idim ++) {
+                    h_evts_displ_terms(ie,idim,igll) = h_evts_terms_all(ie,idim,igll);
+                }
+
+                add_single_force_ac(
+                    ispec, elem_offset_, ie,
+                    h_evts_terms_all, *mesh_, h_evts_terms
+                );
+            }
+        }
+    }
+
+    // copy to device
+    stf_func = dm_.add<Real>("AcousticSolver/stf_func", nevts, param.nt);
+    evts_terms = dm_.add<Real>("AcousticSolver/evts_terms", nevts, N);
+    evts_elemnts = dm_.add<int>("AcousticSolver/evts_elemnts", nevts);
+    evts_displ_elemnts = dm_.add<int>("AcousticSolver/evts_displ_elemnts", nevts);
+    evts_displ_terms = dm_.add<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
+    detail::memset(evts_terms, 0);
+    detail::deep_copy(stf_func, h_stf_temp);
+    detail::deep_copy2D(evts_terms, h_evts_terms);
+    detail::deep_copy(evts_elemnts, h_evts_elemnts);
+    detail::deep_copy(evts_displ_elemnts, h_evts_displ_elemnts);
+    detail::deep_copy(evts_displ_terms, h_evts_displ_terms);
+
+    // subslice receiver terms for the fluid material
+    nrecvs = system.get_local_recvs_count(*mesh_, mat_type);
+    recv_names.resize(nrecvs);
+    std::vector<int> h_recv_elemnts_vec(nrecvs);
+    std::vector<double> h_recv_locs_vec(nrecvs * NDIM);
+    std::vector<Real> h_recv_terms_vec(nrecvs * NGLLEM);
+    auto recv_locs = View(h_recv_locs_vec.data(), nrecvs, NDIM);
+    auto h_recv_elemnts = View(h_recv_elemnts_vec.data(), nrecvs);
+    auto h_recv_terms = View(h_recv_terms_vec.data(), nrecvs, NGLLEM);
+    nrecvs = system.locate_receivers_in_material(
+        *mesh_,
+        mat_type,
+        h_recv_elemnts,
+        recv_names,
+        recv_locs,
+        h_recv_terms
+    );
+
+    // copy to device
+    recv_terms = dm_.add<Real>("AcousticSolver/recv_terms", nrecvs, N);
+    detail::memset(recv_terms, 0);
+    detail::deep_copy2D(recv_terms, h_recv_terms);
+    recv_elemnts = dm_.add<int>("AcousticSolver/recv_elemnts", nrecvs);
+    detail::deep_copy(recv_elemnts, h_recv_elemnts);
+}
+
+void AcousticSolver::
+prepare_checkpoint_files()
+{
+    // do nothing if neither SAVE_FWD nor SAVE_ABS_FIELD is on
+    if(param.SAVE_FWD == false && param.SAVE_ABS_FIELD == false) {
+        return;
+    }
+
+    // skip for adjoint simulations, as we do not need to save wavefield
+    if(param.SIMU_TYPE == 'A')  return;
+
+    using namespace constants;
+
+    // create tmp directory. The wavefield is cached on node-local disks, so
+    // each node's leader must create the directory on its own local storage.
+    if (mpi::rank(mpi::NODE_COMM) == 0) IO::sys_mkdir(param.FWD_TMP_DIR);
+    mpi::barrier_all();
+
+    // create a unique ptr to WavefieldIO
+    wfio_ptr = std::make_unique<WavefieldIO>();
+
+    // open mode
+    char mode = 'r';
+    if(param.SIMU_TYPE == 'F') { // write for forward, read for backward
+        mode = 'w';
+    }
+
+    // when caching ABS field, we need to create the files
+    if(param.SAVE_ABS_FIELD) {
+
+        // create interfaces
+        std::vector<int> h_abs_inner_nodes(mesh_->npts_abs_inner);
+        int npts_abs_inner = 0;
+        for(int ipt = 0; ipt < mesh_->npts_abs_inner; ipt ++) {
+            int ielem = mesh_->abs_inner_nodes(ipt,0);
+            int igll3 = mesh_->abs_inner_nodes(ipt,1);
+            int ispec = ielem - elem_offset_;
+            if(ispec < 0 || ispec >= nspec) {
+                continue; // not in this slice
+            }
+            int inode = h_conn(ispec,igll3);
+            h_abs_inner_nodes[npts_abs_inner] = inode;
+            npts_abs_inner += 1;
+        }
+
+        // copy to device
+        npts_abs_inner_ = npts_abs_inner;
+        abs_inner_nodes = dm_.add<int>("AcousticSolver/abs_inner_nodes", npts_abs_inner);
+        detail::deep_copy(abs_inner_nodes, View(h_abs_inner_nodes.data(), npts_abs_inner));
+        field_abs_inner = dm_.add<Real>("AcousticSolver/field_abs_inner", npts_abs_inner, 3); // one step: chi,dchi,ddchi
+
+        // filename (rank-free: open() opens one file per node collectively).
+        // Collated layout: every step saved, read back to front.
+        std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_FL + ".bin";
+        int64_t item = npts_abs_inner * 3; // per step: chi,dchi,ddchi
+        // forward run writes it in time order; backward run reads it back to front
+        char order = (mode == 'w') ? 'F' : 'B';
+        if(npts_abs_inner > 0) {
+            this -> wfio_ptr -> open(
+                item,
+                file.data(),
+                param.nt,
+                param.NT_SAMP,
+                mode,
+                0,   // collated
+                order
+            );
+        }
+    }
+
+    // check SAVE_FWD case (decimated: one snapshot per NT_SAMP steps)
+    if(param.SAVE_FWD) {
+        // initialize
+        wfio_ptr->open(
+            ndof,
+            (param.FWD_TMP_DIR + IO::FWD_FIELD_FL).data(),
+            param.nt,
+            param.NT_SAMP,
+            mode,
+            1,   // decimated
+            'B'
+        );
+    }
+}
+
+/**
+ * @brief initialize simulation parameters, including zero out chi/dchi/ddchi,
+ *         also compute the smoothed source term, add mass matrix
+ */
+void AcousticSolver::
+initialize()
+{
+    ensure_newmark_only(param, "AcousticSolver::initialize");
+
+    // init constants
+    using namespace constants;
+
+    // hint for initialize
+    if(mpi::rank() == 0){
+        fmt::print("\ninitialize acoustic solver, Simulation type = {}\n", param.SIMU_TYPE);
+    }
+
+    // initialize params
+    param.initialize();
+
+    // create checkpoint files if required
+    this -> prepare_checkpoint_files();
+
+    // prepare simulation arrays
+    this -> prepare_arrays();
+
+    // read adjoint sources if adjoint simulation
+    if(param.SIMU_TYPE == 'A') {
+        this -> read_adj_source();
+    }
+
+    // read final slice if backward simulation with SAVE_ABS_FIELD
+    if(param.SIMU_TYPE == 'B' && param.SAVE_ABS_FIELD) {
+        this -> read_final_slice();
+    }
+
+    // make sure all procs get here.
+    mpi::barrier_all();
+}
+
+} // namespace WaveSem3D

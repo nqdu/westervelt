@@ -31,14 +31,20 @@ struct BoundaryFaces {
     // face id for each physics type, shape(nphysics + 1), csr vector
     std::vector<int> face_ptr; // face id range: for physics i, [face_ptr[i],face_ptr[i+1])
 
+    // device mirrors
+    View<int,2> d_gll_nodes; // gll index for inner media on each face, shape(nfaces,NGLLSF)
+    View<int,1> d_face_ielem; // element index, shape(nfaces) for inner medium
+    View<Real,2> d_jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
+    View<Real,3> d_norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point to outer medium
+
     BoundaryFaces() : nfaces(0) {};
     void initialize(int nfaces_in);
     void to_device();
     void sort(const int *elem_counts, const int *elem_offset, int nphysics);
 
 private:
-private:
     std::unique_ptr<DataManager> dm_ptr;
+    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
 };
 
 
@@ -66,12 +72,22 @@ struct CouplingFaces {
     View<Real,2> jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
     View<Real,3> norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point from a to b
 
+    // device mirrors
+    View<int,2> d_gll_nodes1; // gll index for material 1, shape(nfaces,NGLLSF)
+    View<int,1> d_face_ielem1; // element index, shape(nfaces) for material a
+    View<int,2> d_gll_nodes2; // gll index for material b, shape(nfaces,NGLLSF)
+    View<int,1> d_face_ielem2; // element index, shape(nfaces), for material b
+    View<Real,2> d_jacoSFw; // surface jaco * wxgll * wzgll, shape(nfaces,NGLLSF)
+    View<Real,3> d_norm; // normal vector, shape(nfaces,NGLLSF,NDIM), point from a to b
+
+
     CouplingFaces() : nfaces(0) {};
     void initialize(int nfaces_in);
     void to_device();
 
 private:
     std::unique_ptr<DataManager> dm_ptr; // DataManager for coupling face data
+    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
 };
 
 struct PhysicsBatch {
@@ -158,6 +174,11 @@ public:
     std::vector<int> nbr_ptr; // shape(num_nbrs+1), neighbor_ptr[i] is the starting index of neighbor i in neighbor_indices
     std::vector<int> nbr_ranks; // shape(num_nbrs), neighbor_ranks[i] is the rank of neighbor i
     std::vector<int> nbr_indices; // shape(nbr_ptr[num_nbrs])
+
+    // device mirrors
+    View<int,2> d_conn; // shape(nelmnts,NGLL3PAD)
+    View<Real,4> d_jacomat; // shape(nelmnts,NDIM,NDIM,NGLL3PAD)
+    View<Real,2> d_jacodet; // shape(nelmnts,NGLL3PAD)
 
     // external code allocates through here
     template<typename T, typename... Extents>
@@ -247,6 +268,7 @@ private:
 
     // DataManager for mesh data, to manage the memory on host and device
     DataManager dm_ = DataManager(detail::MemorySpace::Host);
+    DataManager dm_dev_;
 };
 
 } // end namespace WaveSem3D

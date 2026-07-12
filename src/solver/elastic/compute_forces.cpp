@@ -1,0 +1,137 @@
+#include "solver/elastic/ElasticSolver.hpp"
+#include "kernels/elastic.hpp"
+#include "kernels/sources.hpp"
+#include "share/quadrature/libgll.hpp"
+#include "share/mpi/mpi.hpp"
+#include "kernels/utils.hpp"
+
+namespace WaveSem3D
+{
+
+/**
+ * @brief compute strain tensor at each element, including regular and PML elements
+ */
+void ElasticSolver::
+compute_strain()
+{
+    for(int istage = 0; istage < 2; ++istage) {
+        int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
+        int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
+        int offset_pml = cnt_reg_mpi_;
+        if(istage == 1) {
+            ispec_start = cnt_reg_mpi_ + cnt_pml_mpi_;
+            ispec_start_pml =  ispec_start + cnt_reg_inner_;
+            offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
+            nspec_used = cnt_reg_inner_;
+            nspec_used_pml = cnt_pml_inner_;
+        }
+        const auto &wd_bc = bc_ptr->discontinuity_bc;
+        kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
+                                    wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+                                    strain, pml_grad,
+                                   ispec_start, nspec_used, elem_offset_, 0, false);
+        kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
+                                    wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+                                    strain, pml_grad,
+                                   ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true);
+    }
+}
+
+void ElasticSolver::
+compute_forces(Real t,bool send_stage)
+{
+    bool keep_pml = true;
+    if(param.SIMU_TYPE == 'B') keep_pml = false; // for backward simulation, we don't need to compute forces in PML, which can save some computation
+
+    int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
+    int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
+    int offset_pml = cnt_reg_mpi_;
+    if(!send_stage) {
+        ispec_start = cnt_reg_mpi_ + cnt_pml_mpi_;
+        nspec_used = cnt_reg_inner_;
+        ispec_start_pml =  ispec_start + cnt_reg_inner_;
+        nspec_used_pml = cnt_pml_inner_;
+        offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
+    }
+
+    auto &bdry = mesh_->boundary_surfaces.at("pml_phy");
+    const auto &wd_bc = bc_ptr->discontinuity_bc;
+    const auto &phy_bc = bc_ptr->pml_phy_bc;
+
+    // compute strains at regular and pml elements
+    kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
+                               wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+                               strain, pml_grad,
+                               ispec_start,nspec_used, elem_offset_, 0, false);
+    kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
+                                wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+                               strain, pml_grad,
+                               ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true);
+
+    #define run_me(model) \
+        kernels::compute_internal_force_el( \
+            model, strain, mesh_->d_jacodet,  \
+            mesh_->d_jacomat, conn, accel, \
+        ispec_start, nspec_used, elem_offset_); \
+        if(keep_pml) kernels::compute_pml_force_el( \
+            model, pml_grad, nk_ptr->pml_grad_prev, pml_mem_N, \
+            pml_mem_M, nk_ptr->pml_time_coef, Rsum, Rtrans,  \
+            nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev, \
+            phy_bc.elem_lookup, phy_bc.conn,bdry.gll_nodes,bdry.d_jacoSFw, \
+            bdry.d_norm, mesh_->d_jacodet,pml_BT, conn, accel, \
+            ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml);
+    // compute internal forces at regular elements
+    if(mat_solid_->ANISOTROPY && !mat_solid_->ATTENUATION) {
+        auto model = kernels::AnisoLinearElastic(mat_solid_->d_xcij);
+        run_me(model);
+    }
+    else if(mat_solid_->ATTENUATION && !mat_solid_->ANISOTROPY) {
+        auto model = kernels::ViscoElastic(
+            mat_solid_->d_scale_kappa, mat_solid_->d_scale_mu,
+            mat_solid_->d_xkappa, mat_solid_->d_xmu,
+            mat_solid_->d_Dfactor_k, mat_solid_->d_Dfactor_m,
+            att_mem_eps
+        );
+        run_me(model);
+    }
+    else {
+        auto model = kernels::IsoLinearElastic(mat_solid_->d_xkappa, mat_solid_->d_xmu);
+        run_me(model);
+    }
+
+    // add source terms
+    if(send_stage) {
+        this -> add_source_terms(t);
+    }
+
+    #undef run_me
+}
+
+/**
+ * @brief add source terms to accel at time t
+ * @param t current time
+ */
+void ElasticSolver::
+add_source_terms(Real t)
+{
+    if(param.SIMU_TYPE != 'A') {
+        kernels::add_forward_source(accel, conn, evts_elemnts, evts_terms,
+                                    stf_func, t, param.t0, param.dt, param.nt);
+    }
+    else {
+        kernels::add_adjoint_source(accel, conn, recv_elemnts, recv_terms,
+                                    stf_adj, t, param.t0, param.dt, param.nt);
+    }
+}
+
+
+void ElasticSolver::
+invert_mass_matrix()
+{
+    kernels::apply_massinv(
+        View(accel.data_handle(),accel.size()),
+        View(rmassinv.data_handle(),rmassinv.size())
+    );
+}
+
+} // namespace WaveSem3D

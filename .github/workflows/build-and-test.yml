@@ -1,0 +1,82 @@
+name: build-and-test
+
+on:
+  push:
+    branches: [devel]
+  pull_request:
+    branches: [devel]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: cpu
+            needs_cuda: false
+            run_tests: true
+            cmake_args: >-
+              -DENABLE_GPU=OFF
+              -DBUILD_TESTING=ON
+              -DCMAKE_BUILD_TYPE=Release
+          - backend: cuda
+            needs_cuda: true
+            run_tests: true
+            cmake_args: >-
+              -DENABLE_GPU=ON
+              -DBUILD_TESTING=ON
+              -DCMAKE_BUILD_TYPE=Release
+              -DCMAKE_CUDA_ARCHITECTURES="75"
+    name: ${{ matrix.backend }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libhdf5-dev \
+            libopenmpi-dev \
+            ninja-build \
+            openmpi-bin
+
+      - name: Install CUDA toolkit
+        if: ${{ matrix.needs_cuda }}
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/archive_uri-http_developer_download_nvidia_com_compute_cuda_repos_ubuntu2404_x86_64_-noble.list
+          sudo rm -f /etc/apt/sources.list.d/cuda-ubuntu2404-x86_64.list
+          wget -O ${RUNNER_TEMP}/cuda-keyring.deb \
+            https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i ${RUNNER_TEMP}/cuda-keyring.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-toolkit-12
+          nvcc_path=$(command -v nvcc || find /usr/local -path '*/bin/nvcc' | head -n 1)
+          if [[ -z "${nvcc_path}" ]]; then
+            echo "nvcc was not found after installing CUDA toolkit" >&2
+            exit 1
+          fi
+          cuda_bin=$(dirname "${nvcc_path}")
+          echo "${cuda_bin}" >> ${GITHUB_PATH}
+          echo "CUDACXX=${nvcc_path}" >> ${GITHUB_ENV}
+          echo "CUDA_ROOT=$(cd "${cuda_bin}/.." && pwd)" >> ${GITHUB_ENV}
+
+      - name: Configure project
+        env:
+          CXX: mpic++
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_CXX_COMPILER=mpic++ \
+            ${{ matrix.cmake_args }}
+
+      - name: Build project
+        run: cmake --build build -j$(nproc)
+
+      - name: Run tests
+        if: ${{ matrix.run_tests }}
+        run: ctest --test-dir build --output-on-failure -j$(nproc)

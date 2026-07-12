@@ -1,5 +1,5 @@
 #include "kernels/seismograms.hpp"
-
+#include "gpu/gpu.hpp"
 #include "constants.hpp"
 
 namespace WaveSem3D
@@ -7,53 +7,29 @@ namespace WaveSem3D
 namespace kernels
 {
 
-// ---------------------------------------------------------------------------
-// acoustic seismogram kernels
-// ---------------------------------------------------------------------------
+// gpu stubs 
 
-void compute_seismograms_displ_ac(int it, View<Real,3> displ,
-                                  View<int,1> recv_elemnts,
-                                  View<Real,2> recv_terms,
-                                  View<Real,3> seismo_d)
-{
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLLEM = constants::NGLLEM;
-    const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
+void compute_seismogram_dof_gpu(int it, View<Real,2> field,
+                            View<int,2> conn,
+                            View<int,1> recv_elemnts,
+                            View<Real,2> recv_terms,
+                            View<Real,3> seismo)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
 
-    for(int ir = 0; ir < nrecvs; ++ir) {
-        const int ispec = recv_elemnts(ir);
-        for(int idim = 0; idim < NDIM; ++idim) {
-            Real value = 0.0;
-            for(int igll = 0; igll < NGLLEM; ++igll) {
-                value += recv_terms(ir, igll) * displ(ispec, idim, igll);
-            }
 
-            seismo_d(it, ir, idim) = value;
-        }
-    }
-}
-
-void compute_seismograms_pressure_ac(int it, View<Real,1> chi,
-                                     View<int,2> conn,
-                                     View<int,1> recv_elemnts,
-                                     View<Real,2> recv_terms,
-                                     View<Real,2> seismo_p)
-{
-    constexpr int NGLLEM = constants::NGLLEM;
-    const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
-
-    for(int ir = 0; ir < nrecvs; ++ir) {
-        const int ispec = recv_elemnts(ir);
-
-        Real value = 0.0;
-        for(int igll = 0; igll < NGLLEM; ++igll) {
-            const int inode = conn(ispec, igll);
-            value += recv_terms(ir, igll) * chi(inode);
-        }
-
-        seismo_p(it, ir) = value;
-    }
-}
+void compute_seismogram_elemwise_gpu(int it, View<Real,3> field,
+                                 View<int,1> recv_elemnts,
+                                 View<Real,2> recv_terms,
+                                 View<Real,3> seismo)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
 
 /**
  * @brief compute seismograms from field
@@ -70,6 +46,11 @@ void compute_seismogram_dof(int it, View<Real,2> field,
                             View<Real,2> recv_terms,
                             View<Real,3> seismo)
 {
+    if(gpu::GPU_MODE) {
+        kernels::compute_seismogram_dof_gpu(it, field, conn, recv_elemnts, recv_terms, seismo);
+        return;
+    }
+
     constexpr int NGLLEM = constants::NGLLEM;
     const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
@@ -101,6 +82,12 @@ void compute_seismogram_elemwise(int it, View<Real,3> field,
                                  View<Real,2> recv_terms,
                                  View<Real,3> seismo)
 {
+    // run on GPU if available
+    if(gpu::GPU_MODE) {
+        kernels::compute_seismogram_elemwise_gpu(it, field, recv_elemnts, recv_terms, seismo);
+        return;
+    }
+
     constexpr int NGLLEM = constants::NGLLEM;
     const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));

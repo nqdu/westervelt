@@ -1,11 +1,36 @@
-#include "kernels/sources.hpp"
-
+#include "tensor.hpp"
+#include "gpu/gpu.hpp"
 #include "constants.hpp"
 
 namespace WaveSem3D
 {
 namespace kernels
 {
+
+// gpu stubs
+void add_forward_source_gpu(View<Real,2> field,
+                        View<const int,2> conn,
+                        View<const int,1> evts_elemnts,
+                        View<const Real,3> evts_terms,
+                        View<const Real,3> stf_func,
+                        Real t, Real t0, Real dt, int nt)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void add_adjoint_source_gpu(View<Real,2> field,
+                        View<const int,2> conn,
+                        View<const int,1> recv_elemnts,
+                        View<const Real,2> recv_terms,
+                        View<const Real,3> stf_adj,
+                        Real t, Real t0, Real dt, int nt)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
 
 namespace {
 
@@ -32,7 +57,7 @@ inline int stf_index(Real t, Real t0, Real dt, int nt)
 
 // linearly interpolate stf(isrc,idim,:) at time t (0 outside the range)
 inline Real interpolate_stf(Real t, Real t0, Real dt, int nt,
-                     View<Real,3> stf, int isrc, int idim)
+                     View<const Real,3> stf, int isrc, int idim)
 {
     const int it = stf_index(t, t0, dt, nt);
     if(it < 0) {
@@ -45,6 +70,9 @@ inline Real interpolate_stf(Real t, Real t0, Real dt, int nt,
 
 } // namespace
 
+
+using constants::NGLLEM;
+using constants::NDIM;
 
 /**
  * @brief  Add forward source terms to field at time t
@@ -59,14 +87,16 @@ inline Real interpolate_stf(Real t, Real t0, Real dt, int nt,
  * @param nt number of time steps
  */
 void add_forward_source(View<Real,2> field,
-                        View<int,2> conn,
-                        View<int,1> evts_elemnts,
-                        View<Real,3> evts_terms,
-                        View<Real,3> stf_func,
+                        View<const int,2> conn,
+                        View<const int,1> evts_elemnts,
+                        View<const Real,3> evts_terms,
+                        View<const Real,3> stf_func,
                         Real t, Real t0, Real dt, int nt)
 {
-    using constants::NGLLEM;
-    using constants::NDIM;
+    if(gpu::GPU_MODE) {
+        kernels::add_forward_source_gpu(field, conn, evts_elemnts, evts_terms, stf_func, t, t0, dt, nt);
+        return;
+    }
 
     const int nevts = static_cast<int>(evts_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
@@ -107,14 +137,17 @@ void add_forward_source(View<Real,2> field,
  * @param nt number of time steps
  */
 void add_adjoint_source(View<Real,2> field,
-                        View<int,2> conn,
-                        View<int,1> recv_elemnts,
-                        View<Real,2> recv_terms,
-                        View<Real,3> stf_adj,
+                        View<const int,2> conn,
+                        View<const int,1> recv_elemnts,
+                        View<const Real,2> recv_terms,
+                        View<const Real,3> stf_adj,
                         Real t, Real t0, Real dt, int nt)
 {
-    using constants::NGLLEM;
-    using constants::NDIM;
+
+    if(gpu::GPU_MODE) {
+        kernels::add_adjoint_source_gpu(field, conn, recv_elemnts, recv_terms, stf_adj, t, t0, dt, nt);
+        return;
+    }
 
     const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));

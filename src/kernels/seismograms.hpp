@@ -2,6 +2,7 @@
 #define _WAVESEM_KERNELS_SEISMOGRAMS_HPP
 
 #include "tensor.hpp"
+#include "numerical.hpp"
 
 namespace WaveSem3D
 {

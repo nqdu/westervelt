@@ -3,6 +3,7 @@
 
 #include "numerical.hpp"
 #include "tensor.hpp"
+#include "DataManager.hpp"
 
 #include <string>
 #include <cstdint>
@@ -110,13 +111,13 @@ private:
     char mode_;                    // 'r' / 'w'
     bool is_open_;
     int64_t prev_idx_;             // last accessed step/snapshot, for order checks
-
-    // pointers to host/device
-    Real *buf_store = nullptr;     // raw pointer to device buffer, shape(item_)
-    Real *buf_cpu_store = nullptr; // raw pointer to host pinned buffer, shape(size
-
+    
     int fd_;                         // POSIX file descriptor for this rank's file, -1 if closed
     std::vector<std::thread> reqs_;  // one in-flight async worker thread per row of buf_cpu
+
+    // DataManager<Real> data_manager_; // DataManager for managing the device and host buffers
+    DataManager dm_; // DataManager for managing the device
+    DataManager dm_cpu_; // DataManager for managing the host pinned buffer
 
     void wait_io_();         // drain every in-flight row request
     void wait_row_(int r);   // drain only row r's request
@@ -124,8 +125,6 @@ private:
     void start_block_io_(int b, bool is_write);
     int64_t calc_offset_(int b) const;  // byte offset of block b (0-based) in this rank's file
     [[noreturn]] void fail_(const char* msg) const;
-
-    void sync_buffer_(bool dev2host);  // copy buf <-> buf_cpu, depending on dev2host
 
     // blocking helpers run on a background thread by start_block_io_(); loop to
     // absorb short reads/writes and EINTR.

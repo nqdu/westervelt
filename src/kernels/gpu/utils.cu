@@ -1,0 +1,151 @@
+#include "gpu/utils.cuh"
+#include "gpu/gpu.hpp"
+#include "tensor.hpp"
+#include "numerical.hpp"
+
+
+namespace WaveSem3D
+{
+namespace kernels {
+
+namespace {
+
+__device__ void atomicMaxNonNeg(Real* addr, Real val) {
+    // valid because val >= 0: positive IEEE Reals order like ints
+    atomicMax(reinterpret_cast<int*>(addr), __float_as_int(val));
+}
+
+__global__ void reduceAbsMax(const Real* __restrict__ data, int n, Real* result) {
+    Real m = 0.0f;                                   // abs max is >= 0
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x;
+         i < n;
+         i += blockDim.x * gridDim.x)
+        m = fmaxf(m, fabsf(data[i]));                 // <-- the only real change
+
+    for (int offset = 16; offset > 0; offset >>= 1)
+        m = fmaxf(m, __shfl_down_sync(0xffffffff, m, offset));
+
+    __shared__ Real warpMax[32];
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    if (lane == 0) warpMax[warp] = m;
+    __syncthreads();
+
+    if (warp == 0) {
+        int nWarps = (blockDim.x + 31) >> 5;
+        m = (lane < nWarps) ? warpMax[lane] : 0.0f;
+        for (int offset = 16; offset > 0; offset >>= 1)
+            m = fmaxf(m, __shfl_down_sync(0xffffffff, m, offset));
+        if (lane == 0) atomicMaxNonNeg(result, m);
+    }
+}
+
+__global__ void 
+apply_massinv_kernel(Real* __restrict__ force, const Real* __restrict__ rmassinv, int n) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x;
+         i < n;
+         i += blockDim.x * gridDim.x) {
+        force[i] *= rmassinv[i];
+    }
+}
+
+__global__ void
+fill_abs_buffer_kernel(
+    View<Real,2> f0,
+    View<Real,2> f1,
+    View<Real,2> f2,
+    View<Real,3> field_abs_inner,
+    View<int,1> abs_inner_nodes,
+    bool write)
+{
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int ncomp = f0.extent(1);
+    int npts = abs_inner_nodes.size();
+    if (idx >= npts * ncomp) return;
+
+    int ipt = idx / ncomp;
+    int icomp = idx - ipt * ncomp;
+    int inode = abs_inner_nodes[ipt];
+
+    if(write) {
+        field_abs_inner(ipt,0,icomp) = f0(inode,icomp);
+        field_abs_inner(ipt,1,icomp) = f1(inode,icomp);
+        field_abs_inner(ipt,2,icomp) = f2(inode,icomp);
+    }
+    else {
+        f0(inode,icomp) = field_abs_inner(ipt,0,icomp);
+        f1(inode,icomp) = field_abs_inner(ipt,1,icomp);
+        f2(inode,icomp) = field_abs_inner(ipt,2,icomp);
+    }
+
+}
+
+} // namespace 
+
+Real get_field_abs_max_gpu(View<const Real,1> f)
+{
+    // get stream
+    cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
+
+    Real result = 0;
+    Real* d_result;
+    cudaMalloc(&d_result, sizeof(Real));
+    cudaMemcpyAsync(d_result, &result, sizeof(Real), cudaMemcpyHostToDevice, stream);
+
+    int n = f.size();
+
+    int blockSize = 256;
+    int numBlocks = (n + blockSize - 1) / blockSize;
+    reduceAbsMax<<<numBlocks, blockSize, 0, stream>>>(f.data_handle(), n, d_result);
+
+    cudaMemcpyAsync(&result, d_result, sizeof(Real), cudaMemcpyDeviceToHost, stream);
+    cudaStreamSynchronize(stream);
+    cudaFree(d_result);
+
+    return result;
+}
+
+void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
+{
+    int n = force.size();
+    int blockSize = 256;
+    int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // get stream
+    cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
+
+    // launch kernel
+    apply_massinv_kernel<<<numBlocks, blockSize, 0, stream>>>(
+        force.data_handle(), rmassinv.data_handle(), n
+    );  
+}
+
+/**
+ * @brief transfer abs inner field to/from file (collated: every step), gpu version
+ *
+ * Called once per step (in time order forward, reverse-time-order backward); the
+ * WavefieldIO tracks the step and read direction internally, so `it` is unused.
+ * @param read_abs if true, read from file; else write to file
+ */
+void fill_abs_buffer_gpu(
+    View<Real,2> f0,
+    View<Real,2> f1,
+    View<Real,2> f2,
+    View<Real,3> field_abs_inner,
+    View<int,1> abs_inner_nodes,
+    bool write)
+{
+    auto stream = (cudaStream_t) gpu::stream_compute;
+    int blockSize = 256;
+
+    int ncomp = f0.extent(1);
+    int npts_inner = abs_inner_nodes.extent(0);
+    int numBlocks = (npts_inner * ncomp + blockSize - 1) / blockSize;
+
+    fill_abs_buffer_kernel<<<numBlocks, blockSize, 0, stream>>>(
+        f0, f1, f2, field_abs_inner, abs_inner_nodes, write
+    );
+}
+
+} // namespace kernels
+} // namespace WaveSem3D

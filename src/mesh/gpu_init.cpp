@@ -1,0 +1,115 @@
+#include "mesh/Mesh.hpp"
+#include "constants.hpp"
+
+#include "gpu/gpu.hpp"
+
+namespace WaveSem3D {
+
+
+/**
+ * @brief copy boundary faces data to device
+ * 
+ */
+void BoundaryFaces::to_device()
+{
+    using constants::NGLLSF;
+    if(gpu::GPU_MODE) {
+        dm_dev_ptr = std::make_unique<DataManager>(detail::MemorySpace::Device);
+
+        // create device mirrors
+        d_gll_nodes = dm_dev_ptr->add<int>("gll_nodes", nfaces, NGLLSF);
+        d_face_ielem = dm_dev_ptr->add<int>("face_ielem", nfaces);
+        d_jacoSFw = dm_dev_ptr->add<Real>("jacoSFw", nfaces, NGLLSF);
+        d_norm = dm_dev_ptr->add<Real>("norm", nfaces, NGLLSF, constants::NDIM);
+
+        // copy data to device
+        detail::deep_copy(d_gll_nodes, gll_nodes);
+        detail::deep_copy(d_face_ielem, face_ielem);
+        detail::deep_copy(d_jacoSFw, jacoSFw);
+        detail::deep_copy(d_norm, norm);
+    }
+    else {
+        // if not in GPU mode, just create device mirrors as host mirrors
+        d_gll_nodes = gll_nodes;
+        d_face_ielem = face_ielem;
+        d_jacoSFw = jacoSFw;
+        d_norm = norm;
+    }
+
+}
+
+void CouplingFaces::to_device()
+{
+    using constants::NGLLSF;
+
+    if(!gpu::GPU_MODE) {
+        // if not in GPU mode, just create device mirrors as host mirrors
+        d_gll_nodes1 = gll_nodes1;
+        d_face_ielem1 = face_ielem1;
+        d_gll_nodes2 = gll_nodes2;
+        d_face_ielem2 = face_ielem2;
+        d_jacoSFw = jacoSFw;
+        d_norm = norm;
+        return;
+    }
+    else{
+        dm_dev_ptr = std::make_unique<DataManager>(detail::MemorySpace::Device);
+        // create device mirrors
+        d_gll_nodes1 = dm_dev_ptr->add<int>("gll_nodes1", nfaces, NGLLSF);
+        d_face_ielem1 = dm_dev_ptr->add<int>("face_ielem1", nfaces);
+        d_gll_nodes2 = dm_dev_ptr->add<int>("gll_nodes2", nfaces, NGLLSF);
+        d_face_ielem2 = dm_dev_ptr->add<int>("face_ielem2", nfaces);
+        d_jacoSFw = dm_dev_ptr->add<Real>("jacoSFw", nfaces, NGLLSF);
+        d_norm = dm_dev_ptr->add<Real>("norm", nfaces, NGLLSF, constants::NDIM);
+
+        // deep copy data to device
+        detail::deep_copy(d_gll_nodes1, gll_nodes1);
+        detail::deep_copy(d_face_ielem1, face_ielem1);
+        detail::deep_copy(d_gll_nodes2, gll_nodes2);
+        detail::deep_copy(d_face_ielem2, face_ielem2);
+        detail::deep_copy(d_jacoSFw, jacoSFw);
+        detail::deep_copy(d_norm, norm);
+    }
+}
+
+/**
+ * @brief copy mesh data to device
+ */
+void Mesh::to_device()
+{
+    int N = constants::NGLLEM;
+
+    if(!gpu::GPU_MODE) {
+        // if not in GPU mode, just create device mirrors as host mirrors
+        d_conn = conn;
+        d_jacomat = jacomat;
+        d_jacodet = jacodet;
+    }
+    else {
+        // allocate device memory for mesh data
+        dm_dev_ = DataManager(detail::MemorySpace::Device);
+
+        N = gpu::NGLL3PAD; // padded number of GLL points per element (for GPU memory alignment)
+
+        // create device mirrors
+        d_conn = dm_dev_.add<int>("conn", nelmnts, N);
+        d_jacomat = dm_dev_.add<Real>("jacomat", nelmnts, constants::NDIM, constants::NDIM, N);
+        d_jacodet = dm_dev_.add<Real>("jacodet", nelmnts, N);
+
+        // copy data to device
+        detail::deep_copy2D(d_conn, conn);
+        detail::deep_copy2D(d_jacomat, jacomat);
+        detail::deep_copy2D(d_jacodet, jacodet);
+    }
+
+    // copy boudary faces and coupling faces to device
+    for(auto &[name,bdry] : boundary_surfaces) {
+        bdry.to_device();
+    }
+    for(auto &bdry : coupling_surfaces) {
+        bdry.to_device();
+    }
+
+}
+
+} // end namespace WaveSem3D

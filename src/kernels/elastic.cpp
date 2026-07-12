@@ -1,5 +1,6 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/constituitive.hpp"
+#include "gpu/gpu.hpp"
 
 #include "kernels/mxm.hpp"
 
@@ -7,6 +8,39 @@ namespace WaveSem3D
 {
 namespace kernels
 {
+
+// gpu declare
+void compute_strain_el_gpu(View<const Real,2> displ,
+                       View<const Real,4> jacomat,
+                       View<const int,2>  conn,
+                       View<const int,1> elem_look_up_wd,
+                       View<const int,2> conn_wd,
+                       View<const Real,3> displ_wd,
+                       View<Real,3>       strain,
+                       View<Real,4>       pml_grad,
+                       int ispec_start, int nspec_used, 
+                       int offset, int offset_pml,bool PML)
+#ifndef USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
+{}
+#else
+;
+#endif
+
+          
+template<typename ConstitutiveModel>
+void compute_internal_force_el_gpu(
+    const ConstitutiveModel& model,
+    View<const Real,3> strain,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset)
+#ifndef USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
+{}
+#else
+;
+#endif
 
 /**
  * @brief Compute symmetric strain tensor (Voigt form) at every GLL point.
@@ -27,62 +61,74 @@ namespace kernels
 void compute_strain_el(View<const Real,2> displ,
                        View<const Real,4> jacomat,
                        View<const int,2>  conn,
+                       View<const int,1> elem_look_up_wd,
+                       View<const int,2> conn_wd,
+                       View<const Real,3> displ_wd,
                        View<Real,3>       strain,
                        View<Real,4>       pml_grad,
-                       int ispec_start, int nspec_used,
+                       int ispec_start, int nspec_used, 
                        int offset, int offset_pml,bool PML)
 {
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLL = libgll::NGLL;
-    constexpr int NGLLEM = constants::NGLLEM;
-    const Real* h = libgll::hprime.data();
 
     if (nspec_used <= 0) return;
 
+    if(gpu::GPU_MODE) {
+        compute_strain_el_gpu(displ, jacomat, conn, elem_look_up_wd, conn_wd, displ_wd, strain, pml_grad,
+                              ispec_start, nspec_used, offset, offset_pml,PML);
+        return;
+    }
+
+    constexpr int NDIM = constants::NDIM;
+    constexpr int NGLL = libgll::NGLL;
+    constexpr int NGLLEM = constants::NGLLEM;
+    const Real* __restrict hp = libgll::hprime.data();
     constexpr int NGLL2 = NGLL * NGLL;
 
-    #pragma omp parallel for
+    // temporary buffer for strain at every GLL point of this element
+    alignas(32) Real u[NDIM][NGLLEM];
+    alignas(32) Real dudx[NDIM][NDIM][NGLLEM];
+
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ispec_pml = ispec - offset_pml;
         const int ielem = ispec + offset;
+        const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ielem) >= 0;
 
-        // gather this element's displacement once
-        alignas(64) Real u_local[NDIM][NGLLEM];
+        // copy displacements at every GLL point of this element
         for(int q = 0; q < NGLLEM; ++q) {
-            const int inode = conn(ispec, q);
-            for(int d = 0; d < NDIM; ++d) {
-                u_local[d][q] = displ(inode, d);
+            const int ig = conn(ielem, q);
+            for(int ic = 0; ic < NDIM; ++ic) {
+                u[ic][q] = displ(ig, ic);
             }
-        }
-        const Real* ux = u_local[0];
-        const Real* uy = u_local[1];
-        const Real* uz = u_local[2];
 
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int k   = q / NGLL2;
-            const int ij = q - k * NGLL2;
-            const int j   = ij / NGLL;
-            const int i   = ij - j * NGLL;
-
-            // registers
-            Real dudxi[NDIM][NDIM];
-            Real J[NDIM][NDIM];
-
-            // fill J
-            for(int a = 0; a < NDIM; ++a) {
-                for(int n = 0; n < NDIM; ++n) {
-                    J[a][n] = jacomat(ielem, a, n, q);
+            // add contribution from weak discontinuity if this element is on a weak discontinuity
+            if(has_wd) {
+                const int ispec_wd = elem_look_up_wd(ielem);
+                int idx = conn_wd(ispec_wd, q);
+                if(idx >= 0) {
+                    int iface0 = idx / NGLL2;
+                    int igll2 = idx - iface0 * NGLL2;
+                    for(int ic = 0; ic < NDIM; ++ic) {
+                        u[ic][q] += displ_wd(ispec_wd, igll2, ic);
+                    }
                 }
             }
+        }
 
-            // compute dudxi and strain at this GLL point
-            detail::compute_dudxi<Real>(
-                ux, uy, uz, h, i, j, k, dudxi
-            );
+        // compute dudx = du/dx at every GLL point of this element
+        detail::compute_dudxi_single(u[0], u[1], u[2], hp, 0, dudx[0][0], dudx[1][0], dudx[2][0]);
+        detail::compute_dudxi_single(u[0], u[1], u[2], hp, 1, dudx[0][1], dudx[1][1], dudx[2][1]);
+        detail::compute_dudxi_single(u[0], u[1], u[2], hp, 2, dudx[0][2], dudx[1][2], dudx[2][2]);
+
+        // compute strain at every GLL point of this element
+        for(int k = 0; k < NGLL; ++k) {
+        for(int j = 0; j < NGLL; ++j) {
+        for(int i = 0; i < NGLL; ++i) {
+            int q = i + NGLL * (j + NGLL * k);
+
             auto dot = [&](int m, int n) {
-                return dudxi[m][0] * J[0][n]
-                    + dudxi[m][1] * J[1][n]
-                    + dudxi[m][2] * J[2][n];
+                return dudx[m][0][q] * jacomat(ielem,0,n,q)
+                    + dudx[m][1][q] * jacomat(ielem,1,n,q)
+                    + dudx[m][2][q] * jacomat(ielem,2,n,q);
             };
 
             const Real Gxx = dot(0, 0);
@@ -117,7 +163,7 @@ void compute_strain_el(View<const Real,2> displ,
             strain(ispec, 3, q) = Gyz;
             strain(ispec, 4, q) = Gxz;
             strain(ispec, 5, q) = Gxy;
-        }
+        }}}
     }
 }
 
@@ -137,145 +183,114 @@ void compute_strain_el(View<const Real,2> displ,
 template<typename ConstitutiveModel>
 void compute_internal_force_el(
     const ConstitutiveModel& model,
-    const View<Real,3> strain,
-    const View<Real,2> jacodet,
-    const View<Real,4> jacomat,
-    const View<int,2>  conn,
+    View<const Real,3> strain,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset)
 {
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLL = libgll::NGLL;
-    constexpr int NGLLEM = constants::NGLLEM;
-    const Real* __restrict h = libgll::hprime_wgllT.data();
+    if(nspec_used <= 0) return;
+
+    if(gpu::GPU_MODE) {
+        compute_internal_force_el_gpu(model, strain, jacodet, jacomat, conn, force,
+                                      ispec_start, nspec_used, offset);
+        return;
+    }
+
+    // get pointers
+    const Real* __restrict hpwT = libgll::hprime_wgllT.data();
     const Real* __restrict wgll = libgll::wgll_real.data();
-    static_assert(NDIM == 3, "compute_strain_el is hardcoded for NDIM == 3");
 
-    if (nspec_used <= 0) return;
+    // temporary buffer for stress at every GLL point of this element
+    using namespace constants;
+    alignas(32) Real sigma[6][NGLLEM];
+    alignas(32) Real sh_force[NDIM][NGLLEM];
+    alignas(32) Real sh_u[NDIM][NGLLEM];
+    alignas(32) Real temp[NDIM][NGLLEM];
 
-    constexpr int NGLL2 = NGLL * NGLL;
-
-    #pragma omp parallel for
+    // loop over elements
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
 
-        // temp_i accumulator at every GLL point of this element
-        Real tempx[NGLLEM] = {}, tempy[NGLLEM] = {}, tempz[NGLLEM] = {};
-
-        // stress (Voigt order) at every GLL point of this element, independent of ic
-        Real sxx_a[NGLLEM], syy_a[NGLLEM], szz_a[NGLLEM];
-        Real syz_a[NGLLEM], sxz_a[NGLLEM], sxy_a[NGLLEM];
-        for(int qp = 0; qp < NGLLEM; ++qp) {
-            Real exx = strain(ispec, 0, qp);
-            Real eyy = strain(ispec, 1, qp);
-            Real ezz = strain(ispec, 2, qp);
-            Real eyz = strain(ispec, 3, qp);
-            Real exz = strain(ispec, 4, qp);
-            Real exy = strain(ispec, 5, qp);
-
+        // compute stress at every GLL point of this element
+        for(int q = 0; q < NGLLEM; ++q) {
             model.compute_stress(
-                ispec, qp,
-                exx, eyy, ezz, eyz, exz, exy,
-                sxx_a[qp], syy_a[qp], szz_a[qp], syz_a[qp], sxz_a[qp], sxy_a[qp]
+                ispec,q,strain(ispec, 0, q), strain(ispec, 1, q), strain(ispec, 2, q),
+                strain(ispec, 3, q), strain(ispec, 4, q), strain(ispec, 5, q),
+                sigma[0][q], sigma[1][q], sigma[2][q],
+                sigma[3][q], sigma[4][q], sigma[5][q]
             );
+
+            // set force to 0
+            sh_force[0][q] = 0;
+            sh_force[1][q] = 0;
+            sh_force[2][q] = 0;
         }
 
-        // scratch buffer reused across the NDIM stages below
-        Real sh_u[NDIM][NGLLEM];
+        // loop over spatial dimensions to compute force at every GLL point of this element
+        for(int ic = 0; ic < NDIM; ++ic) {
+            for(int k = 0; k < NGLL; ++k) {
+            for(int j = 0; j < NGLL; ++j) {
+            for(int i = 0; i < NGLL; ++i) {
+                int q = i + NGLL * (j + NGLL * k);
 
-        for (int ic = 0; ic < NDIM; ++ic) {
-            // stage 1: evaluate the stress-times-jacobian contribution at every GLL point
-            for(int qp = 0; qp < NGLLEM; ++qp) {
-                const Real sxx = sxx_a[qp], syy = syy_a[qp], szz = szz_a[qp];
-                const Real syz = syz_a[qp], sxz = sxz_a[qp], sxy = sxy_a[qp];
+                const Real sxx = sigma[0][q], syy = sigma[1][q], szz = sigma[2][q];
+                const Real syz = sigma[3][q], sxz = sigma[4][q], sxy = sigma[5][q];
+                const Real j0x = jacomat(ielem,ic, 0, q);
+                const Real j0y = jacomat(ielem,ic, 1, q);
+                const Real j0z = jacomat(ielem,ic, 2, q);
 
-                const int kp   = qp / NGLL2;
-                const int ijp = qp - kp * NGLL2;
-                const int jp   = ijp / NGLL;
-                const int ip   = ijp - jp * NGLL;
-
-                const Real j0x = jacomat(ielem, ic, 0, qp);
-                const Real j0y = jacomat(ielem, ic, 1, qp);
-                const Real j0z = jacomat(ielem, ic, 2, qp);
-
-                Real weight = jacodet(ielem, qp);
+                Real weight = jacodet(ielem, q);
                 if (ic == 0) {
-                    weight *= wgll[kp] * wgll[jp];
+                    weight *= wgll[k] * wgll[j];
                 } else if (ic == 1) {
-                    weight *= wgll[ip] * wgll[kp];
+                    weight *= wgll[i] * wgll[k];
                 } else {
-                    weight *= wgll[ip] * wgll[jp];
+                    weight *= wgll[i] * wgll[j];
                 }
 
-                sh_u[0][qp] = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
-                sh_u[1][qp] = (sxy * j0x + syy * j0y + syz * j0z) * weight;
-                sh_u[2][qp] = (sxz * j0x + syz * j0y + szz * j0z) * weight;
-            }
+                sh_u[0][q] = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
+                sh_u[1][q] = (sxy * j0x + syy * j0y + syz * j0z) * weight;
+                sh_u[2][q] = (sxz * j0x + syz * j0y + szz * j0z) * weight;
+            }}}
 
-            // stage 2: contract with test function gradients to get force contribution at every GLL point
-            const Real* ux = sh_u[0];
-            const Real* uy = sh_u[1];
-            const Real* uz = sh_u[2];
+            // compute force at every GLL point of this element
+            detail::compute_dudxi_single(sh_u[0], sh_u[1], sh_u[2], hpwT, ic, temp[0], temp[1], temp[2]);
+
+            // accumulate force at every GLL point of this element
             for(int q = 0; q < NGLLEM; ++q) {
-                const int k   = q / NGLL2;
-                const int ij = q - k * NGLL2;
-                const int j   = ij / NGLL;
-                const int i   = ij - j * NGLL;
-
-                Real dx, dy, dz;
-                detail::compute_dudxi_single<Real>(
-                    ux, uy, uz, h, i, j, k, ic, dx, dy, dz
-                );
-                tempx[q] += dx;
-                tempy[q] += dy;
-                tempz[q] += dz;
+                sh_force[0][q] += temp[0][q];
+                sh_force[1][q] += temp[1][q];
+                sh_force[2][q] += temp[2][q];
             }
         }
 
-        // scatter force
+        // scatter force at every GLL point of this element to nodes
         for(int q = 0; q < NGLLEM; ++q) {
-            const int k   = q / NGLL2;
-            const int ij = q - k * NGLL2;
-            const int j   = ij / NGLL;
-            const int i   = ij - j * NGLL;
-            const int inode = conn(ispec, q);
-            bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
+            const int ig = conn(ispec, q);
 
-            if(!is_on_edge) {
-                force(inode, 0) -= tempx[q];
-                force(inode, 1) -= tempy[q];
-                force(inode, 2) -= tempz[q];
-            }
-            else{
-                #pragma omp atomic
-                force(inode, 0) -= tempx[q];
-                #pragma omp atomic
-                force(inode, 1) -= tempy[q];
-                #pragma omp atomic
-                force(inode, 2) -= tempz[q];
-            }
+            force(ig,0) -= sh_force[0][q];
+            force(ig,1) -= sh_force[1][q];
+            force(ig,2) -= sh_force[2][q];
         }
     }
 }
 
-
 // Instantiations for all constitutive models we use in the code. Add more as needed.
-#define INSTANTIATE_MODEL(model) \
-    template void compute_internal_force_el<model>( \
-        const model& model, \
-        const View<Real,3> strain, \
-        const View<Real,2> jacodet, \
-        const View<Real,4> jacomat, \
-        const View<int,2>  conn, \
+#define INSTANTIATE_MODEL(M) \
+    template void compute_internal_force_el<M>( \
+        const M& model, \
+        View<const Real,3> strain, \
+        View<const Real,2> jacodet, \
+        View<const Real,4> jacomat, \
+        View<const int,2>  conn, \
         View<Real,2>       force, \
         int ispec_start, int nspec_used, int offset);
 
 INSTANTIATE_MODEL(IsoLinearElastic)
 INSTANTIATE_MODEL(AnisoLinearElastic)
 INSTANTIATE_MODEL(ViscoElastic)
-
-
-#undef INSTANTIATE_MODEL
 
 } // namespace kernels
 } // namespace WaveSem3D

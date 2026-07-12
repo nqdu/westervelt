@@ -195,6 +195,9 @@ void initialize()
         wgll_elem[igll] = wgll[i] * wgll[j];
 #endif
     }
+
+    // copy to device if GPU is enabled
+    to_device();
 }
 
 

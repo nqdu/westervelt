@@ -4,7 +4,6 @@
 #include "numerical.hpp"
 #include "DataManager.hpp"
 #include "mesh/PhysicsType.hpp"
-#include "database/material_device.hpp"
 
 #include <memory>
 #include <map>
@@ -41,7 +40,9 @@ struct MaterialBase {
     virtual void rescale(Real scale_rho,Real scale_modulus,bool to_nodim = true) = 0;
 
     // data manager for memory management
-    std::unique_ptr<DataManager> dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+protected:
+    DataManager dm_dev_;
+    DataManager dm_host_ = DataManager(detail::MemorySpace::Host);
 };
 
 
@@ -64,10 +65,13 @@ public:
     View<Real,2> scale_kappa,scale_mu; // scale factor for modulus, shape(nelmnts,NGLLEM)
     View<Real,3> Dfactor_k,Dfactor_m; // scale factor for memory variables, shape(nelmnts,NSLS,NGLLEM)
 
-    // device data
-#ifdef USE_GPU
-    std::unique_ptr<MaterialSolidDevice> dev_ptr;
-#endif
+    // device mirror
+    View<Real,2> d_xrho,d_xkappa,d_xmu; // deivce mirror, shape(nelmnts,NGLL3PAD)
+    View<Real,3> d_xcij; // device stiffness tensor, shape(nelmnts,21,NGLL3PAD)
+    View<Real,3> d_rot_matrix; // device rotation matrix for anisotropic media, shape(nelmnts,9,NGLL3PAD)
+    View<Real,2> d_xQkinv,d_xQminv; // device Qkappa^{-1} and Qmu^{-1}, shape(nelmnts,NGLL3PAD)
+    View<Real,2> d_scale_kappa,d_scale_mu; // device scale factor for modulus, shape(nelmnts,NGLL3PAD)
+    View<Real,3> d_Dfactor_k,d_Dfactor_m; // device scale factor for memory variables, shape(nelmnts,NSLS,NGLL3PAD)
 
     MaterialSolid() : MaterialBase(PhysicsType::SOLID) {}
 
@@ -108,11 +112,12 @@ public:
     View<Real,2> scale_kappa; // scale factor for modulus, shape(nelmnts,NGLLEM)
     View<Real,3> Dfactor_k; // scale factor for memory variables, shape(nelmnts,NSLS,NGLLEM)
 
-    // device data
-#ifdef USE_GPU
-    std::unique_ptr<MaterialFluidDevice> dev_ptr;
-#endif
-    
+    // device mirror
+    View<Real,2> d_xrho,d_xkappa; // shape(nelmnts,NGLL3PAD)
+    View<Real,2> d_xQkinv; // attenuation factor shape(nelmnts,NGLL3PAD)
+    View<Real,2> d_scale_kappa; // scale factor for modulus, shape(nelmnts,NGLL3PAD)
+    View<Real,3> d_Dfactor_k; // scale factor for memory variables, shape(nelmnts,NSLS,NGLL3PAD)
+
     MaterialFluid() : MaterialBase(PhysicsType::FLUID) {};
 
     void initialize(int nelmnts_in,bool att);

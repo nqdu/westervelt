@@ -111,14 +111,6 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
 
 }
 
-/**
- * @brief copy boundary faces data to device
- * 
- */
-void BoundaryFaces::to_device()
-{
-    // create device mirrors
-}
 
 /**
  * @brief allocate space for Coupling faces only on host
@@ -141,9 +133,7 @@ initialize(int nfaces_in)
     norm = dm_ptr->add<Real>("norm", nfaces,NGLLSF,constants::NDIM);
 }
 
-void CouplingFaces::to_device()
-{
-}
+
 
 /**
  * @brief initialize mesh by allocating memories on host 
@@ -197,22 +187,6 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
 
         // store element counts
         elem_counts[imat] = nspec_mat;
-    }
-}
-/**
- * @brief copy mesh data to device
- */
-void Mesh::to_device()
-{
-    // using exec = Kokkos::DefaultExecutionSpace;
-    // conn = Kokkos::create_mirror_view_and_copy(exec(), h_conn);
-    // jacomat = Kokkos::create_mirror_view_and_copy(exec(), h_jacomat);
-    // jacodet = Kokkos::create_mirror_view_and_copy(exec(), h_jacodet);
-    for(auto &[name,bdry] : boundary_surfaces) {
-        bdry.to_device();
-    }
-    for(auto &bdry : coupling_surfaces) {
-        bdry.to_device();
     }
 }
 

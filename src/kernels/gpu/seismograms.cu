@@ -10,6 +10,7 @@ namespace kernels
 // threads-per-block used by the seismogram reduction kernels; padded up from
 // NGLLEM for warp-aligned shared-memory access (see include/gpu.hpp).
 constexpr int TPD = gpu::NGLL3PAD;
+using constants::NGLLEM;
 
 __global__ void compute_seismogram_dof_kernel(
     int it, View<Real,2> field,
@@ -17,9 +18,9 @@ __global__ void compute_seismogram_dof_kernel(
     View<int,1> recv_elemnts,
     View<Real,2> recv_terms,
     View<Real,3> seismo,
-    int ncomp, int NGLLEM)
+    int ncomp)
 {
-    __shared__ Real sh_u[TPD];
+    extern __shared__ Real sh_u[];
 
     const int ib = blockIdx.x;
     const int irloc = ib / ncomp;
@@ -56,7 +57,7 @@ __global__ void compute_seismogram_dof_kernel(
  * @param recv_terms terms to receive, shape(nrecvs,NGLLEM)
  * @param seismo seismogram output, shape(ntime,nrecvs,ncomp)
  */
-void compute_seismogram_dof(int it, View<Real,2> field,
+void compute_seismogram_dof_gpu(int it, View<Real,2> field,
                             View<int,2> conn,
                             View<int,1> recv_elemnts,
                             View<Real,2> recv_terms,
@@ -67,8 +68,12 @@ void compute_seismogram_dof(int it, View<Real,2> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nrecvs <= 0 || ncomp <= 0) return;
 
-    compute_seismogram_dof_kernel<<<nrecvs * ncomp, TPD>>>(
-        it, field, conn, recv_elemnts, recv_terms, seismo, ncomp, NGLLEM);
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+
+    size_t shmem_bytes = TPD * sizeof(Real);
+
+    compute_seismogram_dof_kernel<<<nrecvs * ncomp, TPD, shmem_bytes, stream>>>(
+        it, field, conn, recv_elemnts, recv_terms, seismo, ncomp);
 }
 
 __global__ void compute_seismogram_elemwise_kernel(
@@ -76,9 +81,9 @@ __global__ void compute_seismogram_elemwise_kernel(
     View<int,1> recv_elemnts,
     View<Real,2> recv_terms,
     View<Real,3> seismo,
-    int ncomp, int NGLLEM)
+    int ncomp)
 {
-    __shared__ Real sh_s[TPD];
+    extern __shared__ Real sh_s[];
 
     const int ib = blockIdx.x;
     const int irloc = ib / ncomp;
@@ -114,7 +119,7 @@ __global__ void compute_seismogram_elemwise_kernel(
  * @param recv_terms terms to receive, shape(nrecvs,NGLLEM)
  * @param seismo seismogram output, shape(ntime,nrecvs,ncomp)
  */
-void compute_seismogram_elemwise(int it, View<Real,3> field,
+void compute_seismogram_elemwise_gpu(int it, View<Real,3> field,
                                  View<int,1> recv_elemnts,
                                  View<Real,2> recv_terms,
                                  View<Real,3> seismo)
@@ -124,85 +129,12 @@ void compute_seismogram_elemwise(int it, View<Real,3> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nrecvs <= 0 || ncomp <= 0) return;
 
-    compute_seismogram_elemwise_kernel<<<nrecvs * ncomp, TPD>>>(
-        it, field, recv_elemnts, recv_terms, seismo, ncomp, NGLLEM);
-}
+    auto stream = (cudaStream_t)(gpu::stream_compute);
 
-// ---------------------------------------------------------------------------
-// acoustic seismogram kernels
-// ---------------------------------------------------------------------------
+    size_t shmem_bytes = TPD * sizeof(Real);
 
-__global__ void compute_seismograms_displ_ac_kernel(
-    int it, View<Real,3> displ,
-    View<int,1> recv_elemnts,
-    View<Real,2> recv_terms,
-    View<Real,3> seismo_d,
-    int nrecvs, int NDIM, int NGLLEM)
-{
-    const int ib = blockIdx.x * blockDim.x + threadIdx.x;
-    if (ib >= nrecvs * NDIM) return;
-
-    const int ir = ib / NDIM;
-    const int idim = ib % NDIM;
-    const int ispec = recv_elemnts(ir);
-
-    Real value = 0.0;
-    for(int igll = 0; igll < NGLLEM; ++igll) {
-        value += recv_terms(ir, igll) * displ(ispec, idim, igll);
-    }
-
-    seismo_d(it, ir, idim) = value;
-}
-
-void compute_seismograms_displ_ac(int it, View<Real,3> displ,
-                                  View<int,1> recv_elemnts,
-                                  View<Real,2> recv_terms,
-                                  View<Real,3> seismo_d)
-{
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLLEM = constants::NGLLEM;
-    const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
-    if (nrecvs <= 0) return;
-
-    const int ntotal = nrecvs * NDIM;
-    compute_seismograms_displ_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
-        it, displ, recv_elemnts, recv_terms, seismo_d, nrecvs, NDIM, NGLLEM);
-}
-
-__global__ void compute_seismograms_pressure_ac_kernel(
-    int it, View<Real,1> chi,
-    View<int,2> conn,
-    View<int,1> recv_elemnts,
-    View<Real,2> recv_terms,
-    View<Real,2> seismo_p,
-    int nrecvs, int NGLLEM)
-{
-    const int ir = blockIdx.x * blockDim.x + threadIdx.x;
-    if (ir >= nrecvs) return;
-
-    const int ispec = recv_elemnts(ir);
-
-    Real value = 0.0;
-    for(int igll = 0; igll < NGLLEM; ++igll) {
-        const int inode = conn(ispec, igll);
-        value += recv_terms(ir, igll) * chi(inode);
-    }
-
-    seismo_p(it, ir) = value;
-}
-
-void compute_seismograms_pressure_ac(int it, View<Real,1> chi,
-                                     View<int,2> conn,
-                                     View<int,1> recv_elemnts,
-                                     View<Real,2> recv_terms,
-                                     View<Real,2> seismo_p)
-{
-    constexpr int NGLLEM = constants::NGLLEM;
-    const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
-    if (nrecvs <= 0) return;
-
-    compute_seismograms_pressure_ac_kernel<<<gpu::grid_size(nrecvs), gpu::WAVESEM_BLOCK>>>(
-        it, chi, conn, recv_elemnts, recv_terms, seismo_p, nrecvs, NGLLEM);
+    compute_seismogram_elemwise_kernel<<<nrecvs * ncomp, TPD, shmem_bytes, stream>>>(
+        it, field, recv_elemnts, recv_terms, seismo, ncomp);
 }
 
 } // namespace kernels

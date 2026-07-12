@@ -1,6 +1,7 @@
 #include "tensor.hpp"
 #include "gpu/gpu.hpp"
 #include "gpu/utils.cuh"
+#include "numerical.hpp"
 
 namespace WaveSem3D
 {

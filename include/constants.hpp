@@ -43,7 +43,7 @@ constexpr int NGLLSF = NGLL * NGLL, NGLLEM = NGLLSF * NGLL;
 constexpr int NCTRLSF = NCTRL * NCTRL, NCTRLEM = NCTRLSF * NCTRL;
 
 #else 
-constexpr int NGLLSF = NGLL, NGLLEM = NGLLSURF * NGLL;
+constexpr int NGLLSF = NGLL, NGLLEM = NGLLSF * NGLL;
 constexpr int NCTRLSF = NCTRL, NCTRLEM = NCTRLSF * NCTRL;
 #endif
 
@@ -52,7 +52,7 @@ constexpr int NCTRLSF = NCTRL, NCTRLEM = NCTRLSF * NCTRL;
 
 
 
-} // end of WaveSEM2D
+} // end of WaveSEM3D
 
 
 #endif

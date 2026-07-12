@@ -7,19 +7,19 @@ namespace kernels {
 
 __global__ void add_coupling_forces_el2ac_kernel(
     char SIMU_TYPE, int ntotal, int NGLLSF,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,3> norm,
-    const View<Real,2> jacoSFw,
-    const View<int,2> ibool,
-    const View<int,1> ig2local_el,
-    const View<int,1> ig2local_ac,
-    const View<bool,1> is_abs, bool ENABLE_PML,
-    const View<Real,3> Rsum,
-    const View<Real,3> Rtrans,
-    const View<Real,2> displ,
-    const View<int,1> face2pml,
-    const View<Real,4> pml_coupl_xi,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> ibool,
+    View<const int,1> ig2local_el,
+    View<const int,1> ig2local_ac,
+    View<const bool,1> is_abs, bool ENABLE_PML,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,2> displ,
+    View<const int,1> face2pml,
+    View<const Real,4> pml_coupl_xi,
     View<Real,1> ddchi)
 {
     constexpr int NDIM = constants::NDIM;
@@ -80,21 +80,21 @@ __global__ void add_coupling_forces_el2ac_kernel(
     atomicAdd(&ddchi(inode_ac), dotprod * jacow);
 }
 
-void add_coupling_forces_el2ac(
+void add_coupling_forces_el2ac_gpu(
     char SIMU_TYPE, int nfaces,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,3> norm,
-    const View<Real,2> jacoSFw,
-    const View<int,2> ibool,
-    const View<int,1> ig2local_el,
-    const View<int,1> ig2local_ac,
-    const View<bool,1> is_abs, bool ENABLE_PML,
-    const View<Real,3> Rsum,
-    const View<Real,3> Rtrans,
-    const View<Real,2> displ,
-    const View<int,1> face2pml,
-    const View<Real,4> pml_coupl_xi,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> ibool,
+    View<const int,1> ig2local_el,
+    View<const int,1> ig2local_ac,
+    View<const bool,1> is_abs, bool ENABLE_PML,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,2> displ,
+    View<const int,1> face2pml,
+    View<const Real,4> pml_coupl_xi,
     View<Real,1> ddchi)
 {
     constexpr int NGLLSF = constants::NGLLSF;
@@ -102,7 +102,8 @@ void add_coupling_forces_el2ac(
     const int ntotal = nfaces * NGLLSF;
     if (ntotal <= 0) return;
 
-    add_coupling_forces_el2ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    add_coupling_forces_el2ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, ntotal, NGLLSF, faces, gll_nodes, norm, jacoSFw, ibool,
         ig2local_el, ig2local_ac, is_abs, ENABLE_PML, Rsum, Rtrans, displ,
         face2pml, pml_coupl_xi, ddchi);
@@ -110,19 +111,19 @@ void add_coupling_forces_el2ac(
 
 __global__ void add_coupling_forces_ac2el_kernel(
     char SIMU_TYPE, int ntotal, int NGLLSF,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,3> norm,
-    const View<Real,2> jacoSFw,
-    const View<int,2> ibool,
-    const View<int,1> ig2local_el,
-    const View<int,1> ig2local_ac,
-    const View<bool,1> is_abs, bool ENABLE_PML,
-    const View<Real,3> Rsum,
-    const View<Real,3> Rtrans,
-    const View<Real,1> ddchi,
-    const View<int,1> face2pml,
-    const View<Real,3> pml_coupl_zeta,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> ibool,
+    View<const int,1> ig2local_el,
+    View<const int,1> ig2local_ac,
+    View<const bool,1> is_abs, bool ENABLE_PML,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,1> ddchi,
+    View<const int,1> face2pml,
+    View<const Real,3> pml_coupl_zeta,
     View<Real,2> accel)
 {
     constexpr int NDIM = constants::NDIM;
@@ -186,21 +187,21 @@ __global__ void add_coupling_forces_ac2el_kernel(
     }
 }
 
-void add_coupling_forces_ac2el(
+void add_coupling_forces_ac2el_gpu(
     char SIMU_TYPE, int nfaces,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,3> norm,
-    const View<Real,2> jacoSFw,
-    const View<int,2> ibool,
-    const View<int,1> ig2local_el,
-    const View<int,1> ig2local_ac,
-    const View<bool,1> is_abs, bool ENABLE_PML,
-    const View<Real,3> Rsum,
-    const View<Real,3> Rtrans,
-    const View<Real,1> ddchi,
-    const View<int,1> face2pml,
-    const View<Real,3> pml_coupl_zeta,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> ibool,
+    View<const int,1> ig2local_el,
+    View<const int,1> ig2local_ac,
+    View<const bool,1> is_abs, bool ENABLE_PML,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,1> ddchi,
+    View<const int,1> face2pml,
+    View<const Real,3> pml_coupl_zeta,
     View<Real,2> accel)
 {
     using namespace constants;
@@ -208,7 +209,8 @@ void add_coupling_forces_ac2el(
     const int ntotal = nfaces * NGLLSF;
     if (ntotal <= 0) return;
 
-    add_coupling_forces_ac2el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    add_coupling_forces_ac2el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, ntotal, NGLLSF, faces, gll_nodes, norm, jacoSFw, ibool,
         ig2local_el, ig2local_ac, is_abs, ENABLE_PML, Rsum, Rtrans, ddchi,
         face2pml, pml_coupl_zeta, accel);
@@ -216,7 +218,7 @@ void add_coupling_forces_ac2el(
 
 __global__ void update_memory_variables_coupling_ac_kernel(
     int ntotal, int NGLLSF,
-    const View<Real,4> coefs,
+    View<const Real,4> coefs,
     View<Real,2> pml_ddchi,
     View<Real,2> pml_ddchi_prev,
     View<Real,3> pml_coupl_xi)
@@ -238,9 +240,9 @@ __global__ void update_memory_variables_coupling_ac_kernel(
     pml_ddchi_prev(iface1,igll2) = ddchi;
 }
 
-void update_memory_variables_coupling_ac(
+void update_memory_variables_coupling_ac_gpu(
     int nfaces_pml,
-    const View<Real,4> coefs,
+    View<const Real,4> coefs,
     View<Real,2> pml_ddchi,
     View<Real,2> pml_ddchi_prev,
     View<Real,3> pml_coupl_xi)
@@ -250,13 +252,14 @@ void update_memory_variables_coupling_ac(
     const int ntotal = nfaces_pml * NGLLSF;
     if (ntotal <= 0) return;
 
-    update_memory_variables_coupling_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    update_memory_variables_coupling_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         ntotal, NGLLSF, coefs, pml_ddchi, pml_ddchi_prev, pml_coupl_xi);
 }
 
 __global__ void update_memory_variables_coupling_el_kernel(
     int ntotal, int NGLLSF,
-    const View<Real,4> coefs,
+    View<const Real,4> coefs,
     View<Real,3> pml_displ,
     View<Real,3> pml_displ_prev,
     View<Real,4> pml_coupl_zeta)
@@ -282,9 +285,9 @@ __global__ void update_memory_variables_coupling_el_kernel(
     }
 }
 
-void update_memory_variables_coupling_el(
+void update_memory_variables_coupling_el_gpu(
     int nfaces_pml,
-    const View<Real,4> coefs,
+    View<const Real,4> coefs,
     View<Real,3> pml_displ,
     View<Real,3> pml_displ_prev,
     View<Real,4> pml_coupl_zeta)
@@ -294,7 +297,8 @@ void update_memory_variables_coupling_el(
     const int ntotal = nfaces_pml * NGLLSF;
     if (ntotal <= 0) return;
 
-    update_memory_variables_coupling_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK>>>(
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    update_memory_variables_coupling_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         ntotal, NGLLSF, coefs, pml_displ, pml_displ_prev, pml_coupl_zeta);
 }
 

@@ -30,14 +30,14 @@ initialize(int nelmnts_in,bool aniso,bool att,
     SPHERICAL = spherical;
 
     // allocate arrays
-    xrho = dm_ptr->add<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
-    xkappa = dm_ptr->add<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
-    xmu = dm_ptr->add<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
+    xrho = dm_host_.add<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
+    xkappa = dm_host_.add<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
+    xmu = dm_host_.add<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
     if(ANISOTROPY) {
-        xcij = dm_ptr->add<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
+        xcij = dm_host_.add<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
         int nrot = 0;
         if(spherical) nrot = 9;
-        rot_matrix = dm_ptr->add<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
+        rot_matrix = dm_host_.add<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
         // set value
         int ndim = nrot / NDIM;
         for(int ispec = 0; ispec < nelmnts; ispec ++){
@@ -57,12 +57,12 @@ initialize(int nelmnts_in,bool aniso,bool att,
     // attenuation
     ATTENUATION = att;
     if(ATTENUATION) {
-        xQkinv = dm_ptr->add<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
-        xQminv = dm_ptr->add<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
-        scale_kappa = dm_ptr->add<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
-        scale_mu = dm_ptr->add<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
-        Dfactor_k = dm_ptr->add<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
-        Dfactor_m = dm_ptr->add<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
+        xQkinv = dm_host_.add<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
+        xQminv = dm_host_.add<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
+        scale_kappa = dm_host_.add<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
+        scale_mu = dm_host_.add<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
+        Dfactor_k = dm_host_.add<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        Dfactor_m = dm_host_.add<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
     }
 }
 
@@ -112,12 +112,12 @@ initialize(int nelmnts_in,bool att)
     ATTENUATION = att;
 
     // resize arrays
-    xrho = dm_ptr->add<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
-    xkappa = dm_ptr->add<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
+    xrho = dm_host_.add<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
+    xkappa = dm_host_.add<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
     if(ATTENUATION) {
-        xQkinv = dm_ptr->add<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
-        scale_kappa = dm_ptr->add<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
-        Dfactor_k = dm_ptr->add<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        xQkinv = dm_host_.add<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
+        scale_kappa = dm_host_.add<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
+        Dfactor_k = dm_host_.add<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
     }
 }
 

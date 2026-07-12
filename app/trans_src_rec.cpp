@@ -2,7 +2,8 @@
 #include "share/io/hdf5io.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
-#include "solver/SeisOBS.hpp"
+#include "mesh/SeisOBS.hpp"
+#include "gpu/gpu.hpp"
 #include "constants.hpp"
 
 
@@ -10,7 +11,7 @@ int main(int argc,char *argv[]){
     using namespace WaveSem3D;
     using namespace constants;
     mpi::initialize(&argc,&argv);
-    Kokkos::initialize(argc, argv);
+    gpu::initialize(false);
     {
 
         // transform mesh
@@ -99,6 +100,5 @@ int main(int argc,char *argv[]){
         seisobs.write();
     }
 
-    Kokkos::finalize();
     mpi::finalize();
 }

@@ -24,13 +24,15 @@ struct gpuResourceManager {
     void init();
 };
 
-gpuResourceManager manager_;
+extern gpuResourceManager manager_;
 
-};
+} // namespace detail
 
 
 void initialize (bool has_gpu); // global initialization of GPU resources, including streams and device selection
 
+void sync_copy_stream(); // synchronize the copy stream
+void sync_compute_stream(); // synchronize the compute stream
 
 } // namespace gpu
 

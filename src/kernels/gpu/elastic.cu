@@ -1,13 +1,18 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/constituitive.hpp"
-#include "kernels/mxm.hpp"
-#include "kernels/gpu/common.cuh"
-#include "kernels/gpu/gll_device.cuh"
+#include "kernels/gpu/mxm.cuh"
+#include "kernels/constituitive.hpp"
 
 namespace WaveSem3D
 {
 namespace kernels
 {
+
+using constants::NDIM;
+using constants::NGLLEM;
+using constants::NGLL;
+using gpu::NGLL3PAD;
+using constants::NGLLSF;
 
 /**
  * @brief Compute symmetric strain tensor (Voigt form) at every GLL point.
@@ -15,36 +20,58 @@ namespace kernels
  * of which only the first NGLLEM participate (the rest are padding).
  */
 __global__ void compute_strain_el_kernel(
-    const View<Real,2> displ,
-    const View<Real,4> jacomat,
-    const View<int,2>  conn,
+    View<const Real,2> displ,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1> elem_look_up_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> displ_wd,
     View<Real,3>       strain,
     View<Real,4>       pml_grad,
-    int ispec_start, int offset, int offset_pml, bool PML,
-    ViewFixed<Real, libgll::NGLL, libgll::NGLL> hprime,
-    int NGLLEM, int NGLL, int NGLL2)
+    int ispec_start,int offset, int offset_pml,bool PML,
+    const Real* __restrict hprime)
 {
-    constexpr int NDIM = constants::NDIM;
-
-    __shared__ Real sh_u[3][gpu::NGLL3PAD];
-    __shared__ Real sh_hp[libgll::NGLL][libgll::NGLL];
+    // shared memory buffers for displacements and hprime
+    extern __shared__ Real shmem[];
+    auto sh_u = ViewFixed<Real, 3, NGLL3PAD>(shmem);
+    auto sh_hp = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size());
+    constexpr int NGLL2 = NGLL * NGLL;
 
     const int ispec = blockIdx.x + ispec_start;
     const int ispec_pml = ispec - offset_pml;
     const int ielem = ispec + offset;
     const int q = threadIdx.x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ielem) >= 0;
 
+    // fill shared memory with displacements at every GLL point of this element
     if (q < NGLLEM) {
         const int inode = conn(ispec, q);
         for (int d = 0; d < NDIM; ++d) {
-            sh_u[d][q] = displ(inode, d);
+            sh_u(d,q) = displ(inode, d);
+        }
+
+        if(has_wd) {
+            const int ispec_wd = elem_look_up_wd(ielem);
+            const int idx = conn_wd(ispec_wd, q);
+            if(idx >= 0) {
+                int iface0 = idx / NGLL2;
+                int igll2 = idx - iface0 * NGLL2;
+                for(int d = 0; d < NDIM; ++d) {
+                    sh_u(d,q) += displ_wd(ispec_wd, igll2, d);
+                }
+            }
+        }
+    }
+    else {
+        for (int d = 0; d < NDIM; ++d) {
+            sh_u(d,q) = 0;
         }
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hp[r][c] = hprime(r, c);
+        sh_hp(r,c) = hprime[r * NGLL + c];
     }
     __syncthreads();
 
@@ -53,10 +80,10 @@ __global__ void compute_strain_el_kernel(
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
 
-    const Real* ux = sh_u[0];
-    const Real* uy = sh_u[1];
-    const Real* uz = sh_u[2];
-    const Real* h  = &sh_hp[0][0];
+    const Real* ux = &sh_u(0,0);
+    const Real* uy = &sh_u(1,0);
+    const Real* uz = &sh_u(2,0);
+    const Real* h  = &sh_hp(0,0);
 
     Real dudxi[3][3];
     Real J[3][3];
@@ -107,24 +134,34 @@ __global__ void compute_strain_el_kernel(
     }
 }
 
-void compute_strain_el(const View<Real,2> displ,
-                       const View<Real,4> jacomat,
-                       const View<int,2>  conn,
+void compute_strain_el_gpu(View<const Real,2> displ,
+                       View<const Real,4> jacomat,
+                       View<const int,2>  conn,
+                       View<const int,1> elem_look_up_wd,
+                       View<const int,2> conn_wd,
+                       View<const Real,3> displ_wd,
                        View<Real,3>       strain,
                        View<Real,4>       pml_grad,
-                       int ispec_start, int nspec_used,
-                       int offset, int offset_pml, bool PML)
+                       int ispec_start, int nspec_used, 
+                       int offset, int offset_pml,bool PML)
 {
-    constexpr int NGLL = libgll::NGLL;
-    constexpr int NGLLEM = constants::NGLLEM;
-    constexpr int NGLL2 = NGLL * NGLL;
 
     if (nspec_used <= 0) return;
 
-    compute_strain_el_kernel<<<nspec_used, gpu::NGLL3PAD>>>(
-        displ, jacomat, conn, strain, pml_grad,
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+
+
+    // compute bytes of shared memory needed for sh_u[3][NGLL3PAD] + sh_hp[NGLL][NGLL]
+    size_t shmem_bytes = 3 * NGLL3PAD * sizeof(Real);
+    shmem_bytes += NGLL * NGLL * sizeof(Real);
+
+    compute_strain_el_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+        displ, jacomat, conn, 
+        elem_look_up_wd, conn_wd, displ_wd, 
+        strain, pml_grad,
         ispec_start, offset, offset_pml, PML,
-        gpu::d_hprime, NGLLEM, NGLL, NGLL2);
+        libgll::d_hprime.data_handle()
+    );
 }
 
 /**
@@ -134,24 +171,25 @@ void compute_strain_el(const View<Real,2> displ,
  */
 template<typename ConstitutiveModel>
 __global__ void compute_internal_force_el_kernel(
-    const ConstitutiveModel model,
-    const View<Real,3> strain,
-    const View<Real,2> jacodet,
-    const View<Real,4> jacomat,
-    const View<int,2>  conn,
+    ConstitutiveModel model, // by value: a __global__ reference param would pass a host address
+    View<const Real,3> strain,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int offset,
-    ViewFixed<Real, libgll::NGLL, libgll::NGLL> hprime_wgllT,
-    ViewFixed<Real, constants::NGLLEM> wgll,
-    int NGLLEM, int NGLL, int NGLL2)
+    const Real* __restrict hprime_wgllT,
+    const Real* __restrict wgll
+)
 {
-    constexpr int NDIM = constants::NDIM;
-
     // only the two scratch buffers actually needed (matches the original
     // Kokkos scratch_u / scratch_h layout); the stress components stay in
     // per-thread registers since each thread only ever needs its own GLL
     // point's stress.
-    __shared__ Real sh_u[3][gpu::NGLL3PAD];
+    extern __shared__ Real shmem[];
+    auto sh_u = ViewFixed<Real, 3, NGLL3PAD>(shmem);
+    auto sh_hp = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size());
+    constexpr int NGLL2 = NGLL * NGLL;
 
     const int ispec = blockIdx.x + ispec_start;
     const int ielem = ispec + offset;
@@ -178,6 +216,13 @@ __global__ void compute_internal_force_el_kernel(
     const int i  = ij - j * NGLL;
     const int inode = conn(ispec, igll3);
 
+    // fill sh_hp with hprime_wgllT for this element
+    if (q < NGLL2) {
+        const int r = q / NGLL;
+        const int c = q - r * NGLL;
+        sh_hp(r,c) = hprime_wgllT[r * NGLL + c];
+    }
+
     Real tempx = 0, tempy = 0, tempz = 0;
 
     for (int ic = 0; ic < NDIM; ++ic) {
@@ -187,23 +232,23 @@ __global__ void compute_internal_force_el_kernel(
 
         Real weight = jacodet(ielem, igll3);
         if (ic == 0) {
-            weight *= wgll(k) * wgll(j);
+            weight *= wgll[k] * wgll[j];
         } else if (ic == 1) {
-            weight *= wgll(i) * wgll(k);
+            weight *= wgll[i] * wgll[k];
         } else {
-            weight *= wgll(i) * wgll(j);
+            weight *= wgll[i] * wgll[j];
         }
 
         if (q < NGLLEM) {
-            sh_u[0][q] = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
-            sh_u[1][q] = (sxy * j0x + syy * j0y + syz * j0z) * weight;
-            sh_u[2][q] = (sxz * j0x + syz * j0y + szz * j0z) * weight;
+            sh_u(0,q) = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
+            sh_u(1,q) = (sxy * j0x + syy * j0y + syz * j0z) * weight;
+            sh_u(2,q) = (sxz * j0x + syz * j0y + szz * j0z) * weight;
         }
         __syncthreads();
 
         Real dx, dy, dz;
         detail::compute_dudxi_single<Real>(
-            sh_u[0], sh_u[1], sh_u[2], &hprime_wgllT(0, 0), i, j, k, ic, dx, dy, dz
+            &sh_u(0,0), &sh_u(1,0), &sh_u(2,0), sh_hp.data_handle(), i, j, k, ic, dx, dy, dz
         );
         tempx += dx;
         tempy += dy;
@@ -213,46 +258,62 @@ __global__ void compute_internal_force_el_kernel(
     }
 
     if (q < NGLLEM) {
-        atomicAdd(&force(inode, 0), -tempx);
-        atomicAdd(&force(inode, 1), -tempy);
-        atomicAdd(&force(inode, 2), -tempz);
+        bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
+
+        if(is_on_edge) {
+            // if this GLL point is on the edge of the element, we need to use
+            // atomicAdd to avoid race conditions with neighboring elements
+            atomicAdd(&force(inode, 0), -tempx);
+            atomicAdd(&force(inode, 1), -tempy);
+            atomicAdd(&force(inode, 2), -tempz);
+        }
+        else {
+            // if this GLL point is not on the edge of the element, we can safely
+            // write to the force array without atomic operations
+            force(inode, 0) -= tempx;
+            force(inode, 1) -= tempy;
+            force(inode, 2) -= tempz;
+        }
     }
 }
 
 template<typename ConstitutiveModel>
-void compute_internal_force_el(
+void compute_internal_force_el_gpu(
     const ConstitutiveModel& model,
-    const View<Real,3> strain,
-    const View<Real,2> jacodet,
-    const View<Real,4> jacomat,
-    const View<int,2>  conn,
+    View<const Real,3> strain,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset)
 {
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLL = libgll::NGLL;
-    constexpr int NGLLEM = constants::NGLLEM;
-    constexpr int NGLL2 = NGLL * NGLL;
     static_assert(NDIM == 3, "compute_internal_force_el is hardcoded for NDIM == 3");
 
     if (nspec_used <= 0) return;
 
-    compute_internal_force_el_kernel<ConstitutiveModel><<<nspec_used, gpu::NGLL3PAD>>>(
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+
+    size_t shmem_bytes = 3 * NGLL3PAD * sizeof(Real);
+    shmem_bytes += NGLL * NGLL * sizeof(Real);
+
+    compute_internal_force_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD,shmem_bytes,stream>>>(
         model, strain, jacodet, jacomat, conn, force,
-        ispec_start, offset, gpu::d_hprime_wgllT, gpu::d_wgll_elem,
-        NGLLEM, NGLL, NGLL2);
+        ispec_start, offset, 
+        libgll::d_hprime_wgllT.data_handle(),
+        libgll::d_wgll.data_handle() // 1-D GLL weights wgll[i/j/k]; NOT the per-point d_wgll_elem products
+    );
 }
 
 // Instantiations for all constitutive models we use in the code. Add more as needed.
-#define INSTANTIATE_MODEL(model) \
-    template void compute_internal_force_el<model>( \
-        const model& model, \
-        const View<Real,3> strain, \
-        const View<Real,2> jacodet, \
-        const View<Real,4> jacomat, \
-        const View<int,2>  conn, \
-        View<Real,2>       force, \
-        int ispec_start, int nspec_used, int offset);
+#define INSTANTIATE_MODEL(M) \
+    template void compute_internal_force_el_gpu<M>( \
+    const M& model, \
+    View<const Real,3> strain, \
+    View<const Real,2> jacodet, \
+    View<const Real,4> jacomat, \
+    View<const int,2>  conn, \
+    View<Real,2>       force, \
+    int ispec_start, int nspec_used, int offset);
 
 INSTANTIATE_MODEL(IsoLinearElastic)
 INSTANTIATE_MODEL(AnisoLinearElastic)

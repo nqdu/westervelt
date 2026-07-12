@@ -99,6 +99,109 @@ public:
     constexpr ViewFixed(const Base &b) : Base(b) {}
 };
 
+namespace detail {
+
+void deep_copy_impl_(View<char,1> dst, View<const char,1> src,int64_t stream_id = -1);
+
+// 2-D copy that honours differing (possibly padded) row strides. dst and src are
+// byte views of shape (height, row_bytes) — the row length is each side's stride,
+// so it may differ (e.g. a padded device row vs a packed host row). host<->device
+// transfers go through gpu::copy2D(Async) (cudaMemcpy2D); same-space copies reuse
+// deep_copy_impl_. min(dst.extent(1), src.extent(1)) bytes are copied per row.
+void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_id = -1);
+
+
+
+// Dst and Src element types are deduced independently so a mutable source
+// view (View<T>) is accepted as well as a const one (View<const T>); they only
+// have to name the same underlying element type.
+template<typename Dst, typename Src, std::size_t rank>
+void deep_copy(View<Dst, rank> dst, View<Src, rank> src, int64_t stream_id = -1)
+{
+    static_assert(std::is_same_v<std::remove_const_t<Dst>, std::remove_const_t<Src>>,
+                  "deep_copy: source and destination must have the same element type");
+    static_assert(!std::is_const_v<Dst>,
+                  "deep_copy: destination view must be writable (non-const element type)");
+
+    // both views empty: nothing to copy, and their extents may legitimately
+    // differ (e.g. an uninitialized (0,0) host view vs a (0,N) device mirror).
+    if (dst.size() == 0 && src.size() == 0) {
+        return;
+    }
+
+    // check that the extents match
+    for (std::size_t i = 0; i < rank; ++i) {
+        if (dst.extent(i) != src.extent(i)) {
+            throw std::runtime_error("deep_copy: source and destination views must have the same extents");
+        }
+    }
+
+    // warp the views as 1-D and call the 1-D deep_copy
+    deep_copy_impl_(
+        View<char,1>(reinterpret_cast<char*>(dst.data_handle()), dst.size() * sizeof(Dst)),
+        View<const char,1>(reinterpret_cast<const char*>(src.data_handle()), src.size() * sizeof(Src)),     
+        stream_id
+    );
+}
+
+// deep_copy variant for arrays whose device storage is row-padded (pitched).
+// The first extent is treated as the number of rows; the remaining extents form
+// one packed row. host<->device transfers use cudaMemcpy2D so the packed host
+// rows map onto the padded device rows; same-space copies stay contiguous.
+template<typename Dst, typename Src, std::size_t rank>
+void deep_copy2D(View<Dst, rank> dst, View<Src, rank> src, int64_t stream_id = -1)
+{
+    static_assert(std::is_same_v<std::remove_const_t<Dst>, std::remove_const_t<Src>>,
+                  "deep_copy2D: source and destination must have the same element type");
+    static_assert(!std::is_const_v<Dst>,
+                  "deep_copy2D: destination view must be writable (non-const element type)");
+    static_assert(rank >= 1, "deep_copy2D: view must have at least one extent");
+
+    // both views empty: nothing to copy, and their extents may legitimately
+    // differ (e.g. an uninitialized (0,0) host view vs a (0,N) device mirror).
+    if (dst.size() == 0 && src.size() == 0) {
+        return;
+    }
+
+    // Only the leading extents (all but the last) must match; the last extent is
+    // the row length and may differ, e.g. a padded device row (128) receiving a
+    // packed host row (125). min(last) elements are copied per row.
+    for (std::size_t i = 0; i + 1 < rank; ++i) {
+        if (dst.extent(i) != src.extent(i)) {
+            throw std::runtime_error("deep_copy2D: leading extents (all but the last) must match");
+        }
+    }
+
+    const std::size_t dst_row = dst.extent(rank - 1);
+    const std::size_t src_row = src.extent(rank - 1);
+    const std::size_t height  = dst_row ? dst.size() / dst_row : 0;  // product of leading extents
+
+    // wrap each side as a 2-D byte view (height, row_bytes) so the row strides,
+    // which may differ, are carried by the views themselves.
+    deep_copy2D_impl_(
+        View<char,2>(reinterpret_cast<char*>(dst.data_handle()), height, dst_row * sizeof(Dst)),
+        View<const char,2>(reinterpret_cast<const char*>(src.data_handle()), height, src_row * sizeof(Src)),
+        stream_id
+    );
+}
+
+void memset_impl_(View<char,1> dst, int value,int64_t stream_id = -1);
+
+template<typename T, std::size_t rank>
+void memset(View<T, rank> dst, int value, int64_t stream_id = -1)
+{
+    static_assert(!std::is_const_v<T>,
+                  "memset: destination view must be writable (non-const element type)");
+
+    memset_impl_(
+        View<char,1>(reinterpret_cast<char*>(dst.data_handle()), dst.size() * sizeof(T)),
+        value,
+        stream_id
+    );
+}
+
+} // namespace detail
+
 } // namespace WaveSem3D
 
 #endif

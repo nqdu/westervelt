@@ -1,5 +1,5 @@
 #include "gpu/gpu.hpp"
-#include "mpi/mpi.hpp"
+#include "share/mpi/mpi.hpp"
 
 #ifdef USE_GPU
 #include <cuda_runtime.h>
@@ -14,10 +14,13 @@ namespace gpu {
 
 bool GPU_MODE = false;
 int64_t stream_compute = 0;
-int64_t stream_copy = 0;
+int64_t stream_copy = 1;
 
 
 namespace detail {
+
+gpuResourceManager manager_;
+
 void
 gpuResourceManager::init()
 {
@@ -74,7 +77,6 @@ gpuResourceManager::init()
         fmt::print("  Memory Clock Rate:           {} MHz\n", prop.memoryClockRate / 1000.0);
         fmt::print("  Memory Bus Width:            {} bits\n", prop.memoryBusWidth);
     }
-
 #endif
 }
 
@@ -82,8 +84,8 @@ gpuResourceManager::~gpuResourceManager()
 {
 #ifdef USE_GPU
     if(! GPU_MODE) return;
-    cudaStream_t stream_copy = reinterpret_cast<cudaStream_t>(stream_copy);
-    cudaStreamDestroy(stream_copy);
+    cudaStream_t stream_cpy = reinterpret_cast<cudaStream_t>(stream_copy);
+    cudaStreamDestroy(stream_cpy);
 #endif
 }
 
@@ -94,7 +96,24 @@ void initialize (bool has_gpu)
     GPU_MODE = has_gpu;
 
     detail::manager_.init();
+}
 
+void sync_copy_stream()
+{
+#ifdef USE_GPU
+    if(! GPU_MODE) return;
+    auto stream_cpy = reinterpret_cast<cudaStream_t>(stream_copy);
+    cudaStreamSynchronize(stream_cpy);
+#endif
+}
+
+void sync_compute_stream()
+{
+#ifdef USE_GPU
+    if(! GPU_MODE) return;
+    auto stream_cmp = reinterpret_cast<cudaStream_t>(stream_compute);
+    cudaStreamSynchronize(stream_cmp);
+#endif  
 }
 
 } // namespace gpu

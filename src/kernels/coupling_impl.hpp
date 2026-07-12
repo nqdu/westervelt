@@ -2,6 +2,7 @@
 #define _WAVESEM_KERNELS_COUPLING_IMPL_HPP
 
 #include "tensor.hpp"
+#include "numerical.hpp"
 
 namespace WaveSem3D
 {
@@ -14,19 +15,19 @@ namespace kernels
  */
 void add_coupling_forces_el2ac(
     char SIMU_TYPE, int nfaces,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,3> norm,
-    const View<Real,2> jacoSFw,
-    const View<int,2> ibool,
-    const View<int,1> ig2local_el,
-    const View<int,1> ig2local_ac,
-    const View<bool,1> is_abs, bool ENABLE_PML,
-    const View<Real,3> Rsum,
-    const View<Real,3> Rtrans,
-    const View<Real,2> displ,
-    const View<int,1> face2pml,
-    const View<Real,4> pml_coupl_xi,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> ibool,
+    View<const int,1> ig2local_el,
+    View<const int,1> ig2local_ac,
+    View<const bool,1> is_abs, bool ENABLE_PML,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,2> displ,
+    View<const int,1> face2pml,
+    View<const Real,4> pml_coupl_xi,
     View<Real,1> ddchi);
 
 /**
@@ -35,19 +36,19 @@ void add_coupling_forces_el2ac(
  */
 void add_coupling_forces_ac2el(
     char SIMU_TYPE, int nfaces,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,3> norm,
-    const View<Real,2> jacoSFw,
-    const View<int,2> ibool,
-    const View<int,1> ig2local_el,
-    const View<int,1> ig2local_ac,
-    const View<bool,1> is_abs, bool ENABLE_PML,
-    const View<Real,3> Rsum,
-    const View<Real,3> Rtrans,
-    const View<Real,1> ddchi,
-    const View<int,1> face2pml,
-    const View<Real,3> pml_coupl_zeta,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> ibool,
+    View<const int,1> ig2local_el,
+    View<const int,1> ig2local_ac,
+    View<const bool,1> is_abs, bool ENABLE_PML,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,1> ddchi,
+    View<const int,1> face2pml,
+    View<const Real,3> pml_coupl_zeta,
     View<Real,2> accel);
 
 /**
@@ -56,7 +57,7 @@ void add_coupling_forces_ac2el(
  */
 void update_memory_variables_coupling_ac(
     int nfaces_pml,
-    const View<Real,4> coefs,
+    View<const Real,4> coefs,
     View<Real,2> pml_ddchi,
     View<Real,2> pml_ddchi_prev,
     View<Real,3> pml_coupl_xi);
@@ -67,7 +68,7 @@ void update_memory_variables_coupling_ac(
  */
 void update_memory_variables_coupling_el(
     int nfaces_pml,
-    const View<Real,4> coefs,
+    View<const Real,4> coefs,
     View<Real,3> pml_displ,
     View<Real,3> pml_displ_prev,
     View<Real,4> pml_coupl_zeta);

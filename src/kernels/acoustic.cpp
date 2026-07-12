@@ -1,47 +1,106 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/acoustic.hpp"
-
 #include "kernels/mxm.hpp"
+#include "gpu/gpu.hpp"
 
 namespace WaveSem3D
 {
 namespace kernels
 {
 
-void compute_displ_ac(const View<Real,1> chi,
-                      const View<Real,4> jacomat,
-                      const View<int,2>  conn,
+// Device counterparts; the real kernels live in gpu/acoustic.cu. Without USE_GPU
+// these are no-op stubs so the host dispatch below can call them unconditionally.
+void compute_displ_ac_gpu(View<const Real,1> chi,
+                      View<const Real,4> jacomat,
+                      View<const int,2>  conn,
+                      View<Real,3>       displ,
+                      int ispec_start,
+                      int nspec_used,
+                      int offset)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void update_attenuation_memory_ac_gpu(
+    View<const Real,3> displ,
+    View<const Real,2> mem_coef,
+    View<Real,2> att_div_prev,
+    View<Real,4> att_mem_eps,
+    int nsls,
+    int ispec_start,
+    int nspec_used)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void assemble_internal_force_iso_ac_gpu(
+    View<const Real,3> displ,
+    View<const Real,2> jacodet,
+    View<const Real,2> xkappa,
+    View<const int,2> conn,
+    View<Real,1> ddchi,
+    int ispec_start,
+    int nspec_used,
+    int elem_offset)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void assemble_internal_force_visco_ac_gpu(
+    View<const Real,3> displ,
+    View<const Real,2> jacodet,
+    View<const Real,2> xkappa,
+    View<const Real,3> Dfactor_k,
+    View<const Real,4> att_mem_eps,
+    View<const int,2> conn,
+    View<Real,1> ddchi,
+    int nsls,
+    int ispec_start,
+    int nspec_used,
+    int elem_offset)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void compute_displ_ac(View<const Real,1> chi,
+                      View<const Real,4> jacomat,
+                      View<const int,2>  conn,
                       View<Real,3>       displ,
                       int ispec_start,
                       int nspec_used,
                       int offset)
 {
+    if(gpu::GPU_MODE) {
+        compute_displ_ac_gpu(chi, jacomat, conn, displ, ispec_start, nspec_used, offset);
+        return;
+    }
+
     constexpr int NDIM = constants::NDIM;
     constexpr int NGLL = libgll::NGLL;
     constexpr int NGLLEM = constants::NGLLEM;
     constexpr int NGLL2 = NGLL * NGLL;
-    auto hprime = libgll::hprime;
+    const Real* __restrict hp = libgll::hprime.data();
     static_assert(NDIM == 3, "compute_displ_ac is hardcoded for NDIM == 3");
     if (nspec_used <= 0) return;
 
-    // cache hprime locally; it is independent of the element being processed
-    Real hp_local[NGLL][NGLL];
-    for(int r = 0; r < NGLL; ++r) {
-        for(int c = 0; c < NGLL; ++c) {
-            hp_local[r][c] = hprime(r, c);
-        }
-    }
-    const Real* h = &hp_local[0][0];
+    // per-element gather buffer for chi at every GLL point
+    alignas(32) Real chi_local[NGLLEM];
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
 
         // gather this element's chi values once
-        Real chi_local[NGLLEM];
         for(int q = 0; q < NGLLEM; ++q) {
             chi_local[q] = chi(conn(ispec, q));
         }
-        const Real* chi_ptr = chi_local;
 
         for(int q = 0; q < NGLLEM; ++q) {
             const int k   = q / NGLL2;
@@ -52,7 +111,7 @@ void compute_displ_ac(const View<Real,1> chi,
             Real dchidxi[NDIM];
             for(int a = 0; a < NDIM; ++a) {
                 detail::compute_dchidxi_single<Real>(
-                    chi_ptr, h, i, j, k, a, dchidxi[a]);
+                    chi_local, hp, i, j, k, a, dchidxi[a]);
             }
 
             for(int n = 0; n < NDIM; ++n) {
@@ -67,14 +126,20 @@ void compute_displ_ac(const View<Real,1> chi,
 }
 
 void update_attenuation_memory_ac(
-    const View<Real,3> displ,
-    const View<Real,2> mem_coef,
+    View<const Real,3> displ,
+    View<const Real,2> mem_coef,
     View<Real,2> att_div_prev,
     View<Real,4> att_mem_eps,
     int nsls,
     int ispec_start,
     int nspec_used)
 {
+    if(gpu::GPU_MODE) {
+        update_attenuation_memory_ac_gpu(displ, mem_coef, att_div_prev, att_mem_eps,
+                                         nsls, ispec_start, nspec_used);
+        return;
+    }
+
     if(nspec_used <= 0 || nsls <= 0) {
         return;
     }
@@ -98,20 +163,26 @@ void update_attenuation_memory_ac(
 }
 
 void assemble_internal_force_iso_ac(
-    const View<Real,3> displ,
-    const View<Real,2> jacodet,
-    const View<Real,2> xkappa,
-    const View<int,2> conn,
+    View<const Real,3> displ,
+    View<const Real,2> jacodet,
+    View<const Real,2> xkappa,
+    View<const int,2> conn,
     View<Real,1> ddchi,
     int ispec_start,
     int nspec_used,
     int elem_offset)
 {
+    if(gpu::GPU_MODE) {
+        assemble_internal_force_iso_ac_gpu(displ, jacodet, xkappa, conn, ddchi,
+                                           ispec_start, nspec_used, elem_offset);
+        return;
+    }
+
     if(nspec_used <= 0) {
         return;
     }
 
-    auto wgll = libgll::wgll_elem;
+    const Real* __restrict wgll3D = libgll::wgll_elem.data();
     for(int idx = 0; idx < nspec_used * constants::NGLLEM; ++idx) {
         const int local = idx / constants::NGLLEM;
         const int igll = idx - local * constants::NGLLEM;
@@ -120,29 +191,36 @@ void assemble_internal_force_iso_ac(
         const int inode = conn(ispec, igll);
 
         const Real div_u = displ(ispec, 0, igll) + displ(ispec, 1, igll) + displ(ispec, 2, igll);
-        const Real contrib = -xkappa(ispec, igll) * div_u * jacodet(ielem, igll) * wgll(igll);
+        const Real contrib = -xkappa(ispec, igll) * div_u * jacodet(ielem, igll) * wgll3D[igll];
         ddchi(inode) += contrib;
     }
 }
 
 void assemble_internal_force_visco_ac(
-    const View<Real,3> displ,
-    const View<Real,2> jacodet,
-    const View<Real,2> xkappa,
-    const View<Real,3> Dfactor_k,
-    const View<Real,4> att_mem_eps,
-    const View<int,2> conn,
+    View<const Real,3> displ,
+    View<const Real,2> jacodet,
+    View<const Real,2> xkappa,
+    View<const Real,3> Dfactor_k,
+    View<const Real,4> att_mem_eps,
+    View<const int,2> conn,
     View<Real,1> ddchi,
     int nsls,
     int ispec_start,
     int nspec_used,
     int elem_offset)
 {
+    if(gpu::GPU_MODE) {
+        assemble_internal_force_visco_ac_gpu(displ, jacodet, xkappa, Dfactor_k, att_mem_eps,
+                                             conn, ddchi, nsls, ispec_start, nspec_used,
+                                             elem_offset);
+        return;
+    }
+
     if(nspec_used <= 0) {
         return;
     }
 
-    auto wgll = libgll::wgll_elem;
+    const Real* __restrict wgll = libgll::wgll_elem.data();
     for(int idx = 0; idx < nspec_used * constants::NGLLEM; ++idx) {
         const int local = idx / constants::NGLLEM;
         const int igll = idx - local * constants::NGLLEM;
@@ -157,7 +235,7 @@ void assemble_internal_force_visco_ac(
         }
 
         const Real div_total = div_u + div_mem;
-        const Real contrib = -xkappa(ispec, igll) * div_total * jacodet(ielem, igll) * wgll(igll);
+        const Real contrib = -xkappa(ispec, igll) * div_total * jacodet(ielem, igll) * wgll[igll];
         ddchi(inode) += contrib;
     }
 }

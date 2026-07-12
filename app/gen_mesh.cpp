@@ -7,6 +7,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/io/IO.hpp"
+#include "gpu/gpu.hpp"
 
 
 int main(int argc, char **argv){
@@ -15,6 +16,7 @@ int main(int argc, char **argv){
     namespace mpi = WaveSem3D::mpi;
     namespace IO = wsem::IO;
     mpi::initialize(&argc,&argv);
+    wsem::gpu::initialize(false); // initialize GPU resources, but don't use GPU for mesh generation
     wsem::libgll::initialize();
 
     int myrank = mpi::rank();

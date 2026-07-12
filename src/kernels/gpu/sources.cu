@@ -1,11 +1,16 @@
-#include "kernels/sources.hpp"
+#include "tensor.hpp"
 #include "constants.hpp"
+#include "gpu/gpu.hpp"
 #include "kernels/gpu/common.cuh"
 
 namespace WaveSem3D
 {
 namespace kernels
 {
+
+using constants::NGLLEM;
+using constants::NDIM;
+using gpu::NGLL3PAD;
 
 namespace {
 
@@ -31,7 +36,7 @@ int stf_index(Real t, Real t0, Real dt, int nt)
 
 __device__ __forceinline__
 Real interpolate_stf(Real t, Real t0, Real dt, int nt,
-                     View<Real,3> stf, int isrc, int idim)
+                     View<const Real,3> stf, int isrc, int idim)
 {
     const int it = stf_index(t, t0, dt, nt);
     if(it < 0) {
@@ -42,19 +47,17 @@ Real interpolate_stf(Real t, Real t0, Real dt, int nt,
     return stf(isrc,idim,it) + coef * (stf(isrc,idim,it + 1) - stf(isrc,idim,it));
 }
 
-} // namespace
+
 
 __global__ void add_forward_source_kernel(
     View<Real,2> field,
-    View<int,2> conn,
-    View<int,1> evts_elemnts,
-    View<Real,3> evts_terms,
-    View<Real,3> stf_func,
+    View<const int,2> conn,
+    View<const int,1> evts_elemnts,
+    View<const Real,3> evts_terms,
+    View<const Real,3> stf_func,
     Real t, Real t0, Real dt, int nt,
-    int nevts, int ncomp, int NGLLEM, int NDIM)
+    int nevts, int ncomp)
 {
-    if (blockIdx.x >= static_cast<unsigned int>(nevts * ncomp)) return;
-
     const int work_id = blockIdx.x;
     const int igll = threadIdx.x;
     const int igll3 = (igll >= NGLLEM) ? NGLLEM - 1 : igll;
@@ -78,35 +81,14 @@ __global__ void add_forward_source_kernel(
     }
 }
 
-void add_forward_source(View<Real,2> field,
-                        View<int,2> conn,
-                        View<int,1> evts_elemnts,
-                        View<Real,3> evts_terms,
-                        View<Real,3> stf_func,
-                        Real t, Real t0, Real dt, int nt)
-{
-    using constants::NGLLEM;
-    using constants::NDIM;
-
-    const int nevts = static_cast<int>(evts_elemnts.extent(0));
-    const int ncomp = static_cast<int>(field.extent(1));
-    if (nevts <= 0 || ncomp <= 0) return;
-
-    dim3 grid(nevts * ncomp);
-    dim3 block(gpu::NGLL3PAD);
-    add_forward_source_kernel<<<grid, block>>>(
-        field, conn, evts_elemnts, evts_terms, stf_func,
-        t, t0, dt, nt, nevts, ncomp, NGLLEM, NDIM);
-}
-
 __global__ void add_adjoint_source_kernel(
     View<Real,2> field,
-    View<int,2> conn,
-    View<int,1> recv_elemnts,
-    View<Real,2> recv_terms,
-    View<Real,3> stf_adj,
+    View<const int,2> conn,
+    View<const int,1> recv_elemnts,
+    View<const Real,2> recv_terms,
+    View<const Real,3> stf_adj,
     Real t, Real t0, Real dt, int nt,
-    int nrecvs, int ncomp, int NGLLEM, int NDIM)
+    int nrecvs, int ncomp)
 {
     if (blockIdx.x >= static_cast<unsigned int>(nrecvs * ncomp)) return;
 
@@ -133,11 +115,37 @@ __global__ void add_adjoint_source_kernel(
     }
 }
 
-void add_adjoint_source(View<Real,2> field,
-                        View<int,2> conn,
-                        View<int,1> recv_elemnts,
-                        View<Real,2> recv_terms,
-                        View<Real,3> stf_adj,
+} // namespace
+
+void add_forward_source_gpu(View<Real,2> field,
+                        View<const int,2> conn,
+                        View<const int,1> evts_elemnts,
+                        View<const Real,3> evts_terms,
+                        View<const Real,3> stf_func,
+                        Real t, Real t0, Real dt, int nt)
+{
+
+
+    const int nevts = static_cast<int>(evts_elemnts.extent(0));
+    const int ncomp = static_cast<int>(field.extent(1));
+    if (nevts <= 0 || ncomp <= 0) return;
+
+    auto stream = (cudaStream_t)gpu::stream_compute;
+
+    dim3 grid(nevts * ncomp);
+    dim3 block(gpu::NGLL3PAD);
+    add_forward_source_kernel<<<grid, block, 0, stream>>>(
+        field, conn, evts_elemnts, evts_terms, stf_func,
+        t, t0, dt, nt, nevts, ncomp);
+}
+
+
+
+void add_adjoint_source_gpu(View<Real,2> field,
+                        View<const int,2> conn,
+                        View<const int,1> recv_elemnts,
+                        View<const Real,2> recv_terms,
+                        View<const Real,3> stf_adj,
                         Real t, Real t0, Real dt, int nt)
 {
     using constants::NGLLEM;
@@ -147,11 +155,13 @@ void add_adjoint_source(View<Real,2> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nrecvs <= 0 || ncomp <= 0) return;
 
+    auto stream = (cudaStream_t)gpu::stream_compute;
+
     dim3 grid(nrecvs * ncomp);
     dim3 block(gpu::NGLL3PAD);
-    add_adjoint_source_kernel<<<grid, block>>>(
+    add_adjoint_source_kernel<<<grid, block, 0, stream>>>(
         field, conn, recv_elemnts, recv_terms, stf_adj,
-        t, t0, dt, nt, nrecvs, ncomp, NGLLEM, NDIM);
+        t, t0, dt, nt, nrecvs, ncomp);
 }
 
 } // namespace kernels

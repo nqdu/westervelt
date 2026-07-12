@@ -1,0 +1,38 @@
+#ifndef _WAVESEM_KERNEL_UTILS_HPP
+#define _WAVESEM_KERNEL_UTILS_HPP
+
+#include "numerical.hpp"
+#include "tensor.hpp"
+
+namespace WaveSem3D
+{
+
+namespace kernels
+{
+
+/**
+ * @brief Check the stability of the simulation by computing the maximum
+ *        absolute value of the displacement field.
+ *
+ * @param f The displacement field, represented as a 1D view of Real numbers.
+ * @return The maximum absolute value of the displacement field.
+ */
+
+Real get_field_abs_max(View<const Real,1> f);
+
+void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv);
+
+void fill_abs_buffer(
+    View<Real,2> f0,
+    View<Real,2> f1,
+    View<Real,2> f2,
+    View<Real,3> field_abs_inner,
+    View<int,1> abs_inner_nodes,
+    bool write
+);
+
+} // namespace kernels
+
+} // namespace WaveSem3D 
+
+#endif

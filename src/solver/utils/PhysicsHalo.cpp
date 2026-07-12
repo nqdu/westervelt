@@ -1,9 +1,8 @@
-#include "share/mpi/PhysicsHalo.hpp"
+#include "solver/utils/PhysicsHalo.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include "gpu/gpu.hpp"
 #include "constants.hpp"
-
+#include "gpu/gpu.hpp"
 #include "kernels/halo.hpp"
 
 #ifdef USE_GPU  
@@ -40,6 +39,14 @@ build(
     const int *neighbor_indices_in
 )
 {
+    // init DataManager for host and device memory
+    if(gpu::GPU_MODE) {
+        dm_ = DataManager(detail::MemorySpace::Device);
+        dm_pinned_ = DataManager(detail::MemorySpace::Pinned);
+    } else {
+        dm_ = DataManager(detail::MemorySpace::Host);
+    }
+
     ndim          = ndim_in;
     num_nbrs = num_neighbors_in;
 
@@ -65,10 +72,10 @@ build(
     // -------------------------------------------------------------
     // Communication metadata
     // -------------------------------------------------------------
-    nbr_indices_store_.resize(comm_size);
-    nbr_indices = View(nbr_indices_store_.data(), comm_size);
+    std::vector<int> nbr_indices_vec;
+    nbr_indices_vec.resize(comm_size);
     for(int i = 0; i < comm_size; i++) {
-        nbr_indices[i] = filter_indices[i];
+        nbr_indices_vec[i] = filter_indices[i];
     }
 
     // Store neighbor ranks on host (only ever consumed by host-side MPI calls).
@@ -85,48 +92,26 @@ build(
     }
     MPI_Comm_dup(MPI_COMM_WORLD, &comm_);
 
-
-    // get use_gpu flag from global gpu::GPU_MODE
-    using gpu::GPU_MODE;
-
     // -------------------------------------------------------------
     // Send/receive buffers (packed CSR layout: indexed by neighbor_ptr offsets)
     // -------------------------------------------------------------
-    buf_sd_store_.resize(comm_size * ndim);
-    buf_rv_store_.resize(comm_size * ndim);
-    buf_sd = View(buf_sd_store_.data(), comm_size, ndim);
-    buf_rv = View(buf_rv_store_.data(), comm_size, ndim);
+    buf_sd = dm_.add<Real>("buf_sd",comm_size,ndim);
+    buf_rv = dm_.add<Real>("buf_rv",comm_size,ndim);
 
-    if(GPU_MODE) {
-        this -> build_gpu();
-    }
+    // allocate buffers on host or device
+    nbr_indices = dm_.add<int>("nbr_indices",comm_size);
 
-}
+    // deep copy neighbor indices to device if using GPU
+    detail::deep_copy(nbr_indices, View<const int,1>(nbr_indices_vec.data(), comm_size));
 
-void PhysicsHalo::
-build_gpu()
-{
-#ifdef USE_GPU
-
-    dev_ptr = std::make_unique<PhysicsHaloDevice>();
-
-    // allocate device buffers (comm_size and ndim are already set in build())
-    dev_ptr->nbr_indices = dev_ptr->dm_device.add<int>("nbr_indices",comm_size);
-    dev_ptr->buf_sd = dev_ptr->dm_device.add<Real>("buf_sd",comm_size,ndim);
-    dev_ptr->buf_rv = dev_ptr->dm_device.add<Real>("buf_rv",comm_size,ndim);
-
-    // allocate pinned host buffers for staging
+    // allocate pinned host buffers for staging if using GPU and not GPU-aware MPI
+    if(gpu::GPU_MODE) {
 #ifndef USE_GPU_AWARE_MPI
-    dev_ptr->h_buf_sd = dev_ptr->dm_host.add<Real>("h_buf_sd",comm_size,ndim);
-    dev_ptr->h_buf_rv = dev_ptr->dm_host.add<Real>("h_buf_rv",comm_size,ndim);
+        h_buf_sd = dm_pinned_.add<Real>("h_buf_sd",comm_size,ndim);
+        h_buf_rv = dm_pinned_.add<Real>("h_buf_rv",comm_size,ndim);
 #endif
-
-    // copy neighbor indices to device (host -> device)
-    gpuErrchk(gpu::copy(dev_ptr->nbr_indices.data_handle(), nbr_indices.data_handle(), comm_size, 0));
-
-#endif
+    }
 }
-
 
 /**
  * @brief Destroy the halo helper and release its duplicated MPI communicator.
@@ -178,55 +163,37 @@ async_send(View<const Real, 2> data)
         data
     );
 
-
-    // -------------------------------------------------------------
-    // Post non-blocking sends and receives
-    // -------------------------------------------------------------
-    exchange(
-        num_nbrs, nbr_ptr.data(), nbr_ranks.data(), ndim,
-        buf_sd.data_handle(), buf_rv.data_handle(),
-        req_sd, req_rv,
-        comm_
-    );
-}
-
-void PhysicsHalo::
-async_send_gpu(View<const Real, 2> data)
-{
-#ifdef USE_GPU
-
-    if(num_nbrs == 0) return;
-
-    kernels::halo_pack_buffer_gpu(
-        dev_ptr->nbr_indices,
-        dev_ptr->buf_sd,
-        data
-    );
-
     // -------------------------------------------------------------
     // Stage to pinned host memory if not GPU-aware; otherwise pass device pointer
     // directly. Either way, ensure the pack kernel has finished before MPI reads it.
     // -------------------------------------------------------------
-    Real *buf_sd_ptr = dev_ptr->buf_sd.data_handle();
-    Real *buf_rv_ptr = dev_ptr->buf_rv.data_handle();
+    Real *buf_sd_ptr = buf_sd.data_handle();
+    Real *buf_rv_ptr = buf_rv.data_handle();
 
-    // get compute_stream
-    cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
+#if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
 
-#ifndef USE_GPU_AWARE_MPI
-    // deep_copy fences the default execution space for us.
-    gpu::copyAsync(
-        dev_ptr->h_buf_sd.data_handle(), 
-        dev_ptr->buf_sd.data_handle(), 
-        comm_size * ndim, 1, 
-        compute_stream
-    );
-    buf_sd_ptr = dev_ptr->h_buf_sd.data_handle();
-    buf_rv_ptr = dev_ptr->h_buf_rv.data_handle();
+    if(gpu::GPU_MODE) {
+        // get compute_stream
+        cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
+
+        // Stage the packed buffer to pinned host memory. copyAsync is queued on
+        // the compute stream after the pack kernel, but it does NOT fence the
+        // host — so we must synchronize before MPI reads h_buf_sd, or MPI (eager
+        // sends) will transfer stale data. (The Kokkos reference relies on the
+        // fencing Kokkos::deep_copy here; gpu::copyAsync does not fence.)
+        gpu::copyAsync(
+            h_buf_sd.data_handle(),
+            buf_sd.data_handle(),
+            comm_size * ndim, 1,
+            compute_stream
+        );
+        gpu::sync_compute_stream(); // ensure the device->host copy has completed before MPI reads it
+        buf_sd_ptr = h_buf_sd.data_handle();
+        buf_rv_ptr = h_buf_rv.data_handle();
+    }
 #endif
 
-    // sync compute stream to ensure pack kernel and copyAsync are finished before MPI reads the buffer
-    gpuErrchk(gpu::synchronize(compute_stream));
+
     // -------------------------------------------------------------
     // Post non-blocking sends and receives
     // -------------------------------------------------------------
@@ -236,10 +203,8 @@ async_send_gpu(View<const Real, 2> data)
         req_sd, req_rv,
         comm_
     );
-
-#endif // USE_GPU
-
 }
+
 
 /**
  * @brief Finish a previously posted asynchronous halo exchange by waiting for
@@ -253,6 +218,23 @@ async_update(View<Real, 2> data)
 
     // Wait for incoming data
     MPI_Waitall(num_nbrs, req_rv.data(), MPI_STATUSES_IGNORE);
+
+#if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
+    // get compute_stream
+    cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
+
+    if(gpu::GPU_MODE) {
+        // copy from pinned host memory to device
+        gpu::copyAsync(
+            buf_rv.data_handle(), 
+            h_buf_rv.data_handle(), 
+            comm_size * ndim, 0, 
+            compute_stream
+        );
+
+        // syn is not required as the unpack will use this stream
+    }
+#endif
         
     // -------------------------------------------------------------
     // Unpack receive buffer in CSR layout: data(local_idx, :) += buf_rv(istart + ipt, :)
@@ -267,45 +249,6 @@ async_update(View<Real, 2> data)
     MPI_Waitall(num_nbrs, req_sd.data(), MPI_STATUSES_IGNORE);
 }
 
-void PhysicsHalo::
-async_update_gpu(View<Real, 2> data)
-{
-#ifdef USE_GPU
-    if (num_nbrs == 0) return;
-
-    // Wait for incoming data
-    MPI_Waitall(num_nbrs, req_rv.data(), MPI_STATUSES_IGNORE);
-
-    // get compute_stream
-    cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
-
-#ifndef USE_GPU_AWARE_MPI
-    // copy from pinned host memory to device
-    gpu::copyAsync(
-        dev_ptr->buf_rv.data_handle(), 
-        dev_ptr->h_buf_rv.data_handle(), 
-        comm_size * ndim, 0, 
-        compute_stream
-    );
-#endif
-
-    // sync compute stream to ensure copyAsync is finished before unpack kernel reads the buffer
-    gpuErrchk(gpu::synchronize(compute_stream));
-
-    // -------------------------------------------------------------
-    // Unpack receive buffer in CSR layout: data(local_idx, :) += buf_rv(istart + ipt, :)
-    // -------------------------------------------------------------
-    kernels::halo_unpack_buffer_gpu(
-        dev_ptr->nbr_indices,
-        dev_ptr->buf_rv,
-        data
-    );
-
-    // Wait for sends to complete so buffers are safe to reuse on next call
-    MPI_Waitall(num_nbrs, req_sd.data(), MPI_STATUSES_IGNORE);
-
-#endif // USE_GPU
-}
 
 /**
  * @brief Execute the full halo exchange synchronously using the paired async

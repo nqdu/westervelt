@@ -89,12 +89,14 @@ template <typename T>
 gpuError_t copy2D(T *dst, const T *src, size_t width, size_t height, int dev2host)
 {
     static_assert(std::is_arithmetic_v<T>, "gpu::copy2D only supports arithmetic types");
-    width *= sizeof(T);
-    height *= sizeof(T);
-    size_t pitch = detail::alignUp(width); // Align to 128 bytes
+    width *= sizeof(T);                          // bytes copied per row
+    size_t pitch = detail::alignUp(width);       // padded (device) row pitch, 128-byte aligned
 
     cudaMemcpyKind kind = dev2host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
-    return cudaMemcpy2D((void*)dst, pitch, (const void*)src, width, width, height, kind);
+    // the device side is padded to `pitch`; the host side is packed to `width`
+    size_t dpitch = dev2host ? width : pitch;
+    size_t spitch = dev2host ? pitch : width;
+    return cudaMemcpy2D((void*)dst, dpitch, (const void*)src, spitch, width, height, kind);
 }
 
 // asynchrounous version of gpu::copy
@@ -110,13 +112,14 @@ template <typename T>
 gpuError_t copy2DAsync(T *dst, const T *src, size_t width, size_t height, int dev2host, gpuStream_t stream)
 {
     static_assert(std::is_arithmetic_v<T>, "gpu::copy2DAsync only supports arithmetic types");
-    width *= sizeof(T);
-    height *= sizeof(T);
-    size_t pitch = detail::alignUp(width); // Align to 128 bytes
+    width *= sizeof(T);                          // bytes copied per row
+    size_t pitch = detail::alignUp(width);       // padded (device) row pitch, 128-byte aligned
     cudaMemcpyKind kind = dev2host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
-    return cudaMemcpy2DAsync((void*)dst, pitch, (const void*)src, width, width, height, kind, stream);
+    // the device side is padded to `pitch`; the host side is packed to `width`
+    size_t dpitch = dev2host ? width : pitch;
+    size_t spitch = dev2host ? pitch : width;
+    return cudaMemcpy2DAsync((void*)dst, dpitch, (const void*)src, spitch, width, height, kind, stream);
 }
-
 
 // block the host until all previously enqueued work on `stream` has completed
 inline gpuError_t synchronize(gpuStream_t stream)

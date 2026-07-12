@@ -1,0 +1,100 @@
+#ifndef _WAVESEM_SOLVER_BC_MANAGER_HPP
+#define _WAVESEM_SOLVER_BC_MANAGER_HPP
+
+#include "mesh/Mesh.hpp"
+#include "share/io/WavefieldIO.hpp"
+
+namespace WaveSem3D
+{
+
+// define several struct for boundary condition fields, including dirichlet, neumann, robin, and discontinuity
+struct BoundaryBCBase {
+    const BoundaryFaces *bdry_ptr = nullptr; // pointer to the boundary faces for this boundary condition
+    int face_start= 0, nfaces= 0; // starting face index and number of faces for this boundary condition
+    int ncomp = 0; // number of components for this boundary condition, e.g., 3 for 3D vector field
+    bool is_enabled = false; // whether this boundary condition is enabled
+    std::unique_ptr<WavefieldIO> io_ptr = nullptr; // WavefieldIO object for this boundary condition
+
+    BoundaryBCBase() = default;
+    ~BoundaryBCBase() = default;
+
+    void initialize(const BoundaryFaces &bdry_in,int physics_id, int ncomp_in,
+                    int nt, int nt_dump);
+
+private:
+    int nt_ = 0, nt_dump_ = 0; // number of time steps and dump interval for this boundary condition
+};
+
+struct DirichletBC : public BoundaryBCBase {
+    // saved in disk: [u][v][a], all are of the shape (nt_dump, nfaces,NGLLSF,ncomp)
+    View<Real,3> u,v,a; // boundary condition field, shape(nt_dump, nfaces*NGLLSF*ncomp)
+
+};
+
+struct NeumannBC : public BoundaryBCBase {
+    // traction vector, shape(nt_dump, nfaces*NGLLSF*ncomp)
+    View<Real,3> traction; // boundary condition field, shape(nt_dump, nfaces*NGLLSF*ncomp)
+};
+
+struct DiscontinuityBC : public BoundaryBCBase {
+    // saved in disk: [u][a][traction], all are of the shape (nt_dump, nfaces,NGLLSF,ncomp)
+    View<Real,3> u; // displacement vector, shape(nfaces,NGLLSF,ncomp)
+    View<Real,3> a; // acceleration vector, shape(nfaces,NGLLSF,ncomp)
+    View<Real,3> traction; // traction vector, shape(nfaces,NGLLSF,ncomp)
+
+    View<int,1> elem_lookup; // convert from ispec -> ispec_wd 
+    View<int,2> conn; // connectivity for weak discontinuity elements, shape(nspec_wd,NGLLEM)
+};
+
+struct PMLPhysicalBC : public BoundaryBCBase {
+    View<int,1> elem_lookup; // convert from ispec -> ispec_phy 
+    View<int,2> conn; // connectivity for PML physical elements, shape(nspec_phy,NGLLEM)
+};
+
+
+/**
+ * @brief Boundary condition manager class
+ */
+struct BCManager {
+
+    // boundary conditions
+    DirichletBC dirichlet_bc; // dirichlet boundary conditions
+    NeumannBC neumann_bc; // neumann boundary conditions
+    DiscontinuityBC discontinuity_bc; // discontinuity boundary
+    View<int,1> fixed_bc_nodes; // fixed boundary condition nodes, shape(npts_fixed)
+    PMLPhysicalBC pml_phy_bc; // PML physical boundary condition
+
+    BCManager() = default;
+    ~BCManager() = default;
+
+    void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in);
+    void prepare_arrays(View<const int,2> h_conn);
+    void read();
+    void apply_dirichlet(int it,View<Real,2> field, View<const int,2> conn, int deriv=0);
+    void apply_neumann(int it,View<Real,2> field, View<const int,2> conn);
+    void apply_fixed(int it,View<Real,2> field, View<const int,2> conn);
+    void apply_discontinuity_force(int it, View<const Real,2> xrho,View<Real,2> field, View<const int,2> conn);
+
+private:
+    // save a copy of Mesh pointer 
+    const Mesh* mesh_ = nullptr;
+    int nt_, nt_dump_; // number of time steps and dump interval for this boundary condition
+    char simu_type_; // simulation type, 'F' for forward, 'B' for backward and 'A' for adjoint
+    bool save_fwd_; // whether to save forward wavefield for backward simulation
+    int physics_id_; // physics id for this boundary condition
+    int ncomp_; // number of components for this boundary condition, e.g., 3
+    bool need_external_file_ = false; // whether to read boundary condition fields from external file, if false, we will read from the forward wavefield file
+
+    // functions
+    void prepare_fixed_bc_(View<const int,2> h_conn);
+    void prepare_discontinuity_bc_(View<const int,2> h_conn);
+    void prepare_pml_phy_bc_(View<const int,2> h_conn);
+
+    DataManager dm_; // DataManager for this boundary condition, set to host/device depending on gpu_mode_
+    bool gpu_mode_ = false; // set when required
+};
+
+} // namespace WaveSem3D
+
+
+#endif

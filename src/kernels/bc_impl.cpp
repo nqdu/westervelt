@@ -1,10 +1,76 @@
-#include "tensor.hpp"
+#include "kernels/bc_impl.hpp"
+#include "share/quadrature/libgll.hpp"
 #include "constants.hpp"
+#include "gpu/gpu.hpp"
 
 namespace WaveSem3D
 {
+
 namespace kernels
 {
+
+// ---------------------------------------------------------------------------
+// GPU (device) counterparts. When compiled without USE_GPU these are provided
+// as no-op stubs in bc_impl.cpp so callers can invoke them unconditionally; the
+// real device kernels live in the .cu build.
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief GPU counterpart of apply_dirichlet_zero(); see bc_impl.cpp for details.
+ */
+void apply_dirichlet_zero_gpu(
+    View<int,1> fixed_bc_nodes,
+    View<Real,2> field);
+
+/**
+ * @brief GPU counterpart of apply_dirichlet_bc(); see bc_impl.cpp for details.
+ */
+void apply_dirichlet_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const int,2> conn,
+    View<const Real,3> bc_field,
+    View<Real,2> field);
+
+/**
+ * @brief GPU counterpart of apply_roller_bc(); see bc_impl.cpp for details.
+ */
+void apply_roller_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const int,2> conn,
+    View<const Real,3> normal_vec,
+    View<Real,2> field);
+
+/**
+ * @brief GPU counterpart of apply_traction_bc(); see bc_impl.cpp for details.
+ */
+void apply_traction_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,2> jacoSF,
+    View<const int,2> conn,
+    View<const Real,3> traction_vec,
+    View<Real,2> field);
+
+/**
+ * @brief GPU counterpart of apply_discontinuity_bc(); see bc_impl.cpp for details.
+ */
+void apply_discontinuity_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,2> jacoSF,
+    View<const int,2> conn,
+    View<const Real,2> jacodet,
+    View<const Real,2> xrho,
+    View<const Real,3> accel_bc,
+    View<const Real,3> trac_bc,
+    View<Real,2> field);
+
 
 /**
  * @brief Apply homogeneous Dirichlet boundary condition on selected faces.
@@ -12,90 +78,84 @@ namespace kernels
  * Sets all components of `field(inode, d)` to zero for nodes mapped from the
  * provided boundary faces.
  *
- * @param ndim Number of vector components to clamp.
- * @param faces Boundary-face element indices.
- * @param gll_nodes Surface GLL index map for each face.
- * @param conn Element-to-global connectivity.
- * @param ig2local_mat Global-to-local node map for the target material domain.
- * @param field Field to modify in place, shape (nlocal, ndim).
+ * @param fixed_bc_nodes Array of global node indices where Dirichlet condition is applied.
+ * @param field Field to modify in place, shape (ndof, ncomp).
  */
 void apply_dirichlet_zero(
-    int ndim,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<int,2> conn,
-    const View<int,1> ig2local_mat,
+    View<int,1> fixed_bc_nodes,
     View<Real,2> field)
 {
+
     using namespace constants;
 
-    const int nfaces = static_cast<int>(faces.extent(0));
-    const int ntotal = nfaces * NGLLSF;
+    const int ntotal = fixed_bc_nodes.extent(0);
+    int ncomp = field.extent(1);
     if (ntotal <= 0) return;
 
-    for(int idx = 0; idx < ntotal; ++idx) {
-        // Flattened (iface, igll2) traversal for contiguous work distribution.
-        const int iface = idx / NGLLSF;
-        const int igll2 = idx - iface * NGLLSF;
+    if(gpu::GPU_MODE) {
+        kernels::apply_dirichlet_zero_gpu(fixed_bc_nodes, field);
+        return;
+    }
 
-        const int ielem = faces(iface);
-        const int igll3 = gll_nodes(iface, igll2);
-
-        const int ig = conn(ielem, igll3);
-        const int inode = ig2local_mat(ig);
-        // Negative local id indicates the node is not owned by this partition.
-        if(inode < 0) continue;
-
-        for (int d = 0; d < ndim; ++d) {
-            field(inode, d) = Real(0);
+    for (int idx = 0; idx < ntotal; ++idx) {
+        int inode = fixed_bc_nodes(idx);
+        for (int d = 0; d < ncomp; ++d) {
+            field(inode, d) = 0.0;
         }
     }
+
 }
 
 /**
  * @brief Apply prescribed Dirichlet values on selected faces.
  *
- * Copies boundary values from `bc_field(ielem, igll3, d)` into
- * `field(inode, d)` for mapped face nodes.
+ * Copies boundary values from `bc_field(iface0, igll2, d)` into
+ * `field(ig, d)` for mapped face nodes.
  *
- * @param ndim Number of vector components to set.
+ * @param iface_start Starting index of the boundary faces to process.
+ * @param nfaces Number of boundary faces to process for this physics
+ * @param elem_offset Offset to subtract from face element indices to physics-local element index.
+ * @param ncomp Number of vector components to set.
  * @param faces Boundary-face element indices.
  * @param gll_nodes Surface GLL index map for each face.
- * @param conn Element-to-global connectivity.
- * @param ig2local_mat Global-to-local node map for the target material domain.
- * @param bc_field Prescribed boundary values, indexed by element and GLL node.
- * @param field Field to modify in place, shape (nlocal, ndim).
+ * @param conn Element-to-global connectivity for this physics
+ * @param bc_field Prescribed boundary values, shape (nfaces, NGLLSF, ncomp).
+ * @param field Field to modify in place, shape (nlocal, ncomp).
  */
 void apply_dirichlet_bc(
-    int ndim,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<int,2> conn,
-    const View<int,1> ig2local_mat,
-    const View<Real,3> bc_field,
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const int,2> conn,
+    View<const Real,3> bc_field,
     View<Real,2> field)
 {
+    if(gpu::GPU_MODE) {
+        kernels::apply_dirichlet_bc_gpu(
+            iface_start, nfaces, elem_offset, ncomp,
+            faces, gll_nodes, conn, bc_field, field
+        );
+        return;
+    }
+
     using namespace constants;
 
-    const int nfaces = static_cast<int>(faces.extent(0));
-    const int ntotal = nfaces * NGLLSF;
-    if (ntotal <= 0) return;
+    if (nfaces <= 0) return;
 
-    for(int idx = 0; idx < ntotal; ++idx) {
-        // Decode flattened boundary-point index.
-        const int iface = idx / NGLLSF;
-        const int igll2 = idx - iface * NGLLSF;
+    for (int iface0 = 0; iface0 < nfaces; ++iface0) {
+        for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
+            const int iface = iface_start + iface0;
 
-        const int ielem = faces(iface);
-        const int igll3 = gll_nodes(iface, igll2);
+            const int ielem = faces(iface);
+            const int ispec = ielem - elem_offset;
+            const int igll3 = gll_nodes(iface, igll2);
 
-        const int ig = conn(ielem, igll3);
-        const int inode = ig2local_mat(ig);
-        if(inode < 0) continue;
+            const int ig = conn(ispec, igll3);
 
-        // Copy boundary value component-wise.
-        for (int d = 0; d < ndim; ++d) {
-           field(inode, d) = bc_field(ielem, igll3, d);
+            // Copy boundary value component-wise.
+            for (int d = 0; d < ncomp; ++d) {
+                field(ig, d) = bc_field(iface0, igll2, d);
+            }
         }
     }
 }
@@ -107,50 +167,56 @@ void apply_dirichlet_bc(
  * Projects the field onto the tangent plane at each boundary point:
  * `u <- u - (u·n) n`.
  *
+ * @param iface_start Starting index of the boundary faces to process.
+ * @param nfaces Number of boundary faces to process for this physics
+ * @param elem_offset Offset to subtract from face element indices to physics-local element index.
  * @param faces Boundary-face element indices.
  * @param gll_nodes Surface GLL index map for each face.
- * @param conn Element-to-global connectivity.
- * @param ig2local_mat Global-to-local node map for the target material domain.
+ * @param conn Element-to-global connectivity for this physics
  * @param normal_vec Unit normal vector per boundary GLL point.
- * @param field Field to modify in place, shape (nlocal, ndim).
+ * @param field Field to modify in place, shape (nlocal, ncomp).
  */
 void
 apply_roller_bc(
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<int,2> conn,
-    const View<int,1> ig2local_mat,
-    const View<Real,3> normal_vec,
+    int iface_start,int nfaces,int elem_offset,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const int,2> conn,
+    View<const Real,3> normal_vec,
     View<Real,2> field)
 {
+
+    if(gpu::GPU_MODE) {
+        kernels::apply_roller_bc_gpu(
+            iface_start, nfaces, elem_offset,
+            faces, gll_nodes, conn, normal_vec, field
+        );
+        return;
+    }
+
     using namespace constants;
+    if (nfaces <= 0) return;
 
-    const int nfaces = static_cast<int>(faces.extent(0));
-    const int ntotal = nfaces * NGLLSF;
-    int ndim = static_cast<int>(normal_vec.extent(2));
-    if (ntotal <= 0) return;
 
-    for(int idx = 0; idx < ntotal; ++idx) {
-        // Decode flattened boundary-point index.
-        const int iface = idx / NGLLSF;
-        const int igll2 = idx - iface * NGLLSF;
+    int ncomp = normal_vec.extent(2);
 
-        const int ielem = faces(iface);
-        const int igll3 = gll_nodes(iface, igll2);
+    for (int iface0 = 0; iface0 < nfaces; ++iface0) {
+        for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
+            const int iface = iface_start + iface0;
+            const int ielem = faces(iface);
+            const int ispec = ielem - elem_offset;
+            const int igll3 = gll_nodes(iface, igll2);
+            const int ig = conn(ispec, igll3);
 
-        const int ig = conn(ielem, igll3);
-        const int inode = ig2local_mat(ig);
-        if(inode < 0) continue;
+            // Compute the normal component v_n = u · n.
+            Real v_n = 0.0;
+            for (int d = 0; d < ncomp; ++d) {
+                v_n += field(ig, d) * normal_vec(iface, igll2, d);
+            } 
 
-        // Compute the normal component v_n = u · n.
-        Real v_n = 0.0;
-        for (int d = 0; d < ndim; ++d) {
-            v_n += field(inode, d) * normal_vec(ielem, igll3, d);
-        }
-
-        // Project out normal component: u <- u - (u·n) n.
-        for (int d = 0; d < ndim; ++d) {
-            field(inode, d) -= v_n * normal_vec(ielem, igll3, d);
+            for(int d = 0; d < ncomp; ++d) {
+                field(ig, d) -= v_n * normal_vec(iface, igll2, d);
+            }
         }
     }
 }
@@ -159,50 +225,180 @@ apply_roller_bc(
  * @brief Apply traction boundary condition as external acceleration load.
  *
  * Adds `traction_vec * jacoSF` on boundary-face GLL points to `accel` using
- * accumulation, since multiple surface points may map to the same node.
+ * atomic accumulation, since multiple surface points may map to the same node.
  *
+ * @param iface_start Starting index of the boundary faces to process.
+ * @param nfaces Number of boundary faces to process for this physics
+ * @param elem_offset Offset to subtract from face element indices to physics-local element index.
+ * @param ncomp Number of vector components to accumulate.
  * @param faces Boundary-face element indices.
  * @param gll_nodes Surface GLL index map for each face.
  * @param jacoSF Surface Jacobian/weight per face GLL point.
- * @param conn Element-to-global connectivity.
- * @param ig2local_mat Global-to-local node map for the target material domain.
- * @param traction_vec Prescribed traction vector on boundary points.
- * @param accel Acceleration field to update in place, shape (nlocal, ndim).
+ * @param conn Element-to-global connectivity for this physics
+ * @param traction_vec Prescribed traction vector on boundary points, shape (nfaces, NGLLSF, ncomp).
+ * @param accel Acceleration field to update in place, shape (nlocal, ncomp).
  */
 void
 apply_traction_bc(
-    int ndim,
-    const View<int,1> faces,
-    const View<int,2> gll_nodes,
-    const View<Real,2> jacoSF,
-    const View<int,2> conn,
-    const View<int,1> ig2local_mat,
-    const View<Real,3> traction_vec,
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,2> jacoSF,
+    View<const int,2> conn,
+    View<const Real,3> traction_vec,
     View<Real,2> field)
 {
+    if(gpu::GPU_MODE) {
+        kernels::apply_traction_bc_gpu(
+            iface_start, nfaces, elem_offset, ncomp,
+            faces, gll_nodes, jacoSF, conn, traction_vec, field
+        );
+        return;
+    }
+
+
+    using namespace constants;
+    if (nfaces <= 0) return;
+
+    for (int iface0 = 0; iface0 < nfaces; ++iface0) {
+        for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
+            const int iface = iface_start + iface0;
+            const int ielem = faces(iface);
+            const int ispec = ielem - elem_offset;
+            const int igll3 = gll_nodes(iface, igll2);
+            const int ig = conn(ispec, igll3);
+
+            for (int d = 0; d < ncomp; ++d) {
+                field(ig, d) += traction_vec(iface0, igll2, d) * jacoSF(iface, igll2);
+            }
+        }
+    }
+
+}
+
+/**
+ * @brief Apply a discontinuity (internal interface) boundary condition.
+ *
+ * Accumulates onto `field` the surface contribution of a discontinuity, made of
+ * an inertial (mass-weighted acceleration) term and a traction term:
+ * `field(ig, d) += -mass * accel_bc + trac_bc * jacoSF`, where
+ * `mass = xrho * jacodet * wgll3d` is the lumped mass weight of the GLL node.
+ * Atomic accumulation is used because multiple surface points may map to the
+ * same global node.
+ *
+ * @param iface_start Starting index of the boundary faces to process.
+ * @param nfaces Number of boundary faces to process for this physics.
+ * @param elem_offset Offset to subtract from face element indices to physics-local element index.
+ * @param ncomp Number of vector components to accumulate.
+ * @param faces Boundary-face element indices.
+ * @param gll_nodes Surface GLL index map for each face.
+ * @param jacoSF Surface Jacobian/weight per face GLL point.
+ * @param conn Element-to-global connectivity for this physics.
+ * @param jacodet Volume Jacobian determinant per element GLL point.
+ * @param xrho Density per element GLL point.
+ * @param accel_bc Prescribed acceleration on boundary points, shape (nfaces, NGLLSF, ncomp).
+ * @param trac_bc Prescribed traction on boundary points, shape (nfaces, NGLLSF, ncomp).
+ * @param field Acceleration field to update in place, shape (nlocal, ncomp).
+ */
+void apply_discontinuity_bc(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,2> jacoSF,
+    View<const int,2> conn,
+    View<const Real,2> jacodet,
+    View<const Real,2> xrho,
+    View<const Real,3> accel_bc,
+    View<const Real,3> trac_bc,
+    View<Real,2> field)
+{
+    if(gpu::GPU_MODE) {
+        kernels::apply_discontinuity_bc_gpu(
+            iface_start, nfaces, elem_offset, ncomp,
+            faces, gll_nodes, jacoSF, conn, jacodet, xrho,
+            accel_bc, trac_bc, field
+        );
+        return;
+    }
+
     using namespace constants;
 
-    const int nfaces = static_cast<int>(faces.extent(0));
-    const int ntotal = nfaces * NGLLSF;
-    if (ntotal <= 0) return;
+    if (nfaces <= 0) return;
 
-    for(int idx = 0; idx < ntotal; ++idx) {
-        // Decode flattened boundary-point index.
-        const int iface = idx / NGLLSF;
-        const int igll2 = idx - iface * NGLLSF;
+    // get weigts
+    const auto &wgll3d = libgll::wgll_elem;
 
-        const int ielem = faces(iface);
-        const int igll3 = gll_nodes(iface, igll2);
+    for (int iface0 = 0; iface0 < nfaces; ++iface0) {
+        for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
+            const int iface = iface_start + iface0;
+            const int ielem = faces(iface);
+            const int ispec = ielem - elem_offset;
+            const int igll3 = gll_nodes(iface, igll2);
+            const int ig = conn(ispec, igll3);
 
-        const int ig = conn(ielem, igll3);
-        const int inode = ig2local_mat(ig);
-        if(inode < 0) continue;
+            // compute mass matrix
+            Real mass = xrho(ispec,igll3) * jacodet(ispec,igll3) * wgll3d[igll3];
 
-        for (int d = 0; d < ndim; ++d) {
-            field(inode, d) += traction_vec(ielem, igll2, d) * jacoSF(iface, igll2);
+            for(int d = 0; d < ncomp; ++d) {
+                // add acceleration and traction contributions
+                Real contrib = -mass * accel_bc(iface0, igll2, d) + 
+                                trac_bc(iface0, igll2, d) * jacoSF(iface, igll2);
+                field(ig, d) += contrib;
+            }
         }
     }
 }
+
+
+// stub functions for GPU implementation
+#ifndef USE_GPU
+void apply_dirichlet_zero_gpu(
+    View<int,1> fixed_bc_nodes,
+    View<Real,2> field)
+{}
+
+void apply_dirichlet_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const int,2> conn,
+    View<const Real,3> bc_field,
+    View<Real,2> field)
+{
+}
+
+void apply_roller_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const int,2> conn,
+    View<const Real,3> normal_vec,
+    View<Real,2> field)
+{}
+
+void apply_traction_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,2> jacoSF,
+    View<const int,2> conn,
+    View<const Real,3> traction_vec,
+    View<Real,2> field)
+{}
+
+void apply_discontinuity_bc_gpu(
+    int iface_start,int nfaces,int elem_offset,int ncomp,
+    View<const int,1> faces,
+    View<const int,2> gll_nodes,
+    View<const Real,2> jacoSF,
+    View<const int,2> conn,
+    View<const Real,2> jacodet,
+    View<const Real,2> xrho,
+    View<const Real,3> accel_bc,
+    View<const Real,3> trac_bc,
+    View<Real,2> field)
+{}
+#endif // USE_GPU
 
 } // namespace kernels
 

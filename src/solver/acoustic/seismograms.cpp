@@ -1,0 +1,230 @@
+#include "solver/acoustic/AcousticSolver.hpp"
+#include "solver/acoustic/seismogram_internal.hpp"
+
+#include "kernels/seismograms.hpp"
+#include "constants.hpp"
+#include "share/io/IO.hpp"
+#include "share/io/hdf5io.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <type_traits>
+#include <vector>
+
+namespace WaveSem3D {
+
+namespace {
+
+void write_seismogram_h5(HDF5File &fs, const std::string &dset,
+                         const Real *data, int npts,
+                         int offset, int nt_save)
+{
+    hid_t h5type = std::is_same_v<Real, double> ? H5T_NATIVE_DOUBLE : H5T_NATIVE_FLOAT;
+    hsize_t glob_dims[2] = {static_cast<hsize_t>(npts), 1};
+    hid_t dset_id = fs.create_or_open_dataset(dset, 2, h5type, glob_dims);
+
+    hsize_t start[2] = {static_cast<hsize_t>(offset), 0};
+    hsize_t count[2] = {static_cast<hsize_t>(nt_save), 1};
+    hid_t fspace = H5Dget_space(dset_id);
+    H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, nullptr, count, nullptr);
+    hid_t mspace = H5Screate_simple(2, count, nullptr);
+    H5Dwrite(dset_id, h5type, mspace, fspace, H5P_DEFAULT, data);
+
+    H5Sclose(mspace);
+    H5Sclose(fspace);
+    H5Dclose(dset_id);
+}
+
+void write_seismogram_bin(std::fstream &fs, long &pos,
+                          const std::string &name, const Real *data,
+                          int npts, int offset, int nt_save, bool first_chunk)
+{
+    const long name_field = static_cast<long>(sizeof(int) + name.size());
+
+    if(first_chunk) {
+        fs.seekp(pos);
+        int len = static_cast<int>(name.size());
+        fs.write(reinterpret_cast<const char*>(&len), sizeof(int));
+        fs.write(name.data(), name.size());
+    }
+
+    const long data_start = pos + name_field;
+    fs.seekp(data_start + static_cast<long>(offset) * static_cast<long>(sizeof(Real)));
+    fs.write(reinterpret_cast<const char*>(data), static_cast<long>(nt_save) * static_cast<long>(sizeof(Real)));
+
+    pos = data_start + static_cast<long>(npts) * static_cast<long>(sizeof(Real));
+}
+
+} // namespace
+
+void AcousticSolver::compute_seismograms(int it)
+{
+    if(param.NT_SEISMO <= 0 || nrecvs <= 0) {
+        return;
+    }
+
+    const int it1 = it % param.NT_SEISMO;
+
+    if(param.SAVE_SEISMO_DISPL) {
+        kernels::compute_seismogram_elemwise(it1, displ, recv_elemnts, recv_terms, seismo_d);
+    }
+    if(param.SAVE_SEISMO_PRESSURE) {
+        View<Real,2> ddchi_2d(ddchi.data_handle(), ndof, 1);
+        View<Real,3> seismo_p_3d(seismo_p.data_handle(), seismo_p.extent(0), seismo_p.extent(1), 1);
+        kernels::compute_seismogram_dof(it1, ddchi_2d, conn, recv_elemnts, recv_terms, seismo_p_3d);
+    }
+}
+
+void AcousticSolver::write_seismograms(int it) const
+{
+    if(param.NT_SEISMO <= 0 || nrecvs <= 0) {
+        return;
+    }
+    if(!acoustic::detail::should_write_seismogram_chunk(it, param.nt, param.NT_SEISMO)) {
+        return;
+    }
+
+    const auto chunk_info = acoustic::detail::get_seismogram_chunk_info(it, param.nt, param.NT_SEISMO);
+    if(chunk_info.nt_save <= 0 || chunk_info.offset < 0) {
+        return;
+    }
+
+    const bool use_h5 = param.SEISMO_FORMAT_AS_H5;
+    const int nt_save = chunk_info.nt_save;
+    const int offset = chunk_info.offset;
+    const bool first_chunk = chunk_info.first_chunk;
+
+    const Real scale_displ = param.SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH, 2) / SCALE_MODULUS;
+    const Real scale_pressure = param.SCALE_FORCE * mesh_->SCALE_LENGTH;
+
+    const bool save_d = param.SAVE_SEISMO_DISPL;
+    const bool save_p = param.SAVE_SEISMO_PRESSURE;
+    const int per_recv = ((save_d ? constants::NDIM : 0) + (save_p ? 1 : 0)) * nt_save;
+
+    const int myrank = mpi::rank();
+    const int nprocs = mpi::size();
+    int nrecvs_glob = 0;
+    mpi::sum(&nrecvs, &nrecvs_glob, 1, 0);
+
+    HDF5File fs;
+    std::fstream fbin;
+    long pos = 2 * static_cast<long>(sizeof(Real)) + 2 * static_cast<long>(sizeof(int));
+
+    if(use_h5) {
+        if(first_chunk) {
+            fs.open(IO::SEISMO_H5_FILE, "w");
+            fs.create_group("header");
+            fs.put_attr("header/delta", &param.dt, 1);
+            fs.put_attr("header/t0", &param.t0, 1);
+            fs.put_attr("header/npts", &param.nt, 1);
+            fs.put_attr("header/nrecvs", &nrecvs_glob, 1);
+        } else {
+            fs.open(IO::SEISMO_H5_FILE, "rw");
+        }
+    } else if(myrank == 0) {
+        if(first_chunk) {
+            fbin.open(IO::SEISMO_BIN_FILE, std::ios::out | std::ios::binary | std::ios::trunc);
+            fbin.write(reinterpret_cast<const char*>(&param.dt), sizeof(Real));
+            fbin.write(reinterpret_cast<const char*>(&param.t0), sizeof(Real));
+            fbin.write(reinterpret_cast<const char*>(&param.nt), sizeof(int));
+            fbin.write(reinterpret_cast<const char*>(&nrecvs_glob), sizeof(int));
+        } else {
+            fbin.open(IO::SEISMO_BIN_FILE, std::ios::in | std::ios::out | std::ios::binary);
+        }
+    }
+
+    auto write_receiver = [&](const std::string &name, const Real *payload) {
+        const Real *p = payload;
+
+        if(save_d) {
+            constexpr char comp[constants::NDIM] = {'X', 'Y', 'Z'};
+            for(int idim = 0; idim < constants::NDIM; ++idim) {
+                const std::string dset = name + ".BH" + comp[idim] + ".semd";
+                if(use_h5) {
+                    write_seismogram_h5(fs, dset, p, param.nt, offset, nt_save);
+                } else {
+                    write_seismogram_bin(fbin, pos, dset, p, param.nt, offset, nt_save, first_chunk);
+                }
+                p += nt_save;
+            }
+        }
+
+        if(save_p) {
+            const std::string dset = name + ".BXP.semp";
+            if(use_h5) {
+                write_seismogram_h5(fs, dset, p, param.nt, offset, nt_save);
+            } else {
+                write_seismogram_bin(fbin, pos, dset, p, param.nt, offset, nt_save, first_chunk);
+            }
+        }
+    };
+
+    auto pack_payload = [&](int ir, std::vector<Real> &payload) {
+        payload.resize(per_recv);
+        Real *p = payload.data();
+
+        if(save_d) {
+            detail::deep_copy(h_seismo_d_, seismo_d);
+            for(int idim = 0; idim < constants::NDIM; ++idim) {
+                for(int t = 0; t < nt_save; ++t) {
+                    p[t] = h_seismo_d_(t, ir, idim) * scale_displ;
+                }
+                p += nt_save;
+            }
+        }
+
+        if(save_p) {
+            detail::deep_copy(h_seismo_p_, seismo_p);
+            for(int t = 0; t < nt_save; ++t) {
+                p[t] = h_seismo_p_(t, ir) * scale_pressure;
+            }
+        }
+    };
+
+    constexpr int TAG_N = 21001;
+    constexpr int TAG_LEN = 21002;
+    constexpr int TAG_NAME = 21003;
+    constexpr int TAG_DATA = 21004;
+
+    if(myrank == 0) {
+        std::vector<Real> payload;
+        for(int ir = 0; ir < nrecvs; ++ir) {
+            pack_payload(ir, payload);
+            write_receiver(recv_names[ir], payload.data());
+        }
+
+        for(int rank = 1; rank < nprocs; ++rank) {
+            int nrecvs_rank = 0;
+            mpi::recv(&nrecvs_rank, 1, rank, TAG_N);
+            for(int ir = 0; ir < nrecvs_rank; ++ir) {
+                int len = 0;
+                mpi::recv(&len, 1, rank, TAG_LEN);
+                std::string name(len, '\0');
+                mpi::recv(name.data(), len, rank, TAG_NAME);
+
+                std::vector<Real> payload_recv(per_recv);
+                mpi::recv(payload_recv.data(), per_recv, rank, TAG_DATA);
+                write_receiver(name, payload_recv.data());
+            }
+        }
+    } else {
+        std::vector<Real> payload;
+        mpi::send(&nrecvs, 1, 0, TAG_N);
+        for(int ir = 0; ir < nrecvs; ++ir) {
+            int len = static_cast<int>(recv_names[ir].size());
+            mpi::send(&len, 1, 0, TAG_LEN);
+            mpi::send(recv_names[ir].data(), len, 0, TAG_NAME);
+
+            pack_payload(ir, payload);
+            mpi::send(payload.data(), per_recv, 0, TAG_DATA);
+        }
+    }
+
+    if(use_h5) {
+        fs.close();
+    } else if(myrank == 0) {
+        fbin.close();
+    }
+}
+
+} // namespace WaveSem3D

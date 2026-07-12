@@ -2,7 +2,7 @@
 #define _WAVESEM_KERNELS_GPU_COMMON_CUH
 
 #include "tensor.hpp"
-#include "gpu.hpp"
+#include "gpu/gpu.hpp"
 
 // NOTE: this extends WaveSem3D::gpu (declared in include/gpu.hpp) rather than
 // introducing a separate WaveSem3D::kernels::gpu namespace, so that

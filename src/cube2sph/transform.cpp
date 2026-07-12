@@ -2,7 +2,7 @@
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
-#include "share/gll/libgll.hpp"
+#include "share/quadrature/libgll.hpp"
 #include "share/misc/transform.hpp"
 
 #include <yaml-cpp/yaml.h>
@@ -114,13 +114,22 @@ transform_mesh()
 
     // save original skeleton coordinates for material transformation
     // (deep copy, as Kokkos View assignment is a shallow alias)
-    skelcoord_orig = HostArray<double,3>(
-        "Cube2Sph/skelcoord_orig",
+    skelcoord_orig_vec.resize(
+        mesh_ptr_->skelcoord.extent(0) *
+        mesh_ptr_->skelcoord.extent(1) *
+        mesh_ptr_->skelcoord.extent(2)
+    );
+    skelcoord_orig = View<double,3>(
+        skelcoord_orig_vec.data(),
         mesh_ptr_->skelcoord.extent(0),
         mesh_ptr_->skelcoord.extent(1),
         mesh_ptr_->skelcoord.extent(2)
     );
-    Kokkos::deep_copy(skelcoord_orig, mesh_ptr_->skelcoord);
+    std::copy(mesh_ptr_->skelcoord.data_handle(),
+              mesh_ptr_->skelcoord.data_handle() +
+              mesh_ptr_->skelcoord.size(),        
+              skelcoord_orig_vec.begin()
+    );
 
     // first rescale mesh coordinates to new scale length = RADIUS
     for(int ielem = 0; ielem < mesh_ptr_->nelmnts; ielem ++){
@@ -170,8 +179,8 @@ transform_mesh()
     for(auto &coup : mesh_ptr_->coupling_surfaces) {
         if(coup.nfaces > 0) {
             mesh_ptr_->compute_jacobianSF(
-                coup.nfaces, coup.h_face_ielem1, coup.h_gll_nodes1,
-                coup.h_jacoSFw, coup.h_norm
+                coup.nfaces, coup.face_ielem1, coup.gll_nodes1,
+                coup.jacoSFw, coup.norm
             );
         }
     }
@@ -180,8 +189,8 @@ transform_mesh()
     for(auto &[surface_name, bdry] : mesh_ptr_->boundary_surfaces) {
         if(bdry.nfaces > 0) {
             mesh_ptr_->compute_jacobianSF(
-                bdry.nfaces, bdry.h_face_ielem, bdry.h_gll_nodes,
-                bdry.h_jacoSFw, bdry.h_norm
+                bdry.nfaces, bdry.face_ielem, bdry.gll_nodes,
+                bdry.jacoSFw, bdry.norm
             );
         }
     }
@@ -289,7 +298,7 @@ transform_materials()
     using namespace constants;
 
     // check if anisotropic materials
-    if(!mesh_ptr_->has_physics((int)PhysicsType::SOLID)) {
+    if(!mesh_ptr_->has_physics[(int)PhysicsType::SOLID]) {
         return;
     }
 
@@ -300,17 +309,11 @@ transform_materials()
         int nelmnts_el = mesh_ptr_->elem_counts[(int)PhysicsType::SOLID];
         int offset = mesh_ptr_->elem_offset[(int)PhysicsType::SOLID];
 
-        // allocate rotation matrix on host and device
-        matel -> h_rot_matrix = HostArray<Real,3>(
-            "MaterialSolid/h_rot_matrix", nelmnts_el, NDIM*NDIM, NGLLEM);
-        matel -> rot_matrix = Array<Real,3>(
-            "MaterialSolid/rot_matrix", nelmnts_el, NDIM*NDIM, NGLLEM);
-
         // get rotation matrix for each GLL point
         for(int ielem_el = 0; ielem_el < nelmnts_el; ielem_el ++) {
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
             int ielem = offset + ielem_el;
-            int inode = mesh_ptr_->h_conn(ielem,igll3);
+            int inode = mesh_ptr_->conn(ielem,igll3);
 
             // get coordinates
             double x = mesh_ptr_->globcoord(inode,0);
@@ -339,13 +342,10 @@ transform_materials()
             // copy to rot_matrix host mirror
             for(int i = 0; i < NDIM; i++){
                 for(int j = 0; j < NDIM; j++){
-                    matel -> h_rot_matrix(ielem_el,i*NDIM+j,igll3) = R[i*3+j];
+                    matel -> rot_matrix(ielem_el,i*NDIM+j,igll3) = R[i*3+j];
                 }
             }
         }}
-
-        // copy to device
-        Kokkos::deep_copy(matel->rot_matrix, matel->h_rot_matrix);
     }
 }
 
@@ -364,10 +364,11 @@ transform_pml()
         return;
     }
 
-    auto knots = libgll::h_knots;
+    auto knots = libgll::knots;
 
     // set zero for Rsum
-    Kokkos::deep_copy(db_ptr_->Rsum, (Real)0.0);
+    std::fill(db_ptr_->Rsum.data_handle(),
+              db_ptr_->Rsum.data_handle() + db_ptr_->Rsum.size(), 0.0);
     for(int ielem_pml = 0; ielem_pml < mesh_ptr_->nelmnts_abs; ielem_pml ++){
         int ielem = mesh_ptr_->abs_map[ielem_pml];
 
