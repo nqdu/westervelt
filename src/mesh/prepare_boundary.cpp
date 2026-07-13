@@ -152,7 +152,6 @@ void Mesh::prepare_pml_physical_bdry()
     auto mask_free_surfaces = View<uint8_t, 2>(mask_free_sfs_vec.data(), nelmnts, NGLLEM);
     if(boundary_surfaces.find("free") != boundary_surfaces.end()){ // we have free surface
         auto &free_surface = boundary_surfaces["free"];
-        printf("number of free surface faces: %d\n", free_surface.nfaces);
         for(int iface = 0; iface < free_surface.nfaces; iface ++){
             int ielem = free_surface.face_ielem[iface];
             for(int igll2 = 0; igll2 < NGLLSF; igll2 ++){
@@ -194,7 +193,7 @@ void Mesh::prepare_pml_physical_bdry()
             n += 1;
         }
     }}
-    printf("number of pml physical boundary faces: %d\n", n);
+
     bdry_pml.nfaces = n;
 
     // sort

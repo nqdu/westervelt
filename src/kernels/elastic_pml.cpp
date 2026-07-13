@@ -145,7 +145,7 @@ add_surface_integral(
     int ispec_abs,
     const Real *__restrict sh_sigma, // shape(NDIM,NDIM,NGLLEM), stress in Voigt notation
     View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_conn,
+    View<const int,2> pml_phy_faces,
     View<const int, 2> gll_nodes,
     View<const Real, 2> jacoSFw,
     View<const Real, 3> norm,
@@ -153,41 +153,75 @@ add_surface_integral(
     View<Real,4> pml_M_rhs
 )
 {
-    int ispec_phy = pml_phy_elem_lookup(ispec_abs);
-    if(ispec_phy < 0) return; // not a physical element, skip
+    for(int ib = 0; ib < 6; ib ++) {
+        int iface = pml_phy_faces(ispec_abs, ib);
+        if(iface < 0) continue; // not a physical face, skip
 
-    for(int q = 0; q < NGLLEM; q ++) {
-        int idx = pml_phy_conn(ispec_phy, q);
-        if(idx < 0) continue; // not a physical face, skip
-
-        int iface = idx / NGLL2;
-        int igll2 = idx - iface * NGLL2;
-        Real jaco2Dw = jacoSFw(iface, igll2);
-        int igll3 = gll_nodes(iface, igll2);
+        for(int igll2 = 0; igll2 < NGLL2; igll2 ++) {
+            int igll3 = gll_nodes(iface, igll2);
+            Real jaco2Dw = jacoSFw(iface, igll2);
 
 #ifndef USE_CURVSYS
-        for(int i = 0; i < NDIM; i ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            int id = (i * NDIM + j) * NGLLEM + igll3;
-            Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
-            pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
-        }}
-#else
-        for(int l = 0; l < NDIM; l ++) {
-        for(int i = 0; i < NDIM; i ++) {
-            Real s = 0.0;
+            for(int i = 0; i < NDIM; i ++) {
             for(int j = 0; j < NDIM; j ++) {
-                int idx = (i*NDIM+j)*NGLLEM+igll3;
-                for(int k = 0; k < NDIM; k ++) {
-                    int idx1 = (l*NDIM + j) * NDIM + k;
-                    Real R = Rt(ispec_abs,idx1,igll3);
-                    s += sh_sigma[idx] * R * norm(iface,igll2,k);
+                int id = (i * NDIM + j) * NGLLEM + igll3;
+                Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
+                pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
+            }}
+#else
+            for(int l = 0; l < NDIM; l ++) {
+            for(int i = 0; i < NDIM; i ++) {
+                Real s = 0.0;
+                for(int j = 0; j < NDIM; j ++) {
+                    int idx = (i*NDIM+j)*NGLLEM+igll3;
+                    for(int k = 0; k < NDIM; k ++) {
+                        int idx1 = (l*NDIM + j) * NDIM + k;
+                        Real R = Rt(ispec_abs,idx1,igll3);
+                        s += sh_sigma[idx] * R * norm(iface,igll2,k);
+                    }
                 }
-            }
-            pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
-        }}
+                pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
+            }}
 #endif
+        }
     }
+
+
+//     int ispec_phy = pml_phy_elem_lookup(ispec_abs);
+//     if(ispec_phy < 0) return; // not a physical element, skip
+
+//     for(int q = 0; q < NGLLEM; q ++) {
+//         int idx = pml_phy_conn(ispec_phy, q);
+//         if(idx < 0) continue; // not a physical face, skip
+
+//         int iface = idx / NGLL2;
+//         int igll2 = idx - iface * NGLL2;
+//         Real jaco2Dw = jacoSFw(iface, igll2);
+//         int igll3 = gll_nodes(iface, igll2);
+
+// #ifndef USE_CURVSYS
+//         for(int i = 0; i < NDIM; i ++) {
+//         for(int j = 0; j < NDIM; j ++) {
+//             int id = (i * NDIM + j) * NGLLEM + igll3;
+//             Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
+//             pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
+//         }}
+// #else
+//         for(int l = 0; l < NDIM; l ++) {
+//         for(int i = 0; i < NDIM; i ++) {
+//             Real s = 0.0;
+//             for(int j = 0; j < NDIM; j ++) {
+//                 int idx = (i*NDIM+j)*NGLLEM+igll3;
+//                 for(int k = 0; k < NDIM; k ++) {
+//                     int idx1 = (l*NDIM + j) * NDIM + k;
+//                     Real R = Rt(ispec_abs,idx1,igll3);
+//                     s += sh_sigma[idx] * R * norm(iface,igll2,k);
+//                 }
+//             }
+//             pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
+//         }}
+// #endif
+//     }
 }
 
 static inline void
@@ -316,6 +350,7 @@ void compute_pml_force_el(
     }
 
     const Real *__restrict hpT = libgll::hprimeT.data();
+    const Real *__restrict hp = libgll::hprime.data();
     const Real *__restrict wgll3d = libgll::wgll_elem.data();
     static_assert(NDIM == 3, "compute_strain_el is hardcoded for NDIM == 3");
 
@@ -357,8 +392,6 @@ void compute_pml_force_el(
         }
 
         // -------- step 2: heaviest part: contract stress with shape-function gradients --------
-
-#ifndef USE_CURVSYS
         // set grad to 0 for next step
         for(int i = 0; i < NDIM; i ++) {
         for(int j = 0; j < NDIM; j ++) {
@@ -392,12 +425,12 @@ void compute_pml_force_el(
         }
 
         // now compute \sum_b Q_ab Rs_{b} and \nosum Q_ab Rt_{b}, fill into M_rhs and forces
-        for(int a = 0; a < NDIM; a ++) {
-        for(int b = 0; b < NDIM; b ++) {
-            for(int q = 0; q < NGLLEM; ++q) {
-                pml_M_rhs(ispec_abs, a, b, q) = -grad[a][b][q] * Rtrans(ispec_abs, b, q);
-            }
-        }}
+        // for(int a = 0; a < NDIM; a ++) {
+        // for(int b = 0; b < NDIM; b ++) {
+        //     for(int q = 0; q < NGLLEM; ++q) {
+        //         pml_M_rhs(ispec_abs, a, b, q) = -grad[a][b][q] * Rtrans(ispec_abs, b, q);
+        //     }
+        // }}
         for(int q = 0; q < NGLLEM; ++q) {
             Real tempx = 0.0, tempy = 0.0, tempz = 0.0;
             for(int a = 0; a < NDIM; a ++) {
@@ -408,62 +441,26 @@ void compute_pml_force_el(
             }
             sh_force[0][q] = tempx; sh_force[1][q] = tempy; sh_force[2][q] = tempz;
         }
-#else
-        for(int a = 0; a < NDIM; a ++) {
-            for(int ic  = 0; ic < NDIM; ic ++) {
-            for(int b = 0; b < NDIM; b ++) {
-            for(int q = 0; q < NGLLEM; ++q) {
-               grad[ic][b][q] = Real(0);
-            }}}
 
-            for(int ic = 0; ic < NDIM; ic ++) {
-                for(int b = 0; b < NDIM; b ++) {
-                    int ii = V[a][b];
-                    for(int c = 0; c < NDIM; c ++) {
-                    for(int q = 0; q < NGLLEM; ++q) {
-                        sh_u[b][c][q] = sigma_a[ii][q] * pml_BT(ispec_abs, c,ic, q);
-                    }}
+        // compute dsigma_{ij}/dx_j Rt(ispec_abs, j, q) and add to M_rhs(i,j,q)
+        for(int i = 0; i < NDIM; i ++) {
+            for(int j = 0; j < NDIM; j ++) {
+                int idx = V[i][j];
 
-                    detail::compute_dudxi_single(
-                        &sh_u[b][0][0], &sh_u[b][1][0], &sh_u[b][2][0],
-                        hpT, ic,
-                        tempx_a, tempy_a, tempz_a
-                    );
+                detail::compute_du_3comps(
+                    &sigma_a[idx][0],
+                    hp, tempx_a, tempy_a, tempz_a
+                );
 
-                    for(int q = 0; q < NGLLEM; ++q) {
-                        grad[0][b][q] += tempx_a[q];
-                        grad[1][b][q] += tempy_a[q];
-                        grad[2][b][q] += tempz_a[q];
-                    }
+                for(int q = 0; q < NGLLEM; ++q) {
+                    Real Rt = Rtrans(ispec_abs, j, q) / jacodet(ielem, q) / wgll3d[q];
+                    Real temp = tempx_a[q] * pml_BT(ispec_abs,j,0,q) + 
+                                tempy_a[q] * pml_BT(ispec_abs,j,1,q) + 
+                                tempz_a[q] * pml_BT(ispec_abs,j,2,q);
+                    pml_M_rhs(ispec_abs, i, j, q) = temp * Rt;
                 }
             }
-
-            // sum over bc to get M_rhs and force
-            // M_rhs(l,a) = - \sum_{bc} grad[b][c] * Rtrans(l,b,c)
-            for(int q = 0; q < NGLLEM; ++q) {
-                Real tempx = 0., tempy = 0., tempz = 0.;
-                for(int b = 0; b < NDIM; b ++) {
-                for(int c = 0; c < NDIM; c ++) {
-                    tempx -= grad[b][c][q] * Rtrans(ispec_abs,(0*NDIM+b)*NDIM+c, q);
-                    tempy -= grad[b][c][q] * Rtrans(ispec_abs,(1*NDIM+b)*NDIM+c, q);
-                    tempz -= grad[b][c][q] * Rtrans(ispec_abs,(2*NDIM+b)*NDIM+c, q);
-                }}
-                pml_M_rhs(ispec_abs, 0, a, q) = tempx;
-                pml_M_rhs(ispec_abs, 1, a, q) = tempy;
-                pml_M_rhs(ispec_abs, 2, a, q) = tempz;
-            }
-
-            // force(a) = -sum_{bc} grad[b][c] * Rsum(b,c)  (single scalar for component a)
-            for(int q = 0; q < NGLLEM; ++q) {
-                Real fa = Real(0);
-                for(int b = 0; b < NDIM; b ++) {
-                for(int c = 0; c < NDIM; c ++) {
-                    fa -= grad[b][c][q] * Rsum(ispec_abs, (b*NDIM+c), q);
-                }}
-                sh_force[a][q] = fa;
-            }
         }
-#endif
 
         // save sigma to u
         for(int a = 0; a < NDIM; a ++) {
@@ -473,22 +470,23 @@ void compute_pml_force_el(
                 sh_u[a][b][q] = sigma_a[ii][q];
             }
         }}
+
         // add surface integral contribution to pml_M_rhs (uses the full per-element stress field)
-        add_surface_integral(
-            ispec_abs, &sh_u[0][0][0],
-            pml_phy_elem_lookup, pml_phy_conn,
-            pml_phy_gll_nodes, pml_phy_jacoSFw, pml_phy_norm,
-            Rtrans, pml_M_rhs
-        );
+        // add_surface_integral(
+        //     ispec_abs, &sh_u[0][0][0],
+        //     pml_phy_elem_lookup, pml_phy_conn,
+        //     pml_phy_gll_nodes, pml_phy_jacoSFw, pml_phy_norm,
+        //     Rtrans, pml_M_rhs
+        // );
 
         for(int q = 0; q < NGLLEM; ++q) {
             const int inode = conn(ispec, q);
 
             // apply 1 / (jacodet * wgll3d) to M_rhs
-            for(int i = 0; i < NDIM; i ++) {
-            for(int j = 0; j < NDIM; j ++) {
-                pml_M_rhs(ispec_abs, i, j, q) /= (jacodet(ielem, q) * wgll3d[q]);
-            }}
+            // for(int i = 0; i < NDIM; i ++) {
+            // for(int j = 0; j < NDIM; j ++) {
+            //     pml_M_rhs(ispec_abs, i, j, q) /= (jacodet(ielem, q) * wgll3d[q]);
+            // }}
 
             // update M and force using M_rhs, M_rhs_prev and M
             Real tempx = sh_force[0][q], tempy = sh_force[1][q], tempz = sh_force[2][q];

@@ -138,12 +138,15 @@ void AcousticSolver::write_snapshot(int it)
 
     if(param.SAVE_SNAP_AS_VTK) {
         const std::string filename = basename + ".vtkhdf";
-        VTKWriter vtkwriter(*mesh_);
-        vtkwriter.write_header(filename, param.SNAPSHOT_HIGH_RESOLUTION);
+        VTKWriter vtkwriter(mesh_->nelmnts, mesh_->ndof,
+                            mesh_->conn.data_handle(),
+                            mesh_->globcoord.data_handle(),
+                            mesh_->SCALE_LENGTH);
+        vtkwriter.write_header_volume(filename, param.SNAPSHOT_HIGH_RESOLUTION);
 
         for(const auto &field_name : param.SNAPSHOT_FIELDS) {
             this->assemble_global_field(field_name, buffer.data_handle());
-            vtkwriter.write_elemwise_data(buffer.data_handle(), field_name, filename, param.SNAPSHOT_HIGH_RESOLUTION);
+            vtkwriter.write_data_volume(buffer.data_handle(), field_name, filename, param.SNAPSHOT_HIGH_RESOLUTION);
         }
     } else {
         const std::string filename = basename + ".h5";

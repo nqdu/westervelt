@@ -259,6 +259,9 @@ public:
     void write() const;
     void read();
 
+    // vtk writer
+    void write_surfaces_vtk(const std::string &vtkfile) const;
+
     void synchronize(Real* __restrict matrixin,int cols) const;
     void to_device();
 

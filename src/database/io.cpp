@@ -497,8 +497,11 @@ write_vtk(
     const std::vector<std::string> &mat_names,
     bool high_resolution) const
 {
-    VTKWriter vtkwriter(mesh);
-    vtkwriter.write_header(
+    VTKWriter vtkwriter(mesh.nelmnts, mesh.ndof,
+                        mesh.conn.data_handle(),
+                        mesh.globcoord.data_handle(),
+                        mesh.SCALE_LENGTH);
+    vtkwriter.write_header_volume(
         vtkfile,
         high_resolution
     );
@@ -510,7 +513,7 @@ write_vtk(
             mesh,
             buffer.data()
         );
-        vtkwriter.write_elemwise_data(
+        vtkwriter.write_data_volume(
             buffer.data(),
             name,
             vtkfile,

@@ -49,6 +49,8 @@ struct DiscontinuityBC : public BoundaryBCBase {
 struct PMLPhysicalBC : public BoundaryBCBase {
     View<int,1> elem_lookup; // convert from ispec -> ispec_phy 
     View<int,2> conn; // connectivity for PML physical elements, shape(nspec_phy,NGLLEM)
+
+    View<int,2> face_lookup; //face id for a given physics, shape(nspec_abs,6) # 6 for 6 faces of a hexahedron
 };
 
 

@@ -130,6 +130,51 @@ compute_dchidxi_single(
     }
 }
 
+
+/**
+ * @brief Single-point derivative of a scalar field chi along one reference
+ *        direction ic (0=xi, 1=eta, 2=zeta) at GLL node (i,j,k). Host counterpart
+ *        of the device compute_dchidxi_single in gpu/mxm.cuh.
+ */
+template <typename T>
+inline void
+compute_du_3comps(
+    const T* __restrict u,
+    const T* __restrict h,
+    T *__restrict du1,
+    T *__restrict du2,
+    T *__restrict du3)
+{
+    constexpr int NG = NGLL;
+    constexpr int NG2 = NG * NG;
+    constexpr int stride_x = 1;
+    constexpr int stride_y = NG;
+    constexpr int stride_z = NG2;
+
+    for(int k = 0; k < NG; ++k) {
+    for(int j = 0; j < NG; ++j) {
+    for(int i = 0; i < NG; ++i) {
+
+        const int base_x = k * NG2 + j * NG;
+        const int base_y = k * NG2 + i;
+        const int base_z = j * NG  + i;
+        const int out = k * NG2 + j * NG + i;
+        const T* __restrict hp_x = h + i * NG;
+        const T* __restrict hp_y = h + j * NG;
+        const T* __restrict hp_z = h + k * NG;
+
+        T s1 = T(0), s2 = T(0), s3 = T(0);
+        for (int p = 0; p < NG; ++p) {
+            s1 += u[base_x + p * stride_x] * hp_x[p];
+            s2 += u[base_y + p * stride_y] * hp_y[p];
+            s3 += u[base_z + p * stride_z] * hp_z[p];
+        }
+        du1[out] = s1;
+        du2[out] = s2;
+        du3[out] = s3;
+    }}}
+}
+
 } // namespace detail
 
 } // namespace kernels

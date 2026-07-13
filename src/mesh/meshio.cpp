@@ -1,6 +1,7 @@
 #include "mesh/Mesh.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
+#include "share/io/VTKWriter.hpp"
 #include "constants.hpp"
 #include "mesh/PhysicsType.hpp"
 
@@ -451,6 +452,54 @@ read()
     if(myrank == 0) {
         fmt::print("\nfinish reading mesh\n");
         fmt::print("====================================\n");
+    }
+}
+
+/**
+ * @brief Write every boundary surface and coupling surface of this mesh into a
+ *        single VTKHDF PartitionedDataSetCollection file. Each surface becomes a
+ *        named block (boundary surfaces by their map key, coupling surfaces by
+ *        their coupling-type name). For coupling surfaces only the media-a side is
+ *        written; the media-b side is geometrically coincident with it.
+ * @param vtkfile output filename
+ */
+void Mesh::
+write_surfaces_vtk(const std::string &vtkfile) const
+{
+    VTKWriter writer(nelmnts, ndof, conn.data_handle(),
+                     globcoord.data_handle(), SCALE_LENGTH);
+
+    // PartitionedDataSetCollection header (Type + Version only)
+    writer.write_header_surface(vtkfile);
+
+    // write_data_surface issues collective HDF5 calls (put_var gathers to rank 0),
+    // so every rank must call it for the same surfaces in the same order. Ranks
+    // whose partition has no faces for a surface simply contribute nothing. This
+    // mirrors the discipline in Mesh::write(): iterate boundary_surfaces without
+    // skipping on the local count, and gate coupling surfaces on the global count.
+
+    // boundary surfaces, keyed by surface name (all ranks share the same keys)
+    for(const auto &[name, bdry] : boundary_surfaces) {
+        writer.write_data_surface(
+            bdry.nfaces,
+            bdry.face_ielem.data_handle(),
+            bdry.gll_nodes.data_handle(),
+            name, vtkfile
+        );
+    }
+
+    // coupling surfaces, keyed by coupling-type name (media-a side)
+    for(size_t i = 0; i < coupling_surfaces.size(); i ++) {
+        const CouplingFaces &coup = coupling_surfaces[i];
+        int nf_local = coup.nfaces, nf_all = 0;
+        mpi::sum_all(&nf_local, &nf_all, 1);
+        if(nf_all <= 0) continue; // no rank has this coupling: skip on all ranks
+        writer.write_data_surface(
+            coup.nfaces,
+            coup.face_ielem1.data_handle(),
+            coup.gll_nodes1.data_handle(),
+            coupling_surface_names[i], vtkfile
+        );
     }
 }
 

@@ -457,11 +457,44 @@ void BCManager::prepare_pml_phy_bc_(View<const int,2> h_conn)
     pml_phy_bc.conn = dm_.add<int>("BCManager/pml_phy_conn_phy", nspec_phy, NGLLEM);
     detail::deep_copy(pml_phy_bc.conn, h_conn_phy);
 
+    // get pml physical surfaces
+    std::vector<int> h_pml2faces_vec(nspec_abs * 6, -1); // 6 faces for each element, value is the face index in bdry_pml
+    auto h_pml2faces = View<int,2>(h_pml2faces_vec.data(), nspec_abs, 6); // 6 faces for each element, value is the face index in bdry_pml
+    int nfaces_used = 0;
+    for(int iface0 = 0; iface0 < pml_phy_bc.nfaces; iface0 ++) {
+        int iface = iface0 + pml_phy_bc.face_start;
+        int ielem = bdry_pml.face_ielem(iface);
+        if(ielem < elem_offset_ || ielem >= elem_offset_ + nspec) {
+            continue; // skip if the element is not in this physics batch
+        }
+        int ispec = ielem - elem_offset_;
+
+        // get ispec_abs
+        int ispec_abs = 0;
+        if( ispec < cnt_reg_mpi_ + cnt_pml_mpi_) {
+            ispec_abs = ispec - cnt_reg_mpi_;
+        }
+        else {
+            ispec_abs = ispec - cnt_reg_mpi_ - cnt_reg_inner_ - cnt_pml_mpi_;
+        }
+
+        // check if this face is visited
+        for(int j = 0; j < 6; j ++) {
+            if(h_pml2faces(ispec_abs,j) == -1) {
+                h_pml2faces(ispec_abs,j) = iface;
+                nfaces_used ++;
+                break;
+            }
+        }
+    }
+    pml_phy_bc.face_lookup = dm_.add<int>("BCManager/pml_phy_face_lookup", nspec_abs, 6);
+    detail::deep_copy(pml_phy_bc.face_lookup, h_pml2faces);
+
     int ndoes_all = 0;
-    mpi::allreduce(&nspec_phy, &ndoes_all, 1, MPI_SUM);
+    mpi::allreduce(&nfaces_used, &ndoes_all, 1, MPI_SUM);
     if(mpi::rank() == 0) {
         if(ndoes_all > 0) {
-            fmt::print("PML Physical BC enabled, total physical elements = {}\n", ndoes_all);
+            fmt::print("PML Physical BC enabled, total physical faces = {}\n", ndoes_all);
         } else {
             fmt::print("No PML Physical BC enabled, skip ...\n");
         }

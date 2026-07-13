@@ -114,6 +114,12 @@ read_tomo_header(
 
         // close file
         infile.close();
+
+        // print info
+        fmt::print("file header info:\n");
+        fmt::print("    nx = {}, ny = {}, nz = {}, has_q = {}\n",nx,ny,nz,has_q);
+        fmt::print("    xmin = {}, xmax = {}, ymin = {}, ymax = {}, zmin = {}, zmax = {}\n",xmin,xmax,ymin,ymax,zmin,zmax);
+        fmt::print("");
     }
 
     mpi::bcast_from_root(mpi::GLOB_COMM,xmin,xmax,ymin,

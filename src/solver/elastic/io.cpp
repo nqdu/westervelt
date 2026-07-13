@@ -239,9 +239,12 @@ write_snapshot(int it)
 
     if(param.SAVE_SNAP_AS_VTK) {
         filename = basename  + ".vtkhdf";
-        VTKWriter vtkwriter(*mesh_);
+        VTKWriter vtkwriter(mesh_->nelmnts, mesh_->ndof,
+                            mesh_->conn.data_handle(),
+                            mesh_->globcoord.data_handle(),
+                            mesh_->SCALE_LENGTH);
 
-        vtkwriter.write_header(
+        vtkwriter.write_header_volume(
             filename,
             param.SNAPSHOT_HIGH_RESOLUTION
         );
@@ -253,7 +256,7 @@ write_snapshot(int it)
             );
 
             // write to hdf5
-            vtkwriter.write_elemwise_data(
+            vtkwriter.write_data_volume(
                 buffer.data_handle(),
                 field_name,
                 filename,

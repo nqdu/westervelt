@@ -185,6 +185,7 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     metisOptions[METIS_OPTION_NUMBERING] = 0;
     metisOptions[METIS_OPTION_PTYPE] = METIS_PTYPE_KWAY; // Recursive
     metisOptions[METIS_OPTION_CTYPE] = METIS_CTYPE_SHEM; // Sorted heavy-edge matching
+    metisOptions[METIS_OPTION_SEED] = 42;   // Any fixed integer
     // metisOptions[METIS_OPTION_RTYPE] = METIS_RTYPE_GREEDY; // greedy algorithm
 
     // partition graph

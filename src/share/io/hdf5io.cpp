@@ -59,24 +59,35 @@ hid_t HDF5File::create_or_open_dataset(
  */
 void HDF5File::create_group(const std::string &group_name)
 {
+    // Track (and index) link creation order on every group. The VTKHDF
+    // PartitionedDataSetCollection reader iterates the Assembly group's links in
+    // HDF5 creation order (H5_INDEX_CRT_ORDER); without these flags the group has
+    // no creation-order index and H5Literate fails ("no creation order index to
+    // query"), which is what ParaView reports. Harmless for all other groups.
+    hid_t gcpl = H5Pcreate(H5P_GROUP_CREATE);
+    CHECK_HDF5_STATUS(H5Pset_link_creation_order(
+        gcpl, H5P_CRT_ORDER_TRACKED | H5P_CRT_ORDER_INDEXED));
+
 #ifdef H5_HAVE_PARALLEL
     // Parallel HDF5: all ranks can create groups
-    hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, gcpl, H5P_DEFAULT);
     CHECK_HDF5_STATUS(group);
     CHECK_HDF5_STATUS(H5Gclose(group));
 #else
     // Serial HDF5: only rank 0 creates groups
     int myrank;
     MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
-    
+
     if(myrank == 0) {
-        hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, gcpl, H5P_DEFAULT);
         CHECK_HDF5_STATUS(group);
         CHECK_HDF5_STATUS(H5Gclose(group));
     }
-    
+
     MPI_Barrier(MPI_COMM_WORLD);
 #endif
+
+    CHECK_HDF5_STATUS(H5Pclose(gcpl));
 }
 
 void HDF5File::delete_group(const std::string &group_name)

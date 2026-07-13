@@ -59,6 +59,9 @@ int main(int argc, char **argv){
     // save mesh to hdf5 file
     mesh.write();
 
+    // write surfaces to vtk file
+    mesh.write_surfaces_vtk(IO::OUTPUT_DIR + "/boundaries.vtkhdf");
+
     mpi::finalize();
 
     return 0;

@@ -17,6 +17,8 @@
 
 namespace WaveSem3D {
 
+constexpr double SOURCE_DECAY_MIMIC_TRIANGLE = 1.628;
+
 void SeisOBS:: read()
 {
     // load module
@@ -627,7 +629,7 @@ get_sourcetime_functions(
         Real tshift = 1.0e20;
         for(int ieloc = 0; ieloc < nevts_loc; ieloc ++) {
             int ie = evts_index_glob[ieloc];
-            Real tt = -1.2 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
+            Real tt = -1.5 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
             tshift = std::min(tshift,tt);
         }
         mpi::allreduce(&tshift,&t0,1,MPI_MIN);
@@ -649,15 +651,21 @@ get_sourcetime_functions(
         }
         else {
             Real stf = 0.;
-            Real f0 = seisrcs[ie].f0;
+            double hdur = 1. / seisrcs[ie].f0;
+            if(hdur < 5 * dt) { // very small source duration, use 5 time steps
+                hdur = 5  * dt;
+            }
+            double f0 = 1. / hdur;
+            double f0_gauss = f0 * SOURCE_DECAY_MIMIC_TRIANGLE;
+
             int type = seisrcs[ie].wavelet_type;
             for(int it = 0; it < nt; it ++) {
                 Real t = t0 + it * dt;
                 if(type == 0) {
-                    stf = detail::heaviside(t,f0);
+                    stf = detail::heaviside(t,f0_gauss);
                 }
                 else if(type == 1) {
-                    stf = detail::gaussian(t,f0);
+                    stf = detail::gaussian(t,f0_gauss);
                 }
                 else if(type == 2) {
                     stf = detail::gauss_deriv(t,f0);
