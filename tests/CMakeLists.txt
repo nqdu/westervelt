@@ -23,7 +23,7 @@ add_executable(unit_hdf5io unit_tests/hdf5io_main.cpp unit_tests/hdf5io.cpp)
 target_link_libraries(unit_hdf5io shared fmt ${HDF5_C_LIBRARIES} ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME unit_hdf5io_serial COMMAND unit_hdf5io)
 add_test(NAME unit_hdf5io_parallel
-  COMMAND mpirun -np 2
+  COMMAND mpirun --oversubscribe -np 2
           $<TARGET_FILE:unit_hdf5io>)
 
 # unit_yaml : YAML parsing (no MPI)

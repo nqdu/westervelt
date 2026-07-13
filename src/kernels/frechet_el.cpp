@@ -1,9 +1,88 @@
 #include "constants.hpp"
 #include "tensor.hpp"
+#include "gpu/gpu.hpp"
 
 namespace WaveSem3D {
 
 namespace kernels {
+
+// gpu declare: device counterparts live in gpu/frechet_el.cu. Without USE_GPU
+// these are no-op stubs so the host dispatch below can call them
+// unconditionally; with USE_GPU they resolve to the real launchers.
+void compute_rho_kl_el_gpu(
+    Real dt,
+    View<const Real,2> b_displ,
+    View<const Real,2> a_accel,
+    View<const int,2> conn,
+    View<const Real,2> xrho,
+    View<Real,2> rho_kl)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void compute_hess_kl_el_gpu(
+    Real dt,
+    View<const int,2> conn,
+    View<const Real,2> b_accel,
+    View<const Real,2> a_accel,
+    View<Real,2> hess_kl)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void compute_noatt_kl_iso_el_gpu(
+    Real dt,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<Real,2> kappa_kl,
+    View<Real,2> mu_kl)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void compute_noatt_kl_aniso_el_gpu(
+    Real dt,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<Real,3> cij_kl)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void compute_att_kl_iso_el_gpu(
+    Real dt, int NSLS,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<const Real,2> scale_kappa,
+    View<const Real,2> scale_mu,
+    View<const Real,2> scale_kappa_dqi,
+    View<const Real,2> scale_mu_dqi,
+    View<const Real,3> Dfac_k,
+    View<const Real,3> Dfac_m,
+    View<const Real,3> Dfac_k_dqi,
+    View<const Real,3> Dfac_m_dqi,
+    View<const Real,4> M_st,
+    View<Real,2> kappa_kl,
+    View<Real,2> mu_kl,
+    View<Real,2> Qk_kl,
+    View<Real,2> Qm_kl)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
 
 /**
  * @brief Load one Voigt-ordered strain tensor from element-local storage.
@@ -17,7 +96,7 @@ namespace kernels {
  * @param exz Output shear strain component xz.
  * @param exy Output shear strain component xy.
  */
-static inline void load_eps_voigt(const View<Real,3>& eps, int ispec, int q,
+static inline void load_eps_voigt(View<const Real,3>& eps, int ispec, int q,
                     Real& exx, Real& eyy, Real& ezz,
                     Real& eyz, Real& exz, Real& exy)
 {
@@ -42,17 +121,24 @@ static inline void load_eps_voigt(const View<Real,3>& eps, int ispec, int q,
  */
 void compute_rho_kl_el(
     Real dt,
-    const View<Real,2> b_displ,
-    const View<Real,2> a_accel,
-    const View<int,2> conn,
-    const View<Real,2> xrho,
+    View<const Real,2> b_displ,
+    View<const Real,2> a_accel,
+    View<const int,2> conn,
+    View<const Real,2> xrho,
     View<Real,2> rho_kl)
 {
     using constants::NGLLEM;
     using constants::NDIM;
-    int nelmnts = static_cast<int>(rho_kl.extent(0));
+    const int nelmnts = static_cast<int>(rho_kl.extent(0));
+    const int ntotal = nelmnts * NGLLEM;
+    if (ntotal <= 0) return;
 
-    for(int idx = 0; idx < nelmnts * NGLLEM; ++idx) {
+    if(gpu::GPU_MODE) {
+        compute_rho_kl_el_gpu(dt, b_displ, a_accel, conn, xrho, rho_kl);
+        return;
+    }
+
+    for(int idx = 0; idx < ntotal; ++idx) {
         const int ispec = idx / NGLLEM;
         const int q = idx - ispec * NGLLEM;
         const int inode = conn(ispec, q);
@@ -76,18 +162,21 @@ void compute_rho_kl_el(
  */
 void compute_hess_kl_el(
     Real dt,
-    const View<int,2> conn,
-    const View<Real,2> b_accel,
-    const View<Real,2> a_accel,
+    View<const int,2> conn,
+    View<const Real,2> b_accel,
+    View<const Real,2> a_accel,
     View<Real,2> hess_kl)
 {
     using constants::NGLLEM;
     using constants::NDIM;
-
-    int nelmnts = static_cast<int>(hess_kl.extent(0));
-
+    const int nelmnts = static_cast<int>(hess_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
+
+    if(gpu::GPU_MODE) {
+        compute_hess_kl_el_gpu(dt, conn, b_accel, a_accel, hess_kl);
+        return;
+    }
 
     for(int idx = 0; idx < ntotal; ++idx) {
         const int ispec = idx / NGLLEM;
@@ -115,17 +204,22 @@ void compute_hess_kl_el(
  */
 void compute_noatt_kl_iso_el(
     Real dt,
-    const View<Real,3> b_eps,
-    const View<Real,3> a_eps,
-    const View<Real,2> xkappa,
-    const View<Real,2> xmu,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
     View<Real,2> kappa_kl,
     View<Real,2> mu_kl)
 {
     using constants::NGLLEM;
-    int nelmnts = static_cast<int>(kappa_kl.extent(0));
+    const int nelmnts = static_cast<int>(kappa_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
+
+    if(gpu::GPU_MODE) {
+        compute_noatt_kl_iso_el_gpu(dt, b_eps, a_eps, xkappa, xmu, kappa_kl, mu_kl);
+        return;
+    }
 
     for(int idx = 0; idx < ntotal; ++idx) {
         const int ispec = idx / NGLLEM;
@@ -162,15 +256,19 @@ void compute_noatt_kl_iso_el(
  */
 void compute_noatt_kl_aniso_el(
     Real dt,
-    const View<Real,3> b_eps,
-    const View<Real,3> a_eps,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
     View<Real,3> cij_kl)
 {
     using constants::NGLLEM;
-
-    int nelmnts = static_cast<int>(cij_kl.extent(0));
+    const int nelmnts = static_cast<int>(cij_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
+
+    if(gpu::GPU_MODE) {
+        compute_noatt_kl_aniso_el_gpu(dt, b_eps, a_eps, cij_kl);
+        return;
+    }
 
     for(int idx = 0; idx < ntotal; ++idx) {
         const int ispec = idx / NGLLEM;
@@ -230,27 +328,36 @@ void compute_noatt_kl_aniso_el(
  */
 void compute_att_kl_iso_el(
     Real dt, int NSLS,
-    const View<Real,3> b_eps,
-    const View<Real,3> a_eps,
-    const View<Real,2> xkappa,
-    const View<Real,2> xmu,
-    const View<Real,2> scale_kappa,
-    const View<Real,2> scale_mu,
-    const View<Real,2> scale_kappa_dqi,
-    const View<Real,2> scale_mu_dqi,
-    const View<Real,3> Dfac_k,
-    const View<Real,3> Dfac_m,
-    const View<Real,3> Dfac_k_dqi,
-    const View<Real,3> Dfac_m_dqi,
-    const View<Real,4> M_st,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<const Real,2> scale_kappa,
+    View<const Real,2> scale_mu,
+    View<const Real,2> scale_kappa_dqi,
+    View<const Real,2> scale_mu_dqi,
+    View<const Real,3> Dfac_k,
+    View<const Real,3> Dfac_m,
+    View<const Real,3> Dfac_k_dqi,
+    View<const Real,3> Dfac_m_dqi,
+    View<const Real,4> M_st,
     View<Real,2> kappa_kl,
     View<Real,2> mu_kl,
     View<Real,2> Qk_kl,
     View<Real,2> Qm_kl)
 {
     using constants::NGLLEM;
-    int nelmnts = static_cast<int>(kappa_kl.extent(0));
+    const int nelmnts = static_cast<int>(kappa_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
+    if (ntotal <= 0) return;
+
+    if(gpu::GPU_MODE) {
+        compute_att_kl_iso_el_gpu(dt, NSLS, b_eps, a_eps, xkappa, xmu,
+            scale_kappa, scale_mu, scale_kappa_dqi, scale_mu_dqi,
+            Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi, M_st,
+            kappa_kl, mu_kl, Qk_kl, Qm_kl);
+        return;
+    }
 
     for(int idx = 0; idx < ntotal; ++idx) {
         const int ispec = idx / NGLLEM;
@@ -337,6 +444,9 @@ void compute_att_kl_iso_el(
 
 /**
  * @brief Placeholder for anisotropic attenuation Frechet kernels.
+ *
+ * Not implemented on host or device (matches the original code); kept as a
+ * no-op so callers link. No GPU dispatch is needed while the body is empty.
  * @param count Number of items requested by caller (currently unused).
  * @param startid Starting element id offset (currently unused).
  * @param offset Additional indexing offset (currently unused).
@@ -362,19 +472,19 @@ void compute_att_kl_iso_el(
 void compute_att_kl_aniso_el(
     int count, int startid, int offset,
     Real dt, int NSLS,
-    const View<Real,3> b_eps,
-    const View<Real,3> a_eps,
-    const View<Real,3> xcij,
-    const View<Real,2> scale_kappa,
-    const View<Real,2> scale_mu,
-    const View<Real,2> scale_kappa_dqi,
-    const View<Real,2> scale_mu_dqi,
-    const View<Real,3> Dfac_k,
-    const View<Real,3> Dfac_m,
-    const View<Real,3> Dfac_k_dqi,
-    const View<Real,3> Dfac_m_dqi,
-    const View<Real,3> M_tr,
-    const View<Real,4> M_mu,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,3> xcij,
+    View<const Real,2> scale_kappa,
+    View<const Real,2> scale_mu,
+    View<const Real,2> scale_kappa_dqi,
+    View<const Real,2> scale_mu_dqi,
+    View<const Real,3> Dfac_k,
+    View<const Real,3> Dfac_m,
+    View<const Real,3> Dfac_k_dqi,
+    View<const Real,3> Dfac_m_dqi,
+    View<const Real,3> M_tr,
+    View<const Real,4> M_mu,
     View<Real,3> cij_kl,
     View<Real,2> Qk_kl,
     View<Real,2> Qm_kl)

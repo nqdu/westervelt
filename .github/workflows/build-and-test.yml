@@ -67,11 +67,9 @@ jobs:
           echo "CUDA_ROOT=$(cd "${cuda_bin}/.." && pwd)" >> ${GITHUB_ENV}
 
       - name: Configure project
-        env:
-          CXX: mpic++
         run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_CXX_COMPILER=mpic++ \
+            -DCXX=mpic++ \
             ${{ matrix.cmake_args }}
 
       - name: Build project

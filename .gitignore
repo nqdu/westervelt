@@ -70,6 +70,7 @@ Thumbs.db
 
 # externally managed dependencies
 external/
+!external/deps/
 
 docs/superpowers
 .worktrees/
