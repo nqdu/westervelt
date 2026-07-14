@@ -1,10 +1,6 @@
 #include "solver/timescheme/TimeScheme.hpp"
 #include "gpu/gpu.hpp"
 
-#ifdef USE_GPU
-#include "gpu/utils.cuh"
-#endif
-
 #include "kernels/timescheme.hpp"
 
 #include <algorithm>

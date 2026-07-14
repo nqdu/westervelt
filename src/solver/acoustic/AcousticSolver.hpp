@@ -113,8 +113,6 @@ private:
     Real SCALE_RHO = 0.0, SCALE_MODULUS = 0.0;
 
     // pointers for checkpointing
-    int npts_abs_inner_ = 0;
-    View<int,1> abs_inner_nodes; // shape(npts_abs_inner)
     View<Real,2> field_abs_inner; // shape(npts_abs_inner,3): one step's chi,dchi,ddchi
     std::unique_ptr<WavefieldIO> wfio_ptr;
 

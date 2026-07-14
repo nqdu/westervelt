@@ -18,6 +18,8 @@ void ElasticSolver::
 trans_abs_inner_field(int /*it*/,const bool read_abs)
 {
     using namespace constants;
+    const auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
+    int ipt_start = bdry_inner.node_ptr[static_cast<int>(PhysicsType::SOLID)];
 
     if(read_abs) {
         wfio_ptr->read();
@@ -29,7 +31,10 @@ trans_abs_inner_field(int /*it*/,const bool read_abs)
         kernels::fill_abs_buffer(
             displ,veloc,accel,
             field_abs_inner,
-            abs_inner_nodes,
+            ipt_start,
+            elem_offset_,
+            bdry_inner.d_nodes_id,
+            conn,
             false
         );
     }
@@ -38,7 +43,10 @@ trans_abs_inner_field(int /*it*/,const bool read_abs)
         kernels::fill_abs_buffer(
             displ,veloc,accel,
             field_abs_inner,
-            abs_inner_nodes,
+            ipt_start,
+            elem_offset_,
+            bdry_inner.d_nodes_id,
+            conn,
             true
         );
         detail::deep_copy(

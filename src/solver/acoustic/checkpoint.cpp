@@ -6,48 +6,50 @@
 
 namespace WaveSem3D {
 
-namespace {
-
-void set_abs_field(View<Real,1> chi,
-                   View<Real,1> dchi,
-                   View<Real,1> ddchi,
-                   View<Real,2> field_abs_inner,
-                   int npts_inner,
-                   View<int,1> abs_inner_nodes,
-                   bool write)
+void AcousticSolver::trans_abs_inner_field(int /*it*/, const bool read_abs)
 {
-    for(int ipt = 0; ipt < npts_inner; ++ipt) {
-        const int inode = abs_inner_nodes(ipt);
-        if(write) {
-            field_abs_inner(ipt, 0) = chi(inode);
-            field_abs_inner(ipt, 1) = dchi(inode);
-            field_abs_inner(ipt, 2) = ddchi(inode);
-        } else {
-            chi(inode) = field_abs_inner(ipt, 0);
-            dchi(inode) = field_abs_inner(ipt, 1);
-            ddchi(inode) = field_abs_inner(ipt, 2);
-        }
-    }
-}
-
-} // namespace
-
-void AcousticSolver::trans_abs_inner_field(int /*it*/, const bool backward)
-{
-    if(wfio_ptr == nullptr || npts_abs_inner_ <= 0) {
+    if(wfio_ptr == nullptr) {
         return;
     }
 
-    if(backward) {
+    const auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
+    int ipt_start = bdry_inner.node_ptr[static_cast<int>(PhysicsType::FLUID)];
+
+
+    if(read_abs) {
         wfio_ptr->read();
         detail::deep_copy(
             View(field_abs_inner.data_handle(), field_abs_inner.size()),
             wfio_ptr->buf,
             gpu::stream_compute
         );
-        set_abs_field(chi, dchi, ddchi, field_abs_inner, npts_abs_inner_, abs_inner_nodes, false);
-    } else {
-        set_abs_field(chi, dchi, ddchi, field_abs_inner, npts_abs_inner_, abs_inner_nodes, true);
+
+        kernels::fill_abs_buffer(
+            View(chi.data_handle(), chi.size(), 1),
+            View(dchi.data_handle(), dchi.size(),1),
+            View(ddchi.data_handle(), ddchi.size(),1),
+            View(field_abs_inner.data_handle(), field_abs_inner.size(), 3,1),
+            ipt_start,
+            elem_offset_,
+            bdry_inner.d_nodes_id,
+            conn,
+            false
+        );
+    } 
+    else {
+
+        kernels::fill_abs_buffer(
+            View(chi.data_handle(), chi.size(), 1),
+            View(dchi.data_handle(), dchi.size(),1),
+            View(ddchi.data_handle(), ddchi.size(),1),
+            View(field_abs_inner.data_handle(), field_abs_inner.size(), 3,1),
+            ipt_start,
+            elem_offset_,
+            bdry_inner.d_nodes_id,
+            conn,
+            true
+        );
+
         detail::deep_copy(
             wfio_ptr->buf,
             View(field_abs_inner.data_handle(), field_abs_inner.size()),

@@ -4,7 +4,7 @@
 #include "share/io/hdf5io.hpp"
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
-
+#include "mesh/PhysicsType.hpp"
 #include "gpu/gpu.hpp"
 
 #include "solver/utils/memory_variables.hpp"
@@ -286,12 +286,12 @@ prepare_checkpoint_files()
     if(param.SAVE_ABS_FIELD) {
 
         // create interfaces
-        std::vector<int> h_abs_inner_nodes(mesh_->npts_abs_inner);
+        auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
+        std::vector<int> h_abs_inner_nodes(bdry_inner.npts);
         int npts_abs_inner = 0;
-        npts_abs_inner = 0;
-        for(int ipt = 0; ipt < mesh_->npts_abs_inner; ipt ++) {
-            int ielem = mesh_->abs_inner_nodes(ipt,0);
-            int igll3 = mesh_->abs_inner_nodes(ipt,1);
+        for(int ipt = 0; ipt < bdry_inner.npts; ipt ++) {
+            int ielem = bdry_inner.nodes_id(ipt,0);
+            int igll3 = bdry_inner.nodes_id(ipt,1);
             int ispec = ielem - elem_offset_;
             if(ispec < 0 || ispec >= nspec) {
                 continue; // not in this slice
@@ -300,13 +300,20 @@ prepare_checkpoint_files()
             h_abs_inner_nodes[npts_abs_inner] = inode;
             npts_abs_inner += 1;
         }
+        
+        // check if npts_abs_inner is correct
+        int phyid = static_cast<int>(PhysicsType::SOLID);
+        int npts_I_should = bdry_inner.node_ptr[phyid+1] - bdry_inner.node_ptr[phyid];
+        if(npts_abs_inner != npts_I_should) {
+            throw std::runtime_error(fmt::format(
+                "Error: npts_abs_inner = {}, but should be {}",
+                npts_abs_inner, npts_I_should
+            ));
+        }
 
         // copy to device
-        npts_abs_inner_ = npts_abs_inner;
-        abs_inner_nodes = dm_.add<int>("ElasticSolver/abs_inner_nodes", npts_abs_inner);
-        detail::deep_copy(abs_inner_nodes, View(h_abs_inner_nodes.data(), npts_abs_inner));
-
         field_abs_inner = dm_.add<Real>("ElasticSolver/field_abs_inner", npts_abs_inner, 3, NDIM); // one step: displ,veloc,accel
+        detail::memset(field_abs_inner, 0);
 
         // filename. Collated layout: every step saved, read back to front.
         std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_EL + ".bin";

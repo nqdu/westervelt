@@ -55,17 +55,23 @@ fill_abs_buffer_kernel(
     View<Real,2> f1,
     View<Real,2> f2,
     View<Real,3> field_abs_inner,
-    View<int,1> abs_inner_nodes,
+    int ipt_start,int elem_offset,
+    View<const int,2> node_ids,
+    View<const int,2> conn,
     bool write)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     int ncomp = f0.extent(1);
-    int npts = abs_inner_nodes.size();
+    int npts = field_abs_inner.extent(0);
     if (idx >= npts * ncomp) return;
 
-    int ipt = idx / ncomp;
-    int icomp = idx - ipt * ncomp;
-    int inode = abs_inner_nodes[ipt];
+    int ipt0 = idx / ncomp;
+    int icomp = idx - ipt0 * ncomp;
+    int ipt = ipt_start + ipt0;
+    int ielem = node_ids(ipt,0);
+    int igll3 = node_ids(ipt,1);
+    int ispec = ielem - elem_offset;
+    int inode = conn(ispec,igll3);
 
     if(write) {
         field_abs_inner(ipt,0,icomp) = f0(inode,icomp);
@@ -132,18 +138,20 @@ void fill_abs_buffer_gpu(
     View<Real,2> f1,
     View<Real,2> f2,
     View<Real,3> field_abs_inner,
-    View<int,1> abs_inner_nodes,
+    int ipt_start,int elem_offset,
+    View<const int,2> node_ids,
+    View<const int,2> conn,
     bool write)
 {
     auto stream = (cudaStream_t) gpu::stream_compute;
     int blockSize = 256;
 
     int ncomp = f0.extent(1);
-    int npts_inner = abs_inner_nodes.extent(0);
+    int npts_inner = field_abs_inner.extent(0);
     int numBlocks = (npts_inner * ncomp + blockSize - 1) / blockSize;
 
     fill_abs_buffer_kernel<<<numBlocks, blockSize, 0, stream>>>(
-        f0, f1, f2, field_abs_inner, abs_inner_nodes, write
+        f0, f1, f2, field_abs_inner, ipt_start, elem_offset, node_ids, conn, write
     );
 }
 

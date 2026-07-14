@@ -18,53 +18,97 @@ find_abs_inner_nodes()
     // load modules
     using namespace constants; 
 
-    // mask pml nodes
-    std::vector<uint8_t> mask_pml(this->ndof, 0);
+    // tag regular nodes
+    std::vector<uint8_t> reg_tag(this->ndof, 0);
     for(int ielem = 0; ielem < this->nelmnts; ielem ++){
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-        if(this-> is_abs[ielem]){
-            mask_pml[conn(ielem,igll3)] = true;
-        }
-    }}
-
-    // find elements in the inner side of PML
-    std::vector<uint8_t> is_abs_inner_elem(this->nelmnts, 0);
-    std::vector<uint8_t> is_abs_inner_node(this->ndof, 0);
-    for(int ielem = 0; ielem < this->nelmnts; ielem ++){
-    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-        if(this->is_abs[ielem]){
+        if(!this->is_abs[ielem]){
             int inode = conn(ielem,igll3);
-            if(mask_pml[inode]) {
-                is_abs_inner_elem[ielem] = true;
-                is_abs_inner_node[inode] = true;
-            }
+            reg_tag[inode] = 1;
         }
     }}
 
-    // ******* step2 get abs_inner_nodes *******
-    const int num_elements = this->nelmnts;
-    int nelmnts_in = 0;
-    for(int ielem = 0; ielem < num_elements; ielem ++){
-        if(is_abs_inner_elem[ielem]) nelmnts_in += 1;
-    }
-    std::vector<std::tuple<int,int>> pml_temp;
-    pml_temp.reserve(nelmnts_in * NGLLSF * 6);
-    for(int ielem = 0; ielem < nelmnts; ielem ++){
-        if(!is_abs_inner_elem[ielem]) continue;
+    // loop pml elements to find if it's at the inner side of PML
+    std::vector<std::tuple<int,int>> temp;
+    temp.reserve(nelmnts_abs*NGLLEM);
+    for(int ielem = 0; ielem < this->nelmnts; ielem ++){
+        if(!this->is_abs[ielem]) continue;
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = conn(ielem,igll3);
-            if(is_abs_inner_node[inode])  pml_temp.push_back({ielem,igll3});
+            if(reg_tag[inode]) {
+                temp.push_back({ielem,igll3});
+                reg_tag[inode] = 0; // mark as found
+            }
         }
     }
-    std::sort(pml_temp.begin(),pml_temp.end());
-    auto it = std::unique(pml_temp.begin(),pml_temp.end());
-    pml_temp.resize(std::distance(pml_temp.begin(),it));
-    this -> npts_abs_inner = pml_temp.size();
-    this->abs_inner_nodes = this->add<int>("abs_inner_nodes", this->npts_abs_inner, 2);
-    for(int ipt = 0; ipt < this -> npts_abs_inner; ipt ++){
-        this -> abs_inner_nodes(ipt, 0) = std::get<0>(pml_temp[ipt]);
-        this -> abs_inner_nodes(ipt, 1) = std::get<1>(pml_temp[ipt]);
+
+    // save into boundary_nodes["abs_inner"]
+    std::sort(temp.begin(),temp.end());
+    auto it = std::unique(temp.begin(),temp.end());
+    temp.resize(std::distance(temp.begin(),it));
+    int npts_abs_inner = temp.size();
+    boundary_nodes["abs_inner"] = BoundaryNodes();
+    auto &bdry_inner = boundary_nodes["abs_inner"];
+    bdry_inner.initialize(npts_abs_inner);
+    for(int ipt = 0; ipt < npts_abs_inner; ipt ++){
+        bdry_inner.nodes_id(ipt, 0) = std::get<0>(temp[ipt]);
+        bdry_inner.nodes_id(ipt, 1) = std::get<1>(temp[ipt]);
     }
+    bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)PhysicsType::SIZE);
+
+    // // mask pml nodes
+    // std::vector<uint8_t> mask_pml(this->ndof, 0);
+    // std::vector<std::tuple<int,int>> temp; 
+    // temp.reserve(nelmnts_abs*NGLLEM);
+    // for(int ielem = 0; ielem < this->nelmnts; ielem ++){
+    // for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+    //     if(this-> is_abs[ielem]){
+    //         int inode = conn(ielem,igll3);
+    //         mask_pml[inode] = true;
+    //     }
+    // }}
+
+    // // find elements in the inner side of PML
+    // std::vector<uint8_t> is_abs_inner_elem(this->nelmnts, 0);
+    // std::vector<uint8_t> is_abs_inner_node(this->ndof, 0);
+    // for(int ielem = 0; ielem < this->nelmnts; ielem ++){
+    // for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+    //     if(this->is_abs[ielem]){
+    //         int inode = conn(ielem,igll3);
+    //         if(mask_pml[inode]) {
+    //             is_abs_inner_elem[ielem] = true;
+    //             is_abs_inner_node[inode] = true;
+    //         }
+    //     }
+    // }}
+
+    // // ******* step2 get abs_inner_nodes *******
+    // const int num_elements = this->nelmnts;
+    // int nelmnts_in = 0;
+    // for(int ielem = 0; ielem < num_elements; ielem ++){
+    //     if(is_abs_inner_elem[ielem]) nelmnts_in += 1;
+    // }
+    // std::vector<std::tuple<int,int>> pml_temp;
+    // pml_temp.reserve(nelmnts_in * NGLLSF * 6);
+    // for(int ielem = 0; ielem < nelmnts; ielem ++){
+    //     if(!is_abs_inner_elem[ielem]) continue;
+    //     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+    //         int inode = conn(ielem,igll3);
+    //         if(is_abs_inner_node[inode])  pml_temp.push_back({ielem,igll3});
+    //     }
+    // }
+    // std::sort(pml_temp.begin(),pml_temp.end());
+    // auto it = std::unique(pml_temp.begin(),pml_temp.end());
+    // pml_temp.resize(std::distance(pml_temp.begin(),it));
+    // int npts_abs_inner = pml_temp.size();
+    // boundary_nodes["abs_inner"] = BoundaryNodes();
+    // auto &bdry_inner = boundary_nodes["abs_inner"];
+    // bdry_inner.initialize(npts_abs_inner);
+    // for(int ipt = 0; ipt < npts_abs_inner; ipt ++){
+    //     bdry_inner.nodes_id(ipt, 0) = std::get<0>(pml_temp[ipt]);
+    //     bdry_inner.nodes_id(ipt, 1) = std::get<1>(pml_temp[ipt]);
+    // }
+    // bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)PhysicsType::SIZE);
 }
 
 
@@ -76,11 +120,12 @@ void Mesh::prepare_pml_physical_bdry()
 {
     using namespace constants;
 
-    // mask pml boundary points 
+    // mask pml boundary points
+    auto &bdry_outer = boundary_nodes.at("abs_outer");
     std::vector<uint8_t> mask_pml_bd(this->ndof, 0);
-    for(int ipt = 0; ipt < npts_abs_outer; ipt ++){
-        int ielem = abs_outer_nodes(ipt,0);
-        int igll3 = abs_outer_nodes(ipt,1);
+    for(int ipt = 0; ipt < bdry_outer.npts; ipt ++){
+        int ielem = bdry_outer.nodes_id(ipt,0);
+        int igll3 = bdry_outer.nodes_id(ipt,1);
         mask_pml_bd[conn(ielem,igll3)] = true;
     }
 

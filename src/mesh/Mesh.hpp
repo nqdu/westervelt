@@ -171,10 +171,6 @@ public:
     // sponge variables
     bool ENABLE_SPONGE;
 
-    // absorbing layer inner and outer boundary 
-    int npts_abs_inner,npts_abs_outer; // no. of pml nodes
-    View<int,2> abs_inner_nodes,abs_outer_nodes; // shape(npts,2)
-
     // skeleton coordiantes
     View<double,3> skelcoord; // control points, shape(nelemts,NCTRLEM,NDIM)
     // std::vector<double> skelcoord;// control points, shape(nelemts,NCTRLEM,NDIM)
@@ -185,7 +181,7 @@ public:
     // Boundary surfaces
     std::unordered_map<std::string,BoundaryFaces> boundary_surfaces; // boundary surfaces, key is surface name, value is boundary face info for this surface
 
-    // Boundary nodes
+    // Boundary nodes. Also holds the PML "abs_inner"/"abs_outer" node sets (ielem,igll3 pairs).
     std::unordered_map<std::string,BoundaryNodes> boundary_nodes; // boundary nodes, key is boundary name, value is boundary node info for this boundary
 
     // coupling surfaces

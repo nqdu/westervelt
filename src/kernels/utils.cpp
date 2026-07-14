@@ -56,7 +56,9 @@ void fill_abs_buffer_gpu(
     View<Real,2> f1,
     View<Real,2> f2,
     View<Real,3> field_abs_inner,
-    View<int,1> abs_inner_nodes,
+    int ipt_start,int elem_offset,
+    View<const int,2> node_ids,
+    View<const int,2> conn,
     bool write)
 #ifndef USE_GPU
 {}
@@ -71,7 +73,10 @@ void fill_abs_buffer_gpu(
  * @param f1 = df0/dt, the velocity field (2D view)
  * @param f2 = d^2f0/dt^2, the acceleration field (2D view)
  * @param field_abs_inner The buffer  shape(npts_inner,3,ncomp)
- * @param abs_inner_nodes The indices of the inner nodes (1D view), shape(npts_inner)
+ * @param ipt_start The starting index of the inner points
+ * @param elem_offset The offset of this physics 
+ * @param node_ids The node ids for the inner points, shape(npts_inner,2), where node_ids(ipt,0) is the element index and node_ids(ipt,1) is the local gll index
+ * @param conn The connectivity array, shape(nspec,NGLLEM), where conn(ispec,igll3) is the global node index for the given element and local gll index
  * @param write If true, copy from displ/veloc/accel to field
  */
 void fill_abs_buffer(
@@ -79,20 +84,32 @@ void fill_abs_buffer(
     View<Real,2> f1,
     View<Real,2> f2,
     View<Real,3> field_abs_inner,
-    View<int,1> abs_inner_nodes,
+    int ipt_start,int elem_offset,
+    View<const int,2> node_ids,
+    View<const int,2> conn,
     bool write
 )
 {
     if(gpu::GPU_MODE) {
-        fill_abs_buffer_gpu(f0,f1,f2,field_abs_inner,abs_inner_nodes,write);
+        fill_abs_buffer_gpu(
+            f0,f1,f2,
+            field_abs_inner,
+            ipt_start,elem_offset,
+            node_ids,conn,
+            write
+        );
         return;
     }
 
     int ncomp = f0.extent(1);
-    int npts_inner = abs_inner_nodes.extent(0);
+    int npts_inner = field_abs_inner.extent(0);
 
-    for(int ipt = 0; ipt < npts_inner; ipt ++) {
-        int inode = abs_inner_nodes(ipt);
+    for(int ipt0 = 0; ipt0 < npts_inner; ipt0 ++) {
+        int ipt = ipt_start + ipt0;
+        int ielem = node_ids(ipt,0);
+        int igll3 = node_ids(ipt,1);
+        int ispec = ielem - elem_offset;
+        int inode = conn(ispec,igll3);
         for(int icomp = 0; icomp < ncomp; icomp ++) {
             if(write) {
                 field_abs_inner(ipt,0,icomp) = f0(inode,icomp);

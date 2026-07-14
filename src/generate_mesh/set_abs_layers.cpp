@@ -1,4 +1,5 @@
 #include "generate_mesh/MeshParams.hpp"
+#include "mesh/PhysicsType.hpp"
 
 #include <fmt/core.h>
 #include <iostream>
@@ -258,17 +259,19 @@ set_abs_parameters(Mesh &mesh)
     mpi::barrier_all();
 
 
-    // # of nodes 
+    // # of nodes
     std::sort(abs_outer_nodes.begin(),abs_outer_nodes.end());
     auto it = std::unique(abs_outer_nodes.begin(),abs_outer_nodes.end());
     abs_outer_nodes.resize(std::distance(abs_outer_nodes.begin(),it));
-    mesh.npts_abs_outer = abs_outer_nodes.size();
-    mesh.abs_outer_nodes = mesh.add<int>("abs_outer_nodes",mesh.npts_abs_outer,2);
 
-    for(int ipt = 0; ipt < mesh.npts_abs_outer; ipt ++){
-        mesh.abs_outer_nodes(ipt,0) = std::get<0>(abs_outer_nodes[ipt]);
-        mesh.abs_outer_nodes(ipt,1) = std::get<1>(abs_outer_nodes[ipt]);
+    mesh.boundary_nodes["abs_outer"] = BoundaryNodes();
+    auto &bdry_outer = mesh.boundary_nodes["abs_outer"];
+    bdry_outer.initialize((int)abs_outer_nodes.size());
+    for(int ipt = 0; ipt < bdry_outer.npts; ipt ++){
+        bdry_outer.nodes_id(ipt,0) = std::get<0>(abs_outer_nodes[ipt]);
+        bdry_outer.nodes_id(ipt,1) = std::get<1>(abs_outer_nodes[ipt]);
     }
+    bdry_outer.sort(mesh.elem_counts.data(),mesh.elem_offset.data(),(int)PhysicsType::SIZE);
 
     // preparing boundaries
     if(myrank == 0) fmt::print("\npreparing ABS inner/outer boundaries ...\n");

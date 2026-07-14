@@ -51,10 +51,10 @@ add_test(NAME unit_acoustic_physics COMMAND unit_acoustic_physics)
 
 # integration_spmat_solvers : CG / GMRES Krylov solvers
 add_executable(integration_spmat_solvers integration_tests/spmat_solvers.cpp)
-target_link_libraries(integration_spmat_solvers solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
+target_link_libraries(integration_spmat_solvers solver kernels shared gpu fmt ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME integration_spmat_solvers COMMAND integration_spmat_solvers)
 
 # integration_newmark_implicit : implicit Newmark time stepping
 add_executable(integration_newmark_implicit integration_tests/newmark_implicit.cpp)
-target_link_libraries(integration_newmark_implicit solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
+target_link_libraries(integration_newmark_implicit solver kernels shared gpu fmt ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME integration_newmark_implicit COMMAND integration_newmark_implicit)

@@ -124,12 +124,13 @@ write() const
     fs.put_var("jacomat", jacomat.data_handle(), {nelmnts, NDIM, NDIM, NGLLEM});
 
     // write coupling surfaces
+    fs.create_group("coupling_surfaces");
     for(int icoup = 0; icoup < (int) CouplingSurfaceType::COUNT; icoup ++) {
         const auto &bdry = coupling_surfaces[icoup];
         int nf_all = bdry.nfaces, nfaces = bdry.nfaces;
         mpi::sum_all(&nfaces,&nf_all,1);
         if(nf_all > 0){
-            std::string name = "coupling_" + coupling_surface_names[icoup];
+            std::string name = "coupling_surfaces/" + coupling_surface_names[icoup];
             fs.create_group(name);
             name = name + "/";
             fs.put_var(name + "nfaces", &nfaces, {1});
@@ -155,9 +156,10 @@ write() const
     }
 
     // save all boundary surfaces, including pml boundary if pml is enabled
+    fs.create_group("boundary_surfaces");
     for(const auto &[surface_name, bdry]: boundary_surfaces) {
         int nfaces = bdry.nfaces;
-        std::string name = "bdry_" + surface_name;
+        std::string name = "boundary_surfaces/" + surface_name;
         fs.create_group(name);
         name += "/";
         fs.put_var(name + "nfaces", &nfaces, {1});
@@ -171,9 +173,10 @@ write() const
     }
 
     // save all boundary nodes
+    fs.create_group("boundary_nodes");
     for(const auto &[node_name, bdry]: boundary_nodes) {
         int npts = bdry.npts;
-        std::string name = "bnodes_" + node_name;
+        std::string name = "boundary_nodes/" + node_name;
         fs.create_group(name);
         name += "/";
         fs.put_var(name + "npts", &npts, {1});
@@ -182,12 +185,6 @@ write() const
         // save node_ptr for each physics type
         fs.put_var(name + "node_ptr", bdry.node_ptr.data(), {nphysics + 1});
     }
-
-    // abc inner/ outer points
-    fs.put_var("npts_abs_inner", &npts_abs_inner, {1});
-    fs.put_var("npts_abs_outer", &npts_abs_outer, {1});
-    fs.put_var("abs_inner_nodes", abs_inner_nodes.data_handle(), {npts_abs_inner, 2});
-    fs.put_var("abs_outer_nodes", abs_outer_nodes.data_handle(), {npts_abs_outer, 2});
 
     // write communication boundaries
     int comm_size = nbr_indices.size();
@@ -371,13 +368,13 @@ read()
     std::vector<std::string> obj_names;
     for(int icoup = 0; icoup < (int) CouplingSurfaceType::COUNT; icoup ++) {  
         obj_names.clear();
-        fs.inquire_grp("coupling_" + coupling_surface_names[icoup], obj_names);  
+        fs.inquire_grp("coupling_surfaces/" + coupling_surface_names[icoup], obj_names);
 
         if(obj_names.size() > 0){
             if(myrank == 0) fmt::print("\nreading coupling surface {} ...\n", coupling_surface_names[icoup]);
             int nfaces;
             auto &discon = coupling_surfaces[icoup];
-            std::string name = "coupling_" + coupling_surface_names[icoup] + "/";
+            std::string name = "coupling_surfaces/" + coupling_surface_names[icoup] + "/";
             fs.get_var(name + "nfaces", &nfaces, {1});
             discon.initialize(nfaces);
             fs.get_var(name + "gll_nodes1", discon.gll_nodes1.data_handle(), {nfaces, NGLLSF});
@@ -390,19 +387,13 @@ read()
     }
 
     // read boundary surfaces
-    fs.inquire_grp("/", obj_names);
-    std::vector<std::string> surface_names;
-    for(const auto &obj_name: obj_names) {
-        if(obj_name.rfind("bdry_", 0) == 0) {
-            surface_names.push_back(obj_name.substr(5));
-        }
-    }
-    for(const auto &surface_name: surface_names) {
+    fs.inquire_grp("/boundary_surfaces", obj_names);
+    for(const auto &surface_name: obj_names) {
         int nfaces;
         boundary_surfaces.insert({surface_name, BoundaryFaces()});
         if(myrank == 0) fmt::print("\nreading boundary surface {} ...\n",surface_name);
         auto &bdry = boundary_surfaces[surface_name];
-        std::string name = "bdry_" + surface_name + "/";
+        std::string name = "boundary_surfaces/" + surface_name + "/";
         fs.get_var(name + "nfaces", &nfaces, {1});
         bdry.initialize(nfaces);
         fs.get_var(name + "gll_nodes", bdry.gll_nodes.data_handle(), {nfaces, NGLLSF});
@@ -415,18 +406,19 @@ read()
     }
 
     // read boundary nodes
-    std::vector<std::string> node_names;
-    for(const auto &obj_name: obj_names) {
-        if(obj_name.rfind("bnodes_", 0) == 0) {
-            node_names.push_back(obj_name.substr(7));
-        }
-    }
-    for(const auto &node_name: node_names) {
+    fs.inquire_grp("/boundary_nodes", obj_names);
+    // std::vector<std::string> node_names;
+    // for(const auto &obj_name: obj_names) {
+    //     if(obj_name.rfind("bnodes_", 0) == 0) {
+    //         node_names.push_back(obj_name.substr(7));
+    //     }
+    // }
+    for(const auto &node_name: obj_names) {
         int npts;
         boundary_nodes.insert({node_name, BoundaryNodes()});
         if(myrank == 0) fmt::print("\nreading boundary nodes {} ...\n",node_name);
         auto &bdry = boundary_nodes[node_name];
-        std::string name = "bnodes_" + node_name + "/";
+        std::string name = "boundary_nodes/" + node_name + "/";
         fs.get_var(name + "npts", &npts, {1});
         bdry.initialize(npts);
         fs.get_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
@@ -438,7 +430,7 @@ read()
     int nelmnts_abs_glob = (int)psum_glob(nelmnts_abs);
     if(myrank == 0){
         if(nelmnts_abs_glob > 0)
-        fmt::print("detecting CPML/Sponge regions: nelmnts_abs = {}\n",nelmnts_abs_glob); 
+        fmt::print("\ndetecting CPML/Sponge regions: nelmnts_abs = {}\n",nelmnts_abs_glob); 
     }
     fs.get_attr("ENABLE_PML",&ENABLE_PML,1);
     fs.get_attr("ENABLE_SPONGE",&ENABLE_SPONGE,1);
@@ -455,14 +447,6 @@ read()
 
     if(ENABLE_SPONGE) {
     }
-
-    // abc inner/ outer points
-    fs.get_var("npts_abs_inner", &npts_abs_inner, {1});
-    fs.get_var("npts_abs_outer", &npts_abs_outer, {1});
-    abs_inner_nodes = this->add<int>("abs_inner_nodes", npts_abs_inner, 2);
-    abs_outer_nodes = this->add<int>("abs_outer_nodes", npts_abs_outer, 2);
-    fs.get_var("abs_inner_nodes", abs_inner_nodes.data_handle(), {npts_abs_inner, 2});
-    fs.get_var("abs_outer_nodes", abs_outer_nodes.data_handle(), {npts_abs_outer, 2});
 
     // read communication boundaries
     if(myrank == 0) fmt::print("\nreading Communication layers ...\n");

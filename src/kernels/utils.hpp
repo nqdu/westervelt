@@ -27,7 +27,9 @@ void fill_abs_buffer(
     View<Real,2> f1,
     View<Real,2> f2,
     View<Real,3> field_abs_inner,
-    View<int,1> abs_inner_nodes,
+    int ipt_start,int elem_offset,
+    View<const int,2> node_ids,
+    View<const int,2> conn,
     bool write
 );
 

@@ -139,8 +139,6 @@ private:
     std::unique_ptr<RKSolid> rk_ptr;
 
     // pointers for checkpointing
-    int npts_abs_inner_;
-    View<int,1> abs_inner_nodes; // shape(npts_abs_inner)
     View<Real,3> field_abs_inner; // shape(npts_abs_inner,3,3): one step's displ,veloc,accel
     std::unique_ptr<WavefieldIO> wfio_ptr;
 

@@ -200,7 +200,7 @@ forward_simulation()
             if(myrank == 0){
                 float time_elapsed = std::chrono::duration<float>(end-start).count();
                 time_elapsed /= (it + 1);
-                fmt::print("\nfinished {} out of {}: {}%\n", it + 1, nt , it * 100. / (nt-1));
+                fmt::print("\nfinished {} out of {}: {:.2f}%\n", it + 1, nt , it * 100. / (nt-1));
                 fmt::print("average running time for each step is {} seconds\n", time_elapsed);
             }
             Real maxnorm = this -> check_stability();

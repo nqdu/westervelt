@@ -247,9 +247,10 @@ prepare_fixed_bc_(View<const int,2> h_conn)
     // add dirichlet condition to PML outside boundary
     if(mesh_->ENABLE_PML) {
         // force Dirichlet BC
-        for(int inode_pml = 0; inode_pml < mesh_->npts_abs_outer; inode_pml++){
-            int ielem = mesh_->abs_outer_nodes(inode_pml,0);
-            int igll3 = mesh_->abs_outer_nodes(inode_pml,1);
+        auto &bdry_outer = mesh_->boundary_nodes.at("abs_outer");
+        for(int inode_pml = 0; inode_pml < bdry_outer.npts; inode_pml++){
+            int ielem = bdry_outer.nodes_id(inode_pml,0);
+            int igll3 = bdry_outer.nodes_id(inode_pml,1);
             if(ielem < offset || ielem >= offset + nspec) {
                 continue; // skip if the element is not in this physics batch
             }
