@@ -62,6 +62,12 @@ gmt basemap $bounds  $proj -Bxaf -Byaf -BWSne -X13c
 gmt grdimage out_pml.grd  $bounds $proj -Cout1.cpt -E200
 cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.5c -Gyellow
 cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.5c -Gred
+gmt plot -W1p,black  << EOF
+-15 0 
+-15 -15
+15 -15
+15 0
+EOF
 #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
 gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
 

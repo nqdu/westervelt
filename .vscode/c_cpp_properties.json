@@ -31,7 +31,6 @@
                 "/opt/homebrew/opt/open-mpi/include",
                 "~/software/fmt/include",
                 "~/software/mdspan/include",
-                "~/code/c_fortran/westervelt/external/yaml-cpp/include"
             ],
             "defines": [],
             //"compilerPath": "/usr/local/cuda/bin/nvcc",

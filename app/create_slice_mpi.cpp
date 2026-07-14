@@ -102,10 +102,10 @@ int main(int argc,char *argv[]){
             continue;
         }
         if(myrank == irank) {
-            if(mesh.is_abs[ielem]){
-                iflag[i] = 1;
-                continue;
-            }
+            // if(mesh.is_abs[ielem]){
+            //     iflag[i] = 1;
+            //     continue;
+            // }
             for(int j = 0; j < 3; j ++) jaco(i,j) = ielem_loc[i*6+2+j];
         }
     }

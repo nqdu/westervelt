@@ -56,8 +56,8 @@ boundaries:
   
   # Number of elements to use for the damping layer
   abs_thickness:
-    x: [4, 4]             # [min, max]
-    y: [4, 4]
+    x: [2, 2]             # [min, max]
+    y: [2, 2]
     z: [2, 0]
 
 # ==============================================================================

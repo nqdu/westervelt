@@ -40,6 +40,8 @@ do
         vmin=$vmin0
         vmax=$vmax0
         let counter+=1
+        vmin=-50
+        vmax=50
     fi
     # vmin=-10
     # vmax=10
@@ -54,6 +56,12 @@ do
     cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.5c -Gyellow
     cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.5c -Gred
     #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
+    gmt plot -W1p,black  << EOF
+-17.5 0 
+-17.5 -17.5
+17.5 -17.5
+17.5 0
+EOF
     gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
 
     #gmt plot OUTPUT_FILES/sources.dat -Sa0.5c -Gyellow
@@ -64,5 +72,5 @@ done
 
 \rm *.grd *.cpt 
 \rm $file displ*.out
-convert -delay 40 -loop 0 snapshot_it*.jpg animation.gif
-\rm snapshot_it*.jpg
+magick -delay 40 -loop 0 snapshot_it*.jpg animation.gif
+#\rm snapshot_it*.jpg

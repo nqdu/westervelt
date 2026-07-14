@@ -1,4 +1,4 @@
 # GMT 6 Session common arguments shelf
-BEGIN GMT 6.6.0
-R	-17.497556/17.497556/-17.497556/0
+BEGIN GMT 6.5.0
+R	-20/20/-20/0
 END
