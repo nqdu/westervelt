@@ -178,6 +178,8 @@ void Mesh::prepare_pml_physical_bdry()
             int igll3 = myfaces.gll_nodes(ic,igll2);
             is_free = is_free && mask_free_surfaces(ielem,igll3);
         }
+        // debug
+        is_free = true; // we don't care about free surface, we keep all pml physical boundary
 
         if(mask_face(ielem_pml,i) && is_free){ // this face is in pml physical boundary and also in free surface
             bdry_pml.face_ielem[n] = ielem;

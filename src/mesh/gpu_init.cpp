@@ -38,6 +38,27 @@ void BoundaryFaces::to_device()
 
 }
 
+/**
+ * @brief copy boundary nodes data to device
+ *
+ */
+void BoundaryNodes::to_device()
+{
+    if(gpu::GPU_MODE) {
+        dm_dev_ptr = std::make_unique<DataManager>(detail::MemorySpace::Device);
+
+        // create device mirrors
+        d_nodes_id = dm_dev_ptr->add<int>("nodes_id", npts, 2);
+
+        // copy data to device
+        detail::deep_copy(d_nodes_id, nodes_id);
+    }
+    else {
+        // if not in GPU mode, just create device mirrors as host mirrors
+        d_nodes_id = nodes_id;
+    }
+}
+
 void CouplingFaces::to_device()
 {
     using constants::NGLLSF;
@@ -102,8 +123,11 @@ void Mesh::to_device()
         detail::deep_copy2D(d_jacodet, jacodet);
     }
 
-    // copy boudary faces and coupling faces to device
+    // copy boudary faces, boundary nodes and coupling faces to device
     for(auto &[name,bdry] : boundary_surfaces) {
+        bdry.to_device();
+    }
+    for(auto &[name,bdry] : boundary_nodes) {
         bdry.to_device();
     }
     for(auto &bdry : coupling_surfaces) {

@@ -170,6 +170,19 @@ write() const
         fs.put_var(name + "face_ptr", bdry.face_ptr.data(), {nphysics + 1});
     }
 
+    // save all boundary nodes
+    for(const auto &[node_name, bdry]: boundary_nodes) {
+        int npts = bdry.npts;
+        std::string name = "bnodes_" + node_name;
+        fs.create_group(name);
+        name += "/";
+        fs.put_var(name + "npts", &npts, {1});
+        fs.put_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
+
+        // save node_ptr for each physics type
+        fs.put_var(name + "node_ptr", bdry.node_ptr.data(), {nphysics + 1});
+    }
+
     // abc inner/ outer points
     fs.put_var("npts_abs_inner", &npts_abs_inner, {1});
     fs.put_var("npts_abs_outer", &npts_abs_outer, {1});
@@ -397,11 +410,32 @@ read()
         fs.get_var(name + "jacoSFw", bdry.jacoSFw.data_handle(), {nfaces, NGLLSF}); 
         fs.get_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
-        // sort the boundary faces 
+        // sort the boundary faces
         bdry.sort(elem_counts.data(),elem_offset.data(),nphysics);
     }
 
-    int nelmnts_abs_glob = (int)psum_glob(nelmnts_abs); 
+    // read boundary nodes
+    std::vector<std::string> node_names;
+    for(const auto &obj_name: obj_names) {
+        if(obj_name.rfind("bnodes_", 0) == 0) {
+            node_names.push_back(obj_name.substr(7));
+        }
+    }
+    for(const auto &node_name: node_names) {
+        int npts;
+        boundary_nodes.insert({node_name, BoundaryNodes()});
+        if(myrank == 0) fmt::print("\nreading boundary nodes {} ...\n",node_name);
+        auto &bdry = boundary_nodes[node_name];
+        std::string name = "bnodes_" + node_name + "/";
+        fs.get_var(name + "npts", &npts, {1});
+        bdry.initialize(npts);
+        fs.get_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
+
+        // sort the boundary nodes
+        bdry.sort(elem_counts.data(),elem_offset.data(),nphysics);
+    }
+
+    int nelmnts_abs_glob = (int)psum_glob(nelmnts_abs);
     if(myrank == 0){
         if(nelmnts_abs_glob > 0)
         fmt::print("detecting CPML/Sponge regions: nelmnts_abs = {}\n",nelmnts_abs_glob); 

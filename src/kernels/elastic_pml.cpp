@@ -350,7 +350,6 @@ void compute_pml_force_el(
     }
 
     const Real *__restrict hpT = libgll::hprimeT.data();
-    const Real *__restrict hp = libgll::hprime.data();
     const Real *__restrict wgll3d = libgll::wgll_elem.data();
     static_assert(NDIM == 3, "compute_strain_el is hardcoded for NDIM == 3");
 
@@ -392,6 +391,8 @@ void compute_pml_force_el(
         }
 
         // -------- step 2: heaviest part: contract stress with shape-function gradients --------
+
+#ifndef USE_CURVSYS
         // set grad to 0 for next step
         for(int i = 0; i < NDIM; i ++) {
         for(int j = 0; j < NDIM; j ++) {
@@ -425,12 +426,12 @@ void compute_pml_force_el(
         }
 
         // now compute \sum_b Q_ab Rs_{b} and \nosum Q_ab Rt_{b}, fill into M_rhs and forces
-        // for(int a = 0; a < NDIM; a ++) {
-        // for(int b = 0; b < NDIM; b ++) {
-        //     for(int q = 0; q < NGLLEM; ++q) {
-        //         pml_M_rhs(ispec_abs, a, b, q) = -grad[a][b][q] * Rtrans(ispec_abs, b, q);
-        //     }
-        // }}
+        for(int a = 0; a < NDIM; a ++) {
+        for(int b = 0; b < NDIM; b ++) {
+            for(int q = 0; q < NGLLEM; ++q) {
+                pml_M_rhs(ispec_abs, a, b, q) = -grad[a][b][q] * Rtrans(ispec_abs, b, q);
+            }
+        }}
         for(int q = 0; q < NGLLEM; ++q) {
             Real tempx = 0.0, tempy = 0.0, tempz = 0.0;
             for(int a = 0; a < NDIM; a ++) {
@@ -441,26 +442,62 @@ void compute_pml_force_el(
             }
             sh_force[0][q] = tempx; sh_force[1][q] = tempy; sh_force[2][q] = tempz;
         }
+#else
+        for(int a = 0; a < NDIM; a ++) {
+            for(int ic  = 0; ic < NDIM; ic ++) {
+            for(int b = 0; b < NDIM; b ++) {
+            for(int q = 0; q < NGLLEM; ++q) {
+               grad[ic][b][q] = Real(0);
+            }}}
 
-        // compute dsigma_{ij}/dx_j Rt(ispec_abs, j, q) and add to M_rhs(i,j,q)
-        for(int i = 0; i < NDIM; i ++) {
-            for(int j = 0; j < NDIM; j ++) {
-                int idx = V[i][j];
+            for(int ic = 0; ic < NDIM; ic ++) {
+                for(int b = 0; b < NDIM; b ++) {
+                    int ii = V[a][b];
+                    for(int c = 0; c < NDIM; c ++) {
+                    for(int q = 0; q < NGLLEM; ++q) {
+                        sh_u[b][c][q] = sigma_a[ii][q] * pml_BT(ispec_abs, c,ic, q);
+                    }}
 
-                detail::compute_du_3comps(
-                    &sigma_a[idx][0],
-                    hp, tempx_a, tempy_a, tempz_a
-                );
+                    detail::compute_dudxi_single(
+                        &sh_u[b][0][0], &sh_u[b][1][0], &sh_u[b][2][0],
+                        hpT, ic,
+                        tempx_a, tempy_a, tempz_a
+                    );
 
-                for(int q = 0; q < NGLLEM; ++q) {
-                    Real Rt = Rtrans(ispec_abs, j, q) / jacodet(ielem, q) / wgll3d[q];
-                    Real temp = tempx_a[q] * pml_BT(ispec_abs,j,0,q) + 
-                                tempy_a[q] * pml_BT(ispec_abs,j,1,q) + 
-                                tempz_a[q] * pml_BT(ispec_abs,j,2,q);
-                    pml_M_rhs(ispec_abs, i, j, q) = temp * Rt;
+                    for(int q = 0; q < NGLLEM; ++q) {
+                        grad[0][b][q] += tempx_a[q];
+                        grad[1][b][q] += tempy_a[q];
+                        grad[2][b][q] += tempz_a[q];
+                    }
                 }
             }
+
+            // sum over bc to get M_rhs and force
+            // M_rhs(l,a) = - \sum_{bc} grad[b][c] * Rtrans(l,b,c)
+            for(int q = 0; q < NGLLEM; ++q) {
+                Real tempx = 0., tempy = 0., tempz = 0.;
+                for(int b = 0; b < NDIM; b ++) {
+                for(int c = 0; c < NDIM; c ++) {
+                    tempx -= grad[b][c][q] * Rtrans(ispec_abs,(0*NDIM+b)*NDIM+c, q);
+                    tempy -= grad[b][c][q] * Rtrans(ispec_abs,(1*NDIM+b)*NDIM+c, q);
+                    tempz -= grad[b][c][q] * Rtrans(ispec_abs,(2*NDIM+b)*NDIM+c, q);
+                }}
+                pml_M_rhs(ispec_abs, 0, a, q) = tempx;
+                pml_M_rhs(ispec_abs, 1, a, q) = tempy;
+                pml_M_rhs(ispec_abs, 2, a, q) = tempz;
+            }
+
+            // force(a) = -sum_{bc} grad[b][c] * Rsum(b,c)  (single scalar for component a)
+            for(int q = 0; q < NGLLEM; ++q) {
+                Real fa = Real(0);
+                for(int b = 0; b < NDIM; b ++) {
+                for(int c = 0; c < NDIM; c ++) {
+                    fa -= grad[b][c][q] * Rsum(ispec_abs, (b*NDIM+c), q);
+                }}
+                sh_force[a][q] = fa;
+            }
         }
+#endif
 
         // save sigma to u
         for(int a = 0; a < NDIM; a ++) {
@@ -483,10 +520,10 @@ void compute_pml_force_el(
             const int inode = conn(ispec, q);
 
             // apply 1 / (jacodet * wgll3d) to M_rhs
-            // for(int i = 0; i < NDIM; i ++) {
-            // for(int j = 0; j < NDIM; j ++) {
-            //     pml_M_rhs(ispec_abs, i, j, q) /= (jacodet(ielem, q) * wgll3d[q]);
-            // }}
+            for(int i = 0; i < NDIM; i ++) {
+            for(int j = 0; j < NDIM; j ++) {
+                pml_M_rhs(ispec_abs, i, j, q) /= (jacodet(ielem, q) * wgll3d[q]);
+            }}
 
             // update M and force using M_rhs, M_rhs_prev and M
             Real tempx = sh_force[0][q], tempy = sh_force[1][q], tempz = sh_force[2][q];

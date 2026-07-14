@@ -257,6 +257,23 @@ prepare_fixed_bc_(View<const int,2> h_conn)
             int inode = h_conn(ispec,igll3);
             temp[inode] = 1; // mark this node as fixed
         }
+
+        // exclude overlap between free and pml outer boundary, as free surface has higher priority than pml outer boundary
+        if(bs_all.find("free") != bs_all.end()) {
+            auto &bdry = bs_all.at("free");
+            for(int iface = 0; iface < bdry.nfaces; iface ++) {
+                int ielem = bdry.face_ielem(iface);
+                if(ielem < offset || ielem >= offset + nspec) {
+                    continue; // skip if the element is not in this physics batch
+                }
+                int ispec = ielem - offset;
+                for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                    int igll3 = bdry.gll_nodes(iface,igll2);
+                    int ig = h_conn(ispec,igll3);
+                    temp[ig] = 0; // mark this node as free, as free surface has higher priority than pml outer boundary
+                }
+            }
+        }
     }
 
     // count the number of fixed nodes

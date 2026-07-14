@@ -47,6 +47,26 @@ private:
     std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
 };
 
+struct BoundaryNodes {
+    int npts = 0; // no. of nodes in this boundary
+    View<int,2> nodes_id; // node id for each physics type, shape(nnodes), ielem,igll3 = node_id(ipt,:) is the local gll index in the element
+
+    std::vector<int> node_ptr; // node id range: for physics i, [node_ptr[i],node_ptr[i+1])
+
+    // device mirrors
+    View<int,2> d_nodes_id; // node id for each physics type, shape(elemid,igll3), igll3 is the local gll index in the element
+
+    BoundaryNodes() : npts(0) {};
+    void initialize(int npts_in);
+    void to_device();
+
+    void sort(const int *elem_counts, const int *elem_offset, int nphysics);
+
+private:
+    std::unique_ptr<DataManager> dm_ptr;
+    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
+};
+
 
 enum class CouplingSurfaceType {
     AC_EL = 0, // air/fluid-solid coupling
@@ -164,7 +184,10 @@ public:
 
     // Boundary surfaces
     std::unordered_map<std::string,BoundaryFaces> boundary_surfaces; // boundary surfaces, key is surface name, value is boundary face info for this surface
-    
+
+    // Boundary nodes
+    std::unordered_map<std::string,BoundaryNodes> boundary_nodes; // boundary nodes, key is boundary name, value is boundary node info for this boundary
+
     // coupling surfaces
     std::array<CouplingFaces, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surfaces; // coupling surfaces for different coupling types, index by CouplingSurfaceType
     const std::array<std::string, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surface_names = {"ac_el","el_el"};

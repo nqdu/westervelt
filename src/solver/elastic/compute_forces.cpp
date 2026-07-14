@@ -77,7 +77,7 @@ compute_forces(Real t,bool send_stage)
             model, pml_grad, nk_ptr->pml_grad_prev, pml_mem_N, \
             pml_mem_M, nk_ptr->pml_time_coef, Rsum, Rtrans,  \
             nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev, \
-            phy_bc.elem_lookup, phy_bc.conn,bdry.gll_nodes,bdry.d_jacoSFw, \
+            phy_bc.elem_lookup, phy_bc.face_lookup,bdry.gll_nodes,bdry.d_jacoSFw, \
             bdry.d_norm, mesh_->d_jacodet,pml_BT, conn, accel, \
             ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml);
     // compute internal forces at regular elements

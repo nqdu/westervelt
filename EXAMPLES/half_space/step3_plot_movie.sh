@@ -40,8 +40,8 @@ do
         vmin=$vmin0
         vmax=$vmax0
         let counter+=1
-        vmin=-50
-        vmax=50
+        vmin=-10
+        vmax=10
     fi
     # vmin=-10
     # vmax=10

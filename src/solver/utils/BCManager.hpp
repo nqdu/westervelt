@@ -26,14 +26,14 @@ private:
 };
 
 struct DirichletBC : public BoundaryBCBase {
-    // saved in disk: [u][v][a], all are of the shape (nt_dump, nfaces,NGLLSF,ncomp)
-    View<Real,3> u,v,a; // boundary condition field, shape(nt_dump, nfaces*NGLLSF*ncomp)
+    // saved in disk: [u][v][a], all are of the shape (nfaces,NGLLSF,ncomp)
+    View<Real,3> u,v,a; // boundary condition field, shape(nfaces*NGLLSF*ncomp)
 
 };
 
 struct NeumannBC : public BoundaryBCBase {
-    // traction vector, shape(nt_dump, nfaces*NGLLSF*ncomp)
-    View<Real,3> traction; // boundary condition field, shape(nt_dump, nfaces*NGLLSF*ncomp)
+    // traction vector, shape(nfaces*NGLLSF*ncomp)
+    View<Real,3> traction; // boundary condition field, shape(nfaces*NGLLSF*ncomp)
 };
 
 struct DiscontinuityBC : public BoundaryBCBase {

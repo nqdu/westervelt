@@ -244,7 +244,7 @@ def main():
     t = fio["t"]
     displ = fio["u"]  # shape(3,nt)
     #displ[0,:] *= -1  # flip X component to match the simulation's coordinate system
-    displ = displ.T * 1.0e5  # shape(nt,3)
+    displ = displ.T * 1.0 # shape(nt,3)
     
     # read synthetic seismograms from simulation
     displ_syn = displ * 0

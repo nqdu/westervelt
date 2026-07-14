@@ -113,8 +113,90 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
 
 
 /**
+ * @brief allocate space for boundary nodes only on host
+ *
+ * @param npts_in # of nodes
+ */
+void BoundaryNodes::
+initialize(int npts_in)
+{
+    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+
+    npts = npts_in;
+    nodes_id = dm_ptr->add<int>("nodes_id", npts, 2);
+}
+
+/**
+ * @brief sort by physics-based order: physics 1, physics 2, ..., physics n, and then by element index
+ * @param elem_counts elem counts for each material type
+ * @param elem_offset elem offset for each material type
+ * @param nphysics # of physics types
+ */
+void BoundaryNodes::sort(const int *elem_counts, const int *elem_offset, int nphysics)
+{
+    // classify an element into its physics/material batch: material m owns the
+    // contiguous range [elem_offset[m], elem_offset[m] + elem_counts[m]).
+    // Elements that match no batch (shouldn't happen for valid mesh data) sort
+    // last, after all real materials.
+    auto material_of = [&](int ielem) {
+        for(int m = 0; m < nphysics; ++m) {
+            if(ielem >= elem_offset[m] && ielem < elem_offset[m] + elem_counts[m]) {
+                return m;
+            }
+        }
+        std::string info = "Element " + std::to_string(ielem) + " does not belong to any material batch";
+        mpi::abort(info);
+        return nphysics; // unreachable: mpi::abort terminates; keeps the lambda well-defined
+    };
+
+    // sort key per node: (physics order, element index, original node index)
+    struct NodeKey { int imat, ielem, ipt; };
+    std::vector<NodeKey> keys(npts);
+    for(int i = 0; i < npts; ++i) {
+        const int ielem = nodes_id(i,0);
+        keys[i] = NodeKey{material_of(ielem), ielem, i};
+    }
+
+    // sort by physics 1, physics 2, ..., physics n, and then by element index
+    std::sort(keys.begin(), keys.end(), [](const NodeKey &a, const NodeKey &b) {
+        if(a.imat != b.imat) return a.imat < b.imat;
+        return a.ielem < b.ielem;
+    });
+
+    // create new array to hold sorted data
+    std::vector<int> sorted_nodes_id(npts * 2);
+    for(int i = 0; i < npts; ++i) {
+        const int original_index = keys[i].ipt;
+        sorted_nodes_id[i * 2 + 0] = nodes_id(original_index,0);
+        sorted_nodes_id[i * 2 + 1] = nodes_id(original_index,1);
+    }
+
+    // save node_ptr for each physics/material type, shape(nmaterials + 1), CSR
+    // index: material m's nodes are keys[node_ptr[m] .. node_ptr[m+1]). keys is
+    // sorted by (imat, ielem), so each material occupies one contiguous block;
+    // materials with zero nodes get a zero-width range (node_ptr[m] == node_ptr[m+1]).
+    node_ptr.assign(nphysics + 1, npts);
+    node_ptr[0] = 0;
+    int next_mat = 0;
+    for(int i = 0; i < npts; ++i) {
+        while(next_mat < keys[i].imat) {
+            node_ptr[next_mat + 1] = i;
+            ++next_mat;
+        }
+    }
+    while(next_mat < nphysics) {
+        node_ptr[next_mat + 1] = npts;
+        ++next_mat;
+    }
+
+    // copy to the original array
+    memcpy(nodes_id.data_handle(), sorted_nodes_id.data(), sizeof(int) * npts * 2);
+}
+
+
+/**
  * @brief allocate space for Coupling faces only on host
- * 
+ *
  * @param nfaces_in # of faces
  */
 void CouplingFaces::
