@@ -299,8 +299,8 @@ add_subdirectory(${PROJECT_SOURCE_DIR}/src/share)
 # gpu and shared reference each other's symbols (gpu uses mpi:: from shared;
 # shared's DataManager uses gpu::GPU_MODE/copy2D). Declare the static-library
 # # cycle so CMake emits them correctly (repeated) on every link line.
-# target_link_libraries(gpu    shared)
-# target_link_libraries(shared gpu)
+target_link_libraries(gpu    shared)
+target_link_libraries(shared gpu)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/generate_mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/database)
