@@ -96,6 +96,43 @@ compute_dudxi_single(
     }
 }
 
+template <int DIR,typename T >
+inline void
+compute_dchidxi_single_impl_(
+    const T* __restrict chi,
+    const T* __restrict h,
+    T *__restrict dchidxi)
+{
+    static_assert(DIR >= 0 && DIR < NDIM, "compute_dudxi_dir: DIR must be 0, 1 or 2");
+    constexpr int NG  = NGLL;
+    constexpr int NG2 = NG * NG;
+    constexpr int stride = (DIR == 0) ? 1 : (DIR == 1) ? NG : NG2;
+
+    for (int k = 0; k < NG; ++k) {
+    for (int j = 0; j < NG; ++j) {
+    for (int i = 0; i < NG; ++i) {
+        const int out = k * NG2 + j * NG + i;
+
+        // derivative-matrix row and contraction base for this direction
+        const T* __restrict hp;
+        int base;
+        if constexpr (DIR == 0) { hp = h + i * NG; base = k * NG2 + j * NG; }
+        else if constexpr (DIR == 1) { hp = h + j * NG; base = k * NG2 + i; }
+        else { hp = h + k * NG; base = j * NG + i; }
+
+        T sum0 = T(0);
+
+        for (int p = 0; p < NG; ++p) {
+            const int idx = base + p * stride;
+            const T hval = hp[p];
+
+            sum0 += chi[idx] * hval;
+        }
+
+        dchidxi[out] = sum0;
+    }}}
+}
+
 /**
  * @brief Single-point derivative of a scalar field chi along one reference
  *        direction ic (0=xi, 1=eta, 2=zeta) at GLL node (i,j,k). Host counterpart
@@ -106,27 +143,14 @@ inline void
 compute_dchidxi_single(
     const T* __restrict chi,
     const T* __restrict h,
-    int i, int j, int k,
     int ic, // 0,1,2 for xi,eta,zeta component
-    T &dchidxi)
+    T *__restrict dchidxi)
 {
-    constexpr int NG = NGLL;
-    constexpr int NG2 = NG * NG;
-
-    const int base_x = k * NG2 + j * NG;
-    const int base_y = k * NG2 + i;
-    const int base_z = j * NG  + i;
-
-    const T* __restrict hp = nullptr;
-    int base = 0;
-    int stride = 0;
-    if (ic == 0)      { hp = h + i * NG; base = base_x; stride = 1;   }
-    else if (ic == 1) { hp = h + j * NG; base = base_y; stride = NG;  }
-    else              { hp = h + k * NG; base = base_z; stride = NG2; }
-
-    dchidxi = T(0);
-    for (int p = 0; p < NG; ++p) {
-        dchidxi += chi[base + p * stride] * hp[p];
+    switch (ic) {
+        case 0: compute_dchidxi_single_impl_<0>(chi, h, dchidxi); break;
+        case 1: compute_dchidxi_single_impl_<1>(chi, h, dchidxi); break;
+        case 2: compute_dchidxi_single_impl_<2>(chi, h, dchidxi); break;
+        default: break;
     }
 }
 

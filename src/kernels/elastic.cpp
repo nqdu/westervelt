@@ -51,6 +51,9 @@ void compute_internal_force_el_gpu(
  * @param jacomat shape (nspec, NDIM, NDIM, NGLLEM),
  *                jacomat(e, a, b, q) = d xi_a / d x_b
  * @param conn    shape (nspec, NGLLEM)
+ * @param elem_look_up_wd shape (nspec), mapping from element index to  discontinuity element index, -1 if not on weak discontinuity
+ * @param conn_wd shape (nspec_wd, NGLLEM), connectivity for weak discontinuity elements
+ * @param displ_wd shape (nspec_wd, NGLLSF, NDIM), displacements on weak discontinuity elements
  * @param strain  shape (nspec, 6, NGLLEM)
  * @param pml_grad shape (nspec_abs, NDIM, NDIM, NGLLEM) gradient of shape function in PML, used for computing strain in PML
  * @param ispec_start starting spec index (inclusive)

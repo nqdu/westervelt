@@ -10,12 +10,27 @@ namespace kernels
 {
 
 void compute_displ_ac(View<const Real,1> chi,
-                       View<const Real,4> jacomat,
-                       View<const int,2>  conn,
-                       View<Real,3>       displ,
-                       int ispec_start,
-                       int nspec_used,
-                       int offset);
+                      View<const Real,2> xrho,
+                      View<const Real,4> jacomat,
+                      View<const int,2>  conn,
+                      View<const int,1> elem_look_up_wd,
+                      View<const int,2> conn_wd,
+                      View<const Real,2> chi_wd,
+                      View<Real,3>       displ,
+                      View<Real,3> pml_chi_grad,
+                      int ispec_start,
+                      int nspec_used,
+                      int offset, 
+                      int offset_pml,bool PML);
+
+
+void compute_internal_force_ac(
+    View<const Real,3> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset);
 
 void update_attenuation_memory_ac(
     View<const Real,3> displ,

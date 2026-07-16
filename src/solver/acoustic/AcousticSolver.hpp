@@ -53,7 +53,7 @@ public:
 
     // wavefield
     View<Real,1> chi,dchi,ddchi; // shape(ndof)
-    View<Real,3> displ; // shape(nspec,3,NGLLEM)
+    View<Real,3> displ; // shape(nspec,NDIM,NGLLEM)
     View<Real,1> rmassinv; // shape(ndof)
 
     // events
@@ -118,9 +118,6 @@ private:
 
     // boundary conditions
     std::unique_ptr<BCManager> bc_ptr;
-
-    // gpu mode
-    bool gpu_mode_ = false;
 
     // data manager for host/device transfer
     DataManager dm_;

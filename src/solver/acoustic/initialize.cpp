@@ -67,9 +67,8 @@ void AcousticSolver::build(
     param = param_in;
 
     // get gpu mode
-    gpu_mode_ = gpu::GPU_MODE;
     // set data manager to use GPU
-    if(gpu_mode_) {
+    if(gpu::GPU_MODE) {
         dm_ = DataManager(detail::MemorySpace::Device);
         dm_host_ = DataManager(detail::MemorySpace::Pinned);
     }
@@ -90,13 +89,13 @@ void AcousticSolver::build(
 
     // allocate space for dof_lookup and conn
     int N = constants::NGLLEM;
-    if(gpu_mode_) {
+    if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
     dof_lookup = dm_.add<int>("AcousticSolver/dof_lookup", mesh_->ndof);
     conn = dm_.add<int>("AcousticSolver/conn", nspec, N);
     detail::memset(conn,0);
-    if(gpu_mode_) {
+    if(gpu::GPU_MODE) {
         h_dof_lookup = dm_host_.add<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
         h_conn = dm_host_.add<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
     }
@@ -273,7 +272,7 @@ setup_sources_receivers(const SeisOBS &system)
 
     // get padded row length for device event/receiver terms
     int N = NGLLEM;
-    if(gpu_mode_) {
+    if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
 
@@ -444,7 +443,6 @@ prepare_checkpoint_files()
                 npts_abs_inner, npts_I_should
             ));
         }
-
 
         // copy to device
         field_abs_inner = dm_.add<Real>("AcousticSolver/field_abs_inner", npts_abs_inner, 3); // one step: chi,dchi,ddchi
