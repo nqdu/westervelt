@@ -2,7 +2,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/io/IO.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 int main (int argc, char** argv) {
     namespace wsem = WaveSem3D;

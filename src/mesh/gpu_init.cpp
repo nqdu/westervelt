@@ -1,7 +1,7 @@
 #include "mesh/Mesh.hpp"
 #include "constants.hpp"
 
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D {
 

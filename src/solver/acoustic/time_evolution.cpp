@@ -2,7 +2,7 @@
 #include "solver/acoustic/seismogram_internal.hpp"
 #include "share/mpi/mpi.hpp"
 #include "kernels/utils.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <fmt/core.h>
 

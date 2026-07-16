@@ -5,7 +5,7 @@
 #include "solver/utils/memory_variables.hpp"
 #include "mesh/PhysicsType.hpp"
 #include "share/mpi/mpi.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <fmt/format.h>
 

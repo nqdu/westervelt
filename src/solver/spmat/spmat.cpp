@@ -3,7 +3,7 @@
 #include "constants.hpp"
 
 #include "solver/spmat/spmat_blas.hpp"   // real kernels (USE_GPU) or no-op stubs (CPU build)
-#include "gpu/gpu.hpp"          // kernels::GPU_MODE
+#include "share/gpu/gpu.hpp"          // kernels::GPU_MODE
 
 #include <algorithm>
 #include <cmath>

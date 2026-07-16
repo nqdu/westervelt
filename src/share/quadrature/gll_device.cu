@@ -1,5 +1,5 @@
 #include "share/quadrature/libgll.hpp"
-#include "gpu/gpu.hpp"   // gpu::GPU_MODE
+#include "share/gpu/gpu.hpp"   // gpu::GPU_MODE
 
 namespace WaveSem3D
 {

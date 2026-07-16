@@ -10,8 +10,8 @@
 #include <unordered_map>
 
 #ifdef USE_GPU
-#include "gpu/gpu.hpp"     // gpu::GPU_MODE / gpu::gpuStream_t
-#include "gpu/utils.cuh"   // gpu::allocate / allocateHost / deallocate / gpuErrchk
+#include "share/gpu/gpu.hpp"     // gpu::GPU_MODE / gpu::gpuStream_t
+#include "share/gpu/utils.cuh"   // gpu::allocate / allocateHost / deallocate / gpuErrchk
 #endif
 
 namespace WaveSem3D

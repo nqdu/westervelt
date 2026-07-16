@@ -1,5 +1,5 @@
 #include "solver/timescheme/TimeScheme.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include "kernels/timescheme.hpp"
 

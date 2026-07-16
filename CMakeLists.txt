@@ -74,15 +74,6 @@ elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 set(CMAKE_VERBOSE_MAKEFILE OFF)
 
-# gpu and shared are intentionally circular static libraries (see their
-# mutual target_link_libraries below), so every consumer's link line legally
-# repeats them. Apple's linker (ld-prime, default since Xcode 15) warns about
-# repeated static-library paths even though it resolves them correctly;
-# silence that specific warning rather than breaking the intentional cycle.
-if(APPLE)
-  add_link_options(-Wl,-no_warn_duplicate_libraries)
-endif()
-
 # double
 if(USE_DOUBLE)
     add_definitions(-DUSE_DOUBLE)
@@ -293,14 +284,9 @@ include_directories(${PROJECT_SOURCE_DIR}/src  ${PROJECT_SOURCE_DIR}/include )
 message(STATUS "CXX COMPILE FLAGS = ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}")
 
 # directories
-add_subdirectory(${PROJECT_SOURCE_DIR}/src/gpu)
+# gpu sources (resource.cpp, utils.cuh) now live under src/share/gpu and are
+# compiled into the `shared` library directly, so no separate gpu target.
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/share)
-
-# gpu and shared reference each other's symbols (gpu uses mpi:: from shared;
-# shared's DataManager uses gpu::GPU_MODE/copy2D). Declare the static-library
-# # cycle so CMake emits them correctly (repeated) on every link line.
-target_link_libraries(gpu    shared)
-target_link_libraries(shared gpu)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/generate_mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/database)

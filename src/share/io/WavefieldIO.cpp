@@ -1,7 +1,7 @@
 #include "share/io/WavefieldIO.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <fmt/core.h>
 #include <type_traits>

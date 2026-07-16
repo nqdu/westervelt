@@ -1,7 +1,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/acoustic.hpp"
 #include "kernels/mxm.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D
 {

@@ -1,6 +1,6 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/constituitive.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include "kernels/mxm.hpp"
 

@@ -2,11 +2,11 @@
 #include "share/mpi/mpi.hpp"
 
 #include "constants.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include "kernels/halo.hpp"
 
 #ifdef USE_GPU  
-#include "gpu/utils.cuh"
+#include "share/gpu/utils.cuh"
 #endif
 
 #include <cstring>

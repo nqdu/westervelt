@@ -1,6 +1,6 @@
 #include "kernels/coupling_impl.hpp"
 #include "constants.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D {
 namespace kernels {

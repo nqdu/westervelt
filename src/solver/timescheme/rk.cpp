@@ -1,7 +1,7 @@
 #include "solver/timescheme/TimeScheme.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include "kernels/timescheme.hpp"
 
 #include <yaml-cpp/yaml.h>

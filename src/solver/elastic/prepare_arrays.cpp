@@ -3,7 +3,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <fmt/format.h>
 

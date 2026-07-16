@@ -1,7 +1,7 @@
 #include "kernels/bc_impl.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "constants.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D
 {

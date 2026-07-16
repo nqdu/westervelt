@@ -4,7 +4,7 @@
 #include "mesh/PhysicsType.hpp"
 #include "kernels/bc_impl.hpp"
 
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <yaml-cpp/yaml.h>
 #include <fmt/core.h>

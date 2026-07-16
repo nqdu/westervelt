@@ -3,7 +3,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 
 

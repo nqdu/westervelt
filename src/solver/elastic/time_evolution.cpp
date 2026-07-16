@@ -1,5 +1,5 @@
 #include "solver/elastic/ElasticSolver.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include <fmt/core.h>
 
 namespace WaveSem3D

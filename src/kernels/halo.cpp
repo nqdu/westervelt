@@ -1,5 +1,5 @@
 #include "kernels/halo.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D {
 

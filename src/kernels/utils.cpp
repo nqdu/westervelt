@@ -1,4 +1,4 @@
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 #include "tensor.hpp"
 

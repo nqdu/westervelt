@@ -5,7 +5,7 @@
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
 #include "mesh/PhysicsType.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include "solver/utils/memory_variables.hpp"
 

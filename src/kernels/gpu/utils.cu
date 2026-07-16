@@ -1,5 +1,5 @@
-#include "gpu/utils.cuh"
-#include "gpu/gpu.hpp"
+#include "share/gpu/utils.cuh"
+#include "share/gpu/gpu.hpp"
 #include "tensor.hpp"
 #include "numerical.hpp"
 

@@ -2,7 +2,7 @@
 #define _WAVESEM_KERNELS_CONSTITUITIVE_HPP
 
 #include "tensor.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include "numerical.hpp"
 
 // 1. Setup the dual-targeting macro
