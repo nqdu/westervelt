@@ -99,21 +99,22 @@ public:
     // communication halos
     std::unique_ptr<PhysicsHalo> halo_ptr;
 
+
+    // Newmkark Arrays
+    std::unique_ptr<NewmarkSolid> nk_ptr;
+
+    // Runge-Kutta arrays
+    std::unique_ptr<RKSolid> rk_ptr;
+
+    // boundary conditions
+    std::unique_ptr<BCManager> bc_ptr;
+
 private: 
     const Mesh *mesh_;
     const MaterialSolid *mat_solid_;
     const MaterialDatabase *mat_db_;
     int elem_offset_; // element offset in this slice
     int cnt_reg_mpi_, cnt_pml_mpi_, cnt_reg_inner_, cnt_pml_inner_; // counts for mpi and inner elements
-
-    // host buffers for io
-    View<Real,2> h_displ_,h_veloc_,h_accel_;
-
-    // host buffer for strains
-    View<Real,3> h_strain_;
-
-    // host buffer for seismograms
-    View<Real,3> h_seismo_d_,h_seismo_a_,h_seismo_v_,h_seismo_st_;
 
     // scale factors, backup
     Real SCALE_RHO,SCALE_MODULUS;
@@ -132,18 +133,10 @@ private:
     View<Real,4> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
     View<Real,4> pml_BT; // B.T matrix for PML, shape(nspec_abs,NDIM,NDIM,NGLLEM) B[a,b] = jacomat[b,a] * jacodet * wgll3d
     
-    // Newmkark Arrays
-    std::unique_ptr<NewmarkSolid> nk_ptr;
 
-    // Runge-Kutta arrays
-    std::unique_ptr<RKSolid> rk_ptr;
 
     // pointers for checkpointing
-    View<Real,3> field_abs_inner; // shape(npts_abs_inner,3,3): one step's displ,veloc,accel
     std::unique_ptr<WavefieldIO> wfio_ptr;
-
-    // boundary conditions
-    std::unique_ptr<BCManager> bc_ptr;
 
     // gpu mode
     bool gpu_mode_ = false;
@@ -155,6 +148,15 @@ private:
 
 
 public:
+    // host buffers for io
+    View<Real,2> h_displ,h_veloc,h_accel;
+
+    // host buffer for strains
+    View<Real,3> h_strain;
+
+    // host buffer for seismograms
+    View<Real,3> h_seismo_d,h_seismo_a,h_seismo_v,h_seismo_st;
+
     // constructor
     ElasticSolver() = default;
 
@@ -185,7 +187,7 @@ public:
     void invert_mass_matrix();
 
     // iteration 
-    void newmark(int iphase);
+    void newmark_update(int iphase);
     void runge_kutta(int istage,int iphase);
 
     // iterate for one time step
@@ -196,14 +198,15 @@ public:
     void exchange_send();
     void exchange_recv();
 
-    //IO 
+    //IO
     void write_snapshot(int it);
+    void sync_snapshot();
     void write_seismograms(int it) const;
     void read_adj_source();
 
     // field operations
     void assemble_global_field(const std::string &name, Real *glob_field) const;
-    
+
     // for save forward option
     void read_subsample_field(int it);
     void write_subsample_field(int it);
@@ -215,6 +218,9 @@ public:
 
     // compute seismograms on stations
     void compute_seismograms(int it);
+
+     // strain computation
+    void compute_strain();
 
     void finalize();
 
@@ -240,27 +246,6 @@ private:
 
     // taper
     void apply_taper();
-
-     // strain computation
-    void compute_strain();
-    template<bool PML>
-    void compute_strain_impl(int startid,int count,int offset, int offset_pml);
-
-    // wrap functions for compute_forces
-    void compute_assemble_noatt(bool send_stage);
-    void compute_assemble_att(bool send_stage);
-
-    // template functions for compute_forces for newmark time scheme
-    template<bool PML,bool ANISO,bool RK>
-    void compute_forces_impl(int startid,int count,int offset, int offset_pml);
-    
-    template<bool ANISO,bool RK>
-    void compute_forces_att_impl(
-        int startid,int count,int offset);
-
-    // newmark
-    void compute_forces_att_impl(int ispec);
-    void compute_forces_impl(int ispec);
 
     // host-device transfer for gpu solver
     void sync_host();

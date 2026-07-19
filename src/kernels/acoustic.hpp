@@ -20,8 +20,8 @@ void compute_displ_ac(View<const Real,1> chi,
                       View<Real,3> pml_chi_grad,
                       int ispec_start,
                       int nspec_used,
-                      int offset, 
-                      int offset_pml,bool PML);
+                      int offset,
+                      int offset_pml,bool PML,bool gpu_mode = false);
 
 
 void compute_internal_force_ac(
@@ -30,7 +30,25 @@ void compute_internal_force_ac(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,1>       force,
-    int ispec_start, int nspec_used, int offset);
+    int ispec_start, int nspec_used, int offset,bool gpu_mode = false);
+
+void compute_pml_force_ac(
+    View<const Real,2> xrho,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<const Real,2> jacodet,
+    View<const Real,4> pml_BT,
+    View<const int,2>  conn,
+    View<Real,3> pml_chi_grad,
+    View<Real,3> pml_chi_grad_prev,
+    View<Real,3> pml_mem_N,
+    View<Real,3> pml_mem_M,
+    View<Real,3> pml_M_rhs,
+    View<Real,3> pml_M_rhs_prev,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,bool gpu_mode = false);
 
 void update_attenuation_memory_ac(
     View<const Real,3> displ,
@@ -39,7 +57,7 @@ void update_attenuation_memory_ac(
     View<Real,4> att_mem_eps,
     int nsls,
     int ispec_start,
-    int nspec_used);
+    int nspec_used,bool gpu_mode = false);
 
 void assemble_internal_force_iso_ac(
     View<const Real,3> displ,
@@ -49,7 +67,7 @@ void assemble_internal_force_iso_ac(
     View<Real,1> ddchi,
     int ispec_start,
     int nspec_used,
-    int elem_offset);
+    int elem_offset,bool gpu_mode = false);
 
 void assemble_internal_force_visco_ac(
     View<const Real,3> displ,
@@ -62,7 +80,7 @@ void assemble_internal_force_visco_ac(
     int nsls,
     int ispec_start,
     int nspec_used,
-    int elem_offset);
+    int elem_offset,bool gpu_mode = false);
 
 } // namespace kernels
 } // namespace WaveSem3D

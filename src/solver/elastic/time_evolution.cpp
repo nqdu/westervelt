@@ -18,6 +18,27 @@ exchange_recv()
 }
 
 void ElasticSolver::
+newmark_update(int iphase)
+{
+    if(iphase == 0) {
+        // first stage of newmark
+        nk_ptr->update(0,param.dt);
+
+        // apply dirichlet boundary conditions to displ
+        bc_ptr->apply_dirichlet(displ,conn,0);
+    } 
+    else {
+        // second stage of newmark
+        nk_ptr->update(1,param.dt);
+
+        // apply dirichlet boundary conditions to velocity
+        bc_ptr->apply_dirichlet(veloc,conn,1);
+    }
+}
+
+
+
+void ElasticSolver::
 iterate_time(int it,bool interp_seismograms)
 {
     // some parameters
@@ -51,20 +72,10 @@ iterate_time(int it,bool interp_seismograms)
     bc_ptr->read();
 
     // first stage of newmark
-    nk_ptr -> update(0,dt);
-
-    // apply fixed and dirichlet boundary conditions
-    bc_ptr->apply_dirichlet(it,displ,conn,0);
-    bc_ptr->apply_fixed(it,displ,conn);
+    this -> newmark_update(0);
 
     // compute internal forces at MPI boundaries and add source terms
-    this -> compute_forces(t,true);
-
-    // apply neumann boundary conditions, as an surface integral 
-    bc_ptr->apply_neumann(it,accel,conn);
-
-    // apply discontinuity boundary conditions, as an surface integral
-    bc_ptr->apply_discontinuity_force(it,mat_solid_->d_xrho, accel, conn);
+    this -> compute_forces(t,true);;
 
     // send data for halo exchange
     this -> exchange_send();
@@ -78,16 +89,8 @@ iterate_time(int it,bool interp_seismograms)
     // apply inverse mass matrix
     this -> invert_mass_matrix();
 
-    // fixed and dirichlet boundary conditions for acceleration
-    bc_ptr->apply_dirichlet(it,accel,conn,2);
-    bc_ptr->apply_fixed(it,accel,conn);
-
     // second stage of newmark
-    nk_ptr->update(1,dt);
-
-    // apply fixed and dirichlet boundary conditions
-    bc_ptr->apply_dirichlet(it,veloc,conn,1);
-    bc_ptr->apply_fixed(it,veloc,conn);
+    this -> newmark_update(1);
 
     // update seismograms
     if(interp_seismograms && SIMU_TYPE == 'F') {
@@ -126,8 +129,8 @@ iterate_time_rk(int it,bool interp_seismograms)
         Real t = t0 + rk_ptr->gamma[istage] * dt; 
 
         // set zero
-        detail::memset(accel, 0,gpu::stream_compute);
-        detail::memset(rk_ptr->dy, 0, gpu::stream_compute);
+        detail::fill(accel, 0,gpu::stream_compute);
+        detail::fill(rk_ptr->dy, 0, gpu::stream_compute);
 
         // apply stiff matrix and add source terms to accel
         // first only update accel on outer elements

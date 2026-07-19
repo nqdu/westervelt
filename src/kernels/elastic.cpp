@@ -1,6 +1,5 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/constituitive.hpp"
-#include "share/gpu/gpu.hpp"
 
 #include "kernels/mxm.hpp"
 
@@ -69,13 +68,13 @@ void compute_strain_el(View<const Real,2> displ,
                        View<const Real,3> displ_wd,
                        View<Real,3>       strain,
                        View<Real,4>       pml_grad,
-                       int ispec_start, int nspec_used, 
-                       int offset, int offset_pml,bool PML)
+                       int ispec_start, int nspec_used,
+                       int offset, int offset_pml,bool PML,bool gpu_mode)
 {
 
     if (nspec_used <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_strain_el_gpu(displ, jacomat, conn, elem_look_up_wd, conn_wd, displ_wd, strain, pml_grad,
                               ispec_start, nspec_used, offset, offset_pml,PML);
         return;
@@ -98,7 +97,7 @@ void compute_strain_el(View<const Real,2> displ,
 
         // copy displacements at every GLL point of this element
         for(int q = 0; q < NGLLEM; ++q) {
-            const int ig = conn(ielem, q);
+            const int ig = conn(ispec, q);
             for(int ic = 0; ic < NDIM; ++ic) {
                 u[ic][q] = displ(ig, ic);
             }
@@ -191,11 +190,11 @@ void compute_internal_force_el(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,2>       force,
-    int ispec_start, int nspec_used, int offset)
+    int ispec_start, int nspec_used, int offset,bool gpu_mode)
 {
     if(nspec_used <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_internal_force_el_gpu(model, strain, jacodet, jacomat, conn, force,
                                       ispec_start, nspec_used, offset);
         return;
@@ -289,7 +288,7 @@ void compute_internal_force_el(
         View<const Real,4> jacomat, \
         View<const int,2>  conn, \
         View<Real,2>       force, \
-        int ispec_start, int nspec_used, int offset);
+        int ispec_start, int nspec_used, int offset,bool gpu_mode);
 
 INSTANTIATE_MODEL(IsoLinearElastic)
 INSTANTIATE_MODEL(AnisoLinearElastic)

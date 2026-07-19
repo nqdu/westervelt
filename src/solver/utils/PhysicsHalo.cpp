@@ -160,7 +160,8 @@ async_send(View<const Real, 2> data)
     kernels::halo_pack_buffer(
         nbr_indices,
         buf_sd,
-        data
+        data,
+        gpu::GPU_MODE
     );
 
     // -------------------------------------------------------------
@@ -242,7 +243,8 @@ async_update(View<Real, 2> data)
     kernels::halo_unpack_buffer(
         nbr_indices,
         buf_rv,
-        data
+        data,
+        gpu::GPU_MODE
     );
 
     // Wait for sends to complete so buffers are safe to reuse on next call

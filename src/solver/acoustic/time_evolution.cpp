@@ -13,28 +13,34 @@ namespace WaveSem3D {
 
 void AcousticSolver::exchange_send()
 {
-    if(halo_ptr == nullptr) {
-        return;
-    }
-    if(ndof <= 0) {
-        return;
-    }
-
     View<Real,2> ddchi_vec(ddchi.data_handle(), ndof, 1);
     halo_ptr->async_send(ddchi_vec);
 }
 
 void AcousticSolver::exchange_recv()
 {
-    if(halo_ptr == nullptr) {
-        return;
-    }
-    if(ndof <= 0) {
-        return;
-    }
-
     View<Real,2> ddchi_vec(ddchi.data_handle(), ndof, 1);
     halo_ptr->async_update(ddchi_vec);
+}
+
+void AcousticSolver::newmark_update(int iphase)
+{
+    if(iphase == 0) {
+        // first stage of newmark
+        nk_ptr->update(0,param.dt);
+
+        // apply dirichlet boundary conditions to displ
+        View<Real,2> chi_2d(chi.data_handle(), ndof, 1);
+        bc_ptr->apply_dirichlet(chi_2d, conn, 0);
+    } 
+    else {
+        // second stage of newmark
+        nk_ptr->update(1,param.dt);
+
+        // apply dirichlet boundary conditions to veloc
+        View<Real,2> dchi_2d(dchi.data_handle(), ndof, 1);
+        bc_ptr->apply_dirichlet(dchi_2d, conn, 1);
+    }
 }
 
 void AcousticSolver::iterate_time(int it, bool interp_seismograms)
@@ -51,9 +57,14 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
     // read subsampled wavefield from disk for backward simulation
     if(param.SAVE_FWD && SIMU_TYPE == 'B') {
         if((it + 1) % param.NT_SAMP == 0) {
-            this->read_subsample_field(it);
+            this -> read_subsample_field(it);
+
+            // compute strain for backward simulation, since we don't compute forces in PML for backward simulation, we need to compute strain here to update the memory variables in PML
+            this -> compute_displ();
         }
-        return;
+
+        // for backward simulation, we need to read the wavefield from disk and overwrite the current wavefield, so we don't need to compute forces and update the wavefield
+        return; 
     }
 
     // copy PML field back to wavefield for force computation
@@ -65,23 +76,10 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
     bc_ptr->read();
 
     // first stage of newmark
-    nk_ptr->update(0, dt);
-
-    // apply fixed and dirichlet boundary conditions to the potential
-    View<Real,2> chi_vec(chi.data_handle(), ndof, 1);
-    View<Real,2> dchi_vec(dchi.data_handle(), ndof, 1);
-    View<Real,2> ddchi_vec(ddchi.data_handle(), ndof, 1);
-    bc_ptr->apply_dirichlet(it, chi_vec, conn, 0);
-    bc_ptr->apply_fixed(it, chi_vec, conn);
+    this -> newmark_update(0);
 
     // compute internal forces at MPI boundaries and add source terms
-    this->compute_forces(t, true);
-
-    // apply neumann boundary conditions
-    bc_ptr->apply_neumann(it, ddchi_vec, conn);
-
-    // apply discontinuity boundary conditions
-    bc_ptr->apply_discontinuity_force(it, mat_fluid_->d_xrho, ddchi_vec, conn);
+    this-> compute_forces(t, true);
 
     // send data for halo exchange
     this->exchange_send();
@@ -95,16 +93,9 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
     // apply inverse mass matrix
     this->invert_mass_matrix();
 
-    // fixed and dirichlet boundary conditions for the second derivative
-    bc_ptr->apply_dirichlet(it, ddchi_vec, conn, 2);
-    bc_ptr->apply_fixed(it, ddchi_vec, conn);
-
     // second stage of newmark
-    nk_ptr->update(1, dt);
+    this -> newmark_update(1);
 
-    // apply fixed and dirichlet boundary conditions to the first derivative
-    bc_ptr->apply_dirichlet(it, dchi_vec, conn, 1);
-    bc_ptr->apply_fixed(it, dchi_vec, conn);
 
     // update seismograms
     if(interp_seismograms && SIMU_TYPE == 'F') {
@@ -122,30 +113,26 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
     }
 }
 
+/**
+ * @brief forward simulation function, including time iteration and seismogram computation
+ */
 void AcousticSolver::forward_simulation()
 {
-    if(mesh_ == nullptr || nk_ptr == nullptr) {
-        throw std::runtime_error("AcousticSolver::forward_simulation requires initialized mesh and time scheme");
-    }
-    if(mesh_->ENABLE_PML) {
-        throw std::runtime_error(
-            "AcousticSolver::forward_simulation does not support ENABLE_PML yet; disable PML for acoustic runs"
-        );
-    }
-
     const int nt = param.nt;
     const int myrank = mpi::rank();
     auto start = std::chrono::steady_clock::now();
 
     for(int it = 0; it < nt; ++it) {
-        this->iterate_time(it, true);
+        this -> iterate_time(it, true);
 
-        if(acoustic::detail::should_write_seismogram_chunk(it, param.nt, param.NT_SEISMO)) {
-            this->write_seismograms(it);
+        // write seismograms
+        if(it == nt-1 || (it + 1) % param.NT_SEISMO == 0) {
+            this -> write_seismograms(it);
         }
 
-        if(param.SAVE_SNAPSHOT && (((it + 1) % param.NT_SNAP == 0) || it == nt - 1)) {
-            this->write_snapshot(it);
+        // save snapshot
+        if(param.SAVE_SNAPSHOT && ((it + 1)% param.NT_SNAP == 0 || it == nt-1)) {
+            this -> write_snapshot(it);
         }
 
         if(it == 4 || (it + 1) % param.NT_CHECK == 0 || it == nt - 1) {
@@ -154,7 +141,7 @@ void AcousticSolver::forward_simulation()
                 float time_elapsed = std::chrono::duration<float>(end - start).count();
                 time_elapsed /= static_cast<float>(it + 1);
                 const Real progress = (nt > 1) ? (it * 100.0 / (nt - 1)) : 100.0;
-                fmt::print("\nfinished {} out of {}: {}%\n", it + 1, nt, progress);
+                fmt::print("\nfinished {} out of {}: {:.2f}%\n", it + 1, nt, progress);
                 fmt::print("average running time for each step is {} seconds\n", time_elapsed);
             }
 

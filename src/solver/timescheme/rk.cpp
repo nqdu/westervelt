@@ -56,9 +56,9 @@ init(size_t n_) {
     dy = dm_.add<Real>("RK/dy",n);
 
     // set 0
-    detail::memset(y,0);
-    detail::memset(y_rk,0);
-    detail::memset(dy,0);
+    detail::fill(y,0);
+    detail::fill(y_rk,0);
+    detail::fill(dy,0);
 }
 
 /**
@@ -87,7 +87,7 @@ void RKTimeScheme::update(int istage, int iphase, Real dt) {
     const Real beta = this -> beta[istage];
 
     // implementation here
-    kernels::RK_update(iphase, dt, y, y_rk, dy,alpha, beta);
+    kernels::RK_update(iphase, dt, y, y_rk, dy,alpha, beta, gpu::GPU_MODE);
 
 }
 

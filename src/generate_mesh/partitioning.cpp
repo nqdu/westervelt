@@ -2,7 +2,7 @@
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
 
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include "generate_mesh/MeshParams.hpp"
 #include "generate_mesh/metis_interface.hpp"
@@ -52,7 +52,7 @@ partition(){
         }
 
         partition_metis(ibool_skel,is_pml.data(),
-                        elem_phy_type.data(),
+                        elem_mat_type.data(),
                         nprocs,discon_elems,
                         eparts.data(),contact_points_2d);
 
@@ -98,7 +98,7 @@ int create_mesh_coloring(View<const int, 2> ibool, int *colors);
  * @param ielem_index_global global element index to be sorted
  * @return std::vector<std::array<int,5>> layout info for each material, = (start_index, cnt_reg_mpi, cnt_reg_inner, cnt_pml_mpi, cnt_pml_inner)
  */
-static std::vector<PhysicsBatch>
+static std::vector<MaterialBatch>
 sort_global_index(
     const uint8_t *is_abs,
     bool ENABLE_PML,
@@ -109,7 +109,7 @@ sort_global_index(
 )
 {   
     // layout info
-    std::vector<PhysicsBatch>  layouts(nmaterials);
+    std::vector<MaterialBatch>  layouts(nmaterials);
     for(auto &lt : layouts){
         lt = {0,0,0,0,0};
     } 
@@ -155,7 +155,7 @@ sort_global_index(
     for(int i = 0; i < nelmnts; i ++) {
         int iel_g = ielem_index_global[i];
         int id = mat_type[iel_g];
-        PhysicsBatch &lt = layouts[id];
+        MaterialBatch &lt = layouts[id];
 
         // increatement
         int score = get_type_score(iel_g);
@@ -216,8 +216,8 @@ get_mesh_structrue(Mesh &mesh)
         is_abs.data(),
         ABS_TYPE == 2,
         is_inner_elemnts.data(),
-        elem_phy_type.data(),
-        (int) PhysicsType::SIZE,
+        elem_mat_type.data(),
+        (int) MaterialType::SIZE,
         ielem_index_global
     );
 
@@ -229,7 +229,7 @@ get_mesh_structrue(Mesh &mesh)
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         int ielemg = ielem_index_global[ielem];
         mesh.is_abs[ielem] = is_abs[ielemg];
-        mesh.elem_phy_type[ielem] = elem_phy_type[ielemg];
+        mesh.elem_mat_type[ielem] = elem_mat_type[ielemg];
         mesh.elem_mat_id[ielem] = elem_mat_id[ielemg];
         if(mesh.is_abs[ielem]) nelmnts_abs_loc += 1;
     }

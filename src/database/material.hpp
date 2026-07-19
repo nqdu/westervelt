@@ -3,7 +3,7 @@
 
 #include "numerical.hpp"
 #include "DataManager.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <memory>
 #include <map>
@@ -14,10 +14,10 @@ namespace WaveSem3D
 
 struct MaterialBase {
     // functions
-    MaterialBase(PhysicsType mat_type) : type(mat_type) {}
+    MaterialBase(MaterialType mat_type) : type(mat_type) {}
     virtual ~MaterialBase() {}
 
-    PhysicsType type; // material type id
+    MaterialType type; // material type id
     int nelmnts; // number of elements for this material
     static constexpr int NSLS = 5;
 
@@ -73,7 +73,7 @@ public:
     View<Real,2> d_scale_kappa,d_scale_mu; // device scale factor for modulus, shape(nelmnts,NGLL3PAD)
     View<Real,3> d_Dfactor_k,d_Dfactor_m; // device scale factor for memory variables, shape(nelmnts,NSLS,NGLL3PAD)
 
-    MaterialSolid() : MaterialBase(PhysicsType::SOLID) {}
+    MaterialSolid() : MaterialBase(MaterialType::SOLID) {}
 
     // overloaded virtual functions
     virtual void read_gll() override;
@@ -118,7 +118,7 @@ public:
     View<Real,2> d_scale_kappa; // scale factor for modulus, shape(nelmnts,NGLL3PAD)
     View<Real,3> d_Dfactor_k; // scale factor for memory variables, shape(nelmnts,NSLS,NGLL3PAD)
 
-    MaterialFluid() : MaterialBase(PhysicsType::FLUID) {};
+    MaterialFluid() : MaterialBase(MaterialType::FLUID) {};
 
     void initialize(int nelmnts_in,bool att);
 
@@ -142,7 +142,7 @@ public:
 // temperature-dependent material properties
 struct MaterialTemperature : public MaterialBase {
     // note the heat covers the whole domain (nelments_all)
-    View<Real,2> xCv; // specific heat capacity, shape(nelmnts_all,NGLLEM)
+    View<Real,2> Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLLEM)
     View<Real,3> xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLLEM), anisotropic thermal conductivity
 
     // average temperature for each element

@@ -1,5 +1,4 @@
 #include "kernels/timescheme.hpp"
-#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D
 {
@@ -89,10 +88,10 @@ void newmark_update(
     Real dt,
     View<Real,1> u,
     View<Real,1> v,
-    View<Real,1> a
+    View<Real,1> a,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         newmark_update_gpu(istage, dt, u, v, a);
         return;
     }
@@ -136,10 +135,10 @@ void RK_update(
     View<Real,1> y_rk,
     View<Real,1> dy,
     Real alpha,
-    Real beta
+    Real beta,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         RK_update_gpu(iphase, dt, y, y_rk, dy, alpha, beta);
         return;
     }
@@ -160,10 +159,10 @@ void RK_update(
 /// @brief implicit Newmark predictor (host/OpenMP); see header for semantics
 void newmark_implicit_predict(
     Real dt, Real beta, Real gamma,
-    View<Real,1> u, View<Real,1> v, View<const Real,1> a
+    View<Real,1> u, View<Real,1> v, View<const Real,1> a,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         newmark_implicit_predict_gpu(dt, beta, gamma, u, v, a);
         return;
     }
@@ -180,10 +179,10 @@ void newmark_implicit_predict(
 /// @brief implicit Newmark corrector (host/OpenMP); see header for semantics
 void newmark_implicit_correct(
     Real dt, Real beta, Real gamma,
-    View<Real,1> u, View<Real,1> v, View<const Real,1> a
+    View<Real,1> u, View<Real,1> v, View<const Real,1> a,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         newmark_implicit_correct_gpu(dt, beta, gamma, u, v, a);
         return;
     }

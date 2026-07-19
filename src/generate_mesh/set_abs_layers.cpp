@@ -1,5 +1,5 @@
 #include "generate_mesh/MeshParams.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
 #include <iostream>
@@ -271,7 +271,7 @@ set_abs_parameters(Mesh &mesh)
         bdry_outer.nodes_id(ipt,0) = std::get<0>(abs_outer_nodes[ipt]);
         bdry_outer.nodes_id(ipt,1) = std::get<1>(abs_outer_nodes[ipt]);
     }
-    bdry_outer.sort(mesh.elem_counts.data(),mesh.elem_offset.data(),(int)PhysicsType::SIZE);
+    bdry_outer.sort(mesh.elem_counts.data(),mesh.elem_offset.data(),(int)MaterialType::SIZE);
 
     // preparing boundaries
     if(myrank == 0) fmt::print("\npreparing ABS inner/outer boundaries ...\n");

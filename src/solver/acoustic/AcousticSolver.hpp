@@ -32,6 +32,26 @@ struct NewmarkFluid: public NewmarkTimeScheme {
     void init_att(int nspec);
 };
 
+struct RKFluid: public RKTimeScheme {
+    using RKTimeScheme::RKTimeScheme; // inherit constructors
+    size_t n_pml, n_att;
+    View<Real,4> pml_mem_dN; // dN variable shape(nspec_abs,NDIM/NDIM^2,NGLLEM) or shape(nspec_abs,NDIM,NDIM,NGLLEM)
+    View<Real,4> pml_mem_dM; // dM variable  shape(nspec_abs,NDIM,NGLLEM)
+    View<Real,4> pml_mem_N_rk, pml_mem_M_rk; // shape as above
+    View<Real,4> pml_time_coef; // rk beta coefs shape(nspec_abs,1,NDIM,NGLLEM)
+
+    // rk variables for displ and veloc
+    View<Real,1> chi_rk,dchi_rk;
+
+    // memory variables for attenuation
+    View<Real,4> att_mem_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
+    View<Real,4> att_mem_deps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
+
+    RKFluid() = default;
+    void init_pml(int nspec_abs);
+    void init_att(int nspec);
+};
+
 class AcousticSolver
 {
 public:
@@ -85,12 +105,19 @@ public:
     // Newmark arrays
     std::unique_ptr<NewmarkFluid> nk_ptr;
 
+    // RK arrays
+    std::unique_ptr<RKFluid> rk_ptr;
+
     // seismograms
     View<Real,2> seismo_p; // shape(nt_seismo,nrecvs_loc)
     View<Real,3> seismo_d; // displacement,  shape(nt_seismo,nrecvs_loc,3)
 
     // communication halos
     std::unique_ptr<PhysicsHalo> halo_ptr;
+
+
+    // boundary conditions
+    std::unique_ptr<BCManager> bc_ptr;
 
 private:
     const Mesh *mesh_ = nullptr;
@@ -99,31 +126,28 @@ private:
     int elem_offset_ = 0; // element offset in this slice
     int cnt_reg_mpi_ = 0, cnt_pml_mpi_ = 0, cnt_reg_inner_ = 0, cnt_pml_inner_ = 0; // counts for mpi and inner elements
 
-    // host buffers for io
-    View<Real,1> h_chi_,h_dchi_,h_ddchi_;
-
-    // host buffer for strains
-    View<Real,3> h_displ_;
-
-    // host buffer for seismograms
-    View<Real,3> h_seismo_d_;
-    View<Real,2> h_seismo_p_;
-
     // scale factors, backup
     Real SCALE_RHO = 0.0, SCALE_MODULUS = 0.0;
 
     // pointers for checkpointing
-    View<Real,2> field_abs_inner; // shape(npts_abs_inner,3): one step's chi,dchi,ddchi
     std::unique_ptr<WavefieldIO> wfio_ptr;
 
-    // boundary conditions
-    std::unique_ptr<BCManager> bc_ptr;
 
     // data manager for host/device transfer
     DataManager dm_;
     DataManager dm_host_;  // for pinned memory allocation
 
 public:
+    // host buffers for io
+    View<Real,1> h_chi,h_dchi,h_ddchi;
+
+    // host buffer for strains
+    View<Real,3> h_displ;
+
+    // host buffer for seismograms
+    View<Real,3> h_seismo_d;
+    View<Real,2> h_seismo_p;
+
     // constructor
     AcousticSolver() = default;
 
@@ -154,7 +178,7 @@ public:
     void invert_mass_matrix();
 
     // iteration
-    void newmark(int iphase);
+    void newmark_update(int iphase);
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false);
@@ -165,6 +189,7 @@ public:
 
     //IO
     void write_snapshot(int it);
+    void sync_snapshot();
     void write_seismograms(int it) const;
     void read_adj_source();
 
@@ -176,6 +201,10 @@ public:
     void write_subsample_field(int it);
     void write_final_slice() const;
     void read_final_slice();
+
+
+    // displ/
+    void compute_displ();
 
     // stability function
     Real check_stability() const;
@@ -202,9 +231,6 @@ private:
 
     // add source
     void add_source_terms(Real t);
-
-    // displ/
-    void compute_displ();
 
     // host-device transfer for gpu solver
     void sync_host();

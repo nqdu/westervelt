@@ -24,9 +24,9 @@ void NewmarkTimeScheme::init(size_t n_) {
     a = dm_.add<Real>("Newmark/a",n);
 
     // set 0
-    detail::memset(u,0);
-    detail::memset(v,0);
-    detail::memset(a,0);
+    detail::fill(u,0);
+    detail::fill(v,0);
+    detail::fill(a,0);
 ;}
 
 /**
@@ -43,7 +43,7 @@ NewmarkTimeScheme::NewmarkTimeScheme(size_t n_) {
  * @param dt time step (may be negative for backward/adjoint time stepping)
  */
 void NewmarkTimeScheme::update(int istage, Real dt) {
-    kernels::newmark_update(istage, dt, u, v, a);
+    kernels::newmark_update(istage, dt, u, v, a, gpu::GPU_MODE);
 }
 
 } // namespace WaveSem3D

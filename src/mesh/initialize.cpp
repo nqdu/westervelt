@@ -223,13 +223,13 @@ initialize(int nfaces_in)
  * @param nelmnts_in # of elements 
  */
 void Mesh:: 
-initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
+initialize(int nelmnts_in, const std::vector<MaterialBatch> &layout)
 {
     using namespace constants;
 
     // copy input variables
     nelmnts = nelmnts_in; 
-    physics_batches = layout;
+    material_batches = layout;
 
     // resize connectivity matrix and jacobian
     conn = this->add<int>("conn", nelmnts, NGLLEM);
@@ -237,7 +237,7 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
     jacodet = this->add<Real>("jacodet", nelmnts, NGLLEM);
 
     // element material type
-    elem_phy_type.resize(nelmnts);
+    elem_mat_type.resize(nelmnts);
     elem_mat_id.resize(nelmnts);
 
     // resize flags
@@ -251,11 +251,11 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
     skelcoord = this->add<double>("skelcoord", nelmnts, NCTRLEM, NDIM);
 
     // check if has material
-    int nmaterials = layout.size();
-    elem_offset.resize(nmaterials);
-    has_physics.resize(nmaterials);
-    elem_counts.resize(nmaterials);
-    for(int imat = 0; imat < nmaterials; imat ++) {
+    int nmats = layout.size();
+    elem_offset.resize(nmats);
+    has_material.resize(nmats);
+    elem_counts.resize(nmats);
+    for(int imat = 0; imat < nmats; imat ++) {
         elem_offset[imat] = layout[imat].start_index;
 
         // get locally no of special elements
@@ -265,7 +265,7 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
         // check globally if has this material
         int nspec_mat_glob = 0;
         mpi::allreduce(&nspec_mat,&nspec_mat_glob,1,MPI_SUM);
-        has_physics[imat] = (nspec_mat_glob > 0);
+        has_material[imat] = (nspec_mat_glob > 0);
 
         // store element counts
         elem_counts[imat] = nspec_mat;
@@ -392,7 +392,7 @@ build_global_connectivity(
     std::vector<int> global_id_lookup(ndof);
 
     // loop each material and fill in the global connectivity
-    const int nmaterials = physics_batches.size();
+    const int nmaterials = material_batches.size();
     std::vector<int> dof_per_mat(nmaterials + 1, 0);
     for(int im = 0; im < nmaterials; im ++) {
         int ndof_mat = this -> build_material_dof_table(im, global_id_lookup.data()); 
@@ -433,7 +433,7 @@ void Mesh::create_global_neighbor_info(
     g_nbr_ptr[0] = 0;
 
     // loop each material and fill in the global connectivity
-    const int nmaterials = physics_batches.size();
+    const int nmaterials = material_batches.size();
     std::vector<int> dof_per_mat(nmaterials + 1, 0);
     std::vector<int> global_id_lookup(ndof);
 

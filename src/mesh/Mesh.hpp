@@ -110,7 +110,7 @@ private:
     std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
 };
 
-struct PhysicsBatch {
+struct MaterialBatch {
     int start_index = 0; // Index in x_loc
     
     // The 4 Split Counts
@@ -135,13 +135,13 @@ public:
     Real EARTH_RADIUS;
 
     // element offset for each physics type
-    std::vector<PhysicsBatch> physics_batches; 
-    std::vector<int> elem_offset; // shape(nphysics), element offset for each physics type
-    std::vector<uint8_t> has_physics; // shape(nphysics)
-    std::vector<int> elem_counts;     // element counts for each physics type, shape(nphysics)
+    std::vector<MaterialBatch> material_batches; 
+    std::vector<int> elem_offset; // shape(MaterialType::SIZE), element offset for each material type
+    std::vector<uint8_t> has_material; // shape(MaterialType::SIZE), has_material[mat_type] = 1 if this material type is used in this mesh
+    std::vector<int> elem_counts;     // element counts for each material type, shape(MaterialType::SIZE)
 
     // Material flag
-    std::vector<int> elem_phy_type; // shape(nelmnts), physics type for each element
+    std::vector<int> elem_mat_type; // shape(nelmnts), material type for each element
     std::vector<int> elem_mat_id; // shape(nelmnts), material tag for each element
     std::vector<int> mat_id_list; // list of material ids used in this mesh
 
@@ -206,7 +206,7 @@ public:
     }
 
     // functions
-    void initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout);
+    void initialize(int nelmnts_in, const std::vector<MaterialBatch> &layout);
     void initialize_abs(int nelmnts_abs_in,bool enable_pml,bool enable_taper);
 
     // functions to detect elemnts

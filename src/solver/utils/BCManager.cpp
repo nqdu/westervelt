@@ -1,7 +1,7 @@
 #include "solver/utils/BCManager.hpp"
 #include "share/io/IO.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 #include "kernels/bc_impl.hpp"
 
 #include "share/gpu/gpu.hpp"
@@ -70,9 +70,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
     // get suffix for current physics_id, and get the filename for boundary condition fields
     std::string suffix = "";
-    if (physics_id == (int)PhysicsType::SOLID) {
+    if (physics_id == (int)MaterialType::SOLID) {
         suffix = "_el";
-    } else if (physics_id == (int)PhysicsType::FLUID) {
+    } else if (physics_id == (int)MaterialType::FLUID) {
         suffix = "_fl";
     } else {
         fmt::print("Error: unsupported physics type for boundary condition!\n");
@@ -223,7 +223,7 @@ prepare_fixed_bc_(View<const int,2> h_conn)
     const auto &bs_all = mesh_->boundary_surfaces;
     if(need_external_file_) {
         std::string bc_name = "fixed";
-        if(physics_id_ == (int)PhysicsType::FLUID) {
+        if(physics_id_ == (int)MaterialType::FLUID) {
             bc_name = "free"; 
         }
         if(bs_all.find(bc_name) != bs_all.end()) {
@@ -260,7 +260,7 @@ prepare_fixed_bc_(View<const int,2> h_conn)
         }
 
         // exclude overlap between free and pml outer boundary, as free surface has higher priority than pml outer boundary
-        if(bs_all.find("free") != bs_all.end()) {
+        if(bs_all.find("free") != bs_all.end() && physics_id_ == (int)MaterialType::SOLID) {
             auto &bdry = bs_all.at("free");
             for(int iface = 0; iface < bdry.nfaces; iface ++) {
                 int ielem = bdry.face_ielem(iface);
@@ -400,10 +400,10 @@ void BCManager::prepare_pml_phy_bc_(View<const int,2> h_conn)
     // This function is a placeholder for preparing PML physical boundary conditions
     // Currently, it does nothing, but it can be implemented in the future if needed
     auto &bdry_pml = mesh_->boundary_surfaces.at("pml_phy");
-    int cnt_reg_mpi_ = mesh_->physics_batches[physics_id_].cnt_reg_mpi;
-    int cnt_pml_mpi_ = mesh_->physics_batches[physics_id_].cnt_pml_mpi;
-    int cnt_reg_inner_ = mesh_->physics_batches[physics_id_].cnt_reg_inner;
-    int cnt_pml_inner_ = mesh_->physics_batches[physics_id_].cnt_pml_inner;
+    int cnt_reg_mpi_ = mesh_->material_batches[physics_id_].cnt_reg_mpi;
+    int cnt_pml_mpi_ = mesh_->material_batches[physics_id_].cnt_pml_mpi;
+    int cnt_reg_inner_ = mesh_->material_batches[physics_id_].cnt_reg_inner;
+    int cnt_pml_inner_ = mesh_->material_batches[physics_id_].cnt_pml_inner;
     int nspec = mesh_->elem_counts[physics_id_];
     int elem_offset_ = mesh_->elem_offset[physics_id_];
     int myrank = mpi::rank();
@@ -583,7 +583,6 @@ void BCManager::read()
 
 void BCManager::
 apply_dirichlet(
-    int it,
     View<Real,2> field, View<const int,2> conn,
     int deriv)
 {
@@ -600,14 +599,14 @@ apply_dirichlet(
         ncomp_, bdry.face_ielem,
         bdry.gll_nodes, conn,
         (deriv == 0) ? dirichlet_bc.u : (deriv == 1) ? dirichlet_bc.v : dirichlet_bc.a,
-        field
+        field,
+        gpu::GPU_MODE
     );
 
 }
 
 void BCManager::
 apply_neumann(
-    int it,
     View<Real,2> field, View<const int,2> conn)
 {
     // apply neumann boundary condition to the field
@@ -623,27 +622,27 @@ apply_neumann(
         ncomp_, bdry.d_face_ielem,
         bdry.d_gll_nodes, bdry.d_jacoSFw, conn,
         neumann_bc.traction,
-        field
+        field,
+        gpu::GPU_MODE
     );
 
 }
 
 void BCManager::
 apply_fixed(
-    int it,
     View<Real,2> field, View<const int,2> conn)
 {
     if(fixed_bc_nodes.extent(0) <= 0) return ; // no fixed boundary condition
 
     kernels::apply_dirichlet_zero(
         fixed_bc_nodes,
-        field
+        field,
+        gpu::GPU_MODE
     );
 }
 
 void BCManager::
 apply_discontinuity_force(
-    int it,
     View<const Real,2> xrho,
     View<Real,2> field, View<const int,2> conn)
 {
@@ -659,7 +658,8 @@ apply_discontinuity_force(
         bdry.d_gll_nodes, bdry.d_jacoSFw, conn,
         mesh_->d_jacodet, xrho,
         discontinuity_bc.a, discontinuity_bc.traction,
-        field
+        field,
+        gpu::GPU_MODE
     );
 }
 

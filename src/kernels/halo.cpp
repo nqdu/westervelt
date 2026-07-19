@@ -1,5 +1,4 @@
 #include "kernels/halo.hpp"
-#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D {
 
@@ -19,10 +18,10 @@ void halo_unpack_buffer_gpu(
 void halo_pack_buffer(
     View<int, 1> nbr_indices,
     View<Real, 2> buf_sd,
-    View<const Real, 2> data
+    View<const Real, 2> data,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         halo_pack_buffer_gpu(nbr_indices, buf_sd, data);
         return;
     }
@@ -40,11 +39,11 @@ void halo_pack_buffer(
 void halo_unpack_buffer(
     View<const int, 1> nbr_indices,
     View<const Real, 2> buf_rv,
-    View<Real, 2> data
+    View<Real, 2> data,bool gpu_mode
 )
 {
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         halo_unpack_buffer_gpu(nbr_indices, buf_rv, data);
         return;
     }

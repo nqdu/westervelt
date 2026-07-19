@@ -1,6 +1,5 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/mxm.hpp"
-#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D
 {
@@ -122,11 +121,11 @@ void compute_displ_ac(View<const Real,1> chi,
                       View<Real,3> pml_chi_grad,
                       int ispec_start,
                       int nspec_used,
-                      int offset, 
-                      int offset_pml,bool PML
+                      int offset,
+                      int offset_pml,bool PML,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_displ_ac_gpu(
             chi, xrho, jacomat, conn, elem_look_up_wd, conn_wd, chi_wd,
             displ, pml_chi_grad, ispec_start, nspec_used, offset, offset_pml,PML
@@ -174,15 +173,15 @@ void compute_displ_ac(View<const Real,1> chi,
             Real dchi_dy = dchidxi[1][q];
             Real dchi_dz = dchidxi[2][q];
 
-            Real tempx = dchi_dx * jacomat(ielem,1,1,q) + 
-                         dchi_dy * jacomat(ielem,2,1,q) + 
-                         dchi_dz * jacomat(ielem,3,1,q);
-            Real tempy = dchi_dx * jacomat(ielem,1,2,q) +
-                         dchi_dy * jacomat(ielem,2,2,q) +
-                         dchi_dz * jacomat(ielem,3,2,q);
-            Real tempz = dchi_dx * jacomat(ielem,1,3,q) +
-                         dchi_dy * jacomat(ielem,2,3,q) +
-                         dchi_dz * jacomat(ielem,3,3,q);
+            Real tempx = dchi_dx * jacomat(ielem,0,0,q) + 
+                         dchi_dy * jacomat(ielem,1,0,q) + 
+                         dchi_dz * jacomat(ielem,2,0,q);
+            Real tempy = dchi_dx * jacomat(ielem,0,1,q) +
+                         dchi_dy * jacomat(ielem,1,1,q) +
+                         dchi_dz * jacomat(ielem,2,1,q);
+            Real tempz = dchi_dx * jacomat(ielem,0,2,q) +
+                         dchi_dy * jacomat(ielem,1,2,q) +
+                         dchi_dz * jacomat(ielem,2,2,q);
 
             displ(ispec, 0, q) = tempx * rhoinv;
             displ(ispec, 1, q) = tempy * rhoinv;
@@ -198,8 +197,7 @@ void compute_displ_ac(View<const Real,1> chi,
 }
 
 /**
- * @brief compute internal force at every GLL point, given the displacement at every GLL point.
- * 
+ * @brief compute internal force at each dof
  * @param displ displacement at every GLL point, shape (nspec, NDIM, NGLLEM)
  * @param jacodet determinant of jacobian matrix, shape (nspec, NGLLEM)
  * @param jacomat jacobian matrix, shape (nspec, NDIM, NDIM, NGLLEM) jaco(a,b) = d xi_a / d x_b
@@ -215,9 +213,9 @@ void compute_internal_force_ac(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,1>       force,
-    int ispec_start, int nspec_used, int offset)
+    int ispec_start, int nspec_used, int offset,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_internal_force_ac_gpu(displ, jacodet, jacomat, conn, force,
                                       ispec_start, nspec_used, offset);
         return;
@@ -231,44 +229,32 @@ void compute_internal_force_ac(
     const Real* __restrict hpT = libgll::hprimeT.data();
     alignas(32) Real u[NDIM][NGLLEM];
     alignas(32) Real temp[NDIM][NGLLEM];
-    alignas(32) Real sh_force[NGLLEM];
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
 
-        // fetch weighted displacement at every GLL point of this element
-        for(int a = 0; a < NDIM; ++a) {
-            for(int q = 0; q < NGLLEM; ++q) {
-                Real J = jacodet(ielem, q) * wgll3d[q];
-                u[a][q] = displ(ispec, a, q) * J;
-            }
-        }
-
-        // set sh_force to 0
+        // fill u with displ values for this element
         for(int q = 0; q < NGLLEM; ++q) {
-            sh_force[q] = 0;
-        }
+            Real J = wgll3d[q] * jacodet(ielem, q);
+            Real u0[NDIM] = { displ(ispec, 0, q), displ(ispec, 1, q), displ(ispec, 2, q) };
 
-        // loop 3 components
-        for(int a = 0; a < NDIM; ++a) {
-            // compute derivative of u[a] at every GLL point
-            detail::compute_dudxi_single(
-                u[0], u[1], u[2], hpT, a,
-                temp[0], temp[1], temp[2]
-            );
-
-            for(int q = 0; q < NGLLEM; ++q) {
-                Real df = temp[0][q] * jacomat(ielem,a,0,q) +
-                          temp[1][q] * jacomat(ielem,a,1,q) +
-                          temp[2][q] * jacomat(ielem,a,2,q);
-                sh_force[q] += df;
+            for(int a = 0; a < NDIM; ++a) {
+                u[a][q] = J * (u0[0] * jacomat(ielem, a, 0, q) +
+                               u0[1] * jacomat(ielem, a, 1, q) +
+                               u0[2] * jacomat(ielem, a, 2, q));
             }
         }
 
-        // scatter to global force
+        // compute divergence of u
+        detail::compute_dchidxi_single(u[0],hpT, 0, temp[0]);
+        detail::compute_dchidxi_single(u[1],hpT, 1, temp[1]);
+        detail::compute_dchidxi_single(u[2],hpT, 2, temp[2]);
+
+        // compute internal force at every GLL point in this element
         for(int q = 0; q < NGLLEM; ++q) {
             int inode = conn(ispec, q);
-            force(inode) += sh_force[q];
+            Real contrib = temp[0][q] + temp[1][q] + temp[2][q];
+            force(inode) += -contrib;
         }
     }
 }
@@ -280,9 +266,9 @@ void update_attenuation_memory_ac(
     View<Real,4> att_mem_eps,
     int nsls,
     int ispec_start,
-    int nspec_used)
+    int nspec_used,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         update_attenuation_memory_ac_gpu(displ, mem_coef, att_div_prev, att_mem_eps,
                                          nsls, ispec_start, nspec_used);
         return;
@@ -320,9 +306,9 @@ void assemble_internal_force_iso_ac(
     View<Real,1> ddchi,
     int ispec_start,
     int nspec_used,
-    int elem_offset)
+    int elem_offset,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         assemble_internal_force_iso_ac_gpu(displ, jacodet, xkappa, conn, ddchi,
                                            ispec_start, nspec_used, elem_offset);
         return;
@@ -357,9 +343,9 @@ void assemble_internal_force_visco_ac(
     int nsls,
     int ispec_start,
     int nspec_used,
-    int elem_offset)
+    int elem_offset,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         assemble_internal_force_visco_ac_gpu(displ, jacodet, xkappa, Dfactor_k, att_mem_eps,
                                              conn, ddchi, nsls, ispec_start, nspec_used,
                                              elem_offset);

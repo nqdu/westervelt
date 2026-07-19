@@ -8,7 +8,7 @@ materials:
     - tag: 0    # Item 0
       filename: "./tomo_files/tomo_1layer_bench.xyz"
   pml:
-    f0: 0.4
+    f0: 0.3
     order: 2
     k0: 1.0
     k1: 0.0 
@@ -55,8 +55,8 @@ receivers:
 # General Simulation Control
 # ==============================================================================
 simulation:
-  dt: 0.07                  # Time step size
-  nstep: 400              # Total number of time steps
+  dt: 0.14                  # Time step size
+  nstep: 550              # Total number of time steps
   
   # Time Integration Scheme
   # Options: "Newmark" (Legacy 1), "RK" (Legacy 2, >100 wavelength)
@@ -69,7 +69,7 @@ simulation:
     gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]   # Legacy: LDDRK_GAMMA (= c_i time nodes)
   
   # Diagnostics
-  stability_check_interval: 50  # Legacy: NT_CHECK
+  stability_check_interval: 100  # Legacy: NT_CHECK
   print_source_time_func: true   # Legacy: PRINT_STF
 
   # boundary fields read option
@@ -119,11 +119,11 @@ seismograms:
 snapshots:
   enabled: true       # Legacy: SAVE_SNAPSHOT > 0
   save_type: "h5"  # Options: "vtk", "h5"
-  interval: 400       # Legacy: NT_SNAP
+  interval: 50       # Legacy: NT_SNAP
   high_resolution: false  # Legacy: SNAP_HIGH_RESOLUTION
   
   # snapshot field to save  
-  fields: ["displ_x","displ_y","displ_z","displ_norm"]
+  fields: ["displ_z"]
 
 # ==============================================================================
 # Output: Green's Tensor/Functions Database

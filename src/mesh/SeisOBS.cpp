@@ -6,7 +6,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/PolyTools.hpp"
 #include "share/wavelet/stf_subs.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <yaml-cpp/yaml.h>
 #include <fmt/core.h>
@@ -708,9 +708,12 @@ locate_sources_(const Mesh &mesh,bool print_info)
     }
 
     // allocate member arrays
-    evts_ranks.assign(nevts, -1);
-    evts_map.assign(nevts, -1);
-    evts_terms.assign((size_t)nevts * NDIM * NGLLEM, 0.0);
+    evts_ranks.resize(nevts);
+    evts_map.resize(nevts);
+    evts_terms.resize((size_t)nevts * NDIM * NGLLEM);
+    std::fill(evts_ranks.begin(), evts_ranks.end(), -1);
+    std::fill(evts_map.begin(), evts_map.end(), -1);
+    std::fill(evts_terms.begin(), evts_terms.end(), 0.0);
 
     YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
     double SCALE_FORCE = config["scaling"]["force"].as<double>();
@@ -744,12 +747,12 @@ locate_sources_(const Mesh &mesh,bool print_info)
         if(myrank != rank_src) continue;
 
         // material type of the element containing this source
-        int phy_type = mesh.elem_phy_type[ielem_src];
+        int phy_type = mesh.elem_mat_type[ielem_src];
         int type = seisrcs[ie].type;
-        if(phy_type == static_cast<int>(PhysicsType::FLUID) && type > 1) {
+        if(phy_type == static_cast<int>(MaterialType::FLUID) && type > 1) {
             mpi::abort_rank(myrank,"acoustic source can only with pressure/force source type");
         }
-        if(phy_type == static_cast<int>(PhysicsType::SOLID) && (type != 1) && (type != 2) ) {
+        if(phy_type == static_cast<int>(MaterialType::SOLID) && (type != 1) && (type != 2) ) {
             std::string info = "elastic source can only with force/moment source type, now type = "
                                 + std::to_string(type);
             mpi::abort_rank(myrank,info);
@@ -794,6 +797,10 @@ locate_sources_(const Mesh &mesh,bool print_info)
     }
     mpi::barrier_all();
 
+    // merge evts_terms across ranks
+    MPI_Allreduce(MPI_IN_PLACE, evts_terms.data(), nevts * NDIM * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    // mpi::allreduce(evts_terms.data(),evts_terms.data(),nevts * NDIM * NGLLEM,MPI_SUM);
+
     // print first 1000 sources of each material into output files
     if(print_info) {
         for(int media_type = 0; media_type < (int)mesh.elem_counts.size(); media_type ++) {
@@ -807,7 +814,7 @@ locate_sources_(const Mesh &mesh,bool print_info)
                     FILE *fp = fopen(outfile.c_str(), myrank == 0 ? "w" : "a");
                     for(int ie = 0; ie < nevts; ie ++) {
                         if(evts_ranks[ie] != myrank) continue;
-                        if(mesh.elem_phy_type[evts_map[ie]] != media_type) continue;
+                        if(mesh.elem_mat_type[evts_map[ie]] != media_type) continue;
                         if(ic >= 1000) { ic += 1; continue; }
 
                         fmt::print(fp, "\nsource no. = {}\n", ic);
@@ -868,9 +875,12 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     }
 
     // allocate member arrays
-    recv_ranks.assign(nrecvs, -1);
-    recvs_map.assign(nrecvs, -1);
-    recv_terms.assign((size_t)nrecvs * NGLLEM, 0.0);
+    recv_ranks.resize(nrecvs);
+    recvs_map.resize(nrecvs);
+    recv_terms.resize((size_t)nrecvs * NGLLEM);
+    std::fill(recv_ranks.begin(), recv_ranks.end(), -1);
+    std::fill(recvs_map.begin(), recvs_map.end(), -1);
+    std::fill(recv_terms.begin(), recv_terms.end(), 0.0);
 
     // keep local coordinates/distance for printing
     std::vector<double> recvinfo_vec(nrecvs * 6, 0.0);
@@ -921,6 +931,9 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     }
     mpi::barrier_all();
 
+    // merge recv_terms across ranks
+    MPI_Allreduce(MPI_IN_PLACE, recv_terms.data(), nrecvs * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+
     // print first 1000 receivers of each material into output files
     if(print_info) {
         for(int media_type = 0; media_type < (int)mesh.elem_counts.size(); media_type ++) {
@@ -934,7 +947,7 @@ locate_receivers_(const Mesh &mesh,bool print_info)
                     FILE *fp = fopen(outfile.c_str(), myrank == 0 ? "w" : "a");
                     for(int ir = 0; ir < nrecvs; ir ++) {
                         if(recv_ranks[ir] != myrank) continue;
-                        if(mesh.elem_phy_type[recvs_map[ir]] != media_type) continue;
+                        if(mesh.elem_mat_type[recvs_map[ir]] != media_type) continue;
                         if(ic >= 1000) { ic += 1; continue; }
 
                         fmt::print(fp, "\nstation no. = {}\n", ic);

@@ -1,7 +1,7 @@
 #include "mesh/Mesh.hpp"
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <tuple>
 
@@ -54,7 +54,7 @@ find_abs_inner_nodes()
         bdry_inner.nodes_id(ipt, 0) = std::get<0>(temp[ipt]);
         bdry_inner.nodes_id(ipt, 1) = std::get<1>(temp[ipt]);
     }
-    bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)PhysicsType::SIZE);
+    bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
 
     // // mask pml nodes
     // std::vector<uint8_t> mask_pml(this->ndof, 0);
@@ -108,7 +108,7 @@ find_abs_inner_nodes()
     //     bdry_inner.nodes_id(ipt, 0) = std::get<0>(pml_temp[ipt]);
     //     bdry_inner.nodes_id(ipt, 1) = std::get<1>(pml_temp[ipt]);
     // }
-    // bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)PhysicsType::SIZE);
+    // bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
 }
 
 
@@ -244,7 +244,7 @@ void Mesh::prepare_pml_physical_bdry()
     bdry_pml.nfaces = n;
 
     // sort
-    bdry_pml.sort(elem_counts.data(),elem_offset.data(),(int)PhysicsType::SIZE);
+    bdry_pml.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
 }
 
 } // namespace WaveSem3D

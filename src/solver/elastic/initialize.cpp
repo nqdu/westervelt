@@ -4,7 +4,7 @@
 #include "share/io/hdf5io.hpp"
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 #include "share/gpu/gpu.hpp"
 
 #include "solver/utils/memory_variables.hpp"
@@ -26,10 +26,10 @@ void ElasticSolver::build(
 )
 {
     // assign pointers
-    int mat_type = static_cast<int>(PhysicsType::SOLID);
+    int mat_type = static_cast<int>(MaterialType::SOLID);
     mesh_ = mesh_in;
     mat_db_ = matdb_in;
-    mat_solid_ = dynamic_cast<const MaterialSolid*>(matdb_in->get(PhysicsType::SOLID));
+    mat_solid_ = dynamic_cast<const MaterialSolid*>(matdb_in->get(MaterialType::SOLID));
     param = param_in;
 
     // get gpu mode
@@ -37,7 +37,9 @@ void ElasticSolver::build(
     // set data manager to use GPU
     if(gpu_mode_) {
         dm_ = DataManager(detail::MemorySpace::Device);
-        dm_host_ = DataManager(detail::MemorySpace::Pinned);
+        // host mirrors are only touched at I/O time, so plain (pageable) host
+        // memory is enough; pinned memory would be a needless scarce-resource cost.
+        dm_host_ = DataManager(detail::MemorySpace::Host);
     }
     else{
         dm_ = DataManager(detail::MemorySpace::Host);
@@ -48,7 +50,7 @@ void ElasticSolver::build(
 
     // copy mesh info to this class
     nspec = mesh_->elem_counts[mat_type]; // elastic elements
-    auto layout = mesh_->physics_batches[mat_type];
+    auto layout = mesh_->material_batches[mat_type];
     elem_offset_ = layout.start_index;
     cnt_reg_mpi_ = layout.cnt_reg_mpi;
     cnt_pml_mpi_ = layout.cnt_pml_mpi;
@@ -63,7 +65,7 @@ void ElasticSolver::build(
     }
     dof_lookup = dm_.add<int>("ElasticSolver/dof_lookup", mesh_->ndof);
     conn = dm_.add<int>("ElasticSolver/conn", nspec, N);
-    detail::memset(conn,0);
+    detail::fill(conn,0);
     if(gpu_mode_) {
         h_dof_lookup = dm_host_.add<int>("ElasticSolver/h_dof_lookup", mesh_->ndof);
         h_conn = dm_host_.add<int>("ElasticSolver/h_conn", nspec, constants::NGLLEM);
@@ -170,7 +172,7 @@ setup_sources_receivers(const SeisOBS &system)
     // get dt in physical unit
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
     Real dt = param.dt * scale_t;
-    const int mat_type = static_cast<int>(PhysicsType::SOLID);
+    const int mat_type = static_cast<int>(MaterialType::SOLID);
 
     // get local source count for the solid material
     nevts = system.get_local_evts_count(*mesh_, mat_type);
@@ -208,7 +210,7 @@ setup_sources_receivers(const SeisOBS &system)
     stf_func = dm_.add<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param.nt);
     evts_terms = dm_.add<Real>("ElasticSolver/evts_terms", nevts, constants::NDIM, N);
     evts_elemnts = dm_.add<int>("ElasticSolver/evts_elemnts", nevts);
-    detail::memset(evts_terms, 0);
+    detail::fill(evts_terms, 0);
     detail::deep_copy(stf_func, h_stf_func);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
@@ -245,7 +247,7 @@ setup_sources_receivers(const SeisOBS &system)
     
     // copy to device
     recv_terms = dm_.add<Real>("ElasticSolver/recv_terms", nrecvs, N);
-    detail::memset(recv_terms, 0);
+    detail::fill(recv_terms, 0);
     // recv_terms uses the padded row length N (NGLL3PAD) on device; copy as a
     // padded 2-D transfer like evts_terms above (plain deep_copy would demand
     // matching extents and fail against the packed host NGLLEM rows).
@@ -302,7 +304,7 @@ prepare_checkpoint_files()
         }
         
         // check if npts_abs_inner is correct
-        int phyid = static_cast<int>(PhysicsType::SOLID);
+        int phyid = static_cast<int>(MaterialType::SOLID);
         int npts_I_should = bdry_inner.node_ptr[phyid+1] - bdry_inner.node_ptr[phyid];
         if(npts_abs_inner != npts_I_should) {
             throw std::runtime_error(fmt::format(
@@ -310,10 +312,6 @@ prepare_checkpoint_files()
                 npts_abs_inner, npts_I_should
             ));
         }
-
-        // copy to device
-        field_abs_inner = dm_.add<Real>("ElasticSolver/field_abs_inner", npts_abs_inner, 3, NDIM); // one step: displ,veloc,accel
-        detail::memset(field_abs_inner, 0);
 
         // filename. Collated layout: every step saved, read back to front.
         std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_EL + ".bin";

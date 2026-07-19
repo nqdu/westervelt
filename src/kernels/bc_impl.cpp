@@ -1,7 +1,6 @@
 #include "kernels/bc_impl.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "constants.hpp"
-#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D
 {
@@ -83,7 +82,7 @@ void apply_discontinuity_bc_gpu(
  */
 void apply_dirichlet_zero(
     View<int,1> fixed_bc_nodes,
-    View<Real,2> field)
+    View<Real,2> field,bool gpu_mode)
 {
 
     using namespace constants;
@@ -92,7 +91,7 @@ void apply_dirichlet_zero(
     int ncomp = field.extent(1);
     if (ntotal <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::apply_dirichlet_zero_gpu(fixed_bc_nodes, field);
         return;
     }
@@ -128,9 +127,9 @@ void apply_dirichlet_bc(
     View<const int,2> gll_nodes,
     View<const int,2> conn,
     View<const Real,3> bc_field,
-    View<Real,2> field)
+    View<Real,2> field,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::apply_dirichlet_bc_gpu(
             iface_start, nfaces, elem_offset, ncomp,
             faces, gll_nodes, conn, bc_field, field
@@ -183,10 +182,10 @@ apply_roller_bc(
     View<const int,2> gll_nodes,
     View<const int,2> conn,
     View<const Real,3> normal_vec,
-    View<Real,2> field)
+    View<Real,2> field,bool gpu_mode)
 {
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::apply_roller_bc_gpu(
             iface_start, nfaces, elem_offset,
             faces, gll_nodes, conn, normal_vec, field
@@ -246,9 +245,9 @@ apply_traction_bc(
     View<const Real,2> jacoSF,
     View<const int,2> conn,
     View<const Real,3> traction_vec,
-    View<Real,2> field)
+    View<Real,2> field,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::apply_traction_bc_gpu(
             iface_start, nfaces, elem_offset, ncomp,
             faces, gll_nodes, jacoSF, conn, traction_vec, field
@@ -310,9 +309,9 @@ void apply_discontinuity_bc(
     View<const Real,2> xrho,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
-    View<Real,2> field)
+    View<Real,2> field,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::apply_discontinuity_bc_gpu(
             iface_start, nfaces, elem_offset, ncomp,
             faces, gll_nodes, jacoSF, conn, jacodet, xrho,

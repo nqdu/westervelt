@@ -4,7 +4,7 @@
 #include "share/io/IO.hpp"
 #include "constants.hpp"
 #include "mesh/mesh_utils.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
 #include "yaml-cpp/yaml.h"
@@ -378,7 +378,7 @@ initialize(int nspec_in)
     nelmnts = nspec_in;
     
     // allocate space
-    elem_phy_type.resize(nelmnts);
+    elem_mat_type.resize(nelmnts);
     elem_mat_id.resize(nelmnts);
     eparts.resize(nelmnts);
     is_abs.resize(nelmnts);
@@ -433,7 +433,7 @@ create_material_tables_()
         }
 
         // check type
-        if(type < 0 || type > (int)PhysicsType::SIZE){
+        if(type < 0 || type > (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }
@@ -536,7 +536,7 @@ create_material_tables_()
     }
     for(int ielem = 0; ielem < nelmnts; ielem ++) {
         int matid = elem_mat_id[ielem];
-        elem_phy_type[ielem] = domain_phy_type[matid];
+        elem_mat_type[ielem] = domain_phy_type[matid];
     }
 }
 

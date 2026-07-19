@@ -1,4 +1,3 @@
-#include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 #include "tensor.hpp"
 
@@ -14,10 +13,10 @@ Real get_field_abs_max_gpu(View<const Real,1> f)
 ;
 #endif
 
-Real get_field_abs_max(View<const Real,1> f)
+Real get_field_abs_max(View<const Real,1> f,bool gpu_mode)
 {
     Real max_val = 0.0;
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         max_val = get_field_abs_max_gpu(f);
     }
     else {
@@ -35,13 +34,13 @@ void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
 ;
 #endif
 
-void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv)
+void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv,bool gpu_mode)
 {
     if(force.extent(0) != rmassinv.extent(0)) {
         throw std::runtime_error("apply_massinv: force and rmassinv must have the same size");
     }
     
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         apply_massinv_gpu(force, rmassinv);
         return;
     }
@@ -87,10 +86,10 @@ void fill_abs_buffer(
     int ipt_start,int elem_offset,
     View<const int,2> node_ids,
     View<const int,2> conn,
-    bool write
+    bool write,bool gpu_mode
 )
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         fill_abs_buffer_gpu(
             f0,f1,f2,
             field_abs_inner,

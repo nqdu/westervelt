@@ -4,7 +4,7 @@
 namespace WaveSem3D
 {
 
-enum class PhysicsType : int
+enum class MaterialType : int
 {
     FLUID = 0,
     SOLID,

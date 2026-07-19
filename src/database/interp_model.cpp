@@ -227,7 +227,7 @@ interp_acoustic_model(const std::string &tomo_file,
     }
 
     // now loop each element 
-    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::FLUID)];
+    const int offset = mesh.elem_offset[static_cast<int>(MaterialType::FLUID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_ac = ielem - offset;
@@ -328,7 +328,7 @@ interp_iso_model(
     }
     
     // now loop each element 
-    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::SOLID)];
+    const int offset = mesh.elem_offset[static_cast<int>(MaterialType::SOLID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_el =  ielem - offset;
@@ -453,7 +453,7 @@ interp_aniso_model(
     
     // now loop each element
     Real c21[21]; 
-    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::SOLID)];
+    const int offset = mesh.elem_offset[static_cast<int>(MaterialType::SOLID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_el = ielem - offset;
@@ -566,7 +566,7 @@ create_attenuation_arrays()
 {
     for(auto &item : map_){
         int mat_id = item.first;
-        if(mat_id == static_cast<int>(PhysicsType::SOLID) ){
+        if(mat_id == static_cast<int>(MaterialType::SOLID) ){
             auto mat_elastic = dynamic_cast<MaterialSolid*>(item.second.get());
             if(mat_elastic -> ATTENUATION){
                 mat_elastic -> compute_att_model(
@@ -575,7 +575,7 @@ create_attenuation_arrays()
                 );
             }
         }
-        else if(mat_id == static_cast<int>(PhysicsType::FLUID) ){
+        else if(mat_id == static_cast<int>(MaterialType::FLUID) ){
             auto mat_fluid = dynamic_cast<MaterialFluid*>(item.second.get());
             if(mat_fluid -> ATTENUATION){
                 mat_fluid -> compute_att_model(
@@ -615,7 +615,7 @@ interp_from_external_file(
         interp_acoustic_model(
             filename,
             mesh,
-            *static_cast<MaterialFluid*>(get(PhysicsType::FLUID)),
+            *static_cast<MaterialFluid*>(get(MaterialType::FLUID)),
             interp_me
         );
     }
@@ -623,12 +623,12 @@ interp_from_external_file(
         interp_iso_model(
             filename,
             mesh,
-            *static_cast<MaterialSolid*>(get(PhysicsType::SOLID)),
+            *static_cast<MaterialSolid*>(get(MaterialType::SOLID)),
             interp_me
         );
     }
     else if(intp_flag == 2) { // anisotropic elastic
-        auto mat = static_cast<MaterialSolid*>(get(PhysicsType::SOLID));
+        auto mat = static_cast<MaterialSolid*>(get(MaterialType::SOLID));
         interp_aniso_model(
             filename,
             mesh,

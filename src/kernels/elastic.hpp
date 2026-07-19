@@ -18,8 +18,8 @@ void compute_strain_el(View<const Real,2> displ,
                        View<const Real,3> displ_wd,
                        View<Real,3>       strain,
                        View<Real,4>       pml_grad,
-                       int ispec_start, int nspec_used, 
-                       int offset, int offset_pml,bool PML);
+                       int ispec_start, int nspec_used,
+                       int offset, int offset_pml,bool PML,bool gpu_mode = false);
 
 template<typename ConstitutiveModel>
 void compute_internal_force_el(
@@ -29,7 +29,7 @@ void compute_internal_force_el(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,2>       force,
-    int ispec_start, int nspec_used, int offset);
+    int ispec_start, int nspec_used, int offset,bool gpu_mode = false);
 
 
 template<typename ConstitutiveModel>
@@ -53,8 +53,8 @@ void compute_pml_force_el(
     View<const Real,4> pml_BT,
     View<const int,2>  conn,
     View<Real,2>       force,
-    int ispec_start, int nspec_used, 
-    int offset, int offset_pml);
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,bool gpu_mode = false);
 
 } // namespace kernels
 } // namespace WaveSem3D

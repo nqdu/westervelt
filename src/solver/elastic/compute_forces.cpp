@@ -1,4 +1,5 @@
 #include "solver/elastic/ElasticSolver.hpp"
+#include "share/gpu/gpu.hpp"
 #include "kernels/elastic.hpp"
 #include "kernels/sources.hpp"
 #include "share/quadrature/libgll.hpp"
@@ -14,6 +15,8 @@ namespace WaveSem3D
 void ElasticSolver::
 compute_strain()
 {
+    bool keep_pml = true;
+    if(param.SIMU_TYPE == 'B') keep_pml = false;
     for(int istage = 0; istage < 2; ++istage) {
         int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
         int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -29,11 +32,11 @@ compute_strain()
         kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
                                     wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
                                     strain, pml_grad,
-                                   ispec_start, nspec_used, elem_offset_, 0, false);
-        kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
+                                   ispec_start, nspec_used, elem_offset_, 0, false, gpu::GPU_MODE);
+        if(keep_pml) kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
                                     wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
                                     strain, pml_grad,
-                                   ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true);
+                                   ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true, gpu::GPU_MODE);
     }
 }
 
@@ -62,24 +65,24 @@ compute_forces(Real t,bool send_stage)
     kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
                                wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
                                strain, pml_grad,
-                               ispec_start,nspec_used, elem_offset_, 0, false);
+                               ispec_start,nspec_used, elem_offset_, 0, false, gpu::GPU_MODE);
     kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
                                 wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
                                strain, pml_grad,
-                               ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true);
+                               ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true, gpu::GPU_MODE);
 
     #define run_me(model) \
         kernels::compute_internal_force_el( \
             model, strain, mesh_->d_jacodet,  \
             mesh_->d_jacomat, conn, accel, \
-        ispec_start, nspec_used, elem_offset_); \
+        ispec_start, nspec_used, elem_offset_, gpu::GPU_MODE); \
         if(keep_pml) kernels::compute_pml_force_el( \
             model, pml_grad, nk_ptr->pml_grad_prev, pml_mem_N, \
             pml_mem_M, nk_ptr->pml_time_coef, Rsum, Rtrans,  \
             nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev, \
             phy_bc.elem_lookup, phy_bc.face_lookup,bdry.gll_nodes,bdry.d_jacoSFw, \
             bdry.d_norm, mesh_->d_jacodet,pml_BT, conn, accel, \
-            ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml);
+            ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, gpu::GPU_MODE);
     // compute internal forces at regular elements
     if(mat_solid_->ANISOTROPY && !mat_solid_->ATTENUATION) {
         auto model = kernels::AnisoLinearElastic(mat_solid_->d_xcij);
@@ -102,6 +105,13 @@ compute_forces(Real t,bool send_stage)
     // add source terms
     if(send_stage) {
         this -> add_source_terms(t);
+
+        // add boundary conditions to forces
+        // apply neumann boundary conditions, as an surface integral 
+        bc_ptr->apply_neumann(accel,conn);
+
+        // apply discontinuity boundary conditions, as an surface integral
+        bc_ptr->apply_discontinuity_force(mat_solid_->d_xrho, accel, conn);
     }
 
     #undef run_me
@@ -116,11 +126,11 @@ add_source_terms(Real t)
 {
     if(param.SIMU_TYPE != 'A') {
         kernels::add_forward_source(accel, conn, evts_elemnts, evts_terms,
-                                    stf_func, t, param.t0, param.dt, param.nt);
+                                    stf_func, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
     else {
         kernels::add_adjoint_source(accel, conn, recv_elemnts, recv_terms,
-                                    stf_adj, t, param.t0, param.dt, param.nt);
+                                    stf_adj, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
 }
 
@@ -130,8 +140,14 @@ invert_mass_matrix()
 {
     kernels::apply_massinv(
         View(accel.data_handle(),accel.size()),
-        View(rmassinv.data_handle(),rmassinv.size())
+        View(rmassinv.data_handle(),rmassinv.size()),
+        gpu::GPU_MODE
     );
+
+    // apply boundary conditions for acceleration
+    // fixed and dirichlet boundary conditions for acceleration
+    bc_ptr->apply_dirichlet(accel,conn,2);
+    bc_ptr->apply_fixed(accel,conn);
 }
 
 } // namespace WaveSem3D

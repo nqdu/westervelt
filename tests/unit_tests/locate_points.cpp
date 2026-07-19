@@ -3,7 +3,7 @@
 #include "share/mpi/mpi.hpp"
 #include "tensor.hpp"
 #include "mesh/Mesh.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 #include "constants.hpp"
 
 #include <vector>
@@ -25,8 +25,8 @@ public:
     Mesh mesh;
 
     void SetUp() override {
-        int nmat = (int)PhysicsType::SIZE;
-        std::vector<PhysicsBatch> mat_batches(nmat);
+        int nmat = (int)MaterialType::SIZE;
+        std::vector<MaterialBatch> mat_batches(nmat);
 
         for(int imat = 0; imat < nmat; imat ++) {
             if(imat == 1) {

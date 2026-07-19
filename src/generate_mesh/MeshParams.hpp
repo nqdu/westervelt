@@ -54,7 +54,7 @@ public:
     std::vector<uint8_t> is_abs; // shape(nelmnts), true if this element is in absorbing layer
 
     // material type
-    std::vector<int> elem_phy_type; // PhysicsType for each elements shape(nelems) (FLUID,SOLID,PORO ...)
+    std::vector<int> elem_mat_type; // MaterialType for each elements shape(nelems) (FLUID,SOLID,PORO ...)
     std::vector<int> elem_mat_id; // material tag for each element shape(nelems), =0,1,2,3
     std::map<int,int> domain_phy_type; // physics type = FLUID,SOLID,PORO ..., shape(nmaterials)
 

@@ -1,7 +1,7 @@
 #include "generate_mesh/MeshParams.hpp"
 #include "generate_mesh/metis_interface.hpp"
 #include "share/mpi/mpi.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
 
@@ -95,7 +95,7 @@ get_coupling_surfaces(Mesh &mesh) const
     int nfaces_ac_el = 0,nfaces_el_el = 0;
     std::vector<int> face_ac_el, face_el_el;
     std::vector<int> rank_ac_el, rank_el_el;
-    const int FLUID = (int)PhysicsType::FLUID;
+    const int FLUID = (int)MaterialType::FLUID;
     if(myrank == 0){
         // find how many faces for ac/el and el/el
         int nfaces = static_cast<int>(discon_elems.extent(0));
@@ -106,8 +106,8 @@ get_coupling_surfaces(Mesh &mesh) const
                 mpi::abort(fmt::format("not in the same rank: {} {} {} {}\n",
                             ielem1, ielem2, eparts[ielem1], eparts[ielem2]));
             }
-            int itype1 = elem_phy_type[ielem1];
-            int itype2 = elem_phy_type[ielem2];
+            int itype1 = elem_mat_type[ielem1];
+            int itype2 = elem_mat_type[ielem2];
 
             // make sure itype1 is always acoustic
             if(itype1 != FLUID && itype2 == FLUID){ 
@@ -134,8 +134,8 @@ get_coupling_surfaces(Mesh &mesh) const
         for(int i = 0; i < nfaces; i ++) {
             int ielem1 = discon_elems(i,0);
             int ielem2 = discon_elems(i,1);
-            int itype1 = elem_phy_type[ielem1];
-            int itype2 = elem_phy_type[ielem2];
+            int itype1 = elem_mat_type[ielem1];
+            int itype2 = elem_mat_type[ielem2];
             
 
             // make sure itype1 is always acoustic
@@ -336,7 +336,7 @@ get_boundary_surfaces(Mesh &mesh) const
         );
 
         // sort boundary surfaces
-        bdry_sf.sort(mesh.elem_counts.data(),mesh.elem_offset.data(),(int)PhysicsType::SIZE);
+        bdry_sf.sort(mesh.elem_counts.data(),mesh.elem_offset.data(),(int)MaterialType::SIZE);
     }
 
     mpi::barrier_all();

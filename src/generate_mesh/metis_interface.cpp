@@ -5,7 +5,7 @@
 
 #include "tensor.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <tuple>
 
@@ -127,13 +127,13 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     for(idx_t ielem = 0; ielem < nelems; ielem++){
         switch (imaterial_type[ielem])
         {
-        case (int) PhysicsType::FLUID :
+        case (int) MaterialType::FLUID :
             vwgt[ielem] = 10;
         
-        case (int) PhysicsType::SOLID :
+        case (int) MaterialType::SOLID :
             vwgt[ielem] = 40;
             break;
-        case (int) PhysicsType::POROUS :
+        case (int) MaterialType::POROUS :
             vwgt[ielem] = 60;
             break;
         default:

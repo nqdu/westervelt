@@ -27,9 +27,9 @@ void NewmarkTimeImplicit::init(size_t n_, Real beta_, Real gamma_) {
     a = dm_.add<Real>("NewmarkImplicit/a",n);
 
     // set 0
-    detail::memset(u,0);
-    detail::memset(v,0);
-    detail::memset(a,0);
+    detail::fill(u,0);
+    detail::fill(v,0);
+    detail::fill(a,0);
 }
 
 /**
@@ -49,7 +49,7 @@ NewmarkTimeImplicit::NewmarkTimeImplicit(size_t n_, Real beta_, Real gamma_) {
 int NewmarkTimeImplicit::update(SpMatOpBase &A, View<const Real,1> rhs, Real dt,
                                 Real rtol, int maxiter) {
     // 1) predictor: u,v <- predicted state (a left unchanged as the initial guess)
-    kernels::newmark_implicit_predict(dt, beta, gamma, u, v, a);
+    kernels::newmark_implicit_predict(dt, beta, gamma, u, v, a, gpu::GPU_MODE);
 
     // 2) solve A a_{n+1} = rhs, warm-started from a_n. CG for SPD (undamped),
     //    GMRES otherwise.
@@ -58,7 +58,7 @@ int NewmarkTimeImplicit::update(SpMatOpBase &A, View<const Real,1> rhs, Real dt,
     else                 iters = A.gmres(rhs, a, rtol, maxiter);
 
     // 3) corrector: apply the solved acceleration a_{n+1}
-    kernels::newmark_implicit_correct(dt, beta, gamma, u, v, a);
+    kernels::newmark_implicit_correct(dt, beta, gamma, u, v, a, gpu::GPU_MODE);
 
     return iters;
 }

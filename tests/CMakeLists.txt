@@ -58,3 +58,8 @@ add_test(NAME integration_spmat_solvers COMMAND integration_spmat_solvers)
 add_executable(integration_newmark_implicit integration_tests/newmark_implicit.cpp)
 target_link_libraries(integration_newmark_implicit solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME integration_newmark_implicit COMMAND integration_newmark_implicit)
+
+# integration_crank_nicolson : Crank-Nicolson (parabolic / heat) time stepping
+add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)
+target_link_libraries(integration_crank_nicolson solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
+add_test(NAME integration_crank_nicolson COMMAND integration_crank_nicolson)

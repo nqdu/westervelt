@@ -3,7 +3,6 @@
 
 #include "kernels/constituitive.hpp"
 #include "share/quadrature/libgll.hpp"
-#include "share/gpu/gpu.hpp"
 #include "kernels/mxm.hpp"
 
 namespace WaveSem3D
@@ -329,12 +328,12 @@ void compute_pml_force_el(
     View<const Real,4> pml_BT,
     View<const int,2>  conn,
     View<Real,2>       force,
-    int ispec_start, int nspec_used, 
-    int offset, int offset_pml)
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,bool gpu_mode)
 {
     if (nspec_used <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_pml_force_el_gpu(
             model,
             pml_grad, pml_grad_prev, pml_mem_N, pml_mem_M,
@@ -435,10 +434,10 @@ void compute_pml_force_el(
         for(int q = 0; q < NGLLEM; ++q) {
             Real tempx = 0.0, tempy = 0.0, tempz = 0.0;
             for(int a = 0; a < NDIM; a ++) {
-                Real Rt = Rsum(ispec_abs, a, q);
-                tempx -= grad[0][a][q] * Rt;
-                tempy -= grad[1][a][q] * Rt;
-                tempz -= grad[2][a][q] * Rt;
+                Real Rs = Rsum(ispec_abs, a, q);
+                tempx -= grad[0][a][q] * Rs;
+                tempy -= grad[1][a][q] * Rs;
+                tempz -= grad[2][a][q] * Rs;
             }
             sh_force[0][q] = tempx; sh_force[1][q] = tempy; sh_force[2][q] = tempz;
         }
@@ -564,7 +563,7 @@ void compute_pml_force_el(
         View<const int,2>  conn, \
         View<Real,2>       force, \
         int ispec_start, int nspec_used,  \
-        int offset, int offset_pml);
+        int offset, int offset_pml,bool gpu_mode);
 
 INSTANTIATE_MODEL(IsoLinearElastic)
 INSTANTIATE_MODEL(AnisoLinearElastic)

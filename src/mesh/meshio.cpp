@@ -3,7 +3,7 @@
 #include "share/io/hdf5io.hpp"
 #include "share/io/VTKWriter.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <cinttypes>
 #include <iostream>
@@ -74,20 +74,20 @@ write() const
     fs.put_attr("SCALE_LENGTH",&SCALE_LENGTH,1);
 
     // write physics batches
-    int nphysics = (int) PhysicsType::SIZE;
-    std::vector<int> batches_vec(nphysics * 5);
-    auto batches = View(&batches_vec[0], nphysics, 5);
-    for(int i = 0; i < nphysics; i ++) {
-        batches(i,0) = physics_batches[i].start_index;
-        batches(i,1) = physics_batches[i].cnt_reg_mpi;
-        batches(i,2) = physics_batches[i].cnt_pml_mpi;
-        batches(i,3) = physics_batches[i].cnt_reg_inner;
-        batches(i,4) = physics_batches[i].cnt_pml_inner;
+    int nmats = (int) MaterialType::SIZE;
+    std::vector<int> batches_vec(nmats * 5);
+    auto batches = View(&batches_vec[0], nmats, 5);
+    for(int i = 0; i < nmats; i ++) {
+        batches(i,0) = material_batches[i].start_index;
+        batches(i,1) = material_batches[i].cnt_reg_mpi;
+        batches(i,2) = material_batches[i].cnt_pml_mpi;
+        batches(i,3) = material_batches[i].cnt_reg_inner;
+        batches(i,4) = material_batches[i].cnt_pml_inner;
     }
-    fs.put_var("physics_batches", batches.data_handle(), {nphysics, 5});
+    fs.put_var("material_batches", batches.data_handle(), {nmats, 5});
     
     // flag if we have each material
-    fs.put_attr("has_physics", has_physics.data(), nphysics);
+    fs.put_attr("has_material", has_material.data(), nmats);
 
     // write constants for each proc
     fs.put_var("nelmnts", &nelmnts, {1});
@@ -96,7 +96,7 @@ write() const
 
     // write material flag
     fs.put_var("is_abs", is_abs.data(), {nelmnts});
-    fs.put_var("elem_phy_type", elem_phy_type.data(), {nelmnts});
+    fs.put_var("elem_mat_type", elem_mat_type.data(), {nelmnts});
     fs.put_var("elem_mat_id", elem_mat_id.data(), {nelmnts});
     int nmat_ids = mat_id_list.size();
     fs.put_attr("nmat_ids",&nmat_ids,1);
@@ -169,7 +169,7 @@ write() const
         fs.put_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
         // save face_ptr for each physics type
-        fs.put_var(name + "face_ptr", bdry.face_ptr.data(), {nphysics + 1});
+        fs.put_var(name + "face_ptr", bdry.face_ptr.data(), {nmats + 1});
     }
 
     // save all boundary nodes
@@ -183,7 +183,7 @@ write() const
         fs.put_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
 
         // save node_ptr for each physics type
-        fs.put_var(name + "node_ptr", bdry.node_ptr.data(), {nphysics + 1});
+        fs.put_var(name + "node_ptr", bdry.node_ptr.data(), {nmats + 1});
     }
 
     // write communication boundaries
@@ -234,12 +234,12 @@ read()
     fs.get_attr("SCALE_LENGTH",&SCALE_LENGTH,1);
 
     // read physics batches
-    int nphysics = (int) PhysicsType::SIZE;
-    std::vector<int> batches_vec(nphysics * 5);
-    auto batches = View(&batches_vec[0], nphysics, 5);
-    fs.get_var("physics_batches", batches_vec.data(), {nphysics, 5});
-    std::vector<PhysicsBatch> layout(nphysics);
-    for(int i = 0; i < nphysics; i ++) {
+    int nmats = (int) MaterialType::SIZE;
+    std::vector<int> batches_vec(nmats * 5);
+    auto batches = View(&batches_vec[0], nmats, 5);
+    fs.get_var("material_batches", batches_vec.data(), {nmats, 5});
+    std::vector<MaterialBatch> layout(nmats);
+    for(int i = 0; i < nmats; i ++) {
         layout[i].start_index    = batches(i,0);
         layout[i].cnt_reg_mpi    = batches(i,1);
         layout[i].cnt_pml_mpi    = batches(i,2);
@@ -247,9 +247,9 @@ read()
         layout[i].cnt_pml_inner  = batches(i,4);
     }
 
-    // read has_physics
-    has_physics.resize(nphysics);
-    fs.get_attr("has_physics", has_physics.data(), nphysics);
+    // read has_material
+    has_material.resize(nmats);
+    fs.get_attr("has_material", has_material.data(), nmats);
     
     // read constants for each proc
     fs.get_var("nelmnts", &nelmnts, {1});
@@ -273,10 +273,10 @@ read()
     std::vector<std::string> physics_names = {
         "fluid","solid","porous"
     };
-    std::vector<int64_t> physics_nelmnts(nphysics);
-    for(int iphy = 0; iphy < nphysics; iphy ++) {
-        int nelem_phy = elem_counts[iphy];
-        physics_nelmnts[iphy] = psum_glob(nelem_phy);
+    std::vector<int64_t> physics_nelmnts(nmats);
+    for(int im = 0; im < nmats; im ++) {
+        int nelem_phy = elem_counts[im];
+        physics_nelmnts[im] = psum_glob(nelem_phy);
     }
 
     if(myrank == 0){
@@ -285,16 +285,16 @@ read()
         fmt::print("total dof: NDof = {}\n", ndof_glob);
 
         fmt::print("\n");
-        for(int iphy = 0; iphy < nphysics; iphy ++) {
+        for(int im = 0; im < nmats; im ++) {
             fmt::print("no. of elements for physics {} in proc 0 = {}\n",
-                physics_names[iphy],
-                elem_counts[iphy]);
+                physics_names[im],
+                elem_counts[im]);
         }
         fmt::print("\n");
-        for(int iphy = 0; iphy < nphysics; iphy ++) {
+        for(int im = 0; im < nmats; im ++) {
             fmt::print("no. of elements for physics {} in total = {}\n",
-                physics_names[iphy],
-                physics_nelmnts[iphy]);
+                physics_names[im],
+                physics_nelmnts[im]);
         }
     }
 
@@ -303,7 +303,7 @@ read()
 
     // read material flag
     fs.get_var("is_abs", is_abs.data(), {nelmnts});
-    fs.get_var("elem_phy_type", elem_phy_type.data(), {nelmnts});
+    fs.get_var("elem_mat_type", elem_mat_type.data(), {nelmnts});
     fs.get_var("elem_mat_id", elem_mat_id.data(), {nelmnts});
     int nmat_ids;
     fs.get_attr("nmat_ids",&nmat_ids,1);
@@ -402,7 +402,7 @@ read()
         fs.get_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
         // sort the boundary faces
-        bdry.sort(elem_counts.data(),elem_offset.data(),nphysics);
+        bdry.sort(elem_counts.data(),elem_offset.data(),nmats);
     }
 
     // read boundary nodes
@@ -424,7 +424,7 @@ read()
         fs.get_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
 
         // sort the boundary nodes
-        bdry.sort(elem_counts.data(),elem_offset.data(),nphysics);
+        bdry.sort(elem_counts.data(),elem_offset.data(),nmats);
     }
 
     int nelmnts_abs_glob = (int)psum_glob(nelmnts_abs);

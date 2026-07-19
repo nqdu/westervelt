@@ -2,7 +2,7 @@
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include "yaml-cpp/yaml.h"
 
@@ -145,7 +145,7 @@ read_external_mesh()
         }
 
         // check type
-        if(type < 0 || type > (int)PhysicsType::SIZE){
+        if(type < 0 || type > (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }
@@ -167,7 +167,7 @@ read_external_mesh()
             mpi::abort(info);
         }
         elem_mat_id[ielem] = matid;
-        elem_phy_type[ielem] = domain_phy_type[matid];
+        elem_mat_type[ielem] = domain_phy_type[matid];
     }
     fio.close();
 

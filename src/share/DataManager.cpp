@@ -12,6 +12,9 @@
 #ifdef USE_GPU
 #include "share/gpu/gpu.hpp"     // gpu::GPU_MODE / gpu::gpuStream_t
 #include "share/gpu/utils.cuh"   // gpu::allocate / allocateHost / deallocate / gpuErrchk
+#include <thrust/fill.h>
+#include <thrust/device_ptr.h>
+#include <thrust/system/cuda/execution_policy.h>
 #endif
 
 namespace WaveSem3D
@@ -85,6 +88,22 @@ std::unique_ptr<Allocator> make_allocator(MemorySpace space)
     throw std::runtime_error("make_allocator — unknown MemorySpace");
 }
 
+#ifdef USE_GPU
+// True if `p` points at device memory. Pageable (unregistered) host memory makes
+// cudaPointerGetAttributes report cudaMemoryTypeUnregistered, or return an error
+// on older CUDA; either way it is not device memory, so we clear the error and
+// report host. This keeps plain std::vector host buffers usable as copy endpoints.
+static bool is_device_ptr_(const void* p) {
+    cudaPointerAttributes attr{};
+    cudaError_t err = cudaPointerGetAttributes(&attr, p);
+    if (err != cudaSuccess) {
+        cudaGetLastError(); // clear the sticky error
+        return false;
+    }
+    return attr.type == cudaMemoryTypeDevice;
+}
+#endif
+
 // ============================================================
 //  deep_copy_impl_ — byte-wise copy between two 1-D views, used by the
 //  detail::deep_copy<> template in tensor.hpp. Lives here (in shared) alongside
@@ -104,25 +123,19 @@ void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id
     bool is_allocated_on_device = false;
 #ifdef USE_GPU
     if (gpu::GPU_MODE) {
-        // GPU implementation
-        cudaPointerAttributes attr_dst, attr_src;
-        gpuErrchk(cudaPointerGetAttributes(&attr_dst, dst.data_handle()));
-        gpuErrchk(cudaPointerGetAttributes(&attr_src, src.data_handle()));
+        // GPU implementation. Classify each pointer as device or host. Pageable
+        // (unregistered) host memory — e.g. a plain std::vector — makes
+        // cudaPointerGetAttributes report cudaMemoryTypeUnregistered (or return an
+        // error on older CUDA), so treat anything that is not device memory as
+        // host. That lets ordinary host buffers act as copy endpoints.
+        const bool dst_dev = is_device_ptr_(dst.data_handle());
+        const bool src_dev = is_device_ptr_(src.data_handle());
 
-        // determine if the destination and source are on the device
         cudaMemcpyKind kind;
-        if (attr_dst.type == cudaMemoryTypeDevice && attr_src.type == cudaMemoryTypeDevice) {
-            kind = cudaMemcpyDeviceToDevice;
-        }
-        else if (attr_dst.type == cudaMemoryTypeDevice && attr_src.type == cudaMemoryTypeHost) {
-            kind = cudaMemcpyHostToDevice;
-        }
-        else if (attr_dst.type == cudaMemoryTypeHost && attr_src.type == cudaMemoryTypeDevice) {
-            kind = cudaMemcpyDeviceToHost;
-        }
-        else {
-            kind = cudaMemcpyHostToHost;
-        }
+        if (dst_dev && src_dev)       kind = cudaMemcpyDeviceToDevice;
+        else if (dst_dev && !src_dev) kind = cudaMemcpyHostToDevice;
+        else if (!dst_dev && src_dev) kind = cudaMemcpyDeviceToHost;
+        else                          kind = cudaMemcpyHostToHost;
 
         if(stream_id == -1) {
             // call blocking cudaMemcpy if no stream is provided
@@ -158,12 +171,8 @@ void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_
 
 #ifdef USE_GPU
     if (gpu::GPU_MODE) {
-        cudaPointerAttributes attr_dst, attr_src;
-        gpuErrchk(cudaPointerGetAttributes(&attr_dst, dst.data_handle()));
-        gpuErrchk(cudaPointerGetAttributes(&attr_src, src.data_handle()));
-
-        const bool dst_dev = attr_dst.type == cudaMemoryTypeDevice;
-        const bool src_dev = attr_src.type == cudaMemoryTypeDevice;
+        const bool dst_dev = is_device_ptr_(dst.data_handle());
+        const bool src_dev = is_device_ptr_(src.data_handle());
 
         // only host<->device crosses the packed/padded boundary and needs a 2-D copy;
         // min() bytes per row are transferred (the device pitch is alignUp(row_bytes)).
@@ -197,42 +206,41 @@ void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_
 }
 
 // ============================================================
-//  memset_impl_ — byte-wise fill of a 1-D view, used by the detail::memset<>
-//  template in tensor.hpp. Mirrors deep_copy_impl_: the CUDA path is guarded by
-//  USE_GPU and only taken when the target buffer is device memory.
+//  fill_impl_ — set every element of a contiguous 1-D view to `value`, backing
+//  the detail::fill<> wrapper in tensor.hpp. Host uses std::fill; device memory
+//  uses thrust::fill (this TU is compiled as CUDA under GPU builds, see the
+//  share CMakeLists). Explicitly instantiated below for the element types in use.
 // ============================================================
-void memset_impl_(View<char,1> dst, int value, int64_t stream_id) {
-    const std::size_t nbytes = dst.extent(0);
-    if (nbytes == 0) {
-        return;
-    }
+template<typename T>
+void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
+    const std::size_t n = dst.extent(0);
+    if (n == 0) return;
+    T* d = dst.data_handle();
 
-    bool is_allocated_on_device = false;
 #ifdef USE_GPU
-    if (gpu::GPU_MODE) {
-        // GPU implementation — only device pointers go through cudaMemset
-        cudaPointerAttributes attr;
-        gpuErrchk(cudaPointerGetAttributes(&attr, dst.data_handle()));
-
-        if (attr.type == cudaMemoryTypeDevice) {
-            if (stream_id == -1) {
-                // blocking fill if no stream is provided
-                gpuErrchk(cudaMemset(dst.data_handle(), value, nbytes));
-            } else {
-                // non-blocking fill if a stream is provided
-                auto stream = (gpu::gpuStream_t)stream_id;
-                gpuErrchk(cudaMemsetAsync(dst.data_handle(), value, nbytes, stream));
-            }
-            is_allocated_on_device = true;
-        }
+    if (gpu::GPU_MODE && is_device_ptr_(d)) {
+        thrust::device_ptr<T> p(d);
+        // stream_id == -1 means run blocking on the default stream (0)
+        auto stream = (gpu::gpuStream_t)(stream_id == -1 ? 0 : stream_id);
+        thrust::fill(thrust::cuda::par.on(stream), p, p + n, value);
+        if (stream_id == -1) gpuErrchk(cudaStreamSynchronize(stream));
+        return;
     }
 #endif
 
-    if (!is_allocated_on_device) {
-        // CPU implementation
-        std::memset(dst.data_handle(), value, nbytes);
-    }
+    std::fill(d, d + n, value);
 }
+
+// Explicit instantiations for the element types fill() is used with (Real is
+// float or double per numerical.hpp; int for connectivity arrays) plus the
+// fixed-width unsigned integers for byte/flag buffers.
+template void fill_impl_<float >(View<float ,1>, float , int64_t);
+template void fill_impl_<double>(View<double,1>, double, int64_t);
+template void fill_impl_<int   >(View<int   ,1>, int   , int64_t);
+template void fill_impl_<std::uint8_t >(View<std::uint8_t ,1>, std::uint8_t , int64_t);
+template void fill_impl_<std::uint16_t>(View<std::uint16_t,1>, std::uint16_t, int64_t);
+template void fill_impl_<std::uint32_t>(View<std::uint32_t,1>, std::uint32_t, int64_t);
+template void fill_impl_<std::uint64_t>(View<std::uint64_t,1>, std::uint64_t, int64_t);
 
 } // namespace detail
 

@@ -1,6 +1,6 @@
 #include "share/gpu/utils.cuh"
 #include "share/gpu/gpu.hpp"
-#include "solver/spmat/spmat_blas.hpp"
+#include "kernels/spmat_blas.hpp"
 
 namespace WaveSem3D
 {
@@ -86,7 +86,7 @@ inline void launch_config(int64_t n, int& blocks, int& threads) {
 
 } // namespace
 
-void spmat_axpy(Real a, View<const Real,1> x, View<Real,1> y) {
+void spmat_axpy_gpu(Real a, View<const Real,1> x, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
     cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
@@ -94,7 +94,7 @@ void spmat_axpy(Real a, View<const Real,1> x, View<Real,1> y) {
     axpy_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), y.data_handle(), n);
 }
 
-void spmat_scal(Real a, View<Real,1> x) {
+void spmat_scal_gpu(Real a, View<Real,1> x) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
     cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
@@ -102,7 +102,7 @@ void spmat_scal(Real a, View<Real,1> x) {
     scal_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), n);
 }
 
-void spmat_copy_scaled(Real a, View<const Real,1> x, View<Real,1> y) {
+void spmat_copy_scaled_gpu(Real a, View<const Real,1> x, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
     cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
@@ -110,7 +110,7 @@ void spmat_copy_scaled(Real a, View<const Real,1> x, View<Real,1> y) {
     copy_scaled_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), y.data_handle(), n);
 }
 
-void spmat_xpby(View<const Real,1> x, Real b, View<Real,1> y) {
+void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
     cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
@@ -118,7 +118,7 @@ void spmat_xpby(View<const Real,1> x, Real b, View<Real,1> y) {
     xpby_kernel<<<blocks, threads, 0, stream>>>(x.data_handle(), b, y.data_handle(), n);
 }
 
-double spmat_wdot(View<const Real,1> x, View<const Real,1> y, View<const Real,1> w) {
+double spmat_wdot_gpu(View<const Real,1> x, View<const Real,1> y, View<const Real,1> w) {
     const int64_t n = x.extent(0);
     if(n == 0) return 0.0;
     cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
@@ -141,5 +141,5 @@ double spmat_wdot(View<const Real,1> x, View<const Real,1> y, View<const Real,1>
     return result;
 }
 
-} // namespace gpu
+} // namespace kernels
 } // namespace WaveSem3D

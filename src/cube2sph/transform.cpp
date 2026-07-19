@@ -298,16 +298,16 @@ transform_materials()
     using namespace constants;
 
     // check if anisotropic materials
-    if(!mesh_ptr_->has_physics[(int)PhysicsType::SOLID]) {
+    if(!mesh_ptr_->has_material[(int)MaterialType::SOLID]) {
         return;
     }
 
     auto *matel = 
-        dynamic_cast<MaterialSolid*>(db_ptr_->get(PhysicsType::SOLID));
+        dynamic_cast<MaterialSolid*>(db_ptr_->get(MaterialType::SOLID));
     matel->SPHERICAL = true;
     if(matel->ANISOTROPY) {
-        int nelmnts_el = mesh_ptr_->elem_counts[(int)PhysicsType::SOLID];
-        int offset = mesh_ptr_->elem_offset[(int)PhysicsType::SOLID];
+        int nelmnts_el = mesh_ptr_->elem_counts[(int)MaterialType::SOLID];
+        int offset = mesh_ptr_->elem_offset[(int)MaterialType::SOLID];
 
         // get rotation matrix for each GLL point
         for(int ielem_el = 0; ielem_el < nelmnts_el; ielem_el ++) {
@@ -414,23 +414,27 @@ transform_pml()
             mat3_inverse(rtrans, rtransinv);
     
             // some coefs (pml coefficients are stored as (elem,dim,gll))
-            #define ALPHA(D)  db_ptr_->pml_alpha(ielem_pml,D,igll3)
-            #define BETA(D)  db_ptr_->pml_beta(ielem_pml,D,igll3)
-            #define KAPPA(D)  db_ptr_->pml_kappa(ielem_pml,D,igll3)
-            #define CF1(D)  1. / KAPPA(D)
-            #define CF2(D)  (ALPHA(D) - BETA(D))  / KAPPA(D)
-            std::array<double,NDIM> cf1 = {CF1(0),CF1(1),CF1(2)};
-            std::array<double,NDIM> cf2 = {CF2(0),CF2(1),CF2(2)};
+            std::array<double,NDIM> cf1 = { //  1 / kappa_i
+                db_ptr_->Rsum(ielem_pml,0,igll3),
+                db_ptr_->Rsum(ielem_pml,1,igll3),
+                db_ptr_->Rsum(ielem_pml,2,igll3)
+            };
+            std::array<double,NDIM> cf2 = { // (alpha_i - beta_i) / kappa_i
+                db_ptr_->Rtrans(ielem_pml,0,igll3),
+                db_ptr_->Rtrans(ielem_pml,1,igll3),
+                db_ptr_->Rtrans(ielem_pml,2,igll3)
+            };
 
             // compute Rtrans Rsum
             for(int i = 0; i < NDIM; i ++) {
             for(int j = 0; j < NDIM; j ++) {
                 double s{};
                 for(int k = 0; k < NDIM; k ++) {
-                    db_ptr_->Rtrans(ielem_pml,k,i*3+j,igll3) = rtransinv[i*3+k] * rtrans[k*3+j] * cf2[k];
+                    int idx = (k * NDIM + j) * NDIM + i; // (k,j,i) in row-major
+                    db_ptr_->Rtrans(ielem_pml,idx,igll3) = rtransinv[i*3+k] * rtrans[k*3+j] * cf2[k];
                     s += rtransinv[i*3+k] * rtrans[k*3+j] * cf1[k];
                 }
-                db_ptr_->Rsum(ielem_pml,i,j,igll3) = s;
+                db_ptr_->Rsum(ielem_pml,i*NDIM+j,igll3) = s;
             }}
 
             #undef ALPHA

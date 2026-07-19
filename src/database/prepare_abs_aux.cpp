@@ -111,8 +111,10 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // compute profiles 
     if(mesh.ENABLE_PML) {
         // allocate space
-        pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", mesh.nelmnts_abs, NDIM, NGLLEM);
-        pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", mesh.nelmnts_abs, NDIM, NGLLEM);
+        std::vector<Real> h_pml_alpha_vec(mesh.nelmnts_abs * NDIM * NGLLEM, (Real)0.0);
+        std::vector<Real> h_pml_kappa_vec(mesh.nelmnts_abs * NDIM * NGLLEM, (Real)0.0);
+        auto pml_alpha = View(h_pml_alpha_vec.data(), mesh.nelmnts_abs, NDIM, NGLLEM);
+        auto pml_kappa = View(h_pml_kappa_vec.data(), mesh.nelmnts_abs, NDIM, NGLLEM);
         pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
@@ -140,12 +142,37 @@ compute_abs_aux_profiles(const Mesh &mesh)
             }
         }
 
+        int dim1 = NDIM, dim2 = NDIM;
 #ifdef USE_CURVSYS
-        // initialize transform matrices
-        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM);
-        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,NDIM,NDIM,NGLLEM);
+        dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
+        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,dim2,NGLLEM);
+        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,dim1,NGLLEM);
+        
+        for(int ielem_abs = 0; ielem_abs < mesh.nelmnts_abs; ielem_abs ++) {
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+            double kappa[NDIM] = {
+                pml_kappa(ielem_abs,0,igll3),
+                pml_kappa(ielem_abs,1,igll3),
+                pml_kappa(ielem_abs,2,igll3)
+            };
+            double alpha[NDIM] = {
+                pml_alpha(ielem_abs,0,igll3),
+                pml_alpha(ielem_abs,1,igll3),
+                pml_alpha(ielem_abs,2,igll3)
+            };
+            double beta[NDIM] = {
+                pml_beta(ielem_abs,0,igll3),
+                pml_beta(ielem_abs,1,igll3),
+                pml_beta(ielem_abs,2,igll3)
+            };
 
+            // compute Rtrans and Rsum
+            for(int i = 0; i < NDIM; i ++) {
+                Rtrans(ielem_abs,i,igll3) = (alpha[i] - beta[i]) / kappa[i];
+                Rsum(ielem_abs,i,igll3) = 1.0 / kappa[i];
+            }
+        }}
     }
 }
 

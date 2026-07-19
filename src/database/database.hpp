@@ -4,7 +4,7 @@
 
 #include "numerical.hpp"
 #include "tensor.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 #include "mesh/Mesh.hpp"
 #include "database/material.hpp"
 #include "DataManager.hpp"
@@ -25,7 +25,7 @@ public:
         }
         
         // make sure the mat_id is less than SIZE
-        if(mat_id < 0 || mat_id >= static_cast<int>(PhysicsType::SIZE)) {
+        if(mat_id < 0 || mat_id >= static_cast<int>(MaterialType::SIZE)) {
             throw std::runtime_error("MaterialLibrary::add_material error: material id is out of range!");
         }
 
@@ -43,11 +43,11 @@ public:
     auto end() const { return map_.end(); }
 
 
-    const MaterialBase*  get (PhysicsType mat_type) const {
+    const MaterialBase*  get (MaterialType mat_type) const {
         return get_material_by_id_(mat_type);
     }
 
-    MaterialBase*  get (PhysicsType mat_type) {
+    MaterialBase*  get (MaterialType mat_type) {
         int mat_id = static_cast<int>(mat_type);
         if(map_.count(mat_id) == 0) {
             throw std::runtime_error("MaterialLibrary::get_material error: material id does not exist!");
@@ -55,21 +55,9 @@ public:
         return map_.at(mat_id).get();
     }
 
-    bool check_material_exists(PhysicsType mat_type) const {
+    bool check_material_exists(MaterialType mat_type) const {
         int mat_id = static_cast<int>(mat_type);
         return (map_.count(mat_id) > 0);
-    }
-
-    void write_gll() const {
-        for(const auto &item : map_) {
-            item.second->write_gll();
-        }
-    }
-
-    void read_gll() {
-        for(auto &item : map_) {
-            item.second->read_gll();
-        }
     }
 
     // vtk io
@@ -90,27 +78,7 @@ public:
         Real *glob_data) const;
 
 
-    void to_device() {
-        for(auto &item : map_) {
-            item.second->to_device();
-        }
-
-        // if(HAS_ATT && h_tau_ref_sls.size() > 0 && h_w_sls.size() > 0) {
-        //     using HostConstSLS = Kokkos::View<const Real[NSLS], Kokkos::HostSpace,
-        //                                       Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-        //     HostConstSLS h_tau_ref(h_tau_ref_sls.data());
-        //     HostConstSLS h_w_ref(h_w_sls.data());
-
-        //     tau_ref_sls = Kokkos::create_mirror_view_and_copy(
-        //         typename decltype(tau_ref_sls)::memory_space(),
-        //         h_tau_ref
-        //     );
-        //     w_sls = Kokkos::create_mirror_view_and_copy(
-        //         typename decltype(w_sls)::memory_space(),
-        //         h_w_ref
-        //     );
-        // }
-    }
+    void to_device();
 
     // build database from mesh and parameter file
     void build(
@@ -118,13 +86,20 @@ public:
 
     // PML data, shape(nelmnts_abs,NDIM,NGLLEM)
     int ABS_TYPE;
-    View<Real,3> pml_alpha;
-    View<Real,3> pml_kappa;
+    // View<Real,3> pml_alpha;
+    // View<Real,3> pml_kappa;
     View<Real,3> pml_beta; // shape(nelmnts_abs,NDIM,NGLLEM) beta_i for i = x,y,z, used for both time and spatial convolution in PML
 
-    // curvilinear transformation data
-    View<Real,4> Rtrans; // shape(nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM) Rtrans(k,i,j) = (alpha_k - beta_k) / kappa_k R^{-1}_{ik} R{kj} 
-    View<Real,4> Rsum; // shape(nelmnts_abs,NDIM,NDIM,NGLLEM) Rsum_{i,j} = \sum_{k} 1/kappa_k R^{-1}_{ik} R{kj}
+    // // curvilinear transformation data
+    // View<Real,4> Rtrans; // shape(nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM) Rtrans(k,i,j) = (alpha_k - beta_k) / kappa_k R^{-1}_{ik} R{kj} 
+    // View<Real,4> Rsum; // shape(nelmnts_abs,NDIM,NDIM,NGLLEM) Rsum_{i,j} = \sum_{k} 1/kappa_k R^{-1}_{ik} R{kj}
+    
+    View<Real,3> Rtrans; // shape(nelmnts_abs,NDIM/NDIM^3,NGLLEM) Rtrans1(k,i,j) = (alpha_k - beta_k) / kappa_k R^{-1}_{ik} R{kj}
+    View<Real,3> Rsum; // shape(nelmnts_abs,NDIM/NDIM^2,NGLLEM) Rsum1_{i,j} = \sum_{k} 1/kappa_k R^{-1}_{ik} R{kj}
+
+    // device mirror
+    View<Real,3> d_Rtrans; // shape(nelmnts_abs,NDIM/NDIM^3,NGLL3PAD) Rtrans(k,i,j) = (alpha_k - beta_k) / kappa_k R^{-1}_{ik} R{kj}
+    View<Real,3> d_Rsum; // shape(nelmnts_abs,NDIM/NDIM^2,NGLL3PAD) Rsum_{i,j} = \sum_{k} 1/kappa_k R^{-1}_{ik} R{kj}
 
     // sponge data
     View<Real,2> sponge_taper; // shape(nelmnts_abs,NGLLEM)
@@ -142,16 +117,16 @@ public:
     Real SCALE_RHO, SCALE_MODULUS;
 
 private:
-    // core storage, key = PhysicsType id
+    // core storage, key = MaterialType id
     std::map<int,std::unique_ptr<MaterialBase>> map_;
 
-    int to_int_(PhysicsType mat_type) const {
+    int to_int_(MaterialType mat_type) const {
         return static_cast<int>(mat_type);
     }
 
    // retrieve material by type
     const MaterialBase*  
-    get_material_by_id_(PhysicsType mat_type) const{
+    get_material_by_id_(MaterialType mat_type) const{
         int mat_id = static_cast<int>(mat_type);
         if(map_.count(mat_id) == 0) {
             throw std::runtime_error("MaterialLibrary::get_material error: material id does not exist!");
@@ -168,6 +143,7 @@ private:
     );
 
     DataManager dm_ = DataManager(detail::MemorySpace::Host);
+    DataManager dm_dev_;
 
 };
     

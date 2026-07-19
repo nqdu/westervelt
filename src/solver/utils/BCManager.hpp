@@ -72,10 +72,10 @@ struct BCManager {
     void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in);
     void prepare_arrays(View<const int,2> h_conn);
     void read();
-    void apply_dirichlet(int it,View<Real,2> field, View<const int,2> conn, int deriv=0);
-    void apply_neumann(int it,View<Real,2> field, View<const int,2> conn);
-    void apply_fixed(int it,View<Real,2> field, View<const int,2> conn);
-    void apply_discontinuity_force(int it, View<const Real,2> xrho,View<Real,2> field, View<const int,2> conn);
+    void apply_dirichlet(View<Real,2> field, View<const int,2> conn, int deriv=0);
+    void apply_neumann(View<Real,2> field, View<const int,2> conn);
+    void apply_fixed(View<Real,2> field, View<const int,2> conn);
+    void apply_discontinuity_force(View<const Real,2> xrho,View<Real,2> field, View<const int,2> conn);
 
 private:
     // save a copy of Mesh pointer 

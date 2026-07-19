@@ -2,16 +2,30 @@
 set -e 
 #module load gmt-6.0.0
 
-# interpolate
-nprocs=`h5dump -a'nprocs' ./OUTPUT_FILES/mesh.h5| grep : |cut -d':' -f2`
-for f in OUTPUT_FILES/snap_it*;
+# Usage: bash step3_plot_movie.sh
+# get input tags
+if [ $# -lt 1 ]; then
+  echo "Usage: bash step3_plot_movie.sh [pressure displ_z]"
+  exit 1
+fi
+
+
+# loop all input tags   
+for tag in "$@"
 do
+  echo "Processing $tag"
+
+    # interpolate
+    nprocs=`h5dump -a'nprocs' ./OUTPUT_FILES/mesh.h5| grep : |cut -d':' -f2`
+    counter=0
+    for f in OUTPUT_FILES/snap_it*;
+    do
     # idx
     idx=`echo $f |cut -d 't' -f2 |cut -d '.' -f1`
-    time ./bin/xinterp_slice $f profile1.txt.out.bin displ_z
+    time ./bin/xinterp_slice $f profile1.txt.out.bin $tag
 
-    file=displ.txt 
-    awk '{print $1,$3,$4}' displ_z.out > $file 
+    file=${tag}.txt 
+    awk '{print $1,$3,$4}' ${tag}.out > $file 
     #rm out.txt 
     info=`gmt gmtinfo -C $file`
     echo $info
@@ -20,21 +34,30 @@ do
     zmin=`echo $info | awk '{print $3}'`
     zmax=`echo $info | awk '{print $4}'`
     bounds=-R$xmin/$xmax/$zmin/$zmax
-    proj=-JX12c/12c
+    size=`echo "$xmin $xmax $zmin $zmax" | awk '{print 12/($2-$1)*($4-$3)}'`
+    proj=-JX12c/${size}c
+
 
     Ix=`echo $xmin $xmax |awk '{print ($2-$1)/128.}'`
     Iy=`echo $zmin $zmax |awk '{print ($2-$1)/128.}'`
     gmt surface  $file -I$Ix/$Iy $bounds -Gout_pml.grd -Vq
     info=`gmt grdinfo -C out_pml.grd`
-    vmin=`echo $info |awk '{print $6}'`
-    vmax=`echo $info |awk '{print $7}'`
-    if [[ `echo "$vmax + $vmin < 0" |bc` -eq 1 ]];then 
-    vmax=`echo "0 - $vmin"|bc`
+    vmin0=`echo $info |awk '{print $6}'`
+    vmax0=`echo $info |awk '{print $7}'`
+    if [[ `echo "$vmax0 + $vmin0 < 0" |bc` -eq 1 ]];then 
+        vmax0=`echo "0 - $vmin0"|bc`
     else
-    vmin=-$vmax
+        vmin0=-$vmax0
     fi
-    vmin=-10
-    vmax=10
+    if [ $counter -eq 0 ]; then
+        vmin=$vmin0
+        vmax=$vmax0
+        let counter+=1
+        vmin=-10
+        vmax=10
+    fi
+    # vmin=-10
+    # vmax=10
     #gmt grd2cpt out_pml.grd -Cvik -I -D -Z > out1.cpt  
     echo $vmin $vmax
     gmt makecpt -Cpolar -I  -T$vmin/$vmax/100+n -D -Z > out1.cpt 
@@ -46,13 +69,22 @@ do
     cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.5c -Gyellow
     cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.5c -Gred
     #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
+    gmt plot -W1p,black  << EOF
+-43.75 0 
+-43.75 -93.75
+43.75 -93.75
+43.75 0
+EOF
     gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
 
     #gmt plot OUTPUT_FILES/sources.dat -Sa0.5c -Gyellow
     #gmt plot OUTPUT_FILES/receivers.dat -St0.5c -Gred 
     gmt end
     #evince snapshot.pdf &
-done
+    done
 
-\rm *.grd *.cpt 
-\rm $file displ*.out
+    \rm *.grd *.cpt 
+    \rm $file ${tag}*.out
+    convert -delay 40 -loop 0 snapshot_it*.jpg animation.gif
+    #\rm snapshot_it*.jpg
+done

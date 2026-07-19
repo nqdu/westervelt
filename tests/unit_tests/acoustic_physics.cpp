@@ -41,7 +41,20 @@ TEST(AcousticPhysics, ComputeDisplAcProducesGradient)
     std::vector<Real> displ_vec(nspec * NDIM * NGLLEM, 0.0);
     View<Real,3> displ(displ_vec.data(), nspec, NDIM, NGLLEM);
 
-    kernels::compute_displ_ac(chi, jacomat, conn, displ, 0, nspec, 0);
+    // density
+    std::vector<Real> xrho_vec(nspec * NGLLEM, 1.0);  // uniform density
+    View<Real,2> xrho(xrho_vec.data(), nspec, NGLLEM);
+
+    // wave wd, empty for this test
+    View<int,1> elem_look_up_wd(nullptr, 0);
+    View<int,2> conn_wd(nullptr, 0, 0);
+    View<Real,2> chi_wd(nullptr, 0, 0);
+    View<Real,3> pml_chi_grad(nullptr, 0, 0, 0);
+
+    kernels::compute_displ_ac(
+        chi, xrho, jacomat, conn, 
+        elem_look_up_wd, conn_wd, chi_wd, 
+        displ, pml_chi_grad, 0, nspec, 0, 0, false);
 
     // For a constant chi field with identity Jacobian, gradient should be zero
     for(int q = 0; q < NGLLEM; ++q) {

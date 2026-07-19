@@ -1,5 +1,4 @@
 #include "tensor.hpp"
-#include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 
 namespace WaveSem3D
@@ -72,15 +71,14 @@ inline Real interpolate_stf(Real t, Real t0, Real dt, int nt,
 
 
 using constants::NGLLEM;
-using constants::NDIM;
 
 /**
  * @brief  Add forward source terms to field at time t
  * @param field field to be updated with source terms; shape (ndof,ncomp), where ncomp is 1 for scalar output and NDIM for vector output
  * @param conn connectivity array of shape (nspec, NGLLEM) mapping (ispec,igll) to global dof index
  * @param evts_elemnts array of shape (nevts) mapping iev to ispec where source is applied
- * @param evts_terms array of shape (nevts,NDIM,NGLLEM) of interpolation weights for each source point and direction
- * @param stf_func array of shape (nevts,NDIM,nt) of source time functions for each source point and direction
+ * @param evts_terms array of shape (nevts,ncomp,NGLLEM) of interpolation weights for each source point and direction
+ * @param stf_func array of shape (nevts,ncomp,nt) of source time functions for each source point and direction
  * @param t current time
  * @param t0 initial time
  * @param dt time step
@@ -91,35 +89,28 @@ void add_forward_source(View<Real,2> field,
                         View<const int,1> evts_elemnts,
                         View<const Real,3> evts_terms,
                         View<const Real,3> stf_func,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::add_forward_source_gpu(field, conn, evts_elemnts, evts_terms, stf_func, t, t0, dt, nt);
         return;
     }
 
     const int nevts = static_cast<int>(evts_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
-    const bool scalar_out = (ncomp == 1); // sum over all directions into one dof
 
-    for(int work_id = 0; work_id < nevts * ncomp; ++work_id) {
-        const int iev = work_id / ncomp;
-        const int icomp = work_id % ncomp;
+    for(int iev = 0; iev < nevts; ++iev) {
         const int ispec = evts_elemnts(iev);
 
-        // vector output: only direction icomp; scalar output: all directions
-        const int lo = scalar_out ? 0 : icomp;
-        const int hi = scalar_out ? NDIM : icomp + 1;
+        // evts_terms and stf_func are shaped (nevts, ncomp, ...) to match
+        // field.extent(1), so each output component reads its own source component.
+        for(int icomp = 0; icomp < ncomp; ++icomp) {
+            const Real stf = interpolate_stf(t, t0, dt, nt, stf_func, iev, icomp);
 
-        for(int igll = 0; igll < NGLLEM; ++igll) {
-            const int inode = conn(ispec,igll);
-
-            Real weight = 0.0;
-            for(int idim = lo; idim < hi; idim++) {
-                const Real stf = interpolate_stf(t, t0, dt, nt, stf_func, iev, idim);
-                weight += evts_terms(iev,idim,igll) * stf;
+            for(int igll = 0; igll < NGLLEM; ++igll) {
+                const int inode = conn(ispec,igll);
+                field(inode,icomp) += evts_terms(iev,icomp,igll) * stf;
             }
-            field(inode,icomp) += weight;
         }
     }
 }
@@ -141,37 +132,30 @@ void add_adjoint_source(View<Real,2> field,
                         View<const int,1> recv_elemnts,
                         View<const Real,2> recv_terms,
                         View<const Real,3> stf_adj,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt,bool gpu_mode)
 {
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::add_adjoint_source_gpu(field, conn, recv_elemnts, recv_terms, stf_adj, t, t0, dt, nt);
         return;
     }
 
     const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
-    const bool scalar_out = (ncomp == 1); // sum over all directions into one dof
 
-    for(int work_id = 0; work_id < nrecvs * ncomp; ++work_id) {
-        const int ir = work_id / ncomp;
-        const int icomp = work_id % ncomp;
+    for(int ir = 0; ir < nrecvs; ++ir) {
         const int ispec = recv_elemnts(ir);
 
-        // recv_terms is a scalar interpolation weight (no direction index);
-        // vector output uses direction icomp, scalar output sums all dirs
-        const int lo = scalar_out ? 0 : icomp;
-        const int hi = scalar_out ? NDIM : icomp + 1;
+        // recv_terms is a scalar interpolation weight (no direction index); each
+        // output component reads its own adjoint STF component (stf_adj is shaped
+        // (nrecvs, ncomp, nt) to match field.extent(1)).
+        for(int icomp = 0; icomp < ncomp; ++icomp) {
+            const Real stf = interpolate_stf(t, t0, dt, nt, stf_adj, ir, icomp);
 
-        for(int igll = 0; igll < NGLLEM; ++igll) {
-            const int inode = conn(ispec,igll);
-
-            Real stf_sum = 0.0;
-            for(int idim = lo; idim < hi; idim++) {
-                stf_sum += interpolate_stf(t, t0, dt, nt, stf_adj, ir, idim);
+            for(int igll = 0; igll < NGLLEM; ++igll) {
+                const int inode = conn(ispec,igll);
+                field(inode,icomp) += recv_terms(ir,igll) * stf;
             }
-            const Real weight = recv_terms(ir,igll) * stf_sum;
-            field(inode,icomp) += weight;
         }
     }
 }

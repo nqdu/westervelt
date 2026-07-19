@@ -78,7 +78,7 @@ build(
     int myrank = mpi::rank();
     if (myrank == 0) {
 
-        fmt::print("build material database...\n");
+        fmt::print("\nbuilding material database...\n");
         fmt::print("====================================\n\n");
     }
 
@@ -126,15 +126,15 @@ build(
     HAS_ATT = att;
 
     // create material objects and add to database
-    for(int imat = 0; imat < static_cast<int>(PhysicsType::SIZE); imat ++) {
-        if(mesh.has_physics[imat]) {
+    for(int imat = 0; imat < static_cast<int>(MaterialType::SIZE); imat ++) {
+        if(mesh.has_material[imat]) {
             if(myrank == 0) {
                 fmt::print("MaterialDatabase::build info: material type {} will be created.\n",imat);
             }
 
             switch (imat)
             {
-            case static_cast<int>(PhysicsType::FLUID):
+            case static_cast<int>(MaterialType::FLUID):
                 {
                     int nelmnts_ac = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialFluid>();
@@ -142,7 +142,7 @@ build(
                     this -> add_material(std::move(mat));
                 }
                 break;
-            case static_cast<int>(PhysicsType::SOLID):
+            case static_cast<int>(MaterialType::SOLID):
                 {
                     int nelmnts_el = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialSolid>();
@@ -151,7 +151,7 @@ build(
                 }
                 break;
             
-            case static_cast<int>(PhysicsType::POROUS):
+            case static_cast<int>(MaterialType::POROUS):
                 throw std::runtime_error("MaterialDatabase::build error: POROUS material not implemented yet.");
                 break;
             

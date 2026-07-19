@@ -18,9 +18,9 @@ namespace kernels
  * @return The maximum absolute value of the displacement field.
  */
 
-Real get_field_abs_max(View<const Real,1> f);
+Real get_field_abs_max(View<const Real,1> f,bool gpu_mode = false);
 
-void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv);
+void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv,bool gpu_mode = false);
 
 void fill_abs_buffer(
     View<Real,2> f0,
@@ -30,7 +30,7 @@ void fill_abs_buffer(
     int ipt_start,int elem_offset,
     View<const int,2> node_ids,
     View<const int,2> conn,
-    bool write
+    bool write,bool gpu_mode = false
 );
 
 } // namespace kernels

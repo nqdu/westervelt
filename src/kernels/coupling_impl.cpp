@@ -1,6 +1,5 @@
 #include "kernels/coupling_impl.hpp"
 #include "constants.hpp"
-#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D {
 namespace kernels {
@@ -111,9 +110,9 @@ void add_coupling_forces_el2ac(
     View<const Real,2> displ,
     View<const int,1> face2pml,
     View<const Real,4> pml_coupl_xi,
-    View<Real,1> ddchi)
+    View<Real,1> ddchi,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         add_coupling_forces_el2ac_gpu(
             SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
             ig2local_el, ig2local_ac, is_abs, ENABLE_PML, Rsum, Rtrans,
@@ -220,9 +219,9 @@ void add_coupling_forces_ac2el(
     View<const Real,1> ddchi,
     View<const int,1> face2pml,
     View<const Real,3> pml_coupl_zeta,
-    View<Real,2> accel)
+    View<Real,2> accel,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         add_coupling_forces_ac2el_gpu(
             SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
             ig2local_el, ig2local_ac, is_abs, ENABLE_PML, Rsum, Rtrans,
@@ -319,9 +318,9 @@ void update_memory_variables_coupling_ac(
     View<const Real,4> coefs,
     View<Real,2> pml_ddchi,
     View<Real,2> pml_ddchi_prev,
-    View<Real,3> pml_coupl_xi)
+    View<Real,3> pml_coupl_xi,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         update_memory_variables_coupling_ac_gpu(
             nfaces_pml, coefs, pml_ddchi, pml_ddchi_prev, pml_coupl_xi);
         return;
@@ -368,9 +367,9 @@ void update_memory_variables_coupling_el(
     View<const Real,4> coefs,
     View<Real,3> pml_displ,
     View<Real,3> pml_displ_prev,
-    View<Real,4> pml_coupl_zeta)
+    View<Real,4> pml_coupl_zeta,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         update_memory_variables_coupling_el_gpu(
             nfaces_pml, coefs, pml_displ, pml_displ_prev, pml_coupl_zeta);
         return;

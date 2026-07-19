@@ -15,7 +15,7 @@ namespace kernels
  */
 void apply_dirichlet_zero(
     View<int,1> fixed_bc_nodes,
-    View<Real,2> field);
+    View<Real,2> field,bool gpu_mode = false);
 
 /**
  * @brief Apply prescribed Dirichlet values on selected faces; see bc_impl.cpp
@@ -27,7 +27,7 @@ void apply_dirichlet_bc(
     View<const int,2> gll_nodes,
     View<const int,2> conn,
     View<const Real,3> bc_field,
-    View<Real,2> field);
+    View<Real,2> field,bool gpu_mode = false);
 
 /**
  * @brief Apply roller boundary condition by removing the normal component
@@ -39,7 +39,7 @@ void apply_roller_bc(
     View<const int,2> gll_nodes,
     View<const int,2> conn,
     View<const Real,3> normal_vec,
-    View<Real,2> field);
+    View<Real,2> field,bool gpu_mode = false);
 
 /**
  * @brief Apply traction boundary condition as an external acceleration load;
@@ -52,7 +52,7 @@ void apply_traction_bc(
     View<const Real,2> jacoSF,
     View<const int,2> conn,
     View<const Real,3> traction_vec,
-    View<Real,2> field);
+    View<Real,2> field,bool gpu_mode = false);
 
 /**
  * @brief Apply a discontinuity (internal interface) boundary condition as a
@@ -68,7 +68,7 @@ void apply_discontinuity_bc(
     View<const Real,2> xrho,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
-    View<Real,2> field);
+    View<Real,2> field,bool gpu_mode = false);
 
 } // namespace kernels
 } // namespace WaveSem3D

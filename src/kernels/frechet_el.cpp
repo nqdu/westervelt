@@ -1,6 +1,5 @@
 #include "constants.hpp"
 #include "tensor.hpp"
-#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D {
 
@@ -125,7 +124,7 @@ void compute_rho_kl_el(
     View<const Real,2> a_accel,
     View<const int,2> conn,
     View<const Real,2> xrho,
-    View<Real,2> rho_kl)
+    View<Real,2> rho_kl,bool gpu_mode)
 {
     using constants::NGLLEM;
     using constants::NDIM;
@@ -133,7 +132,7 @@ void compute_rho_kl_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_rho_kl_el_gpu(dt, b_displ, a_accel, conn, xrho, rho_kl);
         return;
     }
@@ -165,7 +164,7 @@ void compute_hess_kl_el(
     View<const int,2> conn,
     View<const Real,2> b_accel,
     View<const Real,2> a_accel,
-    View<Real,2> hess_kl)
+    View<Real,2> hess_kl,bool gpu_mode)
 {
     using constants::NGLLEM;
     using constants::NDIM;
@@ -173,7 +172,7 @@ void compute_hess_kl_el(
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_hess_kl_el_gpu(dt, conn, b_accel, a_accel, hess_kl);
         return;
     }
@@ -209,14 +208,14 @@ void compute_noatt_kl_iso_el(
     View<const Real,2> xkappa,
     View<const Real,2> xmu,
     View<Real,2> kappa_kl,
-    View<Real,2> mu_kl)
+    View<Real,2> mu_kl,bool gpu_mode)
 {
     using constants::NGLLEM;
     const int nelmnts = static_cast<int>(kappa_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_noatt_kl_iso_el_gpu(dt, b_eps, a_eps, xkappa, xmu, kappa_kl, mu_kl);
         return;
     }
@@ -258,14 +257,14 @@ void compute_noatt_kl_aniso_el(
     Real dt,
     View<const Real,3> b_eps,
     View<const Real,3> a_eps,
-    View<Real,3> cij_kl)
+    View<Real,3> cij_kl,bool gpu_mode)
 {
     using constants::NGLLEM;
     const int nelmnts = static_cast<int>(cij_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_noatt_kl_aniso_el_gpu(dt, b_eps, a_eps, cij_kl);
         return;
     }
@@ -344,14 +343,14 @@ void compute_att_kl_iso_el(
     View<Real,2> kappa_kl,
     View<Real,2> mu_kl,
     View<Real,2> Qk_kl,
-    View<Real,2> Qm_kl)
+    View<Real,2> Qm_kl,bool gpu_mode)
 {
     using constants::NGLLEM;
     const int nelmnts = static_cast<int>(kappa_kl.extent(0));
     const int ntotal = nelmnts * NGLLEM;
     if (ntotal <= 0) return;
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         compute_att_kl_iso_el_gpu(dt, NSLS, b_eps, a_eps, xkappa, xmu,
             scale_kappa, scale_mu, scale_kappa_dqi, scale_mu_dqi,
             Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi, M_st,

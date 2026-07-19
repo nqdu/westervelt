@@ -13,47 +13,41 @@ void AcousticSolver::trans_abs_inner_field(int /*it*/, const bool read_abs)
     }
 
     const auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
-    int ipt_start = bdry_inner.node_ptr[static_cast<int>(PhysicsType::FLUID)];
+    int ipt_start = bdry_inner.node_ptr[static_cast<int>(MaterialType::FLUID)];
 
+    // gather/scatter directly against wfio's device exchange buffer, viewed as
+    // (npts_inner,3,1) — no separate field_abs_inner staging buffer needed.
+    const int64_t npts_inner = wfio_ptr->buf.size() / 3;   // ncomp = 1 (chi,dchi,ddchi)
+    View<Real,3> abs_buf(wfio_ptr->buf.data_handle(), npts_inner, 3, 1);
+
+    // chi/dchi/ddchi viewed as single-component dof fields
+    View<Real,2> chi_2d(chi.data_handle(), chi.size(), 1);
+    View<Real,2> dchi_2d(dchi.data_handle(), dchi.size(), 1);
+    View<Real,2> ddchi_2d(ddchi.data_handle(), ddchi.size(), 1);
 
     if(read_abs) {
         wfio_ptr->read();
-        detail::deep_copy(
-            View(field_abs_inner.data_handle(), field_abs_inner.size()),
-            wfio_ptr->buf,
-            gpu::stream_compute
-        );
-
         kernels::fill_abs_buffer(
-            View(chi.data_handle(), chi.size(), 1),
-            View(dchi.data_handle(), dchi.size(),1),
-            View(ddchi.data_handle(), ddchi.size(),1),
-            View(field_abs_inner.data_handle(), field_abs_inner.size(), 3,1),
+            chi_2d, dchi_2d, ddchi_2d,
+            abs_buf,
             ipt_start,
             elem_offset_,
             bdry_inner.d_nodes_id,
             conn,
-            false
+            false,
+            gpu::GPU_MODE
         );
-    } 
+    }
     else {
-
         kernels::fill_abs_buffer(
-            View(chi.data_handle(), chi.size(), 1),
-            View(dchi.data_handle(), dchi.size(),1),
-            View(ddchi.data_handle(), ddchi.size(),1),
-            View(field_abs_inner.data_handle(), field_abs_inner.size(), 3,1),
+            chi_2d, dchi_2d, ddchi_2d,
+            abs_buf,
             ipt_start,
             elem_offset_,
             bdry_inner.d_nodes_id,
             conn,
-            true
-        );
-
-        detail::deep_copy(
-            wfio_ptr->buf,
-            View(field_abs_inner.data_handle(), field_abs_inner.size()),
-            gpu::stream_compute
+            true,
+            gpu::GPU_MODE
         );
         wfio_ptr->write();
     }

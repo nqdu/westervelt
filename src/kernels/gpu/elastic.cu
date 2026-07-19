@@ -152,7 +152,7 @@ void compute_strain_el_gpu(View<const Real,2> displ,
 
 
     // compute bytes of shared memory needed for sh_u[3][NGLL3PAD] + sh_hp[NGLL][NGLL]
-    size_t shmem_bytes = 3 * NGLL3PAD * sizeof(Real);
+    size_t shmem_bytes = NDIM * NGLL3PAD * sizeof(Real);
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     compute_strain_el_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(

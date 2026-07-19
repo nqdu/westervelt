@@ -293,7 +293,7 @@ write()
     mpi::barrier_all();
 
     // write materials that exists in the database
-    int max_size_mat = static_cast<int>(PhysicsType::SIZE);
+    int max_size_mat = static_cast<int>(MaterialType::SIZE);
     bool *has_mat = new bool[max_size_mat]();
     for(int i = 0; i < max_size_mat; i ++) {
         has_mat[i] = false;
@@ -320,7 +320,7 @@ write()
     fs.open(DATABASE_FILE,"rw");
 
     // write material existence flags
-    fs.put_attr("has_physics", has_mat, max_size_mat);
+    fs.put_attr("has_material", has_mat, max_size_mat);
     delete [] has_mat;
 
     // write scale factors
@@ -337,22 +337,20 @@ write()
     // write PML profiles
     fs.put_attr("ABS_TYPE", &ABS_TYPE, 1);
     int nelmnts_abs = 0;
-    if(ABS_TYPE == 2 && pml_alpha.size() > 0) {
-        nelmnts_abs = pml_alpha.extent(0);
+    if(ABS_TYPE == 2 && pml_beta.size() > 0) {
+        nelmnts_abs = pml_beta.extent(0);
     }
     else if(ABS_TYPE == 1 && sponge_taper.size() > 0) {
         nelmnts_abs = sponge_taper.extent(0);
     }
     fs.put_var("nelmnts_abs", &nelmnts_abs, {1});
     if(ABS_TYPE == 2) { // PML
-        fs.put_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
-        fs.put_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.put_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.put_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
         fs.put_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
     
-#ifdef USE_CURVSYS
-        fs.put_var("Rtrans",Rtrans.data(),{nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM});
-        fs.put_var("Rsum",Rsum.data(),{nelmnts_abs,NDIM,NDIM,NGLLEM});
-#endif
+        fs.put_var("Rtrans",Rtrans.data_handle(),{nelmnts_abs,(int)Rtrans.extent(1),NGLLEM});
+        fs.put_var("Rsum",Rsum.data_handle(),{nelmnts_abs,(int)Rsum.extent(1),NGLLEM});
     }
     else if (ABS_TYPE == 1) { // sponge
         int nelmnts_abs = sponge_taper.extent(0);
@@ -405,20 +403,22 @@ read()
     int nelmnts_abs;
     fs.get_var("nelmnts_abs", &nelmnts_abs, {1});
     if(ABS_TYPE == 2) { // PML  
-        pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
-        pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
+        // pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
+        // pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
         pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", nelmnts_abs, NDIM, NGLLEM);
-        fs.get_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
-        fs.get_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.get_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.get_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
         fs.get_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
-    
+
+        int dim1 = NDIM, dim2 = NDIM;
 #ifdef USE_CURVSYS
-        // read transform matrix
-        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", nelmnts_abs, NDIM, NDIM*NDIM, NGLLEM);
-        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", nelmnts_abs, NDIM, NDIM, NGLLEM);
-        fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, NDIM,NDIM*NDIM,NGLLEM});
-        fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,
+        dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
+        // read transform matrix
+        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", nelmnts_abs, dim2, NGLLEM);
+        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", nelmnts_abs, dim1, NGLLEM);
+        fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, dim2,NGLLEM});
+        fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,dim1,NGLLEM});
 
     }
     else if (ABS_TYPE == 1) { // sponge
@@ -430,9 +430,9 @@ read()
     }
 
     // read material existence flags
-    const int max_size_mat = static_cast<int>(PhysicsType::SIZE);
+    const int max_size_mat = static_cast<int>(MaterialType::SIZE);
     bool *has_mat = new bool[max_size_mat]();
-    fs.get_attr("has_physics", has_mat, max_size_mat);
+    fs.get_attr("has_material", has_mat, max_size_mat);
 
     // read scale factors
     fs.get_attr("SCALE_RHO", &SCALE_RHO, 1);
@@ -445,20 +445,20 @@ read()
         if(has_mat[i]) {
             switch (i)
             {
-            case static_cast<int>(PhysicsType::FLUID):
+            case static_cast<int>(MaterialType::FLUID):
                 {
                     auto mat = std::make_unique<MaterialFluid>();
                     this -> add_material(std::move(mat));
                     break;
                 }
 
-            case static_cast<int>(PhysicsType::SOLID):
+            case static_cast<int>(MaterialType::SOLID):
                 {
                     auto mat = std::make_unique<MaterialSolid>();
                     this -> add_material(std::move(mat));
                 }
                 break;
-            case static_cast<int>(PhysicsType::POROUS):
+            case static_cast<int>(MaterialType::POROUS):
                 {
                     // porous material not implemented yet
                 }

@@ -1,4 +1,5 @@
 #include "database/material.hpp"
+#include "database/database.hpp"
 #include "constants.hpp"
 #include "share/gpu/gpu.hpp"
 
@@ -99,9 +100,12 @@ to_device()
         int N = gpu::NGLL3PAD;
         d_xrho = dm_dev_.add<Real>("xrho", nelmnts, N);
         d_xkappa = dm_dev_.add<Real>("xkappa", nelmnts, N);
-        d_xQkinv = dm_dev_.add<Real>("xQkinv", nelmnts, N);
-        d_scale_kappa = dm_dev_.add<Real>("scale_kappa", nelmnts, N);
-        d_Dfactor_k = dm_dev_.add<Real>("Dfactor_k", nelmnts, NSLS, N);
+
+        if(ATTENUATION) {
+            d_xQkinv = dm_dev_.add<Real>("xQkinv", nelmnts, N);
+            d_scale_kappa = dm_dev_.add<Real>("scale_kappa", nelmnts, N);
+            d_Dfactor_k = dm_dev_.add<Real>("Dfactor_k", nelmnts, NSLS, N);
+        }
 
         // deep copy to device
         detail::deep_copy2D(d_xrho,xrho);
@@ -109,6 +113,36 @@ to_device()
         detail::deep_copy2D(d_xQkinv,xQkinv);
         detail::deep_copy2D(d_scale_kappa,scale_kappa);
         detail::deep_copy2D(d_Dfactor_k,Dfactor_k);
+    }
+}
+
+/**
+ * @brief transfer all material data in the database to GPU
+ */
+void MaterialDatabase ::to_device()
+{
+    using namespace constants;
+    for(auto &item : map_) {
+        item.second->to_device();
+    }
+
+    int dim1 = NDIM, dim2 = NDIM;
+    int nelmnts_abs = pml_beta.extent(0);
+#ifdef USE_CURVSYS
+    dim1 = NDIM * NDIM;
+    dim2 = NDIM * NDIM * NDIM;
+#endif
+    if(gpu::GPU_MODE) {
+        dm_dev_ = DataManager(detail::MemorySpace::Device);
+        d_Rtrans = dm_dev_.add<Real>("Rtrans", nelmnts_abs, dim2, gpu::NGLL3PAD);
+        d_Rsum = dm_dev_.add<Real>("Rsum", nelmnts_abs, dim1, gpu::NGLL3PAD);
+
+        detail::deep_copy2D(d_Rtrans,Rtrans);
+        detail::deep_copy2D(d_Rsum,Rsum);
+    }
+    else {
+        d_Rtrans = Rtrans;
+        d_Rsum = Rsum;
     }
 }
 

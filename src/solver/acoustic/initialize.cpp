@@ -17,24 +17,6 @@
 
 namespace WaveSem3D {
 
-namespace {
-
-void ensure_newmark_only(const SolverConfig &param, const char *where)
-{
-    if(param.TIME_SCHEME == 1) {
-        return;
-    }
-
-    throw std::runtime_error(
-        std::string("AcousticSolver supports Newmark only (TIME_SCHEME==1). ")
-        + where
-        + " received TIME_SCHEME="
-        + std::to_string(param.TIME_SCHEME)
-    );
-}
-
-} // namespace
-
 /**
  * @brief  build AcousticSolver class, assign pointers and copy mesh info
  * @param mesh_in Mesh class
@@ -47,8 +29,6 @@ void AcousticSolver::build(
     const SolverConfig &param_in
 )
 {
-    ensure_newmark_only(param_in, "AcousticSolver::build");
-
     if(mesh_in == nullptr) {
         throw std::invalid_argument("AcousticSolver::build received null mesh");
     }
@@ -57,10 +37,10 @@ void AcousticSolver::build(
     }
 
     // assign pointers
-    int mat_type = static_cast<int>(PhysicsType::FLUID);
+    int mat_type = static_cast<int>(MaterialType::FLUID);
     mesh_ = mesh_in;
     mat_db_ = matdb_in;
-    mat_fluid_ = dynamic_cast<const MaterialFluid*>(matdb_in->get(PhysicsType::FLUID));
+    mat_fluid_ = dynamic_cast<const MaterialFluid*>(matdb_in->get(MaterialType::FLUID));
     if(mat_fluid_ == nullptr) {
         throw std::runtime_error("AcousticSolver::build could not access fluid material properties");
     }
@@ -70,7 +50,9 @@ void AcousticSolver::build(
     // set data manager to use GPU
     if(gpu::GPU_MODE) {
         dm_ = DataManager(detail::MemorySpace::Device);
-        dm_host_ = DataManager(detail::MemorySpace::Pinned);
+        // host mirrors are only touched at I/O time, so plain (pageable) host
+        // memory is enough; pinned memory would be a needless scarce-resource cost.
+        dm_host_ = DataManager(detail::MemorySpace::Host);
     }
     else{
         dm_ = DataManager(detail::MemorySpace::Host);
@@ -79,7 +61,7 @@ void AcousticSolver::build(
 
     // copy mesh info to this class
     nspec = mesh_->elem_counts[mat_type]; // fluid elements
-    auto layout = mesh_->physics_batches[mat_type];
+    auto layout = mesh_->material_batches[mat_type];
     elem_offset_ = layout.start_index;
     cnt_reg_mpi_ = layout.cnt_reg_mpi;
     cnt_pml_mpi_ = layout.cnt_pml_mpi;
@@ -94,7 +76,7 @@ void AcousticSolver::build(
     }
     dof_lookup = dm_.add<int>("AcousticSolver/dof_lookup", mesh_->ndof);
     conn = dm_.add<int>("AcousticSolver/conn", nspec, N);
-    detail::memset(conn,0);
+    detail::fill(conn,0);
     if(gpu::GPU_MODE) {
         h_dof_lookup = dm_host_.add<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
         h_conn = dm_host_.add<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
@@ -268,7 +250,7 @@ setup_sources_receivers(const SeisOBS &system)
     // get dt in physical unit
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
     Real dt = param.dt * scale_t;
-    const int mat_type = static_cast<int>(PhysicsType::FLUID);
+    const int mat_type = static_cast<int>(MaterialType::FLUID);
 
     // get padded row length for device event/receiver terms
     int N = NGLLEM;
@@ -355,7 +337,7 @@ setup_sources_receivers(const SeisOBS &system)
     evts_elemnts = dm_.add<int>("AcousticSolver/evts_elemnts", nevts);
     evts_displ_elemnts = dm_.add<int>("AcousticSolver/evts_displ_elemnts", nevts);
     evts_displ_terms = dm_.add<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
-    detail::memset(evts_terms, 0);
+    detail::fill(evts_terms, 0);
     detail::deep_copy(stf_func, h_stf_temp);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
@@ -382,7 +364,7 @@ setup_sources_receivers(const SeisOBS &system)
 
     // copy to device
     recv_terms = dm_.add<Real>("AcousticSolver/recv_terms", nrecvs, N);
-    detail::memset(recv_terms, 0);
+    detail::fill(recv_terms, 0);
     detail::deep_copy2D(recv_terms, h_recv_terms);
     recv_elemnts = dm_.add<int>("AcousticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
@@ -435,7 +417,7 @@ prepare_checkpoint_files()
         }
 
         // check if npts_abs_inner is correct
-        int phyid = static_cast<int>(PhysicsType::FLUID);
+        int phyid = static_cast<int>(MaterialType::FLUID);
         int npts_I_should = bdry_inner.node_ptr[phyid+1] - bdry_inner.node_ptr[phyid];
         if(npts_abs_inner != npts_I_should) {
             throw std::runtime_error(fmt::format(
@@ -443,10 +425,6 @@ prepare_checkpoint_files()
                 npts_abs_inner, npts_I_should
             ));
         }
-
-        // copy to device
-        field_abs_inner = dm_.add<Real>("AcousticSolver/field_abs_inner", npts_abs_inner, 3); // one step: chi,dchi,ddchi
-        detail::memset(field_abs_inner, 0);
 
         // filename (rank-free: open() opens one file per node collectively).
         // Collated layout: every step saved, read back to front.
@@ -489,8 +467,6 @@ prepare_checkpoint_files()
 void AcousticSolver::
 initialize()
 {
-    ensure_newmark_only(param, "AcousticSolver::initialize");
-
     // init constants
     using namespace constants;
 

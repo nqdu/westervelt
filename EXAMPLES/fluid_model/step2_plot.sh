@@ -11,10 +11,10 @@ fi
 snapname=$1
 nprocs=`h5dump -a'nprocs' ./OUTPUT_FILES/mesh.h5| grep : |cut -d':' -f2`
 #time ./bin/xinterp_slice $snapname profile1.txt.out.bin displ_x
-time ./bin/xinterp_slice $snapname profile1.txt.out.bin displ_z
+time ./bin/xinterp_slice $snapname profile1.txt.out.bin pressure
 
 file=displ.txt 
-awk '{print $1,$3,$4}' displ_z.out > $file 
+awk '{print $1,$3,$4}' pressure.out > $file 
 #rm out.txt 
 info=`gmt gmtinfo -C $file`
 echo $info
@@ -69,5 +69,5 @@ gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
 gmt end
 \rm *.grd *.cpt 
 #\rm profile*.txt*
-\rm $file displ*.out
+\rm $file pressure*.out
 #evince snapshot.pdf &

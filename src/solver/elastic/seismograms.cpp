@@ -1,4 +1,5 @@
 #include "solver/elastic/ElasticSolver.hpp"
+#include "share/gpu/gpu.hpp"
 #include "kernels/seismograms.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
@@ -194,7 +195,12 @@ write_seismograms(int it) const
         return;
     }
 
-    int nt_save = (it + 1) % param.NT_SEISMO == 0 ? param.NT_SEISMO : (param.nt - it);
+    // chunk geometry: offset is the last NT_SEISMO boundary, nt_save the number
+    // of samples since it. For a full chunk this is NT_SEISMO; for the final
+    // partial chunk (nt not a multiple of NT_SEISMO) it is the remainder. Using
+    // (nt - it) here would collapse the final partial chunk to a single sample.
+    const int chunk_offset = (it / param.NT_SEISMO) * param.NT_SEISMO;
+    int nt_save = (it + 1) - chunk_offset;
 
     using constants::NDIM;
 
@@ -219,17 +225,17 @@ write_seismograms(int it) const
     const int per_recv = (nvec * NDIM + (sst ? 6 : 0)) * nt_save;
 
     // time index of the first sample of the current chunk
-    const int offset = it + 1 - nt_save;
-    const bool first_chunk = (it == param.NT_SEISMO - 1);
+    const int offset = chunk_offset;
+    const bool first_chunk = (chunk_offset == 0);
 
     // pack one local receiver into a scaled, contiguous payload buffer
     auto pack = [&](int ir,std::vector<Real> &out) {
         out.resize(per_recv);
         Real *p = out.data();
         #define PACK_VEC(seismo,scale) do { \
-            detail::deep_copy(h_##seismo##_, seismo); \
+            detail::deep_copy(h_##seismo, seismo); \
             for(int idim = 0; idim < NDIM; idim ++) { \
-                for(int t = 0; t < nt_save; t ++) p[t] = h_##seismo##_(t,ir,idim) * (scale); \
+                for(int t = 0; t < nt_save; t ++) p[t] = h_##seismo(t,ir,idim) * (scale); \
                 p += nt_save; } \
         } while(0)
         if(sd) PACK_VEC(seismo_d,scale_displ);
@@ -237,9 +243,9 @@ write_seismograms(int it) const
         if(sa) PACK_VEC(seismo_a,scale_accel);
         #undef PACK_VEC
         if(sst) {
-            detail::deep_copy(h_seismo_st_, seismo_st);
+            detail::deep_copy(h_seismo_st, seismo_st);
             for(int istr = 0; istr < 6; istr ++) {
-                for(int t = 0; t < nt_save; t ++) p[t] = h_seismo_st_(t,ir,istr);
+                for(int t = 0; t < nt_save; t ++) p[t] = h_seismo_st(t,ir,istr);
                 p += nt_save;
             }
         }
@@ -360,18 +366,18 @@ compute_seismograms(int it)
     int it1 = it % param.NT_SEISMO; // index within the current chunk
 
     if(param.SAVE_SEISMO_DISPL) {
-        kernels::compute_seismogram_dof(it1, displ, conn, recv_elemnts, recv_terms, seismo_d);
+        kernels::compute_seismogram_dof(it1, displ, conn, recv_elemnts, recv_terms, seismo_d, gpu::GPU_MODE);
     }
     if(param.SAVE_SEISMO_VELOC) {
-        kernels::compute_seismogram_dof(it1, veloc, conn, recv_elemnts, recv_terms, seismo_v);
+        kernels::compute_seismogram_dof(it1, veloc, conn, recv_elemnts, recv_terms, seismo_v, gpu::GPU_MODE);
     }
     if(param.SAVE_SEISMO_ACCEL) {
-        kernels::compute_seismogram_dof(it1, accel, conn, recv_elemnts, recv_terms, seismo_a);
+        kernels::compute_seismogram_dof(it1, accel, conn, recv_elemnts, recv_terms, seismo_a, gpu::GPU_MODE);
     }
 
     // save strains if required
     if(param.SAVE_SEISMO_STRAIN) {
-        kernels::compute_seismogram_elemwise(it1, strain, recv_elemnts, recv_terms, seismo_st);
+        kernels::compute_seismogram_elemwise(it1, strain, recv_elemnts, recv_terms, seismo_st, gpu::GPU_MODE);
     }
 }
 
