@@ -3,7 +3,7 @@
 
 #include "numerical.hpp"
 #include "tensor.hpp"
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 
 #include <string>
 #include <cstdint>
@@ -116,8 +116,7 @@ private:
     std::vector<std::thread> reqs_;  // one in-flight async worker thread per row of buf_cpu
 
     // DataManager<Real> data_manager_; // DataManager for managing the device and host buffers
-    DataManager dm_; // DataManager for managing the device
-    DataManager dm_cpu_; // DataManager for managing the host pinned buffer
+    MemoryPool pool_; // memory pool for managing device/host/pinned buffers
 
     void wait_io_();         // drain every in-flight row request
     void wait_row_(int r);   // drain only row r's request

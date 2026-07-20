@@ -37,7 +37,7 @@ private:
     const Mesh *mesh_ = nullptr;
     const MaterialDatabase *mat_db_ = nullptr;
 
-    DataManager dm_; // data manager for FSI solver, used to manage memory for coupling variables
+    MemoryPool pool_; // memory pool for FSI solver coupling variables
 
 public:
 

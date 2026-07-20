@@ -58,8 +58,35 @@ assemble_global_properties(
             value = std::numeric_limits<Real>::quiet_NaN();
         }
 
-        // set value 
+        // set value
         glob_data[idx_glob] = value;
+    }}
+}
+
+/**
+ * @brief Assemble global properties for heat material.
+ *
+ * The shared VTK property set (VALID_MATERIAL_NAMES: rho/vp/vs/cij/Qk/Qm) has no
+ * heat-specific entries, so none of them map cleanly onto Cv*rho / thermal
+ * conductivity. Until heat property names are added there, this fills NaN for
+ * any requested name so the whole-domain output stays well-defined.
+ */
+void MaterialHeat ::
+assemble_global_properties(
+    int elem_offset,
+    const std::string &name,
+    Real *__restrict glob_data)
+{
+    using namespace constants;
+
+    if(valid_properties_.find(name) == valid_properties_.end()) {
+        throw std::runtime_error("MaterialHeat::assemble_global_properties error: invalid property name!");
+    }
+
+    for(int ispec = 0; ispec < nelmnts; ispec ++) {
+    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+        size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
+        glob_data[idx_glob] = std::numeric_limits<Real>::quiet_NaN();
     }}
 }
 

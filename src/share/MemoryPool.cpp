@@ -1,4 +1,4 @@
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -242,10 +242,9 @@ template void fill_impl_<std::uint16_t>(View<std::uint16_t,1>, std::uint16_t, in
 template void fill_impl_<std::uint32_t>(View<std::uint32_t,1>, std::uint32_t, int64_t);
 template void fill_impl_<std::uint64_t>(View<std::uint64_t,1>, std::uint64_t, int64_t);
 
-} // namespace detail
-
 // ============================================================
 //  DataManager::Impl — type-erased buffer table + allocator.
+//  (DataManager lives in namespace detail; MemoryPool is the public face.)
 // ============================================================
 struct DataManager::Impl {
     // One named buffer. Bytes are owned; freed through `alloc`.
@@ -361,5 +360,7 @@ void DataManager::erase(const std::string& name) {
 }
 
 void DataManager::clear() { impl_->release_all(); }
+
+} // namespace detail
 
 } // namespace WaveSem3D

@@ -37,7 +37,7 @@ scaling:
   modulus: 1.     # SCALE_MODULUS
   force: 1.0       # SCALE_FORCE
   cv: 650       # specific heat capacity (J/kg/K) for temperature scaling
-  kappa_T: 4.5e-6 # thermal diffusivity (m^2/s) for temperature scaling
+  k: 3.0        # thermal conductivity (W/m/K) for temperature scaling
   alpha_T: 3.0e-5 # thermal expansion coefficient (1/K) for temperature scaling
   G: 6.67430e-11  # gravitational constant (m^3/kg/s^2) for gravity scaling
 

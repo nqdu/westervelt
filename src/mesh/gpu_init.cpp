@@ -14,7 +14,7 @@ void BoundaryFaces::to_device()
 {
     using constants::NGLLSF;
     if(gpu::GPU_MODE) {
-        dm_dev_ptr = std::make_unique<DataManager>(detail::MemorySpace::Device);
+        dm_dev_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Device);
 
         // create device mirrors
         d_gll_nodes = dm_dev_ptr->add<int>("gll_nodes", nfaces, NGLLSF);
@@ -45,7 +45,7 @@ void BoundaryFaces::to_device()
 void BoundaryNodes::to_device()
 {
     if(gpu::GPU_MODE) {
-        dm_dev_ptr = std::make_unique<DataManager>(detail::MemorySpace::Device);
+        dm_dev_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Device);
 
         // create device mirrors
         d_nodes_id = dm_dev_ptr->add<int>("nodes_id", npts, 2);
@@ -74,7 +74,7 @@ void CouplingFaces::to_device()
         return;
     }
     else{
-        dm_dev_ptr = std::make_unique<DataManager>(detail::MemorySpace::Device);
+        dm_dev_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Device);
         // create device mirrors
         d_gll_nodes1 = dm_dev_ptr->add<int>("gll_nodes1", nfaces, NGLLSF);
         d_face_ielem1 = dm_dev_ptr->add<int>("face_ielem1", nfaces);
@@ -108,14 +108,12 @@ void Mesh::to_device()
     }
     else {
         // allocate device memory for mesh data
-        dm_dev_ = DataManager(detail::MemorySpace::Device);
-
         N = gpu::NGLL3PAD; // padded number of GLL points per element (for GPU memory alignment)
 
         // create device mirrors
-        d_conn = dm_dev_.add<int>("conn", nelmnts, N);
-        d_jacomat = dm_dev_.add<Real>("jacomat", nelmnts, constants::NDIM, constants::NDIM, N);
-        d_jacodet = dm_dev_.add<Real>("jacodet", nelmnts, N);
+        d_conn = pool_.addDevice<int>("conn", nelmnts, N);
+        d_jacomat = pool_.addDevice<Real>("jacomat", nelmnts, constants::NDIM, constants::NDIM, N);
+        d_jacodet = pool_.addDevice<Real>("jacodet", nelmnts, N);
 
         // copy data to device
         detail::deep_copy2D(d_conn, conn);

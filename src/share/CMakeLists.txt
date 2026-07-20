@@ -6,9 +6,9 @@ if(ENABLE_GPU)
     file(GLOB_RECURSE CUDA_SOURCE "*.cu")
     list(APPEND SOURCE ${CUDA_SOURCE})
 
-    # DataManager.cpp uses thrust::fill for the device fill path, so it must be
+    # MemoryPool.cpp uses thrust::fill for the device fill path, so it must be
     # compiled by nvcc rather than the host C++ compiler.
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/DataManager.cpp
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/MemoryPool.cpp
                                 PROPERTIES LANGUAGE CUDA)
 endif()
 

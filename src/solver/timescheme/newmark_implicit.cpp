@@ -18,13 +18,10 @@ void NewmarkTimeImplicit::init(size_t n_, Real beta_, Real gamma_) {
     beta = beta_;
     gamma = gamma_;
 
-    auto kind = gpu::GPU_MODE ? detail::MemorySpace::Device : detail::MemorySpace::Host;
-    dm_ = DataManager(kind);
-
     // allocate u/v/a arrays
-    u = dm_.add<Real>("NewmarkImplicit/u",n);
-    v = dm_.add<Real>("NewmarkImplicit/v",n);
-    a = dm_.add<Real>("NewmarkImplicit/a",n);
+    u = pool_.addDevice<Real>("NewmarkImplicit/u",n);
+    v = pool_.addDevice<Real>("NewmarkImplicit/v",n);
+    a = pool_.addDevice<Real>("NewmarkImplicit/a",n);
 
     // set 0
     detail::fill(u,0);

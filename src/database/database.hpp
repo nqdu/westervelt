@@ -7,7 +7,7 @@
 #include "mesh/MaterialType.hpp"
 #include "mesh/Mesh.hpp"
 #include "database/material.hpp"
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 
 #include <memory>
 #include <map>
@@ -142,8 +142,7 @@ private:
         int intp_flag
     );
 
-    DataManager dm_ = DataManager(detail::MemorySpace::Host);
-    DataManager dm_dev_;
+    MemoryPool pool_;
 
 };
     

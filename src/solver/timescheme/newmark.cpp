@@ -15,13 +15,10 @@ namespace WaveSem3D {
 void NewmarkTimeScheme::init(size_t n_) {
     n = n_;
 
-    auto kind = gpu::GPU_MODE ? detail::MemorySpace::Device : detail::MemorySpace::Host;
-    dm_ = DataManager(kind);
-
     // allocate u/v/a arrays
-    u = dm_.add<Real>("Newmark/u",n);
-    v = dm_.add<Real>("Newmark/v",n);
-    a = dm_.add<Real>("Newmark/a",n);
+    u = pool_.addDevice<Real>("Newmark/u",n);
+    v = pool_.addDevice<Real>("Newmark/v",n);
+    a = pool_.addDevice<Real>("Newmark/a",n);
 
     // set 0
     detail::fill(u,0);

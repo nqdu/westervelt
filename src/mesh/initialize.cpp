@@ -17,7 +17,7 @@ initialize(int nfaces_in)
 {
     using constants ::NGLLSF;
 
-    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+    dm_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Host);
 
     nfaces = nfaces_in;
     gll_nodes = dm_ptr->add<int>("gll_nodes", nfaces,NGLLSF);
@@ -120,7 +120,7 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
 void BoundaryNodes::
 initialize(int npts_in)
 {
-    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+    dm_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Host);
 
     npts = npts_in;
     nodes_id = dm_ptr->add<int>("nodes_id", npts, 2);
@@ -205,7 +205,7 @@ initialize(int nfaces_in)
     using constants ::NGLLSF;
     nfaces = nfaces_in;
 
-    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+    dm_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Host);
 
     gll_nodes1 = dm_ptr->add<int>("gll_nodes1", nfaces,NGLLSF);
     face_ielem1 = dm_ptr->add<int>("face_ielem1", nfaces);

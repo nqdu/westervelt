@@ -61,7 +61,6 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
     // check gpu mode
     gpu_mode_ = gpu::GPU_MODE;
-    dm_ = DataManager(gpu_mode_ ? detail::MemorySpace::Device : detail::MemorySpace::Host);
 
     // read nt/nt_dump from config.yaml
     YAML::Node param =  YAML::LoadFile(IO::CONFIG_PAR_FILE);
@@ -141,9 +140,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
             // resize the boundary condition fields
             n = n / 3; // 3 for u,v,a
             int nfaces = dirichlet_bc.nfaces;
-            dirichlet_bc.u = dm_.add<Real>("dirichlet_u", nfaces,NGLLSF,ncomp_);
-            dirichlet_bc.v = dm_.add<Real>("dirichlet_v", nfaces,NGLLSF,ncomp_);
-            dirichlet_bc.a = dm_.add<Real>("dirichlet_a", nfaces,NGLLSF,ncomp_);
+            dirichlet_bc.u = pool_.addDevice<Real>("dirichlet_u", nfaces,NGLLSF,ncomp_);
+            dirichlet_bc.v = pool_.addDevice<Real>("dirichlet_v", nfaces,NGLLSF,ncomp_);
+            dirichlet_bc.a = pool_.addDevice<Real>("dirichlet_a", nfaces,NGLLSF,ncomp_);
         }
 
         if(myrank == 0) fmt::print("Dirichlet BC enabled ...\n");
@@ -165,7 +164,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
             // resize the boundary condition fields
             int nfaces = neumann_bc.nfaces;
-            neumann_bc.traction = dm_.add<Real>("neumann_traction", nfaces,NGLLSF,ncomp_);
+            neumann_bc.traction = pool_.addDevice<Real>("neumann_traction", nfaces,NGLLSF,ncomp_);
         }
 
         if(myrank == 0) fmt::print("Neumann BC enabled ...\n");
@@ -187,9 +186,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
             // resize the boundary condition fields
             n = n / 3; // 3 for u,a,traction
             int nfaces = discontinuity_bc.nfaces;
-            discontinuity_bc.u = dm_.add<Real>("discontinuity_u", nfaces,NGLLSF,ncomp_);
-            discontinuity_bc.a = dm_.add<Real>("discontinuity_a", nfaces,NGLLSF,ncomp_);
-            discontinuity_bc.traction = dm_.add<Real>("discontinuity_traction", nfaces,NGLLSF,ncomp_);
+            discontinuity_bc.u = pool_.addDevice<Real>("discontinuity_u", nfaces,NGLLSF,ncomp_);
+            discontinuity_bc.a = pool_.addDevice<Real>("discontinuity_a", nfaces,NGLLSF,ncomp_);
+            discontinuity_bc.traction = pool_.addDevice<Real>("discontinuity_traction", nfaces,NGLLSF,ncomp_);
         }
         if(myrank == 0) fmt::print("Discontinuity BC enabled ...\n");
     }
@@ -293,7 +292,7 @@ prepare_fixed_bc_(View<const int,2> h_conn)
             idx ++;
         }
     }
-    fixed_bc_nodes = dm_.add<int>("BCManager/fixed_bc_nodes", npts_fixed);
+    fixed_bc_nodes = pool_.addDevice<int>("BCManager/fixed_bc_nodes", npts_fixed);
     detail::deep_copy(fixed_bc_nodes, h_fixed_bc);
 
     int ndoes_all = 0;
@@ -376,15 +375,15 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
         }
 
         // copy h_elem_lookup and h_conn_wd to device
-        discontinuity_bc.elem_lookup = dm_.add<int>("BCManager/discontinuity_elem_lookup", nspec);
+        discontinuity_bc.elem_lookup = pool_.addDevice<int>("BCManager/discontinuity_elem_lookup", nspec);
         detail::deep_copy(discontinuity_bc.elem_lookup, h_elem_lookup);
-        discontinuity_bc.conn = dm_.add<int>("BCManager/discontinuity_conn_wd", nspec_wd, NGLLEM);
+        discontinuity_bc.conn = pool_.addDevice<int>("BCManager/discontinuity_conn_wd", nspec_wd, NGLLEM);
         detail::deep_copy(discontinuity_bc.conn, h_conn_wd);
     }
     else {
         // if no discontinuity boundary condition, set elem_lookup and conn_wd to empty
-        discontinuity_bc.elem_lookup = dm_.add<int>("BCManager/discontinuity_elem_lookup", 0);
-        discontinuity_bc.conn = dm_.add<int>("BCManager/discontinuity_conn_wd", 0, NGLLEM);
+        discontinuity_bc.elem_lookup = pool_.addDevice<int>("BCManager/discontinuity_elem_lookup", 0);
+        discontinuity_bc.conn = pool_.addDevice<int>("BCManager/discontinuity_conn_wd", 0, NGLLEM);
     }
 }
 
@@ -470,9 +469,9 @@ void BCManager::prepare_pml_phy_bc_(View<const int,2> h_conn)
     }
 
     // copy h_elem_lookup and h_conn_phy to device
-    pml_phy_bc.elem_lookup = dm_.add<int>("BCManager/pml_phy_elem_lookup", nspec_abs);
+    pml_phy_bc.elem_lookup = pool_.addDevice<int>("BCManager/pml_phy_elem_lookup", nspec_abs);
     detail::deep_copy(pml_phy_bc.elem_lookup, h_elem_lookup);
-    pml_phy_bc.conn = dm_.add<int>("BCManager/pml_phy_conn_phy", nspec_phy, NGLLEM);
+    pml_phy_bc.conn = pool_.addDevice<int>("BCManager/pml_phy_conn_phy", nspec_phy, NGLLEM);
     detail::deep_copy(pml_phy_bc.conn, h_conn_phy);
 
     // get pml physical surfaces
@@ -505,7 +504,7 @@ void BCManager::prepare_pml_phy_bc_(View<const int,2> h_conn)
             }
         }
     }
-    pml_phy_bc.face_lookup = dm_.add<int>("BCManager/pml_phy_face_lookup", nspec_abs, 6);
+    pml_phy_bc.face_lookup = pool_.addDevice<int>("BCManager/pml_phy_face_lookup", nspec_abs, 6);
     detail::deep_copy(pml_phy_bc.face_lookup, h_pml2faces);
 
     int ndoes_all = 0;

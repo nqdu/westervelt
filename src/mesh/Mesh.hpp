@@ -6,7 +6,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/misc/KDTree.hpp"
 
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 #include <unordered_map>
 
 #include <vector>
@@ -43,8 +43,8 @@ struct BoundaryFaces {
     void sort(const int *elem_counts, const int *elem_offset, int nphysics);
 
 private:
-    std::unique_ptr<DataManager> dm_ptr;
-    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
+    std::unique_ptr<detail::DataManager> dm_ptr;
+    std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
 struct BoundaryNodes {
@@ -63,8 +63,8 @@ struct BoundaryNodes {
     void sort(const int *elem_counts, const int *elem_offset, int nphysics);
 
 private:
-    std::unique_ptr<DataManager> dm_ptr;
-    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
+    std::unique_ptr<detail::DataManager> dm_ptr;
+    std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
 
@@ -106,8 +106,8 @@ struct CouplingFaces {
     void to_device();
 
 private:
-    std::unique_ptr<DataManager> dm_ptr; // DataManager for coupling face data
-    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
+    std::unique_ptr<detail::DataManager> dm_ptr; // DataManager for coupling face data
+    std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
 struct MaterialBatch {
@@ -202,7 +202,7 @@ public:
     // external code allocates through here
     template<typename T, typename... Extents>
     auto add(const std::string& name, Extents... exts) {
-        return dm_.add<T>(name, exts...);
+        return pool_.addHost<T>(name, exts...);
     }
 
     // functions
@@ -289,8 +289,7 @@ private:
     void create_KDTree_();
 
     // DataManager for mesh data, to manage the memory on host and device
-    DataManager dm_ = DataManager(detail::MemorySpace::Host);
-    DataManager dm_dev_;
+    MemoryPool pool_;
 };
 
 } // end namespace WaveSem3D

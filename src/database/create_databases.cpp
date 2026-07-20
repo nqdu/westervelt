@@ -150,7 +150,17 @@ build(
                     this -> add_material(std::move(mat));
                 }
                 break;
-            
+
+            case static_cast<int>(MaterialType::HEAT):
+                {
+                    // heat is a whole-domain property (coexists with the
+                    // mechanical materials), so it spans all local elements.
+                    auto mat = std::make_unique<MaterialHeat>();
+                    mat->initialize(mesh.nelmnts);
+                    this -> add_material(std::move(mat));
+                }
+                break;
+
             case static_cast<int>(MaterialType::POROUS):
                 throw std::runtime_error("MaterialDatabase::build error: POROUS material not implemented yet.");
                 break;
@@ -204,10 +214,7 @@ build(
             SCALE_RHO, SCALE_MODULUS);
     }
     for(auto &item : map_){
-        item.second->rescale(
-            SCALE_RHO,
-            SCALE_MODULUS
-        );;
+        item.second->rescale(); // physical -> nondimensional, factors from config.yaml
     }
 
     // read attenutaion model if exists

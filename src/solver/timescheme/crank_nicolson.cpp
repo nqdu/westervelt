@@ -10,11 +10,8 @@ namespace WaveSem3D {
 void CrankNicolsonScheme::init(size_t n_) {
     n = n_;
 
-    auto kind = gpu::GPU_MODE ? detail::MemorySpace::Device : detail::MemorySpace::Host;
-    dm_ = DataManager(kind);
-
     // allocate the state vector
-    y = dm_.add<Real>("CrankNicolson/y", n);
+    y = pool_.addDevice<Real>("CrankNicolson/y", n);
 
     // set 0
     detail::fill(y, 0);

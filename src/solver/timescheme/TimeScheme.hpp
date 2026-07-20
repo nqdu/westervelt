@@ -2,7 +2,7 @@
 #define _WAVESEM_TIME_SCHEME_H
 
 #include "numerical.hpp"
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 #include "solver/spmat/spmat.hpp"
 #include <vector>
 
@@ -22,7 +22,7 @@ struct  NewmarkTimeScheme {
     void init(size_t n_);
 
 protected:
-    DataManager dm_; // set to host/device depending on gpu_mode_
+    MemoryPool pool_; // host/device/pinned bundle
 };
 
 // Implicit Newmark-beta scheme. Each step solves the effective linear system
@@ -58,7 +58,7 @@ struct NewmarkTimeImplicit {
     void init(size_t n_, Real beta_, Real gamma_);
 
 protected:
-    DataManager dm_; // set to host/device depending on gpu_mode_
+    MemoryPool pool_; // host/device/pinned bundle
 };
 
 // Crank-Nicolson (trapezoidal) scheme for a first-order (parabolic) system such
@@ -97,7 +97,7 @@ struct CrankNicolsonScheme {
     void init(size_t n_);
 
 protected:
-    DataManager dm_; // set to host/device depending on gpu_mode_
+    MemoryPool pool_; // host/device/pinned bundle
 };
 
 struct RKTimeScheme {
@@ -118,7 +118,7 @@ struct RKTimeScheme {
 
 
 protected:
-    DataManager dm_; // set to host/device depending on gpu_mode_
+    MemoryPool pool_; // host/device/pinned bundle
 };
     
 } // namespace WaveSem3D

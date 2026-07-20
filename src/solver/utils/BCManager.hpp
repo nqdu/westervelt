@@ -92,7 +92,7 @@ private:
     void prepare_discontinuity_bc_(View<const int,2> h_conn);
     void prepare_pml_phy_bc_(View<const int,2> h_conn);
 
-    DataManager dm_; // DataManager for this boundary condition, set to host/device depending on gpu_mode_
+    MemoryPool pool_; // memory pool for this boundary condition (host/device/pinned)
     bool gpu_mode_ = false; // set when required
 };
 

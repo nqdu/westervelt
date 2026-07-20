@@ -24,10 +24,10 @@ void NewmarkFluid::init_pml(int nspec_abs)
         N = gpu::NGLL3PAD;
     }
 
-    pml_grad_prev = dm_.add<Real>("NewmarkFluid/pml_grad_prev", nspec_abs, NDIM, N);
-    pml_M_rhs = dm_.add<Real>("NewmarkFluid/pml_M_rhs", nspec_abs, NDIM, N);
-    pml_M_rhs_prev = dm_.add<Real>("NewmarkFluid/pml_M_rhs_prev", nspec_abs, NDIM, N);
-    pml_time_coef = dm_.add<Real>("NewmarkFluid/pml_time_coef", nspec_abs, 3, NDIM, N);
+    pml_grad_prev = pool_.addDevice<Real>("NewmarkFluid/pml_grad_prev", nspec_abs, NDIM, N);
+    pml_M_rhs = pool_.addDevice<Real>("NewmarkFluid/pml_M_rhs", nspec_abs, NDIM, N);
+    pml_M_rhs_prev = pool_.addDevice<Real>("NewmarkFluid/pml_M_rhs_prev", nspec_abs, NDIM, N);
+    pml_time_coef = pool_.addDevice<Real>("NewmarkFluid/pml_time_coef", nspec_abs, 3, NDIM, N);
 
     detail::fill(pml_grad_prev, 0);
     detail::fill(pml_M_rhs, 0);
@@ -43,8 +43,8 @@ void NewmarkFluid::init_att(int nspec)
         N = gpu::NGLL3PAD;
     }
 
-    mem_coef = dm_.add<Real>("NewmarkFluid/mem_coef", NSLS, 3);
-    att_div_prev = dm_.add<Real>("NewmarkFluid/att_div_prev", nspec, N);
+    mem_coef = pool_.addDevice<Real>("NewmarkFluid/mem_coef", NSLS, 3);
+    att_div_prev = pool_.addDevice<Real>("NewmarkFluid/att_div_prev", nspec, N);
 
     detail::fill(mem_coef, 0);
     detail::fill(att_div_prev, 0);
@@ -117,7 +117,7 @@ void AcousticSolver::compute_mass_matrix()
         }
     }
 
-    rmassinv = dm_.add<Real>("AcousticSolver/rmassinv", ndof);
+    rmassinv = pool_.addDevice<Real>("AcousticSolver/rmassinv", ndof);
     std::vector<Real> h_rmassinv_vec(ndof, (Real)0.0);
     View<Real,1> h_rmassinv(h_rmassinv_vec.data(), ndof);
     for(int inode = 0; inode < mesh_->ndof; inode++) {
@@ -178,9 +178,9 @@ void AcousticSolver::prepare_arrays()
 
     // host mirrors for chi/dchi/ddchi
     if(gpu::GPU_MODE) {
-        h_chi = dm_host_.add<Real>("AcousticSolver/h_chi", ndof);
-        h_dchi = dm_host_.add<Real>("AcousticSolver/h_dchi", ndof);
-        h_ddchi = dm_host_.add<Real>("AcousticSolver/h_ddchi", ndof);
+        h_chi = pool_.addHost<Real>("AcousticSolver/h_chi", ndof);
+        h_dchi = pool_.addHost<Real>("AcousticSolver/h_dchi", ndof);
+        h_ddchi = pool_.addHost<Real>("AcousticSolver/h_ddchi", ndof);
     }
     else {
         h_chi = View(chi.data_handle(), ndof);
@@ -192,10 +192,10 @@ void AcousticSolver::prepare_arrays()
     detail::deep_copy(h_ddchi, ddchi);
 
     // element-wise displacement (gradient of potential)
-    displ = dm_.add<Real>("AcousticSolver/displ", nspec, NDIM, N);
+    displ = pool_.addDevice<Real>("AcousticSolver/displ", nspec, NDIM, N);
     detail::fill(displ, 0);
     if(gpu::GPU_MODE) {
-        h_displ = dm_host_.add<Real>("AcousticSolver/h_displ", nspec, NDIM, NGLLEM);
+        h_displ = pool_.addHost<Real>("AcousticSolver/h_displ", nspec, NDIM, NGLLEM);
     }
     else {
         h_displ = View(displ.data_handle(), nspec, NDIM, N);
@@ -213,7 +213,7 @@ void AcousticSolver::prepare_arrays()
     if(mat_fluid_->ATTENUATION) {
         constexpr int NSLS = MaterialBase::NSLS;
         nk_ptr->init_att(nspec);
-        att_mem_eps = dm_.add<Real>("AcousticSolver/att_mem_eps", nspec, NSLS, 1, N);
+        att_mem_eps = pool_.addDevice<Real>("AcousticSolver/att_mem_eps", nspec, NSLS, 1, N);
         detail::fill(att_mem_eps, 0);
 
         if(mat_db_ != nullptr && mat_db_->HAS_ATT) {
@@ -273,10 +273,10 @@ void AcousticSolver::prepare_seismograms()
     }
 
     if(param.SAVE_SEISMO_PRESSURE) {
-        seismo_p = dm_.add<Real>("AcousticSolver/seismo_p", nt_seis, nrecvs);
+        seismo_p = pool_.addDevice<Real>("AcousticSolver/seismo_p", nt_seis, nrecvs);
         detail::fill(seismo_p, 0);
         if(gpu::GPU_MODE) {
-            h_seismo_p = dm_host_.add<Real>("AcousticSolver/h_seismo_p", nt_seis, nrecvs);
+            h_seismo_p = pool_.addHost<Real>("AcousticSolver/h_seismo_p", nt_seis, nrecvs);
         }
         else {
             h_seismo_p = View(seismo_p.data_handle(), nt_seis, nrecvs);
@@ -285,10 +285,10 @@ void AcousticSolver::prepare_seismograms()
     }
 
     if(param.SAVE_SEISMO_DISPL) {
-        seismo_d = dm_.add<Real>("AcousticSolver/seismo_d", nt_seis, nrecvs, NDIM);
+        seismo_d = pool_.addDevice<Real>("AcousticSolver/seismo_d", nt_seis, nrecvs, NDIM);
         detail::fill(seismo_d, 0);
         if(gpu::GPU_MODE) {
-            h_seismo_d = dm_host_.add<Real>("AcousticSolver/h_seismo_d", nt_seis, nrecvs, NDIM);
+            h_seismo_d = pool_.addHost<Real>("AcousticSolver/h_seismo_d", nt_seis, nrecvs, NDIM);
         }
         else {
             h_seismo_d = View(seismo_d.data_handle(), nt_seis, nrecvs, NDIM);
@@ -297,7 +297,7 @@ void AcousticSolver::prepare_seismograms()
     }
 
     if(param.SIMU_TYPE == 'A') {
-        stf_adj = dm_.add<Real>("AcousticSolver/stf_adj", nrecvs, NDIM, param.nt);
+        stf_adj = pool_.addDevice<Real>("AcousticSolver/stf_adj", nrecvs, NDIM, param.nt);
         detail::fill(stf_adj, 0);
     }
 }
@@ -359,10 +359,10 @@ void AcousticSolver::prepare_pml_coefs()
     h_Rsum_vec.resize(nspec_abs * dim1 * N, (Real)0.0);
     h_Rtrans = View(h_Rtrans_vec.data(), nspec_abs, dim2, N);
     h_Rsum = View(h_Rsum_vec.data(), nspec_abs, dim1, N);
-    Rtrans = dm_.add<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
-    Rsum = dm_.add<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
-    pml_grad = dm_.add<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, N);
-    pml_BT = dm_.add<Real>("ElasticSolver/pml_BT", nspec_abs, NDIM, NDIM, N);
+    Rtrans = pool_.addDevice<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
+    Rsum = pool_.addDevice<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
+    pml_grad = pool_.addDevice<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, N);
+    pml_BT = pool_.addDevice<Real>("ElasticSolver/pml_BT", nspec_abs, NDIM, NDIM, N);
     detail::fill(Rtrans, 0);
     detail::fill(Rsum, 0);
     detail::fill(pml_grad, (Real)0.0);
@@ -374,15 +374,15 @@ void AcousticSolver::prepare_pml_coefs()
     // allocate space for rk/newmark variables in PML
     if(param.TIME_SCHEME == 1) {
         nk_ptr->init_pml(nspec_abs);
-        pml_mem_M = dm_.add<Real>("AcousticSolver/pml_mem_M", nspec_abs, NDIM, N);
-        pml_mem_N = dm_.add<Real>("AcousticSolver/pml_mem_N", nspec_abs, dim1, N);
+        pml_mem_M = pool_.addDevice<Real>("AcousticSolver/pml_mem_M", nspec_abs, NDIM, N);
+        pml_mem_N = pool_.addDevice<Real>("AcousticSolver/pml_mem_N", nspec_abs, dim1, N);
         detail::fill(pml_mem_M, 0);
         detail::fill(pml_mem_N, 0);
     }
     else {
         rk_ptr->init_pml(nspec_abs);
 
-        rk_ptr->pml_time_coef = dm_.add<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
+        rk_ptr->pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
         detail::fill(rk_ptr->pml_time_coef, 0);
     }
 

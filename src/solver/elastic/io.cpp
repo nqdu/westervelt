@@ -31,7 +31,7 @@ read_adj_source()
     // host mirror to assemble the adjoint source on host before copying to device
     View<Real,3> h_stf_adj;
     if(gpu_mode_) {
-        h_stf_adj = dm_host_.add<Real>("ElasticSolver/h_stf_adj",nrecvs,NDIM,param.nt);
+        h_stf_adj = pool_.addHost<Real>("ElasticSolver/h_stf_adj",nrecvs,NDIM,param.nt);
     }
     else{
         h_stf_adj = View(stf_adj.data_handle(),nrecvs,NDIM,param.nt);
@@ -60,7 +60,7 @@ read_adj_source()
         detail::deep_copy(stf_adj, h_stf_adj);
 
         // free the host mirror if gpu_mode_ is true
-        if(gpu_mode_) dm_host_.erase("ElasticSolver/h_stf_adj");
+        if(gpu_mode_) pool_.eraseHost("ElasticSolver/h_stf_adj");
         return;
     }
 
@@ -93,7 +93,7 @@ read_adj_source()
     detail::deep_copy(stf_adj, h_stf_adj);
 
     // free the host mirror if gpu_mode_ is true
-    if(gpu_mode_) dm_host_.erase("ElasticSolver/h_stf_adj");
+    if(gpu_mode_) pool_.eraseHost("ElasticSolver/h_stf_adj");
 }
 
 

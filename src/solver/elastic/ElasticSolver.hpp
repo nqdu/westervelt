@@ -142,8 +142,7 @@ private:
     bool gpu_mode_ = false;
 
     // data manager for host/device transfer
-    DataManager dm_;
-    DataManager dm_host_;  // for pinned memory allocation
+    MemoryPool pool_;
 
 
 

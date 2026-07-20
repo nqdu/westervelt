@@ -36,12 +36,12 @@ void AcousticSolver::assemble_global_field(const std::string &name, Real *glob_f
     else if(name.find("veloc") != std::string::npos) {
         buffer_vec.resize(nspec * NDIM * NGLLEM);
         buffer = View(buffer_vec.data(), nspec, NDIM, NGLLEM);
-        detail::deep_copy2D(buffer, dm_.get<Real>("AcousticSolver/veloc", nspec, NDIM, N));
+        detail::deep_copy2D(buffer, pool_.getDevice<Real>("AcousticSolver/veloc", nspec, NDIM, N));
     }
     else if(name.find("accel") != std::string::npos) {
         buffer_vec.resize(nspec * NDIM * NGLLEM);
         buffer = View(buffer_vec.data(), nspec, NDIM, NGLLEM);
-        detail::deep_copy2D(buffer, dm_.get<Real>("AcousticSolver/accel", nspec, NDIM, N));
+        detail::deep_copy2D(buffer, pool_.getDevice<Real>("AcousticSolver/accel", nspec, NDIM, N));
     }
 
 
@@ -113,11 +113,11 @@ void AcousticSolver::sync_snapshot()
             }
 
             View<Real,3> d_buffer;
-            if(!dm_.contains(name)) {
-                d_buffer = dm_.add<Real>(name, nspec, constants::NDIM, N);
+            if(!pool_.containsDevice(name)) {
+                d_buffer = pool_.addDevice<Real>(name, nspec, constants::NDIM, N);
             }
             else {
-                d_buffer = dm_.get<Real>(name, nspec, constants::NDIM, N);
+                d_buffer = pool_.getDevice<Real>(name, nspec, constants::NDIM, N);
             }
 
             // compute veloc/accel from chi/dchi

@@ -3,7 +3,7 @@
 
 #include "numerical.hpp"
 #include "tensor.hpp"
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 #include <vector>
 
 namespace WaveSem3D {
@@ -75,7 +75,7 @@ protected:
     // workspace. Defined in the source file so no GPU headers leak in here.
     void init_workspace_();
 
-    DataManager dm_;         // Krylov-solver workspace (host or device memory)
+    MemoryPool pool_;        // Krylov-solver workspace (host or device memory)
     bool gpu_mode_ = false;  // true when dm_ lives in device memory
 
     View<Real,1> inv_count_; // shape = (nrows), used for inner product normalization

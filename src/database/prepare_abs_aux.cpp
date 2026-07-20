@@ -60,7 +60,7 @@ compute_abs_aux_profiles(const Mesh &mesh)
     Real alpha_max = M_PI * main_freq; 
     if(mesh.ENABLE_SPONGE) {
 
-        sponge_taper = dm_.add<Real>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
+        sponge_taper = pool_.addHost<Real>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
 
         // taper profiles
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
@@ -115,7 +115,7 @@ compute_abs_aux_profiles(const Mesh &mesh)
         std::vector<Real> h_pml_kappa_vec(mesh.nelmnts_abs * NDIM * NGLLEM, (Real)0.0);
         auto pml_alpha = View(h_pml_alpha_vec.data(), mesh.nelmnts_abs, NDIM, NGLLEM);
         auto pml_kappa = View(h_pml_kappa_vec.data(), mesh.nelmnts_abs, NDIM, NGLLEM);
-        pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = pool_.addHost<Real>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 pml_alpha(ielem,0,igll3) = (1. - mesh.abs_damping_x(ielem,igll3)) * alpha_max;
@@ -146,8 +146,8 @@ compute_abs_aux_profiles(const Mesh &mesh)
 #ifdef USE_CURVSYS
         dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
-        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,dim2,NGLLEM);
-        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,dim1,NGLLEM);
+        Rtrans = pool_.addHost<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,dim2,NGLLEM);
+        Rsum = pool_.addHost<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,dim1,NGLLEM);
         
         for(int ielem_abs = 0; ielem_abs < mesh.nelmnts_abs; ielem_abs ++) {
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {

@@ -154,10 +154,95 @@ void MaterialFluid::write_gll() const
 }
 
 /**
+ * @brief Write GLL-type heat material to the HDF5 database (default IO::DATABASE_FILE).
+ *        Heat covers the whole domain, so nelmnts here is nelmnts_all.
+ */
+void MaterialHeat::write_gll() const
+{
+    using namespace constants;
+
+    // check if file exists and open it
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"rw");
+    }
+    else {
+        fs.open(filename,"w");
+    }
+
+    // (re)create the group
+    const std::string group_name = "./heat/";
+    std::vector<std::string> obj_names;
+    fs.inquire_grp(group_name, obj_names);
+    if(obj_names.size() > 0) {
+        fs.delete_group(group_name);
+    }
+    fs.create_group(group_name.c_str());
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // scalars
+    fs.put_attr("T0", &T0, 1, group_name);
+    fs.put_var(NAME(nelmnts), &nelmnts, {1});
+
+    // heat capacity * density, shape(nelmnts,NGLLEM)
+    WRITE_EL(Cvxrho, 1., "Cvxrho");
+
+    // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
+    fs.put_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
+
+    // close file
+    fs.close();
+}
+
+/**
+ * @brief Read GLL-type heat material from the HDF5 database.
+ */
+void MaterialHeat::read_gll()
+{
+    using namespace constants;
+
+    // open file
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"r");
+    }
+    else {
+        throw std::runtime_error("File not found: " + filename);
+    }
+
+    const std::string group_name = "./heat/";
+
+    // scalars
+    fs.get_attr("T0", &T0, 1, group_name);
+    fs.get_var(NAME(nelmnts), &nelmnts, {1});
+
+    // allocate arrays
+    this -> initialize(nelmnts);
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // heat capacity * density
+    READ_EL(Cvxrho, 1., "Cvxrho");
+
+    // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
+    fs.get_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
+
+    fs.close();
+
+    // get material info
+    this -> get_info(true);
+}
+
+/**
  * @brief Read GLL type material from a HDF5 file
  * @param filename The name of the file to read from
  */
-void MaterialSolid::read_gll() 
+void MaterialSolid::read_gll()
 {
     using IO::OUTPUT_DIR;
     using namespace constants;
@@ -302,11 +387,11 @@ write()
     // write databases
     for(auto &item : map_){
         // rescale to physical units before writing
-        item.second->rescale(SCALE_RHO,SCALE_MODULUS,false);
+        item.second->rescale(false);
         item.second->write_gll();
 
         // rescale back to non-dimensional units
-        item.second->rescale(SCALE_RHO,SCALE_MODULUS,true);
+        item.second->rescale(true);
 
         // check material type
         int mat_id = item.first;
@@ -403,9 +488,9 @@ read()
     int nelmnts_abs;
     fs.get_var("nelmnts_abs", &nelmnts_abs, {1});
     if(ABS_TYPE == 2) { // PML  
-        // pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
-        // pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
-        pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", nelmnts_abs, NDIM, NGLLEM);
+        // pml_alpha = pool_.addHost<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
+        // pml_kappa = pool_.addHost<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = pool_.addHost<Real>("MaterialDatabase/pml_beta", nelmnts_abs, NDIM, NGLLEM);
         // fs.get_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
         // fs.get_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
         fs.get_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
@@ -415,14 +500,14 @@ read()
         dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
         // read transform matrix
-        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", nelmnts_abs, dim2, NGLLEM);
-        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", nelmnts_abs, dim1, NGLLEM);
+        Rtrans = pool_.addHost<Real>("MaterialDatabase/Rtrans", nelmnts_abs, dim2, NGLLEM);
+        Rsum = pool_.addHost<Real>("MaterialDatabase/Rsum", nelmnts_abs, dim1, NGLLEM);
         fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, dim2,NGLLEM});
         fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,dim1,NGLLEM});
 
     }
     else if (ABS_TYPE == 1) { // sponge
-        sponge_taper = dm_.add<Real>("MaterialDatabase/sponge_taper", nelmnts_abs, NGLLEM);
+        sponge_taper = pool_.addHost<Real>("MaterialDatabase/sponge_taper", nelmnts_abs, NGLLEM);
         fs.get_var("./sponge_taper", sponge_taper.data_handle(), {nelmnts_abs, NGLLEM});
     }
     else {
@@ -458,6 +543,13 @@ read()
                     this -> add_material(std::move(mat));
                 }
                 break;
+            case static_cast<int>(MaterialType::HEAT):
+                {
+                    // read_gll() reads nelmnts from the file and allocates.
+                    auto mat = std::make_unique<MaterialHeat>();
+                    this -> add_material(std::move(mat));
+                }
+                break;
             case static_cast<int>(MaterialType::POROUS):
                 {
                     // porous material not implemented yet
@@ -474,7 +566,7 @@ read()
         item.second->read_gll();
 
         // what we've read is in physical units, rescale to non-dimensional units
-        item.second->rescale(SCALE_RHO,SCALE_MODULUS,true);
+        item.second->rescale(true);
     }
     
     // clean up

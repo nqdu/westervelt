@@ -9,9 +9,9 @@ enum class MaterialType : int
     FLUID = 0,
     SOLID,
     POROUS,
-    SIZE = 3
+    HEAT,
+    SIZE = 4
 };
-
     
 } // namespace WaveSem3D
 

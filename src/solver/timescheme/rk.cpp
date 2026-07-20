@@ -49,11 +49,9 @@ init(size_t n_) {
     n = n_;
 
     // allocate memory
-    auto kind = gpu::GPU_MODE ? detail::MemorySpace::Device : detail::MemorySpace::Host;
-    dm_ = DataManager(kind);
-    y = dm_.add<Real>("RK/y",n);
-    y_rk = dm_.add<Real>("RK/y_rk",n);
-    dy = dm_.add<Real>("RK/dy",n);
+    y = pool_.addDevice<Real>("RK/y",n);
+    y_rk = pool_.addDevice<Real>("RK/y_rk",n);
+    dy = pool_.addDevice<Real>("RK/dy",n);
 
     // set 0
     detail::fill(y,0);

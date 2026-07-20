@@ -109,17 +109,8 @@ void WavefieldIO::open(int64_t item, const std::string& filename,
 
     // device exchange buffer (one step/snapshot) + pinned host buffer holding
     // one full block (also the async I/O buffer).
-    if(gpu::GPU_MODE) {
-        dm_ = DataManager(detail::MemorySpace::Device);
-        dm_cpu_ = DataManager(detail::MemorySpace::Pinned);
-        buf = dm_.add<Real>("buf", item_);
-        buf_cpu = dm_cpu_.add<Real>("buf_cpu", size);
-    }
-    else {
-        dm_ = DataManager(detail::MemorySpace::Host);
-        buf = dm_.add<Real>("buf", item_);
-        buf_cpu = dm_.add<Real>("buf_cpu", size);
-    }
+    buf     = pool_.addDevice<Real>("buf", item_);   // device (or host when CPU-only)
+    buf_cpu = pool_.addPinned<Real>("buf_cpu", size); // pinned (or host when CPU-only)
 
     std::string rank_filename = filename + ".rank." + mpi::rankstr();
 

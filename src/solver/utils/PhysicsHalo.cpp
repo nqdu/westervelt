@@ -39,14 +39,6 @@ build(
     const int *neighbor_indices_in
 )
 {
-    // init DataManager for host and device memory
-    if(gpu::GPU_MODE) {
-        dm_ = DataManager(detail::MemorySpace::Device);
-        dm_pinned_ = DataManager(detail::MemorySpace::Pinned);
-    } else {
-        dm_ = DataManager(detail::MemorySpace::Host);
-    }
-
     ndim          = ndim_in;
     num_nbrs = num_neighbors_in;
 
@@ -95,11 +87,11 @@ build(
     // -------------------------------------------------------------
     // Send/receive buffers (packed CSR layout: indexed by neighbor_ptr offsets)
     // -------------------------------------------------------------
-    buf_sd = dm_.add<Real>("buf_sd",comm_size,ndim);
-    buf_rv = dm_.add<Real>("buf_rv",comm_size,ndim);
+    buf_sd = pool_.addDevice<Real>("buf_sd",comm_size,ndim);
+    buf_rv = pool_.addDevice<Real>("buf_rv",comm_size,ndim);
 
     // allocate buffers on host or device
-    nbr_indices = dm_.add<int>("nbr_indices",comm_size);
+    nbr_indices = pool_.addDevice<int>("nbr_indices",comm_size);
 
     // deep copy neighbor indices to device if using GPU
     detail::deep_copy(nbr_indices, View<const int,1>(nbr_indices_vec.data(), comm_size));
@@ -107,8 +99,8 @@ build(
     // allocate pinned host buffers for staging if using GPU and not GPU-aware MPI
     if(gpu::GPU_MODE) {
 #ifndef USE_GPU_AWARE_MPI
-        h_buf_sd = dm_pinned_.add<Real>("h_buf_sd",comm_size,ndim);
-        h_buf_rv = dm_pinned_.add<Real>("h_buf_rv",comm_size,ndim);
+        h_buf_sd = pool_.addPinned<Real>("h_buf_sd",comm_size,ndim);
+        h_buf_rv = pool_.addPinned<Real>("h_buf_rv",comm_size,ndim);
 #endif
     }
 }

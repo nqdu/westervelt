@@ -2,7 +2,7 @@
 #define _WAVESEM_MAT_BASE_H
 
 #include "numerical.hpp"
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 #include "mesh/MaterialType.hpp"
 
 #include <memory>
@@ -11,6 +11,20 @@
 
 namespace WaveSem3D
 {
+
+// Nondimensionalization factors, read from config.yaml [scaling].
+struct MaterialScaling {
+    Real density = 1;   // SCALE_RHO
+    Real modulus = 1;   // SCALE_MODULUS
+    Real force   = 1;   // SCALE_FORCE
+    Real cv      = 1;   // specific heat capacity (temperature scaling)
+    Real k       = 1;   // thermal conductivity (temperature scaling), W/m/K
+    Real alpha_T = 1;   // thermal expansion coefficient (temperature scaling)
+};
+
+// Load the [scaling] block from config.yaml. A missing file or missing key
+// falls back to unit (no-op) scaling, so callers never need to guard.
+MaterialScaling read_scaling_from_config();
 
 struct MaterialBase {
     // functions
@@ -37,12 +51,13 @@ struct MaterialBase {
     virtual std::map<std::string, double>
     get_info(bool disp) const = 0;
 
-    virtual void rescale(Real scale_rho,Real scale_modulus,bool to_nodim = true) = 0;
+    // rescale material properties using factors from config.yaml [scaling].
+    // to_nodim=true: physical -> nondimensional; false: nondimensional -> physical.
+    virtual void rescale(bool to_nodim = true) = 0;
 
     // data manager for memory management
 protected:
-    DataManager dm_dev_;
-    DataManager dm_host_ = DataManager(detail::MemorySpace::Host);
+    MemoryPool pool_;
 };
 
 
@@ -88,7 +103,7 @@ public:
                     bool spherical = false);
 
     // scale function
-    virtual void rescale(Real scale_rho,Real scale_modulus,bool to_nodim = true) override;
+    virtual void rescale(bool to_nodim = true) override;
     void get_quantity_scale(Real &scale_rho, 
                    Real &scale_modulus) const;
 
@@ -131,7 +146,7 @@ public:
        Real *__restrict glob_data)  override;
 
     // scale function);
-    virtual void rescale(Real scale_rho,Real scale_modulus,bool to_nodim = true) override; 
+    virtual void rescale(bool to_nodim = true) override; 
     void get_quantity_scale(Real &scale_rho, 
                    Real &scale_modulus) const;
 
@@ -140,14 +155,34 @@ public:
 };
 
 // temperature-dependent material properties
-struct MaterialTemperature : public MaterialBase {
+struct MaterialHeat : public MaterialBase {
+public:
     // note the heat covers the whole domain (nelments_all)
     View<Real,2> Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLLEM)
     View<Real,3> xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLLEM), anisotropic thermal conductivity
 
+
+    // device mirror
+    View<Real,2> d_Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLL3PAD)
+    View<Real,3> d_xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLL3PAD),
+
     // average temperature for each element
     Real T0; // reference temperature
 
+    MaterialHeat() : MaterialBase(MaterialType::HEAT) {}
+
+    void initialize(int nelmnts_in);
+
+    // overloaded virtual functions
+    virtual void read_gll() override;
+    virtual void write_gll() const override;
+    virtual void to_device() override;
+    virtual std::map<std::string, double> get_info(bool disp) const override;
+    virtual void assemble_global_properties(int elem_offset,const std::string &name,
+       Real *__restrict glob_data) override;
+
+    // heat properties are stored dimensionally; rescale is a no-op for now
+    virtual void rescale(bool to_nodim = true) override;
 };
 
     

@@ -34,17 +34,6 @@ void ElasticSolver::build(
 
     // get gpu mode
     gpu_mode_ = gpu::GPU_MODE;
-    // set data manager to use GPU
-    if(gpu_mode_) {
-        dm_ = DataManager(detail::MemorySpace::Device);
-        // host mirrors are only touched at I/O time, so plain (pageable) host
-        // memory is enough; pinned memory would be a needless scarce-resource cost.
-        dm_host_ = DataManager(detail::MemorySpace::Host);
-    }
-    else{
-        dm_ = DataManager(detail::MemorySpace::Host);
-        // no need to allocate pinned memory if not using GPU
-    }
 
     // check if gpu_mode
 
@@ -63,12 +52,12 @@ void ElasticSolver::build(
     if(gpu_mode_) {
         N = gpu::NGLL3PAD;
     }
-    dof_lookup = dm_.add<int>("ElasticSolver/dof_lookup", mesh_->ndof);
-    conn = dm_.add<int>("ElasticSolver/conn", nspec, N);
+    dof_lookup = pool_.addDevice<int>("ElasticSolver/dof_lookup", mesh_->ndof);
+    conn = pool_.addDevice<int>("ElasticSolver/conn", nspec, N);
     detail::fill(conn,0);
     if(gpu_mode_) {
-        h_dof_lookup = dm_host_.add<int>("ElasticSolver/h_dof_lookup", mesh_->ndof);
-        h_conn = dm_host_.add<int>("ElasticSolver/h_conn", nspec, constants::NGLLEM);
+        h_dof_lookup = pool_.addHost<int>("ElasticSolver/h_dof_lookup", mesh_->ndof);
+        h_conn = pool_.addHost<int>("ElasticSolver/h_conn", nspec, constants::NGLLEM);
     }
     else {
         // do not allocate host mirror if not using GPU
@@ -207,9 +196,9 @@ setup_sources_receivers(const SeisOBS &system)
     }
 
     // copy to device
-    stf_func = dm_.add<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param.nt);
-    evts_terms = dm_.add<Real>("ElasticSolver/evts_terms", nevts, constants::NDIM, N);
-    evts_elemnts = dm_.add<int>("ElasticSolver/evts_elemnts", nevts);
+    stf_func = pool_.addDevice<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param.nt);
+    evts_terms = pool_.addDevice<Real>("ElasticSolver/evts_terms", nevts, constants::NDIM, N);
+    evts_elemnts = pool_.addDevice<int>("ElasticSolver/evts_elemnts", nevts);
     detail::fill(evts_terms, 0);
     detail::deep_copy(stf_func, h_stf_func);
     detail::deep_copy2D(evts_terms, h_evts_terms);
@@ -246,13 +235,13 @@ setup_sources_receivers(const SeisOBS &system)
     }
     
     // copy to device
-    recv_terms = dm_.add<Real>("ElasticSolver/recv_terms", nrecvs, N);
+    recv_terms = pool_.addDevice<Real>("ElasticSolver/recv_terms", nrecvs, N);
     detail::fill(recv_terms, 0);
     // recv_terms uses the padded row length N (NGLL3PAD) on device; copy as a
     // padded 2-D transfer like evts_terms above (plain deep_copy would demand
     // matching extents and fail against the packed host NGLLEM rows).
     detail::deep_copy2D(recv_terms, h_recv_terms);
-    recv_elemnts = dm_.add<int>("ElasticSolver/recv_elemnts", nrecvs);
+    recv_elemnts = pool_.addDevice<int>("ElasticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
 }
 
@@ -289,7 +278,6 @@ prepare_checkpoint_files()
 
         // create interfaces
         auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
-        std::vector<int> h_abs_inner_nodes(bdry_inner.npts);
         int npts_abs_inner = 0;
         for(int ipt = 0; ipt < bdry_inner.npts; ipt ++) {
             int ielem = bdry_inner.nodes_id(ipt,0);
@@ -298,8 +286,6 @@ prepare_checkpoint_files()
             if(ispec < 0 || ispec >= nspec) {
                 continue; // not in this slice
             }
-            int inode = h_conn(ispec,igll3);
-            h_abs_inner_nodes[npts_abs_inner] = inode;
             npts_abs_inner += 1;
         }
         

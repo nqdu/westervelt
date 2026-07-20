@@ -27,7 +27,7 @@ void AcousticSolver::read_adj_source()
 
     View<Real,3> h_stf_adj;
     if(gpu::GPU_MODE) {
-        h_stf_adj = dm_host_.add<Real>("AcousticSolver/h_stf_adj", nrecvs, NDIM, param.nt);
+        h_stf_adj = pool_.addHost<Real>("AcousticSolver/h_stf_adj", nrecvs, NDIM, param.nt);
     } else {
         h_stf_adj = View(stf_adj.data_handle(), nrecvs, NDIM, param.nt);
     }
@@ -51,7 +51,7 @@ void AcousticSolver::read_adj_source()
         }
 
         detail::deep_copy(stf_adj, h_stf_adj);
-        if(gpu::GPU_MODE) dm_host_.erase("AcousticSolver/h_stf_adj");
+        if(gpu::GPU_MODE) pool_.eraseHost("AcousticSolver/h_stf_adj");
         return;
     }
 
@@ -68,7 +68,7 @@ void AcousticSolver::read_adj_source()
     }
     fs.close();
     detail::deep_copy(stf_adj, h_stf_adj);
-    if(gpu::GPU_MODE) dm_host_.erase("AcousticSolver/h_stf_adj");
+    if(gpu::GPU_MODE) pool_.eraseHost("AcousticSolver/h_stf_adj");
 }
 
 void AcousticSolver::write_final_slice() const

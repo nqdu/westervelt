@@ -134,8 +134,7 @@ private:
 
 
     // data manager for host/device transfer
-    DataManager dm_;
-    DataManager dm_host_;  // for pinned memory allocation
+    MemoryPool pool_;
 
 public:
     // host buffers for io

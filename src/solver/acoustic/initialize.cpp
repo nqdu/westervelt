@@ -46,19 +46,6 @@ void AcousticSolver::build(
     }
     param = param_in;
 
-    // get gpu mode
-    // set data manager to use GPU
-    if(gpu::GPU_MODE) {
-        dm_ = DataManager(detail::MemorySpace::Device);
-        // host mirrors are only touched at I/O time, so plain (pageable) host
-        // memory is enough; pinned memory would be a needless scarce-resource cost.
-        dm_host_ = DataManager(detail::MemorySpace::Host);
-    }
-    else{
-        dm_ = DataManager(detail::MemorySpace::Host);
-        // no need to allocate pinned memory if not using GPU
-    }
-
     // copy mesh info to this class
     nspec = mesh_->elem_counts[mat_type]; // fluid elements
     auto layout = mesh_->material_batches[mat_type];
@@ -74,12 +61,12 @@ void AcousticSolver::build(
     if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
-    dof_lookup = dm_.add<int>("AcousticSolver/dof_lookup", mesh_->ndof);
-    conn = dm_.add<int>("AcousticSolver/conn", nspec, N);
+    dof_lookup = pool_.addDevice<int>("AcousticSolver/dof_lookup", mesh_->ndof);
+    conn = pool_.addDevice<int>("AcousticSolver/conn", nspec, N);
     detail::fill(conn,0);
     if(gpu::GPU_MODE) {
-        h_dof_lookup = dm_host_.add<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
-        h_conn = dm_host_.add<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
+        h_dof_lookup = pool_.addHost<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
+        h_conn = pool_.addHost<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
     }
     else {
         // do not allocate host mirror if not using GPU
@@ -332,11 +319,11 @@ setup_sources_receivers(const SeisOBS &system)
     }
 
     // copy to device
-    stf_func = dm_.add<Real>("AcousticSolver/stf_func", nevts, param.nt);
-    evts_terms = dm_.add<Real>("AcousticSolver/evts_terms", nevts, N);
-    evts_elemnts = dm_.add<int>("AcousticSolver/evts_elemnts", nevts);
-    evts_displ_elemnts = dm_.add<int>("AcousticSolver/evts_displ_elemnts", nevts);
-    evts_displ_terms = dm_.add<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
+    stf_func = pool_.addDevice<Real>("AcousticSolver/stf_func", nevts, param.nt);
+    evts_terms = pool_.addDevice<Real>("AcousticSolver/evts_terms", nevts, N);
+    evts_elemnts = pool_.addDevice<int>("AcousticSolver/evts_elemnts", nevts);
+    evts_displ_elemnts = pool_.addDevice<int>("AcousticSolver/evts_displ_elemnts", nevts);
+    evts_displ_terms = pool_.addDevice<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
     detail::fill(evts_terms, 0);
     detail::deep_copy(stf_func, h_stf_temp);
     detail::deep_copy2D(evts_terms, h_evts_terms);
@@ -363,10 +350,10 @@ setup_sources_receivers(const SeisOBS &system)
     );
 
     // copy to device
-    recv_terms = dm_.add<Real>("AcousticSolver/recv_terms", nrecvs, N);
+    recv_terms = pool_.addDevice<Real>("AcousticSolver/recv_terms", nrecvs, N);
     detail::fill(recv_terms, 0);
     detail::deep_copy2D(recv_terms, h_recv_terms);
-    recv_elemnts = dm_.add<int>("AcousticSolver/recv_elemnts", nrecvs);
+    recv_elemnts = pool_.addDevice<int>("AcousticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
 }
 

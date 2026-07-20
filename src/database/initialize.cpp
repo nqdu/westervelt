@@ -1,8 +1,10 @@
 #include "database/material.hpp"
 #include "share/mpi/mpi.hpp"
+#include "share/io/IO.hpp"
 #include "constants.hpp"
 #include "database/aniso_model.hpp"
 
+#include <yaml-cpp/yaml.h>
 #include <set>
 #include <fmt/core.h>
 
@@ -30,14 +32,14 @@ initialize(int nelmnts_in,bool aniso,bool att,
     SPHERICAL = spherical;
 
     // allocate arrays
-    xrho = dm_host_.add<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
-    xkappa = dm_host_.add<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
-    xmu = dm_host_.add<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
+    xrho = pool_.addHost<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
+    xkappa = pool_.addHost<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
+    xmu = pool_.addHost<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
     if(ANISOTROPY) {
-        xcij = dm_host_.add<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
+        xcij = pool_.addHost<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
         int nrot = 0;
         if(spherical) nrot = 9;
-        rot_matrix = dm_host_.add<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
+        rot_matrix = pool_.addHost<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
         // set value
         int ndim = nrot / NDIM;
         for(int ispec = 0; ispec < nelmnts; ispec ++){
@@ -57,12 +59,12 @@ initialize(int nelmnts_in,bool aniso,bool att,
     // attenuation
     ATTENUATION = att;
     if(ATTENUATION) {
-        xQkinv = dm_host_.add<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
-        xQminv = dm_host_.add<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
-        scale_kappa = dm_host_.add<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
-        scale_mu = dm_host_.add<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
-        Dfactor_k = dm_host_.add<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
-        Dfactor_m = dm_host_.add<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
+        xQkinv = pool_.addHost<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
+        xQminv = pool_.addHost<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
+        scale_kappa = pool_.addHost<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
+        scale_mu = pool_.addHost<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
+        Dfactor_k = pool_.addHost<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        Dfactor_m = pool_.addHost<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
     }
 }
 
@@ -112,13 +114,27 @@ initialize(int nelmnts_in,bool att)
     ATTENUATION = att;
 
     // resize arrays
-    xrho = dm_host_.add<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
-    xkappa = dm_host_.add<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
+    xrho = pool_.addHost<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
+    xkappa = pool_.addHost<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
     if(ATTENUATION) {
-        xQkinv = dm_host_.add<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
-        scale_kappa = dm_host_.add<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
-        Dfactor_k = dm_host_.add<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        xQkinv = pool_.addHost<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
+        scale_kappa = pool_.addHost<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
+        Dfactor_k = pool_.addHost<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
     }
+}
+
+/**
+ * @brief allocate heat material arrays. Heat covers the whole domain, so
+ *        nelmnts_in is nelmnts_all.
+ */
+void MaterialHeat::
+initialize(int nelmnts_in)
+{
+    using namespace constants;
+    nelmnts = nelmnts_in;
+
+    Cvxrho   = pool_.addHost<Real>("MaterialHeat/Cvxrho",   nelmnts, NGLLEM);
+    xkappa_T = pool_.addHost<Real>("MaterialHeat/xkappa_T", nelmnts, NDIM, NGLLEM);
 }
 
 static double
@@ -317,13 +333,40 @@ apply_scale(Real *value,size_t n, Real scale) {
 };
 
 /**
- * @brief rescale material properties to dimension/less database values
+ * @brief Load the [scaling] block from config.yaml. Missing file or keys fall
+ *        back to unit (no-op) scaling so callers never need to guard.
+ */
+MaterialScaling read_scaling_from_config()
+{
+    MaterialScaling s;
+    try {
+        YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
+        YAML::Node sc = config["scaling"];
+        if(sc) {
+            if(sc["density"]) s.density = sc["density"].as<Real>();
+            if(sc["modulus"]) s.modulus = sc["modulus"].as<Real>();
+            if(sc["force"])   s.force   = sc["force"].as<Real>();
+            if(sc["cv"])      s.cv      = sc["cv"].as<Real>();
+            if(sc["k"])       s.k       = sc["k"].as<Real>();
+            if(sc["alpha_T"]) s.alpha_T = sc["alpha_T"].as<Real>();
+        }
+    }
+    catch(const std::exception &) {
+        // no config file / no [scaling] section: keep unit scaling (no-op)
+    }
+    return s;
+}
 
- * @param to_nodim if true, rescale to dimensionless, else rescale to physical
+/**
+ * @brief rescale solid material properties using config.yaml [scaling].
+ * @param to_nodim if true, physical -> nondimensional, else nondimensional -> physical
  */
 void MaterialSolid::
-rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
+rescale(bool to_nodim)
 {
+    const MaterialScaling s = read_scaling_from_config();
+    Real scale_rho     = s.density;
+    Real scale_modulus = s.modulus;
     if(to_nodim){
         scale_rho = 1. / scale_rho;
         scale_modulus = 1. / scale_modulus;
@@ -348,8 +391,11 @@ rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
  * @param to_nodim if true, rescale to dimensionless, else rescale to physical
  */
 void MaterialFluid::
-rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
+rescale(bool to_nodim)
 {
+    const MaterialScaling s = read_scaling_from_config();
+    Real scale_rho     = s.density;
+    Real scale_modulus = s.modulus;
     if(to_nodim){
         scale_rho = 1. / scale_rho;
         scale_modulus = 1. / scale_modulus;
@@ -357,6 +403,79 @@ rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
 
     apply_scale(xrho.data_handle(), xrho.size(), scale_rho);
     apply_scale(xkappa.data_handle(), xkappa.size(), scale_modulus);
+}
+
+/**
+ * @brief min/max summary of the heat material properties (Cv*rho, thermal
+ *        conductivity), reduced across MPI ranks.
+ */
+std::map<std::string, double> MaterialHeat::
+get_info(bool disp) const
+{
+    using namespace constants;
+    std::map<std::string, double> info;
+    int myrank = mpi::rank();
+
+    info["min_Cvrho"]   =  std::numeric_limits<double>::infinity();
+    info["max_Cvrho"]   = -std::numeric_limits<double>::infinity();
+    info["min_kappa_T"] =  std::numeric_limits<double>::infinity();
+    info["max_kappa_T"] = -std::numeric_limits<double>::infinity();
+
+    // loop over all elements
+    for(int ispec = 0; ispec < nelmnts; ispec ++){
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+            double cv = Cvxrho(ispec,igll3);
+            info["min_Cvrho"] = std::min(info["min_Cvrho"], cv);
+            info["max_Cvrho"] = std::max(info["max_Cvrho"], cv);
+            for(int k = 0; k < 3; k ++){
+                double kap = xkappa_T(ispec,k,igll3);
+                info["min_kappa_T"] = std::min(info["min_kappa_T"], kap);
+                info["max_kappa_T"] = std::max(info["max_kappa_T"], kap);
+            }
+        }
+    }
+
+    // gather info from all ranks
+    info["min_Cvrho"]   = get_global_minmax(info["min_Cvrho"],   true);
+    info["max_Cvrho"]   = get_global_minmax(info["max_Cvrho"],   false);
+    info["min_kappa_T"] = get_global_minmax(info["min_kappa_T"], true);
+    info["max_kappa_T"] = get_global_minmax(info["max_kappa_T"], false);
+
+    // display
+    if(disp && myrank == 0) {
+        fmt::print("\nHeat Material:\n");
+        fmt::print("reference temperature T0 = {}\n", T0);
+        fmt::print("min and max Cv*rho = {} {}\n", info["min_Cvrho"], info["max_Cvrho"]);
+        fmt::print("min and max thermal conductivity = {} {}\n",
+                   info["min_kappa_T"], info["max_kappa_T"]);
+    }
+
+    return info;
+}
+
+/**
+ * @brief rescale heat material properties using config.yaml [scaling].
+ *
+ * Scales from the temperature-scaling factors:
+ *   Cv*rho          ~ density * cv
+ *   conductivity k  ~ k          (thermal conductivity stored directly, W/m/K)
+ * NOTE: verify this matches your intended nondimensionalization scheme.
+ *
+ * @param to_nodim if true, physical -> nondimensional, else nondimensional -> physical
+ */
+void MaterialHeat::
+rescale(bool to_nodim)
+{
+    const MaterialScaling s = read_scaling_from_config();
+    Real scale_Cvrho = s.density * s.cv;
+    Real scale_kappa = s.k;
+    if(to_nodim){
+        scale_Cvrho = 1. / scale_Cvrho;
+        scale_kappa = 1. / scale_kappa;
+    }
+
+    apply_scale(Cvxrho.data_handle(),   Cvxrho.size(),   scale_Cvrho);
+    apply_scale(xkappa_T.data_handle(), xkappa_T.size(), scale_kappa);
 }
 
 static Real 

@@ -18,10 +18,10 @@ void NewmarkSolid::init_pml(int nspec_abs)
         N = gpu::NGLL3PAD;
     }
 
-    pml_grad_prev = dm_.add<Real>("NewmarkSolid/pml_grad_prev", nspec_abs, NDIM, NDIM, N);
-    pml_time_coef = dm_.add<Real>("NewmarkSolid/pml_time_coef", nspec_abs, 3, NDIM, N);
-    pml_M_rhs = dm_.add<Real>("NewmarkSolid/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
-    pml_M_rhs_prev = dm_.add<Real>("NewmarkSolid/pml_M_rhs_prev", nspec_abs, NDIM, NDIM, N);
+    pml_grad_prev = pool_.addDevice<Real>("NewmarkSolid/pml_grad_prev", nspec_abs, NDIM, NDIM, N);
+    pml_time_coef = pool_.addDevice<Real>("NewmarkSolid/pml_time_coef", nspec_abs, 3, NDIM, N);
+    pml_M_rhs = pool_.addDevice<Real>("NewmarkSolid/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
+    pml_M_rhs_prev = pool_.addDevice<Real>("NewmarkSolid/pml_M_rhs_prev", nspec_abs, NDIM, NDIM, N);
 
     // set zero
     detail::fill(pml_grad_prev,0);
@@ -37,8 +37,8 @@ void NewmarkSolid::init_att(int nspec)
         N = gpu::NGLL3PAD;
     }
 
-    mem_coef = dm_.add<Real>("NewmarkSolid/mem_coef", nspec, 3);
-    strain_prev = dm_.add<Real>("NewmarkSolid/strain_prev", nspec, 6, N);
+    mem_coef = pool_.addDevice<Real>("NewmarkSolid/mem_coef", nspec, 3);
+    strain_prev = pool_.addDevice<Real>("NewmarkSolid/strain_prev", nspec, 6, N);
 
     // set zero
     detail::fill(mem_coef,0);
@@ -108,7 +108,7 @@ compute_mass_matrix()
     }
 
     // elastic mass matrix
-    rmassinv = dm_.add<Real>("ElasticSolver/rmassinv", ndof, NDIM);
+    rmassinv = pool_.addDevice<Real>("ElasticSolver/rmassinv", ndof, NDIM);
     std::vector<Real> h_rmassinv_vec(ndof*NDIM, (Real)0.0);
     View<Real,2> h_rmassinv(h_rmassinv_vec.data(), ndof, NDIM);
     for(int i = 0; i < mesh_->ndof; i ++) {
@@ -175,9 +175,9 @@ prepare_arrays()
 
     // allocate displ/accel veloc
     if(gpu::GPU_MODE) {
-        h_accel = dm_host_.add<Real>("ElasticSolver/h_accel", ndof, NDIM);
-        h_veloc = dm_host_.add<Real>("ElasticSolver/h_veloc", ndof, NDIM);
-        h_displ = dm_host_.add<Real>("ElasticSolver/h_displ", ndof, NDIM);
+        h_accel = pool_.addHost<Real>("ElasticSolver/h_accel", ndof, NDIM);
+        h_veloc = pool_.addHost<Real>("ElasticSolver/h_veloc", ndof, NDIM);
+        h_displ = pool_.addHost<Real>("ElasticSolver/h_displ", ndof, NDIM);
     }
     else{
         h_accel = View(accel.data_handle(), ndof, NDIM);
@@ -189,10 +189,10 @@ prepare_arrays()
     detail::deep_copy(h_displ, displ);
 
     // strain
-    strain = dm_.add<Real>("ElasticSolver/strain", nspec, NST_COMP, N);
+    strain = pool_.addDevice<Real>("ElasticSolver/strain", nspec, NST_COMP, N);
     detail::fill(strain,0);
     if(gpu::GPU_MODE) {
-        h_strain = dm_host_.add<Real>("ElasticSolver/h_strain", nspec, NST_COMP, NGLLEM);
+        h_strain = pool_.addHost<Real>("ElasticSolver/h_strain", nspec, NST_COMP, NGLLEM);
     }
     else {
         h_strain = View(strain.data_handle(), nspec, NST_COMP, N);
@@ -233,7 +233,7 @@ prepare_arrays()
                 }
             }
         }
-        mask_taper = dm_.add<Real>("ElasticSolver/mask_taper", ndof, NDIM);
+        mask_taper = pool_.addDevice<Real>("ElasticSolver/mask_taper", ndof, NDIM);
         detail::deep_copy(mask_taper, h_mask);
     }
 
@@ -312,10 +312,10 @@ prepare_pml_arrays()
     h_Rsum_vec.resize(nspec_abs * dim1 * N, (Real)0.0);
     h_Rtrans = View(h_Rtrans_vec.data(), nspec_abs, dim2, N);
     h_Rsum = View(h_Rsum_vec.data(), nspec_abs, dim1, N);
-    Rtrans = dm_.add<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
-    Rsum = dm_.add<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
-    pml_grad = dm_.add<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, NDIM, N);
-    pml_BT = dm_.add<Real>("ElasticSolver/pml_BT", nspec_abs, NDIM, NDIM, N);
+    Rtrans = pool_.addDevice<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
+    Rsum = pool_.addDevice<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
+    pml_grad = pool_.addDevice<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, NDIM, N);
+    pml_BT = pool_.addDevice<Real>("ElasticSolver/pml_BT", nspec_abs, NDIM, NDIM, N);
     detail::fill(Rtrans, 0);
     detail::fill(Rsum, 0);
     detail::fill(pml_grad, (Real)0.0);
@@ -326,8 +326,8 @@ prepare_pml_arrays()
     // allocate space for rk/newmark variables in PML
     if(!is_rk) {
         nk_ptr->init_pml(nspec_abs);
-        pml_mem_M = dm_.add<Real>("ElasticSolver/pml_mem_M", nspec_abs, NDIM, NDIM, N);
-        pml_mem_N = dm_.add<Real>("ElasticSolver/pml_mem_N", nspec_abs, NDIM, dim1, N);
+        pml_mem_M = pool_.addDevice<Real>("ElasticSolver/pml_mem_M", nspec_abs, NDIM, NDIM, N);
+        pml_mem_N = pool_.addDevice<Real>("ElasticSolver/pml_mem_N", nspec_abs, NDIM, dim1, N);
         detail::fill(pml_mem_N, 0);
         detail::fill(pml_mem_M, 0);
     }
@@ -335,7 +335,7 @@ prepare_pml_arrays()
         // get pointer for pml
         rk_ptr -> init_pml(nspec_abs);
 
-        rk_ptr->pml_time_coef = dm_.add<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
+        rk_ptr->pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
         detail::fill(rk_ptr->pml_time_coef, 0);
     }
 
@@ -417,7 +417,7 @@ prepare_att_arrays()
         N = gpu::NGLL3PAD;
     }
 
-    att_mem_eps = dm_.add<Real>("ElasticSolver/att_mem_eps", nspec, NSLS, NST_COMP, N);
+    att_mem_eps = pool_.addDevice<Real>("ElasticSolver/att_mem_eps", nspec, NSLS, NST_COMP, N);
     detail::fill(att_mem_eps, 0);
 #ifdef WSEM_HAS_DONE
     if(param.TIME_SCHEME == 1) {
@@ -465,10 +465,10 @@ prepare_seismograms()
     // macros to reduce code repetition
     #define ALLOCATE_SEISMO(flag, var, dim3) \
         if(flag) { \
-            var = dm_.add<Real>("ElasticSolver/" #var, nt_seis, nrecvs, dim3); \
+            var = pool_.addDevice<Real>("ElasticSolver/" #var, nt_seis, nrecvs, dim3); \
             detail::fill(var, 0); \
             if(gpu::GPU_MODE) { \
-                h_##var = dm_host_.add<Real>("ElasticSolver/h_" #var, nt_seis, nrecvs, dim3); \
+                h_##var = pool_.addHost<Real>("ElasticSolver/h_" #var, nt_seis, nrecvs, dim3); \
             } \
             else { \
                 h_##var = View(var.data_handle(), nt_seis, nrecvs, dim3); \
@@ -484,7 +484,7 @@ prepare_seismograms()
 
     // ADJOINT source time function
     if(param.SIMU_TYPE == 'A') {
-        stf_adj = dm_.add<Real>("ElasticSolver/stf_adj", nrecvs, NDIM, nt_seis);
+        stf_adj = pool_.addDevice<Real>("ElasticSolver/stf_adj", nrecvs, NDIM, nt_seis);
         detail::fill(stf_adj, 0);
     }
 

@@ -2,7 +2,7 @@
 #define _WAVESEM_HALOSYNC_H
 
 #include "constants.hpp"
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 #include "share/mpi/mpi.hpp"
 
 #include <memory>
@@ -46,8 +46,7 @@ struct PhysicsHalo
 private:
     MPI_Comm comm_ = MPI_COMM_NULL;
 
-    DataManager dm_;
-    DataManager dm_pinned_;
+    MemoryPool pool_;
 
 };
 

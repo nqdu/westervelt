@@ -20,8 +20,14 @@ namespace WaveSem3D
 void SpMatOpBase::init_workspace_()
 {
     gpu_mode_ = gpu::GPU_MODE;
-    dm_ = DataManager(gpu_mode_ ? detail::MemorySpace::Device
-                                : detail::MemorySpace::Host);
+
+    // Drop any Krylov workspace left over from a previous solve so the fresh
+    // add<>() below cannot collide (and so a differently-sized solve reallocates).
+    // Only the workspace keys are dropped; persistent fields (e.g. inv_count_)
+    // stay in the pool.
+    for (const char* key : {"cg/r", "cg/p", "cg/Ap", "gmres/V", "gmres/w"}) {
+        if (pool_.containsDevice(key)) pool_.eraseDevice(key);
+    }
 }
 
 Real SpMatOpBase::parallel_dot(View<const Real,1> x, View<const Real,1> y) const
@@ -51,9 +57,9 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
     init_workspace_();
 
     // work vectors (host or device, depending on gpu::GPU_MODE)
-    View<Real,1> r  = dm_.add<Real>("cg/r",  n);
-    View<Real,1> p  = dm_.add<Real>("cg/p",  n);
-    View<Real,1> Ap = dm_.add<Real>("cg/Ap", n);
+    View<Real,1> r  = pool_.addDevice<Real>("cg/r",  n);
+    View<Real,1> p  = pool_.addDevice<Real>("cg/p",  n);
+    View<Real,1> Ap = pool_.addDevice<Real>("cg/Ap", n);
 
     View<const Real,1> rc(r.data_handle(), n);
     View<const Real,1> pc(p.data_handle(), n);
@@ -111,8 +117,8 @@ int SpMatOpBase::gmres(View<const Real,1> b, View<Real,1> x,
     // large vectors live in dm_ (host or device); the small dense arrays below
     // stay on the host and are identical on every rank (their entries come from
     // parallel_dot, which is already reduced across ranks).
-    View<Real,1> Vflat = dm_.add<Real>("gmres/V", (int64_t)(m + 1) * n);
-    View<Real,1> w     = dm_.add<Real>("gmres/w", n);
+    View<Real,1> Vflat = pool_.addDevice<Real>("gmres/V", (int64_t)(m + 1) * n);
+    View<Real,1> w     = pool_.addDevice<Real>("gmres/w", n);
     auto Vcol  = [&](int j) { return View<Real,1>(Vflat.data_handle() + (int64_t)j * n, n); };
     auto Vcolc = [&](int j) { return View<const Real,1>(Vflat.data_handle() + (int64_t)j * n, n); };
     View<const Real,1> wc(w.data_handle(), n);
