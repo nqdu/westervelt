@@ -16,7 +16,6 @@ namespace {
 
 // skelcoord data for one unit-cube element
 const int N = 1 * NCTRLEM * NDIM; // one element
-double skel_data[N] = {0};
 
 } // namespace
 

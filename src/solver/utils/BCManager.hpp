@@ -64,7 +64,7 @@ struct BCManager {
     NeumannBC neumann_bc; // neumann boundary conditions
     DiscontinuityBC discontinuity_bc; // discontinuity boundary
     View<int,1> fixed_bc_nodes; // fixed boundary condition nodes, shape(npts_fixed)
-    PMLPhysicalBC pml_phy_bc; // PML physical boundary condition
+    // PMLPhysicalBC pml_phy_bc; // PML physical boundary condition
 
     BCManager() = default;
     ~BCManager() = default;

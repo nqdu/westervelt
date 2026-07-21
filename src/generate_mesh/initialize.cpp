@@ -7,7 +7,7 @@
 #include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
-#include "yaml-cpp/yaml.h"
+#include <yaml-cpp/yaml.h>
 
 #include <fstream>
 
@@ -378,8 +378,8 @@ initialize(int nspec_in)
     nelmnts = nspec_in;
     
     // allocate space
-    elem_mat_type.resize(nelmnts);
-    elem_mat_id.resize(nelmnts);
+    elem_mat_type.resize(nelmnts,-1);
+    elem_mat_id.resize(nelmnts,-1);
     eparts.resize(nelmnts);
     is_abs.resize(nelmnts);
     is_abs_xmax.resize(nelmnts);
@@ -420,26 +420,23 @@ create_material_tables_()
     // read material files
     const auto &materials = config["materials"];
     int nmaterial = materials.size();
-    domain_phy_type.clear();
-    if(myrank == 0) fmt::print("\nNMATERIALS = {}\n",nmaterial);
-    int matid, type;
+    material_types.resize(nmaterial);
+    if(myrank == 0) {
+        fmt::print("\nreading material IDs ...\n");
+        fmt::print("\nNMATERIALS = {}\n",nmaterial);
+    }
+    int type;
     for(int i = 0; i < nmaterial; i ++) {
         const auto &matdef = materials[i];
-        matid = matdef["tag"].as<int>();
         type = matdef["type"].as<int>();
-        if(matid < 0 || matid >= nmaterial){
-            std::string info = "material id " + std::to_string(matid) + " is invalid!\n";
-            mpi::abort(info);
-        }
 
         // check type
         if(type < 0 || type > (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }
-
-        domain_phy_type[matid] = type;
-        if(myrank == 0) fmt::print("material {} id type  = {}\n",matid,type);
+        material_types[i] = type;
+        if(myrank == 0) fmt::print("material {} id type  = {}\n",i,type);
     }
 
     // read elements/domain id for each region
@@ -450,19 +447,23 @@ create_material_tables_()
     std::vector<int> regfg_vec(nregions * 7);
     auto regfg = View(regfg_vec.data(), nregions, 7);
     for(int i = 0; i < nregions; i ++) {
-        regfg(i,0) = domain[i]["material_tag"].as<int>();
-        regfg(i,1) = domain[i]["index_range"]["x"][0].as<int>();
-        regfg(i,2) = domain[i]["index_range"]["x"][1].as<int>();
-        regfg(i,3) = domain[i]["index_range"]["y"][0].as<int>();
-        regfg(i,4) = domain[i]["index_range"]["y"][1].as<int>();
-        regfg(i,5) = domain[i]["index_range"]["z"][0].as<int>();
-        regfg(i,6) = domain[i]["index_range"]["z"][1].as<int>();
-        nelem_read += (regfg(i,2) - regfg(i,1) + 1) * 
-                      (regfg(i,4) - regfg(i,3) + 1) * 
-                      (regfg(i,6) - regfg(i,5) + 1);  
+        regfg(i,6) = domain[i]["material_tag"].as<int>();
+        if(regfg(i,6) < 0 || regfg(i,6) >= nmaterial) {
+            std::string info = "material tag " + std::to_string(regfg(i,6)) + " is invalid!\n";
+            mpi::abort(info);
+        }
+        regfg(i,0) = domain[i]["index_range"]["x"][0].as<int>();
+        regfg(i,1) = domain[i]["index_range"]["x"][1].as<int>();
+        regfg(i,2) = domain[i]["index_range"]["y"][0].as<int>();
+        regfg(i,3) = domain[i]["index_range"]["y"][1].as<int>();
+        regfg(i,4) = domain[i]["index_range"]["z"][0].as<int>();
+        regfg(i,5) = domain[i]["index_range"]["z"][1].as<int>();
+        nelem_read += (regfg(i,1) - regfg(i,0) + 1) * 
+                      (regfg(i,3) - regfg(i,2) + 1) * 
+                      (regfg(i,5) - regfg(i,4) + 1);
     }
     if(myrank == 0) {
-        fmt::print("Model Domain id by elements:\n");
+        fmt::print("\nModel Domain id by elements:\n");
         fmt::print("x_begin x_end y_begin y_end z_begin z_end domain_id \n");
         for(int i = 0; i < nregions; ++i) {
             fmt::print("{} {} {} {} {} {} {}\n",
@@ -536,7 +537,11 @@ create_material_tables_()
     }
     for(int ielem = 0; ielem < nelmnts; ielem ++) {
         int matid = elem_mat_id[ielem];
-        elem_mat_type[ielem] = domain_phy_type[matid];
+        if(matid < 0 || matid >= nmaterial) {
+            std::string info = "material id " + std::to_string(matid) + " is invalid!\n";
+            mpi::abort(info);
+        }
+        elem_mat_type[ielem] = material_types[matid];
     }
 }
 

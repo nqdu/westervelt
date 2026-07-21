@@ -34,8 +34,7 @@ layers:
 # ==============================================================================
 # Maps a Material Tag to a Physical Type
 materials:
-  - tag: 0
-    type: 0         # Mapped from legacy "1" (ac=0, solid=1, poro=2)
+  - type: 0         # Mapped from legacy "1" (ac=0, solid=1, poro=2)
 
 # ==============================================================================
 # Domain Partitioning

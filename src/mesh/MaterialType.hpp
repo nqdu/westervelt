@@ -12,7 +12,7 @@ enum class MaterialType : int
     HEAT,
     SIZE = 4
 };
-    
+   
 } // namespace WaveSem3D
 
 

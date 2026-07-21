@@ -115,27 +115,30 @@ void AcousticSolver::write_seismograms(int it) const
     HDF5File fs;
     std::fstream fbin;
     long pos = 2 * static_cast<long>(sizeof(Real)) + 2 * static_cast<long>(sizeof(int));
-
+    int phyid = static_cast<int>(MaterialType::FLUID);
+    std::string h5name = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+    std::string binname = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".bin";
     if(use_h5) {
+        
         if(first_chunk) {
-            fs.open(IO::SEISMO_H5_FILE, "w");
+            fs.open(h5name, "w");
             fs.create_group("header");
             fs.put_attr("header/delta", &param.dt, 1);
             fs.put_attr("header/t0", &param.t0, 1);
             fs.put_attr("header/npts", &param.nt, 1);
             fs.put_attr("header/nrecvs", &nrecvs_glob, 1);
         } else {
-            fs.open(IO::SEISMO_H5_FILE, "rw");
+            fs.open(h5name, "rw");
         }
     } else if(myrank == 0) {
         if(first_chunk) {
-            fbin.open(IO::SEISMO_BIN_FILE, std::ios::out | std::ios::binary | std::ios::trunc);
+            fbin.open(binname, std::ios::out | std::ios::binary | std::ios::trunc);
             fbin.write(reinterpret_cast<const char*>(&param.dt), sizeof(Real));
             fbin.write(reinterpret_cast<const char*>(&param.t0), sizeof(Real));
             fbin.write(reinterpret_cast<const char*>(&param.nt), sizeof(int));
             fbin.write(reinterpret_cast<const char*>(&nrecvs_glob), sizeof(int));
         } else {
-            fbin.open(IO::SEISMO_BIN_FILE, std::ios::in | std::ios::out | std::ios::binary);
+            fbin.open(binname, std::ios::in | std::ios::out | std::ios::binary);
         }
     }
 

@@ -248,7 +248,7 @@ def main():
     
     # read synthetic seismograms from simulation
     displ_syn = displ * 0
-    with h5py.File("OUTPUT_FILES/seismograms.h5", "r") as fid:
+    with h5py.File("OUTPUT_FILES/seismograms_el.h5", "r") as fid:
         for i,comp in enumerate(['X','Y','Z']):
             displ_syn[:,i] = fid[f"{net}.{sta}.BH{comp}.semd"][:,0]
 

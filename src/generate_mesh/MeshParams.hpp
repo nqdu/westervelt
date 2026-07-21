@@ -55,8 +55,8 @@ public:
 
     // material type
     std::vector<int> elem_mat_type; // MaterialType for each elements shape(nelems) (FLUID,SOLID,PORO ...)
-    std::vector<int> elem_mat_id; // material tag for each element shape(nelems), =0,1,2,3
-    std::map<int,int> domain_phy_type; // physics type = FLUID,SOLID,PORO ..., shape(nmaterials)
+    std::vector<int> elem_mat_id; // material id for each element shape(nelems), =0,1,2,3, nmat_ids-1
+    std::vector<int> material_types; // list of material types in the mesh, shape(nmat_ids) 
 
     // free surface
     std::unordered_map<std::string,std::vector<std::tuple<int,int>>> surface_map; // important surface map, key is surface name, value is list of (ielem,iside) for this surface
@@ -68,7 +68,11 @@ public:
     View<double,2> xmesh,ymesh,zmesh; // coordinates, shape(nelmnts,NCTRL^3)
     View<int,2> ibool_skel; // ibool for mesh, shape(nelmnts,NCTRL^3)
 
+    // mesh csr matrix 
+    std::vector<int> xadj_ptr; // shape(nelmnts+1), neighbor_ptr[i] is the starting index of neighbor i in neighbor_indices
+    std::vector<int> adj_indices; // shape(num_nbrs), neighbor_indices[i] is the neighbor rank of this processor
 
+    // partition info
     std::vector<int> eparts; // shape(nelmnts) partition vector
     std::vector<int> ielem_index_global; // global index of element in each proc
 
@@ -114,6 +118,9 @@ private:
 
     // create material tables
     void create_material_tables_();
+
+    // find discontinuity elements
+    void find_internal_discon_();
 
     // find important surfaces, used only for internal mesh generation, not used for external mesh
     void find_abs_elements_();

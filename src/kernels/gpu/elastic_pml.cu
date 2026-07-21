@@ -131,51 +131,51 @@ __device__ __forceinline__ void compute_pml_strain_dev(
  *        spread across the whole block (mirrors the original team-parallel
  *        Kokkos kernel).
  */
-__device__ __forceinline__ void add_surface_integral_dev(
-    int ispec_abs, int q,
-    const Real *__restrict sh_sigma, // shape(NDIM,NDIM,NGLL3PAD), stress in Voigt notation, NGLL3PAD stride
-    View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_conn,
-    View<const int, 2> gll_nodes,
-    View<const Real, 2> jacoSFw,
-    View<const Real, 3> norm,
-    View<const Real,3> Rt,
-    View<Real,4> pml_M_rhs
-)
-{
-    int ispec_phy = pml_phy_elem_lookup(ispec_abs);
-    if(ispec_phy < 0) return; // not a physical element, skip
+// __device__ __forceinline__ void add_surface_integral_dev(
+//     int ispec_abs, int q,
+//     const Real *__restrict sh_sigma, // shape(NDIM,NDIM,NGLL3PAD), stress in Voigt notation, NGLL3PAD stride
+//     View<const int,1> pml_phy_elem_lookup,
+//     View<const int,2> pml_phy_conn,
+//     View<const int, 2> gll_nodes,
+//     View<const Real, 2> jacoSFw,
+//     View<const Real, 3> norm,
+//     View<const Real,3> Rt,
+//     View<Real,4> pml_M_rhs
+// )
+// {
+//     int ispec_phy = pml_phy_elem_lookup(ispec_abs);
+//     if(ispec_phy < 0) return; // not a physical element, skip
 
-    int idx = pml_phy_conn(ispec_phy, q);
-    if(idx >=0) {
-        int iface = idx / NGLL2;
-        int igll2 = idx - iface * NGLL2;
-        Real jaco2Dw = jacoSFw(iface, igll2);
-        int igll3 = gll_nodes(iface, igll2);
-#ifndef USE_CURVSYS
-        for(int i = 0; i < NDIM; i ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            int id = (i * NDIM + j) * NGLL3PAD + igll3; // sh_sigma is NGLL3PAD-strided (padded), not NGLLEM
-            Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
-            atomicAdd(&pml_M_rhs(ispec_abs,i,j,igll3), sh_sigma[id] * coef);
-        }}
-#else
-        for(int l = 0; l < NDIM; l ++) {
-        for(int i = 0; i < NDIM; i ++) {
-            Real s = 0.0;
-            for(int j = 0; j < NDIM; j ++) {
-                int idx = (i*NDIM+j)*NGLL3PAD+igll3; // sh_sigma is NGLL3PAD-strided (padded), not NGLLEM
-                for(int k = 0; k < NDIM; k ++) {
-                    int idx1 = (l*NDIM + j) * NDIM + k;
-                    Real R = Rt(ispec_abs,idx1,igll3);
-                    s += sh_sigma[idx] * R * norm(iface,igll2,k);
-                }
-            }
-            atomicAdd(&pml_M_rhs(ispec_abs, l,i, igll3), s * jaco2Dw);
-        }}
-#endif
-    }
-}
+//     int idx = pml_phy_conn(ispec_phy, q);
+//     if(idx >=0) {
+//         int iface = idx / NGLL2;
+//         int igll2 = idx - iface * NGLL2;
+//         Real jaco2Dw = jacoSFw(iface, igll2);
+//         int igll3 = gll_nodes(iface, igll2);
+// #ifndef USE_CURVSYS
+//         for(int i = 0; i < NDIM; i ++) {
+//         for(int j = 0; j < NDIM; j ++) {
+//             int id = (i * NDIM + j) * NGLL3PAD + igll3; // sh_sigma is NGLL3PAD-strided (padded), not NGLLEM
+//             Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
+//             atomicAdd(&pml_M_rhs(ispec_abs,i,j,igll3), sh_sigma[id] * coef);
+//         }}
+// #else
+//         for(int l = 0; l < NDIM; l ++) {
+//         for(int i = 0; i < NDIM; i ++) {
+//             Real s = 0.0;
+//             for(int j = 0; j < NDIM; j ++) {
+//                 int idx = (i*NDIM+j)*NGLL3PAD+igll3; // sh_sigma is NGLL3PAD-strided (padded), not NGLLEM
+//                 for(int k = 0; k < NDIM; k ++) {
+//                     int idx1 = (l*NDIM + j) * NDIM + k;
+//                     Real R = Rt(ispec_abs,idx1,igll3);
+//                     s += sh_sigma[idx] * R * norm(iface,igll2,k);
+//                 }
+//             }
+//             atomicAdd(&pml_M_rhs(ispec_abs, l,i, igll3), s * jaco2Dw);
+//         }}
+// #endif
+//     }
+// }
 
 __device__ __forceinline__ void update_pml_M_and_force_dev(
     int ie,int ie_glob, int q,
@@ -245,13 +245,8 @@ __global__ void compute_pml_force_el_kernel(
     View<const Real,3> Rtrans,
     View<Real,4> pml_M_rhs,
     View<Real,4> pml_M_rhs_prev,
-    View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_conn,
-    View<const int, 2> pml_phy_gll_nodes,
-    View<const Real, 2> pml_phy_jacoSFw,
-    View<const Real, 3> pml_phy_norm,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start,
@@ -326,7 +321,8 @@ __global__ void compute_pml_force_el_kernel(
             for(int a = 0; a < NDIM; a ++) {
             for(int b = 0; b < NDIM; b ++) {
                 int ii = V[a][b];
-                sh_u(a,b,q) = sigma[ii] * pml_BT(ispec_abs, b, ic, igll3);
+                Real BT = wgll_elem[q] * jacodet(ielem,q) * jacomat(ielem,ic,b,q);
+                sh_u(a,b,q) = sigma[ii] * BT;
             }}
         }
         __syncthreads();
@@ -419,28 +415,28 @@ __global__ void compute_pml_force_el_kernel(
     // the per-stage contraction buffer, so the surface-integral step below
     // can read the full per-element stress field (matches the original
     // kernel's single-scratch-buffer reuse).
-    if (q < NGLLEM) {
-        for(int ii = 0; ii < NDIM; ii ++) {
-        for(int jj = 0; jj < NDIM; jj ++) {
-            sh_u(ii,jj,q) = sigma[V[ii][jj]];
-        }}
-    }
-    __syncthreads();
+    // if (q < NGLLEM) {
+    //     for(int ii = 0; ii < NDIM; ii ++) {
+    //     for(int jj = 0; jj < NDIM; jj ++) {
+    //         sh_u(ii,jj,q) = sigma[V[ii][jj]];
+    //     }}
+    // }
+    // __syncthreads();
 
     // Add surface integral contribution to pml_M_rhs (uses the full per-element
     // stress field just saved into sh_u). The striding inside
     // add_surface_integral_dev assumes exactly NGLLEM cooperating threads
     // (residues mod NGLLEM), so padding threads (q >= NGLLEM) must not call
     // it with their own q as tidx or they would double-count via atomicAdd.
-    if (q < NGLLEM) {
-        add_surface_integral_dev(
-            ispec_abs, q, &sh_u(0,0,0),
-            pml_phy_elem_lookup,pml_phy_conn, 
-            pml_phy_gll_nodes, pml_phy_jacoSFw, pml_phy_norm,
-            Rtrans, pml_M_rhs
-        );
-    }
-    __syncthreads();
+    // if (q < NGLLEM) {
+    //     add_surface_integral_dev(
+    //         ispec_abs, q, &sh_u(0,0,0),
+    //         pml_phy_elem_lookup,pml_phy_conn, 
+    //         pml_phy_gll_nodes, pml_phy_jacoSFw, pml_phy_norm,
+    //         Rtrans, pml_M_rhs
+    //     );
+    // }
+    // __syncthreads();
 
     if (q < NGLLEM) {
         for(int ii = 0; ii < NDIM; ii ++) {
@@ -485,13 +481,8 @@ void compute_pml_force_el_gpu(
     View<const Real,3> Rtrans,
     View<Real,4> pml_M_rhs,
     View<Real,4> pml_M_rhs_prev,
-    View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_conn,
-    View<const int, 2> pml_phy_gll_nodes,
-    View<const Real, 2> pml_phy_jacoSFw,
-    View<const Real, 3> pml_phy_norm,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used, 
@@ -508,8 +499,7 @@ void compute_pml_force_el_gpu(
 
     compute_pml_force_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         model, pml_grad, pml_grad_prev, pml_mem_N, pml_mem_M, pml_time_coef,
-        Rsum, Rtrans, pml_M_rhs, pml_M_rhs_prev, pml_phy_elem_lookup, pml_phy_conn,
-        pml_phy_gll_nodes, pml_phy_jacoSFw, pml_phy_norm, jacodet, pml_BT,
+        Rsum, Rtrans, pml_M_rhs, pml_M_rhs_prev, jacodet, jacomat,
         conn, force, ispec_start, offset, offset_pml,
         libgll::d_wgll_elem.data_handle(),
         libgll::d_hprimeT.data_handle()
@@ -530,13 +520,8 @@ void compute_pml_force_el_gpu(
         View<const Real,3> Rtrans, \
         View<Real,4> pml_M_rhs, \
         View<Real,4> pml_M_rhs_prev, \
-        View<const int,1> pml_phy_elem_lookup, \
-        View<const int,2> pml_phy_conn, \
-        View<const int, 2> pml_phy_gll_nodes, \
-        View<const Real, 2> pml_phy_jacoSFw, \
-        View<const Real, 3> pml_phy_norm, \
         View<const Real,2> jacodet, \
-        View<const Real,4> pml_B, \
+        View<const Real,4> jacomat, \
         View<const int,2>  conn, \
         View<Real,2>       force, \
         int ispec_start, int nspec_used,  \

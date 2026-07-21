@@ -176,7 +176,7 @@ transform_mesh()
 
     // recompute surface jacobians and normals on the deformed mesh for all
     // coupling surfaces (use the first side of each coupling face)
-    for(auto &coup : mesh_ptr_->coupling_surfaces) {
+    for(auto &[name,coup] : mesh_ptr_->coupling_surfaces) {
         if(coup.nfaces > 0) {
             mesh_ptr_->compute_jacobianSF(
                 coup.nfaces, coup.face_ielem1, coup.gll_nodes1,

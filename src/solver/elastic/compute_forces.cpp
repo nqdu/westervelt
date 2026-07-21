@@ -57,9 +57,7 @@ compute_forces(Real t,bool send_stage)
         offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
     }
 
-    auto &bdry = mesh_->boundary_surfaces.at("pml_phy");
     const auto &wd_bc = bc_ptr->discontinuity_bc;
-    const auto &phy_bc = bc_ptr->pml_phy_bc;
 
     // compute strains at regular and pml elements
     kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
@@ -80,8 +78,7 @@ compute_forces(Real t,bool send_stage)
             model, pml_grad, nk_ptr->pml_grad_prev, pml_mem_N, \
             pml_mem_M, nk_ptr->pml_time_coef, Rsum, Rtrans,  \
             nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev, \
-            phy_bc.elem_lookup, phy_bc.face_lookup,bdry.gll_nodes,bdry.d_jacoSFw, \
-            bdry.d_norm, mesh_->d_jacodet,pml_BT, conn, accel, \
+            mesh_->d_jacodet, mesh_->d_jacomat, conn, accel, \
             ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, gpu::GPU_MODE);
     // compute internal forces at regular elements
     if(mat_solid_->ANISOTROPY && !mat_solid_->ATTENUATION) {

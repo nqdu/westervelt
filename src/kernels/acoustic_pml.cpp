@@ -17,7 +17,7 @@ void compute_pml_force_ac_gpu(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,3> pml_chi_grad,
     View<Real,3> pml_chi_grad_prev,
@@ -176,7 +176,7 @@ void compute_pml_force_ac(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,3> pml_chi_grad,
     View<Real,3> pml_chi_grad_prev,
@@ -190,7 +190,7 @@ void compute_pml_force_ac(
 {
     if(gpu_mode) {
         compute_pml_force_ac_gpu(
-            xrho, pml_time_coef, Rsum, Rtrans, jacodet, pml_BT,
+            xrho, pml_time_coef, Rsum, Rtrans, jacodet, jacomat,
             conn, pml_chi_grad, pml_chi_grad_prev, pml_mem_N, pml_mem_M,
             pml_M_rhs, pml_M_rhs_prev, force,
             ispec_start, nspec_used, offset, offset_pml
@@ -252,7 +252,8 @@ void compute_pml_force_ac(
         for(int ic = 0; ic < NDIM; ic ++) {
             for(int a = 0; a < NDIM; a ++) {
                 for(int q = 0; q < NGLLEM; ++q) {
-                    sh_force[a][q] = u[a][q] * pml_BT(ispec_pml,a,ic,q);
+                    Real BT = jacomat(ispec_pml,ic,a,q) * jacodet(ielem,q) * wgll3D[q];
+                    sh_force[a][q] = u[a][q] * BT;
                 }
             }
 

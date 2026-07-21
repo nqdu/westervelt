@@ -67,13 +67,6 @@ private:
     std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
-
-enum class CouplingSurfaceType {
-    AC_EL = 0, // air/fluid-solid coupling
-    EL_EL = 1, // solid-solid coupling
-    COUNT=2
-};
-
 /**
  * @brief Coupling interface class
  */
@@ -185,9 +178,8 @@ public:
     std::unordered_map<std::string,BoundaryNodes> boundary_nodes; // boundary nodes, key is boundary name, value is boundary node info for this boundary
 
     // coupling surfaces
-    std::array<CouplingFaces, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surfaces; // coupling surfaces for different coupling types, index by CouplingSurfaceType
-    const std::array<std::string, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surface_names = {"ac_el","el_el"};
-    
+    std::unordered_map<std::string,CouplingFaces> coupling_surfaces; // coupling surfaces, key is surface name, value is coupling face info for this surface
+
     // processor communication boundaries, csr matrix 
     int num_nbrs; // number of neighbor processors
     std::vector<int> nbr_ptr; // shape(num_nbrs+1), neighbor_ptr[i] is the starting index of neighbor i in neighbor_indices

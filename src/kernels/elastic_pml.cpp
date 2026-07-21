@@ -134,94 +134,94 @@ compute_pml_strain(
 
 }
 
-/**
- * @brief Add the surface-integral contribution from the physical faces of one
- *        PML element to pml_M_rhs, covering every (face, surface-GLL) pair.
- * @param sh_sigma full per-element stress field in Voigt packing, shape(NDIM,NDIM,NGLLEM)
- */
-static inline void
-add_surface_integral(
-    int ispec_abs,
-    const Real *__restrict sh_sigma, // shape(NDIM,NDIM,NGLLEM), stress in Voigt notation
-    View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_faces,
-    View<const int, 2> gll_nodes,
-    View<const Real, 2> jacoSFw,
-    View<const Real, 3> norm,
-    View<const Real,3> Rt,
-    View<Real,4> pml_M_rhs
-)
-{
-    for(int ib = 0; ib < 6; ib ++) {
-        int iface = pml_phy_faces(ispec_abs, ib);
-        if(iface < 0) continue; // not a physical face, skip
+// /**
+//  * @brief Add the surface-integral contribution from the physical faces of one
+//  *        PML element to pml_M_rhs, covering every (face, surface-GLL) pair.
+//  * @param sh_sigma full per-element stress field in Voigt packing, shape(NDIM,NDIM,NGLLEM)
+//  */
+// static inline void
+// add_surface_integral(
+//     int ispec_abs,
+//     const Real *__restrict sh_sigma, // shape(NDIM,NDIM,NGLLEM), stress in Voigt notation
+//     View<const int,1> pml_phy_elem_lookup,
+//     View<const int,2> pml_phy_faces,
+//     View<const int, 2> gll_nodes,
+//     View<const Real, 2> jacoSFw,
+//     View<const Real, 3> norm,
+//     View<const Real,3> Rt,
+//     View<Real,4> pml_M_rhs
+// )
+// {
+//     for(int ib = 0; ib < 6; ib ++) {
+//         int iface = pml_phy_faces(ispec_abs, ib);
+//         if(iface < 0) continue; // not a physical face, skip
 
-        for(int igll2 = 0; igll2 < NGLL2; igll2 ++) {
-            int igll3 = gll_nodes(iface, igll2);
-            Real jaco2Dw = jacoSFw(iface, igll2);
-
-#ifndef USE_CURVSYS
-            for(int i = 0; i < NDIM; i ++) {
-            for(int j = 0; j < NDIM; j ++) {
-                int id = (i * NDIM + j) * NGLLEM + igll3;
-                Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
-                pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
-            }}
-#else
-            for(int l = 0; l < NDIM; l ++) {
-            for(int i = 0; i < NDIM; i ++) {
-                Real s = 0.0;
-                for(int j = 0; j < NDIM; j ++) {
-                    int idx = (i*NDIM+j)*NGLLEM+igll3;
-                    for(int k = 0; k < NDIM; k ++) {
-                        int idx1 = (l*NDIM + j) * NDIM + k;
-                        Real R = Rt(ispec_abs,idx1,igll3);
-                        s += sh_sigma[idx] * R * norm(iface,igll2,k);
-                    }
-                }
-                pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
-            }}
-#endif
-        }
-    }
-
-
-//     int ispec_phy = pml_phy_elem_lookup(ispec_abs);
-//     if(ispec_phy < 0) return; // not a physical element, skip
-
-//     for(int q = 0; q < NGLLEM; q ++) {
-//         int idx = pml_phy_conn(ispec_phy, q);
-//         if(idx < 0) continue; // not a physical face, skip
-
-//         int iface = idx / NGLL2;
-//         int igll2 = idx - iface * NGLL2;
-//         Real jaco2Dw = jacoSFw(iface, igll2);
-//         int igll3 = gll_nodes(iface, igll2);
+//         for(int igll2 = 0; igll2 < NGLL2; igll2 ++) {
+//             int igll3 = gll_nodes(iface, igll2);
+//             Real jaco2Dw = jacoSFw(iface, igll2);
 
 // #ifndef USE_CURVSYS
-//         for(int i = 0; i < NDIM; i ++) {
-//         for(int j = 0; j < NDIM; j ++) {
-//             int id = (i * NDIM + j) * NGLLEM + igll3;
-//             Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
-//             pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
-//         }}
-// #else
-//         for(int l = 0; l < NDIM; l ++) {
-//         for(int i = 0; i < NDIM; i ++) {
-//             Real s = 0.0;
+//             for(int i = 0; i < NDIM; i ++) {
 //             for(int j = 0; j < NDIM; j ++) {
-//                 int idx = (i*NDIM+j)*NGLLEM+igll3;
-//                 for(int k = 0; k < NDIM; k ++) {
-//                     int idx1 = (l*NDIM + j) * NDIM + k;
-//                     Real R = Rt(ispec_abs,idx1,igll3);
-//                     s += sh_sigma[idx] * R * norm(iface,igll2,k);
+//                 int id = (i * NDIM + j) * NGLLEM + igll3;
+//                 Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
+//                 pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
+//             }}
+// #else
+//             for(int l = 0; l < NDIM; l ++) {
+//             for(int i = 0; i < NDIM; i ++) {
+//                 Real s = 0.0;
+//                 for(int j = 0; j < NDIM; j ++) {
+//                     int idx = (i*NDIM+j)*NGLLEM+igll3;
+//                     for(int k = 0; k < NDIM; k ++) {
+//                         int idx1 = (l*NDIM + j) * NDIM + k;
+//                         Real R = Rt(ispec_abs,idx1,igll3);
+//                         s += sh_sigma[idx] * R * norm(iface,igll2,k);
+//                     }
 //                 }
-//             }
-//             pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
-//         }}
+//                 pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
+//             }}
 // #endif
+//         }
 //     }
-}
+
+
+// //     int ispec_phy = pml_phy_elem_lookup(ispec_abs);
+// //     if(ispec_phy < 0) return; // not a physical element, skip
+
+// //     for(int q = 0; q < NGLLEM; q ++) {
+// //         int idx = pml_phy_conn(ispec_phy, q);
+// //         if(idx < 0) continue; // not a physical face, skip
+
+// //         int iface = idx / NGLL2;
+// //         int igll2 = idx - iface * NGLL2;
+// //         Real jaco2Dw = jacoSFw(iface, igll2);
+// //         int igll3 = gll_nodes(iface, igll2);
+
+// // #ifndef USE_CURVSYS
+// //         for(int i = 0; i < NDIM; i ++) {
+// //         for(int j = 0; j < NDIM; j ++) {
+// //             int id = (i * NDIM + j) * NGLLEM + igll3;
+// //             Real coef = Rt(ispec_abs,j,igll3) * norm(iface,igll2,j) * jaco2Dw;
+// //             pml_M_rhs(ispec_abs,i,j,igll3) += sh_sigma[id] * coef;
+// //         }}
+// // #else
+// //         for(int l = 0; l < NDIM; l ++) {
+// //         for(int i = 0; i < NDIM; i ++) {
+// //             Real s = 0.0;
+// //             for(int j = 0; j < NDIM; j ++) {
+// //                 int idx = (i*NDIM+j)*NGLLEM+igll3;
+// //                 for(int k = 0; k < NDIM; k ++) {
+// //                     int idx1 = (l*NDIM + j) * NDIM + k;
+// //                     Real R = Rt(ispec_abs,idx1,igll3);
+// //                     s += sh_sigma[idx] * R * norm(iface,igll2,k);
+// //                 }
+// //             }
+// //             pml_M_rhs(ispec_abs, l,i, igll3) += s * jaco2Dw;
+// //         }}
+// // #endif
+// //     }
+// }
 
 static inline void
 update_pml_M_and_force(
@@ -289,13 +289,8 @@ void compute_pml_force_el_gpu(
     View<const Real,3> Rtrans,
     View<Real,4> pml_M_rhs,
     View<Real,4> pml_M_rhs_prev,
-    View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_conn,
-    View<const int, 2> pml_phy_gll_nodes,
-    View<const Real, 2> pml_phy_jacoSFw,
-    View<const Real, 3> pml_phy_norm,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used, 
@@ -319,13 +314,8 @@ void compute_pml_force_el(
     View<const Real,3> Rtrans,
     View<Real,4> pml_M_rhs,
     View<Real,4> pml_M_rhs_prev,
-    View<const int,1> pml_phy_elem_lookup,
-    View<const int,2> pml_phy_conn,
-    View<const int, 2> pml_phy_gll_nodes,
-    View<const Real, 2> pml_phy_jacoSFw,
-    View<const Real, 3> pml_phy_norm,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used,
@@ -339,9 +329,7 @@ void compute_pml_force_el(
             pml_grad, pml_grad_prev, pml_mem_N, pml_mem_M,
             pml_time_coef, Rsum, Rtrans,
             pml_M_rhs, pml_M_rhs_prev,
-            pml_phy_elem_lookup, pml_phy_conn,
-            pml_phy_gll_nodes, pml_phy_jacoSFw, pml_phy_norm,
-            jacodet, pml_BT, conn, force,
+            jacodet, jacomat, conn, force,
             ispec_start, nspec_used, offset, offset_pml
         );
 
@@ -404,7 +392,8 @@ void compute_pml_force_el(
             for(int b = 0; b < NDIM; b ++) {
                 int ii = V[a][b];
                 for(int qp = 0; qp < NGLLEM; ++qp) {
-                    sh_u[a][b][qp] = sigma_a[ii][qp] * pml_BT(ispec_abs, b,ic, qp);
+                    Real BT = wgll3d[qp] * jacodet(ielem,qp) * jacomat(ielem,ic,b,qp);
+                    sh_u[a][b][qp] = sigma_a[ii][qp] * BT;
                 }
             }}
 
@@ -497,16 +486,6 @@ void compute_pml_force_el(
             }
         }
 #endif
-
-        // save sigma to u
-        for(int a = 0; a < NDIM; a ++) {
-        for(int b = 0; b < NDIM; b ++) {
-            int ii = V[a][b];
-            for(int q = 0; q < NGLLEM; ++q) {
-                sh_u[a][b][q] = sigma_a[ii][q];
-            }
-        }}
-
         // add surface integral contribution to pml_M_rhs (uses the full per-element stress field)
         // add_surface_integral(
         //     ispec_abs, &sh_u[0][0][0],
@@ -553,11 +532,6 @@ void compute_pml_force_el(
         View<const Real,3> Rtrans, \
         View<Real,4> pml_M_rhs, \
         View<Real,4> pml_M_rhs_prev, \
-        View<const int,1> pml_phy_elem_lookup, \
-        View<const int,2> pml_phy_conn, \
-        View<const int, 2> pml_phy_gll_nodes, \
-        View<const Real, 2> pml_phy_jacoSFw, \
-        View<const Real, 3> pml_phy_norm, \
         View<const Real,2> jacodet, \
         View<const Real,4> pml_B, \
         View<const int,2>  conn, \

@@ -1,5 +1,6 @@
 #ifndef _WAVESEM_IO_H
 #define _WAVESEM_IO_H
+
 #include <iostream>
 #include <fstream>
 #include <regex.h>
@@ -26,25 +27,6 @@ inline const std::string EXTERNAL_MESH_DIR = DATA_DIR + "/MESH/";
 // database filenames
 inline const std::string DATABASE_FILE = OUTPUT_DIR + "/database.h5";
 inline const std::string MESH_FILE = OUTPUT_DIR + "/mesh.h5";
-
-// sensitivity kernel filenames
-inline const std::string FRECHET_FILE_EL = OUTPUT_DIR + "/frechet_el.h5";
-inline const std::string FRECHET_FILE_FL = OUTPUT_DIR + "/frechet_fl.h5";
-
-// seismogram h5 files
-inline const std::string SEISMO_H5_FILE = OUTPUT_DIR + "/seismograms.h5";
-inline const std::string SEISMO_ADJ_H5_FILE = OUTPUT_DIR + "/seismograms_adj.h5";
-
-// seismogram binary files
-inline const std::string SEISMO_BIN_FILE = OUTPUT_DIR + "/seismograms.bin";
-
-// forward wavefield files
-inline const std::string FWD_FIELD_EL = "forward_el.bin";
-inline const std::string FWD_FIELD_FL = "forward_fl.bin";
-
-// ABS cache file
-inline const std::string ABS_INNER_PREFIX_EL = "abs_el.";
-inline const std::string ABS_INNER_PREFIX_FL = "abs_fl.";
 
 const inline std::unordered_set<std::string> VALID_FIELD_NAMES = {
     "displ_x","displ_y","displ_z",
@@ -80,6 +62,21 @@ const inline std::unordered_set<std::string> VALID_BC_NAMES = {
     "dirichlet", 
     "neumann",
     "robin",
+};
+
+// supported physics types
+const inline std::vector<std::string> PHYSICS_SUFFIX = {
+    "ac",
+    "el",
+    "poro",
+    "heat"
+};
+
+const inline std::vector<std::string> PHYSICS_NAMES = {
+    "acoustic",
+    "elastic",
+    "poroelastic",
+    "heat"
 };
 
 
@@ -211,6 +208,6 @@ bool sys_inquire(const std::string &filename);
 
 } // end IO
 
-} // end WaveSEM2D
+} // end WaveSEM3D
 
 #endif

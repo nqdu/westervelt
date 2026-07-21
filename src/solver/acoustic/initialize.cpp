@@ -385,8 +385,8 @@ prepare_checkpoint_files()
     }
 
     // when caching ABS field, we need to create the files
+    int phyid = static_cast<int>(MaterialType::FLUID);
     if(param.SAVE_ABS_FIELD) {
-
         // create interfaces
         auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
         std::vector<int> h_abs_inner_nodes(bdry_inner.npts);
@@ -404,7 +404,6 @@ prepare_checkpoint_files()
         }
 
         // check if npts_abs_inner is correct
-        int phyid = static_cast<int>(MaterialType::FLUID);
         int npts_I_should = bdry_inner.node_ptr[phyid+1] - bdry_inner.node_ptr[phyid];
         if(npts_abs_inner != npts_I_should) {
             throw std::runtime_error(fmt::format(
@@ -415,7 +414,7 @@ prepare_checkpoint_files()
 
         // filename (rank-free: open() opens one file per node collectively).
         // Collated layout: every step saved, read back to front.
-        std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_FL + ".bin";
+        std::string file = param.FWD_TMP_DIR + "abs_" + IO::PHYSICS_SUFFIX[phyid] + ".bin";
         int64_t item = npts_abs_inner * 3; // per step: chi,dchi,ddchi
         // forward run writes it in time order; backward run reads it back to front
         char order = (mode == 'w') ? 'F' : 'B';
@@ -434,10 +433,12 @@ prepare_checkpoint_files()
 
     // check SAVE_FWD case (decimated: one snapshot per NT_SAMP steps)
     if(param.SAVE_FWD) {
+        
+        std::string name = "forward_" + IO::PHYSICS_SUFFIX[phyid] + ".bin";
         // initialize
         wfio_ptr->open(
             ndof,
-            (param.FWD_TMP_DIR + IO::FWD_FIELD_FL).data(),
+            (param.FWD_TMP_DIR + name).data(),
             param.nt,
             param.NT_SAMP,
             mode,

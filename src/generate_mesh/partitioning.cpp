@@ -15,6 +15,49 @@
 namespace WaveSem3D {
 
 /**
+ * @brief find discontinuous elements, if the two elements share a surface, and they have different material id, then they are discontinuous
+ * @param ibool_skel mesh connectivity, shape(nelmnts,NCTRLEM)
+ * @param elem_mat_id material id for each element, shape(nelmnts)
+ * @param nmat_ids # of material ids
+ * @param discon_elem arrays to cache  elements on each discon, shape(nmat_ids*(nmat_ids-1)/2), each element is a vector of (ielem1,ielem2)
+ */
+static void find_discon(
+    View<const int,2> ibool_skel,
+    const int *elem_mat_id,
+    int nmat_ids,
+    std::vector<std::vector<std::tuple<int,int>>> &discon_elem
+)
+{
+    using namespace constants;
+
+    // create csr matrix for mesh, contacting points are surfaces
+    std::vector<int> xadj, adjncy;
+    create_mesh_csr(ibool_skel,xadj,adjncy,NCTRLSF);
+
+    // loop around all elements to find discon elements, and how many types around it
+    int nelems = static_cast<int>(ibool_skel.extent(0));
+    discon_elem.resize(nmat_ids * (nmat_ids-1) / 2);
+    for(int it1 = 0; it1 < nmat_ids; it1 ++ ){
+    for(int ielem = 0; ielem < nelems; ielem ++){
+        if(it1 != elem_mat_id[ielem]) continue;
+        for(int it2 = it1 + 1; it2 < nmat_ids; it2 ++) {
+            int idx = ((2 * nmat_ids - it1 - 1) * it1 / 2) + (it2 - it1 - 1);
+            int istart =  xadj[ielem];
+            int iend = xadj[ielem + 1];
+            auto &d = discon_elem[idx];
+            for(int ii = istart; ii < iend; ii ++){ // loop neighbour element
+                int ielem_n = adjncy[ii];
+                if(elem_mat_id[ielem_n] != it2) continue;
+
+                // cache the two element index 
+                d.push_back(std::make_tuple(ielem,ielem_n));
+            }
+        }
+    }}
+
+}
+
+/**
  * @brief partitioning by metis
  * 
  */
@@ -27,18 +70,19 @@ partition(){
 
     // partition
     if(myrank == 0) {
+
         // get discons 
-        int ntypes = domain_phy_type.size();
+        int nmat_ids = material_types.size();
         std::vector<std::vector<std::tuple<int,int>>> dis_elm;
-        find_media_discon(ibool_skel,elem_mat_id.data(),ntypes,dis_elm);
+        find_discon(ibool_skel,elem_mat_id.data(),nmat_ids,dis_elm);
         int ns = 0;
-        for(int it = 0; it < ntypes * (ntypes-1)/2; it ++){
+        for(int it = 0; it < nmat_ids * (nmat_ids-1)/2; it ++){
             ns += dis_elm[it].size();
         }
         discon_elems_store_.resize(ns * 2);
         discon_elems = View(discon_elems_store_.data(), ns, 2);
         ns = 0;
-        for(int it = 0; it < ntypes * (ntypes-1)/2; it ++){
+        for(int it = 0; it < nmat_ids * (nmat_ids-1)/2; it ++){
         for(auto &p : dis_elm[it]) {
             std::tie(discon_elems(ns,0),discon_elems(ns,1)) = p;
             ns += 1;
@@ -235,13 +279,10 @@ get_mesh_structrue(Mesh &mesh)
     }
 
     // set material id list
-    int idx = 0;
-    int nmat_ids = domain_phy_type.size();
+    int nmat_ids = material_types.size();
     mesh.mat_id_list.resize(nmat_ids);
-    for(auto &item: domain_phy_type){
-        int mat_id = item.first;
-        mesh.mat_id_list[idx] = mat_id;
-        idx += 1;
+    for(int imat = 0; imat < nmat_ids; imat ++) {
+        mesh.mat_id_list[imat] = imat;
     }
     
     // sort material id list

@@ -38,7 +38,7 @@ void compute_pml_force_ac(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<Real,3> pml_chi_grad,
     View<Real,3> pml_chi_grad_prev,

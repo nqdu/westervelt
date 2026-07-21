@@ -247,43 +247,6 @@ prepare_arrays()
     this-> compute_mass_matrix();
 }
 
-static void set_Bmatrix(
-    int offset,int cnt_pml_mpi,
-    int cnt_reg_mpi,int cnt_reg_inner,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<Real,4> pml_BT
-)
-{
-    using namespace constants;
-    auto wgll3d = libgll::wgll_elem;
-    int nspec_abs = pml_BT.extent(0);
-
-    // allocate host arrays for pml_BT
-    std::vector<Real> h_pml_BT_vec(nspec_abs * NDIM * NDIM * NGLLEM , (Real)0.0);
-    View<Real,4> h_pml_BT(h_pml_BT_vec.data(), nspec_abs, NDIM, NDIM, NGLLEM);
-
-    for(int ispec_abs = 0; ispec_abs < nspec_abs; ispec_abs ++) {
-        int ispec;
-        if(ispec_abs < cnt_pml_mpi) {
-            ispec = ispec_abs + cnt_reg_mpi;
-        }
-        else {
-            ispec = ispec_abs + cnt_reg_mpi + cnt_reg_inner;
-        }
-        int iel = ispec + offset;
-        for(int r = 0; r < NDIM; r ++) {
-            for(int b = 0; b < NDIM; b ++) {
-                for(int q = 0; q < NGLLEM; q ++) {
-                    h_pml_BT(ispec_abs,r,b,q) = wgll3d[q] * jacodet(iel, q) * jacomat(iel, b, r, q);
-                }
-            }
-        }
-    }
-
-    detail::deep_copy2D(pml_BT,h_pml_BT);
-}
-
 /**
  * @brief prepare arrays for PML, including transformation matrix and memory variables
  */
@@ -308,20 +271,16 @@ prepare_pml_arrays()
     View<Real,3> h_Rtrans, h_Rsum;
     int dim1 = mat_db_->Rsum.extent(1);
     int dim2 = mat_db_->Rtrans.extent(1);
-    h_Rtrans_vec.resize(nspec_abs * dim2 * N, (Real)0.0);
-    h_Rsum_vec.resize(nspec_abs * dim1 * N, (Real)0.0);
-    h_Rtrans = View(h_Rtrans_vec.data(), nspec_abs, dim2, N);
-    h_Rsum = View(h_Rsum_vec.data(), nspec_abs, dim1, N);
+    h_Rtrans_vec.resize(nspec_abs * dim2 * NGLLEM, (Real)0.0);
+    h_Rsum_vec.resize(nspec_abs * dim1 * NGLLEM, (Real)0.0);
+    h_Rtrans = View(h_Rtrans_vec.data(), nspec_abs, dim2, NGLLEM);
+    h_Rsum = View(h_Rsum_vec.data(), nspec_abs, dim1, NGLLEM);
     Rtrans = pool_.addDevice<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
     Rsum = pool_.addDevice<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
     pml_grad = pool_.addDevice<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, NDIM, N);
-    pml_BT = pool_.addDevice<Real>("ElasticSolver/pml_BT", nspec_abs, NDIM, NDIM, N);
     detail::fill(Rtrans, 0);
     detail::fill(Rsum, 0);
     detail::fill(pml_grad, (Real)0.0);
-
-    set_Bmatrix(elem_offset_,cnt_pml_mpi_,cnt_reg_mpi_,cnt_reg_inner_,
-              mesh_->jacodet, mesh_->jacomat,pml_BT);
 
     // allocate space for rk/newmark variables in PML
     if(!is_rk) {
@@ -385,12 +344,12 @@ prepare_pml_arrays()
         std::memcpy(
             &h_Rsum(ispec_abs,0,0),
             &mat_db_->Rsum(iel_abs,0,0),
-            sizeof(Real) * dim1 * N
+            sizeof(Real) * dim1 * NGLLEM
         );
         std::memcpy(
             &h_Rtrans(ispec_abs,0,0),
             &mat_db_->Rtrans(iel_abs,0,0),
-            sizeof(Real) * dim2 * N
+            sizeof(Real) * dim2 * NGLLEM
         );
     }
 

@@ -133,23 +133,18 @@ read_external_mesh()
         mpi::abort();
     }
     int nmaterial;
-    domain_phy_type.clear();
     fio >> nmaterial;
+    material_types.resize(nmaterial);
     for(int i = 0; i < nmaterial; i ++) {
-        int matid, type;
-        fio >> matid >> type;
-
-        if(matid < 0 || matid >= nmaterial){
-            std::string info = "material id " + std::to_string(matid) + " is invalid!\n";
-            mpi::abort(info);
-        }
+        int type;
+        fio >> type;
 
         // check type
         if(type < 0 || type > (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }
-        domain_phy_type[matid] = type;
+        material_types[i] = type;
     }
 
     // read element material index
@@ -167,7 +162,7 @@ read_external_mesh()
             mpi::abort(info);
         }
         elem_mat_id[ielem] = matid;
-        elem_mat_type[ielem] = domain_phy_type[matid];
+        elem_mat_type[ielem] = material_types[matid];
     }
     fio.close();
 

@@ -131,10 +131,7 @@ private:
     View<Real,3> Rsum; // shape(nspec_abs,NDIM/NDIM^2,NGLLEM) sum of Rtrans for each component
     View<Real,4> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM,NDIM/NDIM^2,NGLLEM)
     View<Real,4> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_BT; // B.T matrix for PML, shape(nspec_abs,NDIM,NDIM,NGLLEM) B[a,b] = jacomat[b,a] * jacodet * wgll3d
     
-
-
     // pointers for checkpointing
     std::unique_ptr<WavefieldIO> wfio_ptr;
 

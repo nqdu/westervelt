@@ -61,14 +61,6 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
     }
 
-    // // debug
-    // keep_pml = false;
-    // ispec_start = 0; nspec_used = cnt_reg_mpi_ + cnt_pml_mpi_;
-    // if(!send_stage) {
-    //     ispec_start = cnt_reg_mpi_ + cnt_pml_mpi_;
-    //     nspec_used = cnt_reg_inner_ + cnt_pml_inner_;
-    // }
-
     const auto &wd_bc = bc_ptr->discontinuity_bc;
 
     // compute displacement (gradient of chi) at regular and PML elements
@@ -97,7 +89,7 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
     );
     if(keep_pml) kernels::compute_pml_force_ac(
         mat_fluid_->d_xrho, nk_ptr->pml_time_coef, 
-        Rsum, Rtrans, mesh_->d_jacodet, pml_BT, conn, 
+        Rsum, Rtrans, mesh_->d_jacodet, mesh_->d_jacomat, conn, 
         pml_grad, nk_ptr->pml_grad_prev,
         pml_mem_N,pml_mem_M, 
         nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev,

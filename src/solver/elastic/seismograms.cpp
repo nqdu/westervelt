@@ -254,6 +254,9 @@ write_seismograms(int it) const
     // open the output file (h5 or flat binary)
     HDF5File fs;
     std::fstream fbin;
+    int phyid = static_cast<int>(MaterialType::SOLID);
+    std::string h5name = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+    std::string binname = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".bin";
     // running byte offset of the current binary record (after the global header)
     long pos = 2 * (long)sizeof(Real) + 2 * (long)sizeof(int);
     if(use_h5) {
@@ -262,7 +265,7 @@ write_seismograms(int it) const
         // MPI_Barrier, so ALL ranks must call them (not just rank 0), otherwise
         // rank 0 deadlocks at the barrier for np > 1.
         if(first_chunk) {
-            fs.open(IO::SEISMO_H5_FILE,"w");
+            fs.open(h5name,"w");
 
             // write some meta info
             fs.create_group("header");
@@ -272,13 +275,13 @@ write_seismograms(int it) const
             fs.put_attr("header/nrecvs",&nrecvs_glob,1);
         }
         else {
-            fs.open(IO::SEISMO_H5_FILE,"rw");
+            fs.open(h5name,"rw");
         }
     }
     else if(myrank == 0) {
         // the flat binary path is a plain rank-0 std::fstream (no MPI)
         if(first_chunk) {
-            fbin.open(IO::SEISMO_BIN_FILE,
+            fbin.open(binname,
                       std::ios::out | std::ios::binary | std::ios::trunc);
 
             // global header: [dt, t0, npts, nrecvs]
@@ -288,7 +291,7 @@ write_seismograms(int it) const
             fbin.write((const char*)&nrecvs_glob,sizeof(int));
         }
         else {
-            fbin.open(IO::SEISMO_BIN_FILE,
+            fbin.open(binname,
                       std::ios::in | std::ios::out | std::ios::binary);
         }
     }

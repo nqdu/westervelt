@@ -13,8 +13,12 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
                  int npart,View<const int, 2> discon_elems,
                  int* __restrict eparts,std::vector<int> &contact_points);
 
-void find_media_discon(View<const int,2> ibool,const int *medium_index,
-                       int ntype,std::vector<std::vector<std::tuple<int,int>>> &discon_elem);
-}
+void create_mesh_csr(View<const int, 2> ibool, 
+                     std::vector<int> &xadj_ptr, 
+                    std::vector<int> &adj_indices,
+                    int minsharedPoints = 1);
 
-#endif
+} // namespace WaveSem3D
+
+
+#endif // _WAVESEM_METIS_INTERFACE_H

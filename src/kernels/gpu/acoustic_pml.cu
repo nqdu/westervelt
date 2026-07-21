@@ -136,7 +136,7 @@ compute_pml_force_ac_gpu_kernel(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
     const Real* __restrict__ wgll3d,
     const Real* __restrict__ hprimeT,
@@ -198,7 +198,8 @@ compute_pml_force_ac_gpu_kernel(
     for(int ic = 0; ic < NDIM; ic ++) {
         for(int a = 0; a < NDIM; a ++) {
             if(q < NGLLEM) {
-                sh_force(a, q) = u[a] * pml_BT(ispec_pml, a, ic, q);
+                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ispec_pml,ic,a,q);
+                sh_force(a, q) = u[a] * BT;
             }
             else {
                 sh_force(a, q) = 0.0;

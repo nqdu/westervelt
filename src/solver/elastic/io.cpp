@@ -66,7 +66,9 @@ read_adj_source()
 
     // read h5 file
     int nprocs = mpi::size(), myrank = mpi::rank();
-    HDF5File fs(IO::SEISMO_ADJ_H5_FILE,"r");
+    int phyid = static_cast<int>(MaterialType::FLUID);
+    std::string h5name = IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+    HDF5File fs(h5name,"r");
     for(int irank = 0; irank  < nprocs; irank ++){
         if(myrank == irank){
             for(int ir = 0; ir < nrecvs; ir ++){

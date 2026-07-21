@@ -100,8 +100,7 @@ public:
     View<Real,3> pml_grad; // shape(nspec_abs,NDIM,NGLLEM) gradient of shape function in PML
     View<Real,3> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
     View<Real,3> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
-    View<Real,4> pml_BT; // B.T matrix for PML, shape(nspec_abs,NDIM,NDIM,NGLLEM) B[a,b] = jacomat[b,a] * jacodet * wgll3d
-
+    
     // Newmark arrays
     std::unique_ptr<NewmarkFluid> nk_ptr;
 

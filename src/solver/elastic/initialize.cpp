@@ -274,6 +274,7 @@ prepare_checkpoint_files()
     char order = (mode == 'w') ? 'F' : 'B';
 
     // when caching ABS field, we need to create the files
+    int phys_id = static_cast<int>(MaterialType::SOLID);
     if(param.SAVE_ABS_FIELD) {
 
         // create interfaces
@@ -281,7 +282,6 @@ prepare_checkpoint_files()
         int npts_abs_inner = 0;
         for(int ipt = 0; ipt < bdry_inner.npts; ipt ++) {
             int ielem = bdry_inner.nodes_id(ipt,0);
-            int igll3 = bdry_inner.nodes_id(ipt,1);
             int ispec = ielem - elem_offset_;
             if(ispec < 0 || ispec >= nspec) {
                 continue; // not in this slice
@@ -290,8 +290,7 @@ prepare_checkpoint_files()
         }
         
         // check if npts_abs_inner is correct
-        int phyid = static_cast<int>(MaterialType::SOLID);
-        int npts_I_should = bdry_inner.node_ptr[phyid+1] - bdry_inner.node_ptr[phyid];
+        int npts_I_should = bdry_inner.node_ptr[phys_id+1] - bdry_inner.node_ptr[phys_id];
         if(npts_abs_inner != npts_I_should) {
             throw std::runtime_error(fmt::format(
                 "Error: npts_abs_inner = {}, but should be {}",
@@ -300,7 +299,7 @@ prepare_checkpoint_files()
         }
 
         // filename. Collated layout: every step saved, read back to front.
-        std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_EL + ".bin";
+        std::string file = param.FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         int64_t item = npts_abs_inner * 3 * constants::NDIM; // per step: displ,veloc,accel
         // forward run writes it in time order; backward run reads it back to front
         
@@ -318,9 +317,10 @@ prepare_checkpoint_files()
     // check SAVE_FWD case (decimated: one snapshot per NT_SAMP steps)
     if(param.SAVE_FWD) {
         // initialize
+        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         wfio_ptr-> open(
             ndof * NDIM,
-            (param.FWD_TMP_DIR + IO::FWD_FIELD_EL).data(),
+            file.data(),
             param.nt,
             param.NT_SAMP,
             mode,

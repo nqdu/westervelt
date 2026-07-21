@@ -258,7 +258,7 @@ initialize(int nelmnts_in, const std::vector<MaterialBatch> &layout)
     for(int imat = 0; imat < nmats; imat ++) {
         elem_offset[imat] = layout[imat].start_index;
 
-        // get locally no of special elements
+        // get locally no. of special elements
         int nspec_mat = layout[imat].cnt_reg_mpi + layout[imat].cnt_reg_inner +
                            layout[imat].cnt_pml_mpi + layout[imat].cnt_pml_inner;
         

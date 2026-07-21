@@ -128,7 +128,7 @@ void Mesh::to_device()
     for(auto &[name,bdry] : boundary_nodes) {
         bdry.to_device();
     }
-    for(auto &bdry : coupling_surfaces) {
+    for(auto &[name,bdry] : coupling_surfaces) {
         bdry.to_device();
     }
 

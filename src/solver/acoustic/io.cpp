@@ -57,7 +57,9 @@ void AcousticSolver::read_adj_source()
 
     const int nprocs = mpi::size();
     const int myrank = mpi::rank();
-    HDF5File fs(IO::SEISMO_ADJ_H5_FILE, "r");
+    int phyid = static_cast<int>(MaterialType::FLUID);
+    std::string adjname = IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+    HDF5File fs(adjname, "r");
     for(int irank = 0; irank < nprocs; ++irank) {
         if(myrank == irank) {
             for(int ir = 0; ir < nrecvs; ++ir) {

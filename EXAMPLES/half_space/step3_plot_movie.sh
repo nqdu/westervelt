@@ -72,5 +72,5 @@ done
 
 \rm *.grd *.cpt 
 \rm $file displ*.out
-magick -delay 40 -loop 0 snapshot_it*.jpg animation.gif
+convert -delay 40 -loop 0 snapshot_it*.jpg animation.gif
 #\rm snapshot_it*.jpg

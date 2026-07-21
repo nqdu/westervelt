@@ -5,7 +5,7 @@
 materials:
   # domain must include all material ids used in the mesh
   domain:
-    - tag: 0    # Item 0
+    - tag: 0
       filename: "./tomo_files/tomo_1layer_bench.xyz"
   pml:
     f0: 0.3
