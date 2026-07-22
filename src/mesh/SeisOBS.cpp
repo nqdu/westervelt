@@ -183,6 +183,8 @@ void SeisOBS:: read()
                             recv_locs[ir *NDIM +0],
                             recv_locs[ir *NDIM +1],
                             recv_locs[ir *NDIM +2]);
+            // printf("receiver %d: %s %s %.17g %.17g %.17g\n", ir, network[ir].c_str(), staname[ir].c_str(),
+            //        recv_locs[ir *NDIM +0], recv_locs[ir *NDIM +1], recv_locs[ir *NDIM +2]);
         }
         infile.close();
     }
@@ -626,9 +628,10 @@ get_sourcetime_functions(
     }
     else {
         // loop every events to find min time shift
+        // this should loop all events 
         Real tshift = 1.0e20;
-        for(int ieloc = 0; ieloc < nevts_loc; ieloc ++) {
-            int ie = evts_index_glob[ieloc];
+        int nevts_glob = seisrcs.size();
+        for(int ie = 0; ie < nevts_glob; ie ++) {
             Real tt = -1.5 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
             tshift = std::min(tshift,tt);
         }
@@ -1097,8 +1100,9 @@ locate_sources_in_material(
     int nevts_used;
     mpi::sum_all(&nevts_loc,&nevts_used,1);
     if(myrank == 0) {
-        fmt::print("{} of {} sources are used in material {}\n",
-                   nevts_used, nevts, media_type);
+        std::string name = IO::PHYSICS_NAMES[media_type];
+        fmt::print("{} of {} sources are used in material {} ({})\n",
+                   nevts_used, nevts, media_type, name);
     }
     mpi::barrier_all();
 
@@ -1106,7 +1110,7 @@ locate_sources_in_material(
     for(int irank = 0; irank < mpi::size(); irank ++) {
         if(irank == myrank) {
             if(nevts_loc > 0) {
-                fmt::print("proc {} has {} sources\n", myrank, nevts_loc);
+                fmt::print("rank {} has {} sources\n", myrank, nevts_loc);
             }
         }
         mpi::barrier_all();
@@ -1195,8 +1199,9 @@ locate_receivers_in_material(
     int nrecv_used;
     mpi::sum_all(&nrecvs_loc,&nrecv_used,1);
     if(myrank == 0) {
-        fmt::print("{} of {} receivers are used in material {}\n",
-                   nrecv_used, nrecvs, media_type);
+        std::string name = IO::PHYSICS_NAMES[media_type];
+        fmt::print("{} of {} receivers are used in material {} ({})\n",
+                   nrecv_used, nrecvs, media_type, name);
     }
     mpi::barrier_all();
 
@@ -1204,7 +1209,7 @@ locate_receivers_in_material(
     for(int irank = 0; irank < mpi::size(); irank ++) {
         if(irank == myrank) {
             if(nrecvs_loc > 0) {
-                fmt::print("proc {} has {} receivers\n", myrank, nrecvs_loc);
+                fmt::print("rank {} has {} receivers\n", myrank, nrecvs_loc);
             }
         }
         mpi::barrier_all();

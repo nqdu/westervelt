@@ -112,14 +112,18 @@ partition(){
 
     // bcast to other procs if required
     int ncount = static_cast<int>(contact_points_2d.size() / 8);
+    int ns = (int) discon_elems.extent(0);
     mpi::bcast_from_root(mpi::GLOB_COMM,ncount);
+    mpi::bcast_from_root(mpi::GLOB_COMM,ns);
     if(myrank !=0){
         contact_points_2d.resize(ncount * 8);
+        discon_elems_store_.resize(ns * 2);
+        discon_elems = View(discon_elems_store_.data(), ns, 2);
     }
     mpi::bcast(eparts.data(),eparts.size(),0); 
     mpi::bcast(contact_points_2d.data(),static_cast<int>(contact_points_2d.size()),0);
     mpi::bcast(is_inner_elemnts.data(),static_cast<int>(is_inner_elemnts.size()),0);
-
+    mpi::bcast(discon_elems.data_handle(),static_cast<int>(discon_elems.size()),0);
     mpi::barrier_all();
 }
 /**

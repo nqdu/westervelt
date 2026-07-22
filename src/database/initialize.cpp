@@ -250,12 +250,12 @@ get_info(bool disp) const
     // display
     if(disp && myrank == 0) {
         fmt::print("\nSolid Material:\n");
-        fmt::print("min and max density = {} {}\n",info["min_rho"],info["max_rho"]);
-        fmt::print("min and max vp = {} {}\n",info["min_vp"],info["max_vp"]);
-        fmt::print("min and max vs = {} {}\n",info["min_vs"],info["max_vs"]);
+        fmt::print("min and max density = {:g} {:g}\n",info["min_rho"],info["max_rho"]);
+        fmt::print("min and max vp = {:g} {:g}\n",info["min_vp"],info["max_vp"]);
+        fmt::print("min and max vs = {:g} {:g}\n",info["min_vs"],info["max_vs"]);
         if(ATTENUATION) {
-            fmt::print("min and max Qkappa = {} {}\n",info["min_qk"],info["max_qk"]);
-            fmt::print("min and max Qmu = {} {}\n",info["min_qm"],info["max_qm"]);
+            fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
+            fmt::print("min and max Qmu = {:g} {:g}\n",info["min_qm"],info["max_qm"]);
         }
         fmt::print("\n");
     }
@@ -315,10 +315,10 @@ get_info(bool disp) const
     // display
     if(disp && myrank == 0) {
         fmt::print("\nFluid Material:\n");
-        fmt::print("min and max density = {} {}\n",info["min_rho"],info["max_rho"]);
-        fmt::print("min and max vp = {} {}\n",info["min_vp"],info["max_vp"]);
+        fmt::print("min and max density = {:g} {:g}\n",info["min_rho"],info["max_rho"]);
+        fmt::print("min and max vp = {:g} {:g}\n",info["min_vp"],info["max_vp"]);
         if(ATTENUATION) {
-            fmt::print("min and max Qkappa = {} {}\n",info["min_qk"],info["max_qk"]);
+            fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
         }
     }
 
@@ -444,9 +444,9 @@ get_info(bool disp) const
     // display
     if(disp && myrank == 0) {
         fmt::print("\nHeat Material:\n");
-        fmt::print("reference temperature T0 = {}\n", T0);
-        fmt::print("min and max Cv*rho = {} {}\n", info["min_Cvrho"], info["max_Cvrho"]);
-        fmt::print("min and max thermal conductivity = {} {}\n",
+        fmt::print("reference temperature T0 = {:g}\n", T0);
+        fmt::print("min and max Cv*rho = {:g} {:g}\n", info["min_Cvrho"], info["max_Cvrho"]);
+        fmt::print("min and max thermal conductivity = {:g} {:g}\n",
                    info["min_kappa_T"], info["max_kappa_T"]);
     }
 

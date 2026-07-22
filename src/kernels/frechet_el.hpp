@@ -79,6 +79,65 @@ void compute_att_kl_aniso_el(
     View<Real,2> Qk_kl,
     View<Real,2> Qm_kl);
 
+void compute_boundary_kernels_el(
+    View<const int,1> faces1,
+    View<const int,1> faces2,
+    View<const int,2> gll_nodes1,
+    View<const int,2> gll_nodes2,
+    View<const Real,3> norm,
+    View<const int,2> conn,
+    View<const Real,2> xrho,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<const Real,3> xcij,
+    View<const Real,2> b_displ,
+    View<const Real,2> a_accel,
+    View<const Real,4> b_ds,
+    View<const Real,4> a_ds,
+    const Real dt,
+    const int offset,
+    bool ENABLE_ANISO,
+    View<Real,2> bdry_kl,
+    bool gpu_mode = false
+);
+
+
+void compute_boundary_kernels_coupling(
+    View<const int,1> faces_ac,
+    View<const int,1> faces_el,
+    View<const int,2> gll_nodes_ac,
+    View<const int,2> gll_nodes_el,
+    View<const Real,3> norm,
+    View<const int,2> conn_ac,
+    View<const int,2> conn_el,
+    View<const Real,2> xrho_ac,
+    View<const Real,2> xrho_el,
+    View<const Real,2> xkappa_ac,
+    View<const Real,2> xkappa_el,
+    View<const Real,2> xmu_el,
+    View<const Real,3> xcij_el,
+    View<const Real,1> b_chi,
+    View<const Real,1> a_chi,
+    View<const Real,1> a_ddci,
+    View<const Real,3> b_displ_ac,
+    View<const Real,3> a_displ_ac,
+    View<const Real,3> a_accel_ac,
+    View<const Real,2> b_displ_el,
+    View<const Real,2> a_displ_el,
+    View<const Real,2> a_accel_el,
+    View<const Real,4> b_ds_ac,
+    View<const Real,4> a_ds_ac,
+    View<const Real,4> b_ds_el,
+    View<const Real,4> a_ds_el,
+    const Real dt,
+    const int offset_el,
+    const int offset_ac,
+    bool ENABLE_ANISO,
+    View<Real,2> bdry_kl,
+    bool gpu_mode = false
+);
+
+
 } // namespace kernels
 } // namespace WaveSem3D
 

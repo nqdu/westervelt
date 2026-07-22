@@ -129,7 +129,8 @@ build(
     for(int imat = 0; imat < static_cast<int>(MaterialType::SIZE); imat ++) {
         if(mesh.has_material[imat]) {
             if(myrank == 0) {
-                fmt::print("MaterialDatabase::build info: material type {} will be created.\n",imat);
+                std::string mat_name = IO::PHYSICS_NAMES[imat];
+                fmt::print("MaterialDatabase::build info: material type {} ({}) will be created.\n",imat, mat_name);
             }
 
             switch (imat)

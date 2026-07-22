@@ -13,8 +13,17 @@
 namespace WaveSem3D
 {
 
-class FSISolver
+/**
+ * @brief Acoustic-Solid Interaction (ASI) solver class
+ */
+class ASISolver
 {
+public:
+
+    // fluid and solid solvers
+    std::unique_ptr<AcousticSolver> acsol;
+    std::unique_ptr<ElasticSolver> elsol;
+
 
 private:
 
@@ -24,15 +33,14 @@ private:
 
     // memory variables for fluid
     View<Real,2> pml_ddchi;
-    View<Real,2> pml_ddchi_prev;
 
     // memory variables for solid
     View<Real,3> pml_displ;
-    View<Real,3> pml_displ_prev;
 
-    // fluid and solid solvers
-    std::unique_ptr<AcousticSolver> fluid_solver_;
-    std::unique_ptr<ElasticSolver> solid_solver_;
+    // pointers to mesh and material database
+    int nfaces_pml; // number of faces in the PML region
+    View<int,1> face2pml; // shape(nfaces) mapping from coupling face to pml face index, -1 if not in pml
+    View<Real,4> coefs_coupl; // shape(nfaces_pml, 3, NDIM, NGLLSF) of recurrence coefficients (c0, c1, c2) per face, mechanism and surface GLL point
 
     const Mesh *mesh_ = nullptr;
     const MaterialDatabase *mat_db_ = nullptr;
@@ -41,9 +49,9 @@ private:
 
 public:
 
-    FSISolver() = default;
+    ASISolver() = default;
 
-    FSISolver(
+    ASISolver(
         const Mesh *mesh_in,
         const MaterialDatabase *matdb_in,
         const SolverConfig &param_in);
@@ -54,20 +62,29 @@ public:
     );
 
     void setup_sources_receivers(const SeisOBS &system) {
-        fluid_solver_->setup_sources_receivers(system);
-        solid_solver_->setup_sources_receivers(system);
+        acsol->setup_sources_receivers(system);
+        elsol->setup_sources_receivers(system);
     }
-    
-    void initialize() {
-        fluid_solver_->initialize();
-        solid_solver_->initialize();
-    } // initialize solver
 
+    void initialize();
+
+    void finalize();
     void check_simu_parameters(); // check simulation parameters
 
-    void forward_simulation(); // forward simulation
+    //IO
+    void write_snapshot(int it);
+    void sync_snapshot();
+    void write_seismograms(int it) const;
+    void read_adj_source();
 
+    // compute seismograms on stations
+    void compute_seismograms(int it);
+
+    void forward_simulation(); // forward simulation
     void iterate_time(int it,bool interp_seismograms = false); // iterate for one time step
+
+private: 
+    void setup_coupling_pml(); // setup PML variables for ASI
 
 };
 

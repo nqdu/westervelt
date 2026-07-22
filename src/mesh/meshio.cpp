@@ -277,13 +277,13 @@ read()
     }
 
     if(myrank == 0){
-        fmt::print("\nnelmnts = {} ndof = {} in proc 0\n", nelmnts, ndof);
+        fmt::print("\nnelmnts = {} ndof = {} in rank 0\n", nelmnts, ndof);
         fmt::print("no. elemnts in total: {}\n", nelmnts_glob);
         fmt::print("total dof: NDof = {}\n", ndof_glob);
 
         fmt::print("\n");
         for(int im = 0; im < nmats; im ++) {
-            fmt::print("no. of elements for physics {} in proc 0 = {}\n",
+            fmt::print("no. of elements for physics {} in rank 0 = {}\n",
                 physics_names[im],
                 elem_counts[im]);
         }
@@ -340,10 +340,10 @@ read()
         coord[idim + NDIM] = coord_glob[idim + NDIM] * SCALE_LENGTH;
     }
     if(myrank == 0){
-        fmt::print("xmin xmax = {} {}\n",coord[0],coord[NDIM]);
-        fmt::print("ymin ymax = {} {}\n",coord[1],coord[NDIM+1]);
+        fmt::print("xmin xmax = {:g} {:g}\n",coord[0],coord[NDIM]);
+        fmt::print("ymin ymax = {:g} {:g}\n",coord[1],coord[NDIM+1]);
         if(NDIM == 3){
-            fmt::print("zmin zmax = {} {}\n",coord[2],coord[NDIM+2]);
+            fmt::print("zmin zmax = {:g} {:g}\n",coord[2],coord[NDIM+2]);
         }
     }
 

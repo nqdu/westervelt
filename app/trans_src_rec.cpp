@@ -55,16 +55,17 @@ int main(int argc,char *argv[]){
                 );
             }
             else {
-                // only rotate location
-                double R[NDIM*NDIM];
-                double theta,phi;
-                T.rotate_point(
-                    lon,lat,depth,
-                    theta,phi,
-                    src.xs,src.ys,src.zs,
-                    R
-                );
-            } 
+                // for acoustic source, we don't need to rotate the force/moment
+            }
+            // only rotate location
+            double R[NDIM*NDIM];
+            double theta,phi;
+            T.rotate_point(
+                lon,lat,depth,
+                theta,phi,
+                src.xs,src.ys,src.zs,
+                R
+            );
         }
 
         // open file to save rotation matrix

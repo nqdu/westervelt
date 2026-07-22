@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_COUPLING_IMPL_HPP
-#define _WAVESEM_KERNELS_COUPLING_IMPL_HPP
+#ifndef _WSEM_KERNELS_COUPLING_HPP
+#define _WSEM_KERNELS_COUPLING_HPP
 
 #include "tensor.hpp"
 #include "numerical.hpp"
@@ -14,7 +14,7 @@ namespace kernels
  *        (solid-to-fluid displacement flux); see coupling_impl.cpp for details.
  */
 void add_coupling_forces_el2ac(
-    char SIMU_TYPE, int nfaces,
+    char SIMU_TYPE,
     View<const int,1> faces,
     View<const int,2> gll_nodes,
     View<const Real,3> norm,
@@ -22,20 +22,23 @@ void add_coupling_forces_el2ac(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
-    View<const bool,1> is_abs, bool ENABLE_PML,
+    bool ENABLE_PML,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> displ,
     View<const int,1> face2pml,
-    View<const Real,4> pml_coupl_xi,
-    View<Real,1> ddchi,bool gpu_mode = false);
+    View<const Real,4> coefs,
+    View<Real,4> pml_coupl_xi,
+    View<Real,3> pml_displ,
+    View<Real,1> force_ac,
+    bool gpu_mode);
 
 /**
  * @brief Add coupling terms from the acoustic domain to the elastic domain
  *        (fluid-to-solid traction load); see coupling_impl.cpp for details.
  */
 void add_coupling_forces_ac2el(
-    char SIMU_TYPE, int nfaces,
+    char SIMU_TYPE,
     View<const int,1> faces,
     View<const int,2> gll_nodes,
     View<const Real,3> norm,
@@ -43,35 +46,36 @@ void add_coupling_forces_ac2el(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
-    View<const bool,1> is_abs, bool ENABLE_PML,
+     bool ENABLE_PML,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,1> ddchi,
     View<const int,1> face2pml,
-    View<const Real,3> pml_coupl_zeta,
-    View<Real,2> accel,bool gpu_mode = false);
-
-/**
- * @brief Recursively update the acoustic-side PML coupling memory variables
- *        (driven by the boundary second time derivative of chi).
- */
-void update_memory_variables_coupling_ac(
-    int nfaces_pml,
     View<const Real,4> coefs,
+    View<Real,3> pml_coupl_zeta,
     View<Real,2> pml_ddchi,
-    View<Real,2> pml_ddchi_prev,
-    View<Real,3> pml_coupl_xi,bool gpu_mode = false);
+    View<Real,2> force_el,
+    bool gpu_mode);
 
-/**
- * @brief Recursively update the elastic-side PML coupling memory variables
- *        (driven by the boundary solid displacement).
- */
-void update_memory_variables_coupling_el(
-    int nfaces_pml,
-    View<const Real,4> coefs,
-    View<Real,3> pml_displ,
-    View<Real,3> pml_displ_prev,
-    View<Real,4> pml_coupl_zeta,bool gpu_mode = false);
+// /**
+//  * @brief Recursively update the acoustic-side PML coupling memory variables
+//  *        (driven by the boundary second time derivative of chi).
+//  */
+// void update_memory_variables_coupling_ac(
+//     View<const Real,4> coefs,
+//     View<Real,2> pml_ddchi,
+//     View<Real,2> pml_ddchi_prev,
+//     View<Real,3> pml_coupl_xi,bool gpu_mode = false);
+
+// /**
+//  * @brief Recursively update the elastic-side PML coupling memory variables
+//  *        (driven by the boundary solid displacement).
+//  */
+// void update_memory_variables_coupling_el(
+//     View<const Real,4> coefs,
+//     View<Real,3> pml_displ,
+//     View<Real,3> pml_displ_prev,
+//     View<Real,4> pml_coupl_zeta,bool gpu_mode = false);
 
 } // namespace kernels
 } // namespace WaveSem3D

@@ -72,6 +72,8 @@ void ElasticSolver::build(
     );
     detail::deep_copy(dof_lookup, h_dof_lookup);
 
+    printf("ElasticSolver: ndof = %d, nspec = %d, mesh.ndof = %d, mesh.nelmnts = %d\n", ndof, nspec, mesh_->ndof, mesh_->nelmnts);
+
     // build local connectivity
     std::vector<int> tmp;
     mesh_->build_material_connectivity(

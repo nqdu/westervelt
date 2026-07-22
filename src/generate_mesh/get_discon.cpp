@@ -1,6 +1,7 @@
 #include "generate_mesh/MeshParams.hpp"
 #include "generate_mesh/metis_interface.hpp"
 #include "share/mpi/mpi.hpp"
+#include "share/io/IO.hpp"
 #include "mesh/MaterialType.hpp"
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
@@ -93,9 +94,7 @@ get_coupling_surfaces(Mesh &mesh) const
     if(nmat_ids == 1) return;
 
     // physics names
-    std::vector<std::string> phy_names = {
-        "ac","el","poro","heat"
-    };
+    const std::vector<std::string> &phy_names = IO::PHYSICS_NAMES;
     if(phy_names.size() != (size_t)MaterialType::SIZE) {
         mpi::abort(fmt::format("phy_names.size() != MaterialType::SIZE: {} {}\n",
                     phy_names.size(),(size_t)MaterialType::SIZE));
@@ -179,18 +178,52 @@ get_coupling_surfaces(Mesh &mesh) const
                 discon->gll_nodes1(iface,n1) = INDEX2GLL(k,j,i);
                 n1 += 1;
             }}}
+            if(n1 != NGLLSF) {
+                mpi::abort(fmt::format(
+                    "coupling surface {}: side-1 face has {} GLL nodes, expected {} "
+                    "(iface={}, ielemg1={})\n", name, n1, NGLLSF, iface, ielemg1));
+            }
 
             locit = std::find(ielem_index_global.begin(),
                               ielem_index_global.end(),ielemg2);
             int ielem_out = locit - ielem_index_global.begin();
             discon->face_ielem2[iface] = ielem_out;
-            n1 = 0;
+
+            // Collect the side-2 face nodes in element-2's own local order, then
+            // reorder them so gll_nodes2(iface,igll2) is the SAME physical point as
+            // gll_nodes1(iface,igll2). Two GLL nodes coincide iff they share a global
+            // (assembled) dof: conn merges coincident GLL points (see
+            // get_mesh_structrue -> get_unique), so equal conn index is an exact
+            // same-point test. The abort below is the sanity check that the interface
+            // is conforming and its nodes were actually assembled together.
+            int cand2[NGLLSF]; int ncand = 0;
             for(int k = iz2[0]; k <= iz2[1]; k ++){
             for(int j = iy2[0]; j <= iy2[1]; j ++){
             for(int i = ix2[0]; i <= ix2[1]; i ++){
-                discon->gll_nodes2(iface,n1) = INDEX2GLL(k,j,i);
-                n1 += 1;
+                cand2[ncand] = INDEX2GLL(k,j,i);
+                ncand += 1;
             }}}
+            if(ncand != NGLLSF) {
+                mpi::abort(fmt::format(
+                    "coupling surface {}: side-2 face has {} GLL nodes, expected {} "
+                    "(iface={}, ielemg2={})\n", name, ncand, NGLLSF, iface, ielemg2));
+            }
+
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                int ig1 = mesh.conn(ielem_in, discon->gll_nodes1(iface,igll2));
+                int match = -1;
+                for(int c = 0; c < ncand; c ++) {
+                    if(mesh.conn(ielem_out, cand2[c]) == ig1) { match = cand2[c]; break; }
+                }
+                if(match < 0) {
+                    mpi::abort(fmt::format(
+                        "coupling surface {}: side-1 and side-2 GLL nodes do not share a "
+                        "global dof at iface={}, igll2={} (ielemg1={}, ielemg2={}); the "
+                        "interface is non-conforming or its nodes were not assembled.\n",
+                        name, iface, igll2, ielemg1, ielemg2));
+                }
+                discon->gll_nodes2(iface,igll2) = match;
+            }
         }
 
         // compute jacobian and normal vector for each face
@@ -391,11 +424,8 @@ get_boundary_surfaces(Mesh &mesh) const
         auto key = it.first;
         auto &usr_sf = it.second;
 
-        int num_sfs = static_cast<int>(usr_sf.size());
-        mesh.boundary_surfaces.insert({key, BoundaryFaces{}});
-        auto &bdry_sf = mesh.boundary_surfaces[key];
-
         // find local faces 
+        int num_sfs = static_cast<int>(usr_sf.size());
         int num_sfs_loc = 0;
         for(int iface = 0; iface < num_sfs; iface ++){
             int ielemg = std::get<0>(usr_sf[iface]);
@@ -403,10 +433,20 @@ get_boundary_surfaces(Mesh &mesh) const
                 num_sfs_loc += 1;
             }
         }
+
+        // get no. of surface in total
+        int num_sfs_all = 0;
+        mpi::allreduce(&num_sfs_loc,&num_sfs_all,1,MPI_SUM);
+        if(num_sfs_all == 0) continue;
+        
+        mesh.boundary_surfaces.insert({key, BoundaryFaces{}});
+        auto &bdry_sf = mesh.boundary_surfaces[key];
+
         bdry_sf.initialize(num_sfs_loc);
 
+
         if(myrank == 0){
-            fmt::print("rank 0: processing boundary surface {} with {} faces\n",key,num_sfs_loc);
+            fmt::print("processing boundary surface {} with {} faces\n",key,num_sfs_all);
         }
 
         // add surfaces

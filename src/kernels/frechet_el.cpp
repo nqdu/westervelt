@@ -288,7 +288,7 @@ void compute_noatt_kl_aniso_el(
         cij_kl(ispec, 6,  q) += -dt * a_eyy * b_eyy;
         cij_kl(ispec, 7,  q) += -dt * a_eyy * b_ezz;
         cij_kl(ispec, 8,  q) += -dt * a_eyy * b_eyz;
-        cij_kl(ispec, 9,  q) += -dt * a_exx * b_exz;
+        cij_kl(ispec, 9,  q) += -dt * a_eyy * b_exz;
         cij_kl(ispec, 10, q) += -dt * a_eyy * b_exy;
         cij_kl(ispec, 11, q) += -dt * a_ezz * b_ezz;
         cij_kl(ispec, 12, q) += -dt * a_ezz * b_eyz;
@@ -510,6 +510,417 @@ void compute_att_kl_aniso_el(
     (void)Qk_kl;
     (void)Qm_kl;
     // TODO: aniso attenuation Frechet kernel is not implemented in original code either.
+}
+
+static Real compute_boundary_kernels_impl(
+    int ispec,int igll2,int iface,
+    View<const int,2> gll_nodes,
+    View<const Real,3> norm,
+    View<const int,2> conn,
+    View<const Real,2> xrho,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<const Real,3> xcij,
+    View<const Real,4> b_ds,
+    View<const Real,4> a_ds,
+    const Real *b_displ,
+    const Real *a_accel,
+    const int offset,
+    bool ENABLE_ANISO
+)
+{
+    using namespace constants;
+
+    Real out = 0;
+
+    // voigt mapping
+    constexpr int voigt_map[3][3] = {
+        {0, 5, 4},
+        {5, 1, 3},
+        {4, 3, 2}
+    };
+
+    auto find_index_in_c66 = [](int m,int n) {
+        if(m > n) std::swap(m,n);
+        return m * 6 + n - (m * (m + 1)) / 2;
+    };
+
+    int q = gll_nodes(iface, igll2);
+
+    // compute the contribution from the boundary kernel
+    out += xrho(ispec,q) * (
+        b_displ[0] * a_accel[0] +
+        b_displ[1] * a_accel[1] +
+        b_displ[2] * a_accel[2]
+    );
+
+    // get normal vector
+    Real n[NDIM] = {
+        (Real)norm(iface, igll2, 0),
+        (Real)norm(iface, igll2, 1),
+        (Real)norm(iface, igll2, 2)
+    };
+
+    // init T^b_ij and T^a_ij
+    Real T_b[NDIM][NDIM] = {0};
+    Real T_a[NDIM][NDIM] = {0};
+
+    // get local variables
+    if(!ENABLE_ANISO) {
+        Real kappa_q = xkappa(ispec, q);
+        Real mu_q = xmu(ispec, q);
+        const Real lambda_q = kappa_q - (Real)(2./3.) * mu_q;
+
+        // compute T^b_ij and T^a_ij
+        Real b_tr = b_ds(ispec, 0, 0, q) + b_ds(ispec, 1, 1, q) + b_ds(ispec, 2, 2, q);
+        Real a_tr = a_ds(ispec, 0, 0, q) +  a_ds(ispec, 1, 1, q) + a_ds(ispec, 2, 2, q);
+        for(int i = 0; i < NDIM; ++i) {
+        for(int j = 0; j < NDIM; ++j) {
+            T_b[i][j] = lambda_q * b_tr  + mu_q * (b_ds(ispec, j, i, q) + b_ds(ispec, i, j, q));
+            T_a[i][j] = lambda_q * a_tr  + mu_q * (a_ds(ispec, j, i, q) + a_ds(ispec, i, j, q));
+        }}
+    }
+    else {
+        // compute T^b_ij and T^a_ij
+        for(int i = 0; i < NDIM; ++i) {
+        for(int j = 0; j < NDIM; ++j) {
+            int voigt_idx1 = voigt_map[i][j];
+            for(int i1 = 0; i1 < NDIM; ++i1) {
+            for(int j1 = 0; j1 < NDIM; ++j1) {
+                int voigt_idx2 = voigt_map[i1][j1];
+                int cij_idx = find_index_in_c66(voigt_idx1, voigt_idx2);
+                T_b[i][j] += xcij(ispec, cij_idx, q) * b_ds(ispec, i1, j1, q);
+                T_a[i][j] += xcij(ispec, cij_idx, q) * a_ds(ispec, i1, j1, q);
+            }}
+        }}
+    }
+
+    // compute the contribution from the boundary kernel
+    for(int i = 0; i < NDIM; ++i) {
+    for(int j = 0; j < NDIM; ++j) {
+        // stiffness (potential) term: +C_kjpq u_{p,q} u^dagger_{k,j} (eq 5.4, line 1b)
+        out += T_b[i][j] * a_ds(ispec,i,j,q);
+        out -= T_a[i][j] * (
+            n[0] * b_ds(ispec,i,0,q) + 
+            n[1] * b_ds(ispec,i,1,q) +
+            n[2] * b_ds(ispec,i,2,q)) * n[j] + 
+            T_b[i][j] * (
+            n[0] * a_ds(ispec,i,0,q) +
+            n[1] * a_ds(ispec,i,1,q) +
+            n[2] * a_ds(ispec,i,2,q)) * n[j];
+    }}
+
+    return out;
+
+}
+
+void compute_boundary_kernels_el_gpu(
+    View<const int,1> faces1,
+    View<const int,1> faces2,
+    View<const int,2> gll_nodes1,
+    View<const int,2> gll_nodes2,
+    View<const Real,3> norm,
+    View<const int,2> conn,
+    View<const Real,2> xrho,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<const Real,3> xcij,
+    View<const Real,2> b_displ,
+    View<const Real,2> a_accel,
+    View<const Real,4> b_ds,
+    View<const Real,4> a_ds,
+    const Real dt,
+    const int offset,
+    bool ENABLE_ANISO,
+    View<Real,2> bdry_kl
+)
+#ifdef USE_GPU
+;
+#else 
+{}
+#endif
+
+/**
+ * @brief compute boundary kernels for elastic elements
+ * @param faces1 Face indices for the bottom side of elements.
+ * @param faces2 Face indices for the top side of elements.
+ * @param gll_nodes1 GLL node indices for the bottom side of elements.
+ * @param gll_nodes2 GLL node indices for the top side of elements.
+ * @param norm Normal vectors for the faces, point from bottom to top side of elements.
+ * @param conn Element connectivity from (ispec, q) to global node index, shape (nelmnts, NGLLEM).
+ * @param ig2local Mapping from global node indices to local node indices.
+ * @param xrho Density at GLL nodes.
+ * @param xkappa Bulk modulus at GLL nodes.
+ * @param xmu Shear modulus at GLL nodes.
+ * @param xcij Anisotropic stiffness coefficients at GLL nodes.
+ * @param dt Time-step factor used in temporal accumulation.
+ * @param ENABLE_ANISO Flag to enable anisotropic kernels.
+ * @param b_displ Backward/adjoint displacement at boundary nodes, shape(ndof, NDIM).
+ * @param a_accel Adjoint acceleration at boundary nodes, shape(ndof, NDIM).
+ * @param b_ds Backward displ gradient, shape (nspec,NDIM,NDIM,NGLLEM).
+ * @param a_ds Adjoint Displ gradient, shape (nspec,NDIM,NDIM,NGLLEM).
+ * @param bdry_kl In/out boundary kernel accumulator.
+ */
+void compute_boundary_kernels_el(
+    View<const int,1> faces1,
+    View<const int,1> faces2,
+    View<const int,2> gll_nodes1,
+    View<const int,2> gll_nodes2,
+    View<const Real,3> norm,
+    View<const int,2> conn,
+    View<const Real,2> xrho,
+    View<const Real,2> xkappa,
+    View<const Real,2> xmu,
+    View<const Real,3> xcij,
+    View<const Real,2> b_displ,
+    View<const Real,2> a_accel,
+    View<const Real,4> b_ds,
+    View<const Real,4> a_ds,
+    const Real dt,
+    const int offset,
+    bool ENABLE_ANISO,
+    View<Real,2> bdry_kl,
+    bool gpu_mode
+)
+{
+    using namespace constants;
+    int nfaces1 = static_cast<int>(faces1.extent(0));
+    int nfaces2 = static_cast<int>(faces2.extent(0));
+    int nfaces = std::max(nfaces1, nfaces2);
+    if(nfaces <= 0) return;
+
+    if(gpu_mode) {
+        compute_boundary_kernels_el_gpu(faces1, faces2, gll_nodes1, gll_nodes2,
+            norm, conn, xrho, xkappa, xmu, xcij,
+            b_displ, a_accel, b_ds, a_ds,
+            dt, offset, ENABLE_ANISO, bdry_kl);
+        return;
+    }
+
+    int nspec = xrho.extent(0);
+
+    // loop each face and compute the boundary kernels
+    for(int iface = 0; iface < nfaces; ++iface) {
+        int ielem_bot = nfaces1 == 0 ? -1 : faces1(iface);
+        int ielem_top = nfaces2 == 0 ? -1 : faces2(iface);
+        int ispec_bot = ielem_bot - offset;
+        int ispec_top = ielem_top - offset;
+
+        Real b_u[NDIM], a_a[NDIM];
+
+        for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
+            Real s_bot = 0;
+            if(ispec_bot >= 0 && ispec_bot < nspec ) {
+                int inode = conn(ispec_bot, gll_nodes1(iface, igll2));
+                for(int d = 0; d < NDIM; ++d) {
+                    b_u[d] = b_displ(inode, d);
+                    a_a[d] = a_accel(inode, d);
+                }
+                s_bot = compute_boundary_kernels_impl(
+                    ispec_bot, igll2, iface, gll_nodes1,
+                    norm, conn, xrho, xkappa, xmu, xcij,
+                     b_ds, a_ds, b_u, a_a, offset,
+                    ENABLE_ANISO
+                );
+            }
+            Real s_top = 0;
+            if(ispec_top >= 0 && ispec_top < nspec) {
+                int inode = conn(ispec_top, gll_nodes2(iface, igll2));
+                for(int d = 0; d < NDIM; ++d) {
+                    b_u[d] = b_displ(inode, d);
+                    a_a[d] = a_accel(inode, d);
+                }
+                s_top = compute_boundary_kernels_impl(
+                    ispec_top, igll2, iface, gll_nodes2,
+                    norm, conn, xrho, xkappa, xmu, xcij,
+                    b_ds, a_ds, b_u, a_a, offset,
+                    ENABLE_ANISO
+                );
+            }
+
+            bdry_kl(iface, igll2) += (s_top - s_bot) * dt;
+        }
+    }
+}
+
+void compute_boundary_kernels_coupling_gpu(
+    View<const int,1> faces_ac,
+    View<const int,1> faces_el,
+    View<const int,2> gll_nodes_ac,
+    View<const int,2> gll_nodes_el,
+    View<const Real,3> norm,
+    View<const int,2> conn_ac,
+    View<const int,2> conn_el,
+    View<const Real,2> xrho_ac,
+    View<const Real,2> xrho_el,
+    View<const Real,2> xkappa_ac,
+    View<const Real,2> xkappa_el,
+    View<const Real,2> xmu_el,
+    View<const Real,3> xcij_el,
+    View<const Real,1> b_chi,
+    View<const Real,1> a_chi,
+    View<const Real,1> a_ddci,
+    View<const Real,3> b_displ_ac,
+    View<const Real,3> a_displ_ac,
+    View<const Real,3> a_accel_ac,
+    View<const Real,2> b_displ_el,
+    View<const Real,2> a_displ_el,
+    View<const Real,2> a_accel_el,
+    View<const Real,4> b_ds_ac,
+    View<const Real,4> a_ds_ac,
+    View<const Real,4> b_ds_el,
+    View<const Real,4> a_ds_el,
+    const Real dt,
+    const int offset_el,
+    const int offset_ac,
+    bool ENABLE_ANISO,
+    View<Real,2> bdry_kl
+)
+#ifdef USE_GPU
+;
+#else
+{}
+#endif
+
+void compute_boundary_kernels_coupling(
+    View<const int,1> faces_ac,
+    View<const int,1> faces_el,
+    View<const int,2> gll_nodes_ac,
+    View<const int,2> gll_nodes_el,
+    View<const Real,3> norm,
+    View<const int,2> conn_ac,
+    View<const int,2> conn_el,
+    View<const Real,2> xrho_ac,
+    View<const Real,2> xrho_el,
+    View<const Real,2> xkappa_ac,
+    View<const Real,2> xkappa_el,
+    View<const Real,2> xmu_el,
+    View<const Real,3> xcij_el,
+    View<const Real,1> b_chi,
+    View<const Real,1> a_chi,
+    View<const Real,1> a_ddci,
+    View<const Real,3> b_displ_ac,
+    View<const Real,3> a_displ_ac,
+    View<const Real,3> a_accel_ac,
+    View<const Real,2> b_displ_el,
+    View<const Real,2> a_displ_el,
+    View<const Real,2> a_accel_el,
+    View<const Real,4> b_ds_ac,
+    View<const Real,4> a_ds_ac,
+    View<const Real,4> b_ds_el,
+    View<const Real,4> a_ds_el,
+    const Real dt,
+    const int offset_el,
+    const int offset_ac,
+    bool ENABLE_ANISO,
+    View<Real,2> bdry_kl,
+    bool gpu_mode
+)
+{
+    using namespace constants;
+    int nfaces = faces_ac.extent(0);
+    if(nfaces <= 0) return;
+
+    if(gpu_mode) {
+        compute_boundary_kernels_coupling_gpu(
+            faces_ac, faces_el, gll_nodes_ac, gll_nodes_el,
+            norm, conn_ac, conn_el,
+            xrho_ac, xrho_el, xkappa_ac, xkappa_el, xmu_el, xcij_el,
+            b_chi, a_chi, a_ddci,
+            b_displ_ac, a_displ_ac, a_accel_ac,
+            b_displ_el, a_displ_el, a_accel_el,
+            b_ds_ac, a_ds_ac, b_ds_el, a_ds_el,
+            dt, offset_el, offset_ac, ENABLE_ANISO, bdry_kl);
+        return;
+    }
+
+    // loop each face and compute the boundary kernels
+    for(int iface = 0; iface < nfaces; ++iface) {
+        int ielem_ac = faces_ac(iface);
+        int ielem_el = faces_el(iface);
+        int ispec_ac = ielem_ac - offset_ac;
+        int ispec_el = ielem_el - offset_el;
+
+        // temp arrays for boundary displacements and accelerations
+        Real b_u_el[NDIM], a_u_el[NDIM];
+        Real b_u_ac[NDIM], a_u_ac[NDIM];
+        Real n[NDIM];
+
+        for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
+            int igll3_el = gll_nodes_el(iface, igll2);
+            int igll3_ac = gll_nodes_ac(iface, igll2);
+            int inode_el = conn_el(ispec_el, igll3_el);
+            for(int d = 0; d < NDIM; ++d) {
+                b_u_el[d] = b_displ_el(inode_el, d);
+                a_u_el[d] = a_accel_el(inode_el, d);
+            }
+
+            // fill n
+            for(int d = 0; d < NDIM; ++d) {
+                n[d] = (Real)norm(iface, igll2, d);
+            }
+
+            Real kl_el = compute_boundary_kernels_impl(
+                ispec_el, igll2, iface, gll_nodes_el,
+                norm, conn_el, xrho_el, xkappa_el, xmu_el, xcij_el,
+                b_ds_el, a_ds_el, b_u_el, a_u_el, offset_el,
+                ENABLE_ANISO
+            );
+
+            // fill a_u_el with a_displ_el for the next call
+            for(int d = 0; d < NDIM; ++d) {
+                a_u_el[d] = a_displ_el(inode_el, d);
+                a_u_ac[d] = a_displ_ac(ispec_ac, d, igll3_ac);
+                b_u_ac[d] = b_displ_ac(ispec_ac, d, igll3_ac);
+            }
+
+            // For acoustic side, we only have scalar displacement and acceleration
+            int inode_ac = conn_ac(ispec_ac, igll3_ac);
+            Real rho_ac = xrho_ac(ispec_ac, igll3_ac);
+            Real kl_ac = 0;
+            // rho * b_u \cdot a_accel
+            for(int d = 0; d < NDIM; ++d) {
+                kl_ac += rho_ac * ( b_u_ac[d] * a_accel_ac(ispec_ac, d, igll3_ac));
+            }
+            // + kappa^-1 * b_chi * a_ddci : C_kjpq u_{p,q} u^dagger_{k,j} = kappa^-1 chi chi_ddot^dagger (eq 5.4 line 1b, eq 5.5)
+            kl_ac += 1/xkappa_ac(ispec_ac, igll3_ac) * b_chi(inode_ac) * a_ddci(inode_ac);
+
+            // tangential term 
+            Real b_Tn = b_chi(inode_ac);
+            Real a_Tn = a_chi(inode_ac);
+            Real b_Tn_sigma[NDIM], a_Tn_sigma[NDIM];
+            Real b_un_ac = b_u_ac[0] * n[0] + 
+                           b_u_ac[1] * n[1] + 
+                           b_u_ac[2] * n[2];
+            Real a_un_ac = a_u_ac[0] * n[0] + 
+                           a_u_ac[1] * n[1] + 
+                           a_u_ac[2] * n[2];
+            for(int d = 0; d < NDIM; ++d) {
+                // Tn_sigma = rho_ac (u - u_n )
+                b_Tn_sigma[d] = rho_ac * (b_u_ac[d] - b_un_ac * n[d]);
+                a_Tn_sigma[d] = rho_ac * (a_u_ac[d] - a_un_ac * n[d]);
+            }
+
+            // add tangential term to kl_ac and kl_el
+            for(int d = 0; d < NDIM; ++d) {
+                kl_ac -= a_u_ac[d] * b_Tn_sigma[d] + b_u_ac[d] * a_Tn_sigma[d];
+                kl_el -= a_u_el[d] * b_Tn_sigma[d] + b_u_el[d] * a_Tn_sigma[d];
+            }
+
+            // another tangential term (b_u_{i,i} - n_i n_j u_{i,j})  a_chi 
+            for(int i = 0; i < NDIM; i ++) {
+            for(int j = 0; j < NDIM; j ++) {
+                Real delta = (i == j) ? 1.0 : 0.0;
+                kl_ac -=  b_ds_ac(ispec_ac,i,j,igll3_ac) * (delta - n[i] * n[j]) * a_Tn + 
+                          a_ds_ac(ispec_ac,i,j,igll3_ac) * (delta - n[i] * n[j]) * b_Tn;
+                kl_el -=  b_ds_el(ispec_el,i,j,igll3_el) * (delta - n[i] * n[j]) * a_Tn + 
+                          a_ds_el(ispec_el,i,j,igll3_el) * (delta - n[i] * n[j]) * b_Tn;
+            }}
+
+            // add the computed kl_ac and kl_el to bdry_kl
+            bdry_kl(iface, igll2) += (kl_el - kl_ac) * dt;
+        }
+    }
 }
 
 } // namespace kernels

@@ -1,0 +1,15 @@
+# SOURCE INPUT FILES
+1  # no. of source 
+
+# ============ SOURCE BEGIN =================
+0. 0.0 -30    # xs, ys, zs 
+0.25         # main frequency 
+0.0         # time shift 
+1.0e5       # factor
+1           # sourcetype  = 1 force = 0 pressure = 2 Moment
+0.0 0.0 1.0   # fx,fy,fz 
+# 0.0  0.0 1.0 0.0 0.0 0.0 # Mxx, Mxy, Mxz, Myy Myz Mzz
+# 5.0
+2          # source time function  =0 heaviside =1 gaussian =2 dgaussian =3 ricker 
+
+############ end here

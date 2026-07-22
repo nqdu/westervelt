@@ -115,7 +115,7 @@ compute_mass_matrix()
         int inode = h_dof_lookup(i);
         if(inode < 0) continue;
         for(int idim = 0; idim < NDIM; idim ++) {
-            h_rmassinv(inode,idim) = temp[inode];
+            h_rmassinv(inode,idim) = temp[i];
         }
     }
     detail::deep_copy(rmassinv, h_rmassinv);

@@ -1,0 +1,95 @@
+# ==============================================================================
+# Mesh Geometry & Discretization
+# ==============================================================================
+
+external: false            # Was "0" in legacy
+
+grid:
+  scaling_length: 1.0     # Global scaling factor for mesh coordinates
+  
+  bounds:
+    x_min: -60.0
+    x_max:  60.0
+    y_min: -60.0
+    y_max:  60.0
+    z_min: -60.0         # z_max is determined by the interface layers below
+
+  elements:
+    nx: 32               # Number of elements in X
+    ny: 32               # Number of elements in Y
+
+# ==============================================================================
+# Vertical Layering (Interfaces)
+# ==============================================================================
+layers:
+  enable_doubling: false  # Was "0" in legacy
+  
+  # List of layers (from bottom to top)
+  list:
+    - interface_file: "./DATA/mesh_files/interface_ocean_bottom.dat"
+      nz: 13             # Number of elements in Z for this layer
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 3             # Number of elements in Z for this layer
+
+# ==============================================================================
+# Material Definitions
+# ==============================================================================
+# Maps a Material Tag to a Physical Type
+materials:
+  - type: 0         # Mapped from legacy "0" (ac=0, solid=1, poro=2)
+  - type: 1         # Mapped from legacy "1" (ac=0, solid=1, poro=2)
+
+# ==============================================================================
+# Domain Partitioning
+# ==============================================================================
+# Assigns material tags to specific element index ranges
+domain:
+  - material_tag: 1
+    index_range:
+      x: [0, 31]          # Legacy: x_begin, x_end
+      y: [0, 31]          # Legacy: y_begin, y_end
+      z: [0, 12]          # Legacy: z_begin, z_end
+  - material_tag: 0
+    index_range:
+      x: [0, 31]          # Legacy: x_begin, x_end
+      y: [0, 31]          # Legacy: y_begin, y_end
+      z: [13, 15]         # Legacy: z_begin, z_end
+  
+
+# ==============================================================================
+# Absorbing Boundary Conditions (PML/Sponge/None)
+# ==============================================================================
+boundaries:
+  abc_type: "PML"         # one of "PML", "Sponge", "None"
+  
+  # Number of elements to use for the damping layer
+  abs_thickness:
+    x: [2, 2]             # [min, max]
+    y: [2, 2]
+    z: [2, 0]
+
+physical_groups:
+  - discontinuity:
+      enabled: false
+      settings:
+        thickness:
+          x: [4, 4]
+          y: [4, 4]
+          z: [4, 4]
+        include_top: true
+        extrapolation: false
+  - internal_discontinuity:
+      enabled: false
+
+# ==============================================================================
+# Wavefield Discontinuity (Optional)
+# ==============================================================================
+discontinuity:
+  enabled: false          # Was commented out in legacy
+  settings:
+    thickness:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    include_top: true
+    extrapolation: false

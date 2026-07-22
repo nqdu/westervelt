@@ -1,0 +1,203 @@
+#include "solver/ASI/ASI.hpp"
+#include "solver/utils/memory_variables.hpp"
+
+namespace WaveSem3D
+{
+
+void ASISolver::build(
+    const Mesh *mesh_in,
+    const MaterialDatabase *matdb_in,
+    const SolverConfig &param_in
+)
+{
+    // assign pointers
+    mesh_ = mesh_in;
+    mat_db_ = matdb_in;
+
+    // build fluid solver
+    acsol = std::make_unique<AcousticSolver>();
+    acsol->build(mesh_, mat_db_, param_in);
+
+    // build solid solver
+    elsol = std::make_unique<ElasticSolver>();
+    elsol->build(mesh_, mat_db_, param_in);
+}
+
+ASISolver::ASISolver(
+    const Mesh *mesh_in,
+    const MaterialDatabase *matdb_in,
+    const SolverConfig &param_in)
+{
+    this->build(mesh_in, matdb_in, param_in);
+}
+
+
+/**
+ * @brief check input parameters, including CFL and maximum frequencies
+ * 
+ */
+void ASISolver::check_simu_parameters()
+{
+    // first get mesh resolution
+    Real dmax,dmin;
+    Real elsize_min,elsize_max;
+    mesh_->check_distance(dmin,dmax);
+    mesh_->check_elemsize(elsize_min,elsize_max);
+
+    // get min velocity in the mesh
+    Real vmin,vmax;
+    Real vmin_fl, vmax_fl;
+    const auto mat_fluid_ = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
+    auto info = mat_fluid_->get_info(false);
+    vmax_fl = info["max_vp"];
+    vmin_fl = info["min_vp"];
+
+    Real vmin_so, vmax_so;
+    const auto mat_solid_ = dynamic_cast<const MaterialSolid*>(mat_db_->get(MaterialType::SOLID));
+    auto info_so = mat_solid_->get_info(false);
+    vmax_so = info_so["max_vp"];
+    vmin_so = info_so["min_vs"];
+    vmin = std::min(vmin_fl, vmin_so);
+    vmax = std::max(vmax_fl, vmax_so);
+
+    // get scale factors
+    const auto SCALE_MODULUS = mat_db_->SCALE_MODULUS;
+    const auto SCALE_RHO = mat_db_->SCALE_RHO;
+    const auto &param = acsol-> param;
+
+
+    int myrank = mpi::rank();
+    if(myrank == 0){
+        // print simulation informations (CFL, max frequency)
+        printf("\nAcoustic + (visco)Elastic Simulation Parameters Check:\n");
+        printf("----------------------------\n");
+
+        // print dt/nt/t0 in physical unit
+        double scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+        printf("Time step dt = %g\n",param.dt * scale_t);
+        printf("No. of time steps nt = %d\n",param.nt);
+        printf("Start time t0 = %g\n",param.t0 * scale_t);
+
+        // compute CFL
+        double cflcoef = vmax * param.dt / dmin;
+        printf("CFL  = %g\n", cflcoef);
+
+        // compute the minimum period resolved
+        using constants::NGLLX;
+        double avg_size = elsize_max / (NGLLX - 1);
+        double pmax = avg_size / vmin * 5;
+        double maxf = 1. / pmax;
+        maxf /= scale_t;
+        printf("Maximum Frequency Resolved %g\n",maxf);
+    }
+
+    mpi::barrier_all();
+}
+
+/**
+ * @brief initialize the ASI solver, including acoustic and elastic solvers
+ */
+void ASISolver::initialize()
+{
+    // initialize acoustic and elastic solvers
+    acsol->initialize();
+    elsol->initialize();
+
+    // load constants
+    using namespace constants;
+
+    // get coupling surfaces and find nfaces_pml  
+    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
+    nfaces_pml = 0;
+    std::vector<int> face2pml_vec(coupl.nfaces,-1);  
+    auto h_face2pml = View(face2pml_vec.data(), coupl.nfaces);
+    for(int iface = 0; iface < coupl.nfaces; iface ++){
+        int ielem1 = coupl.face_ielem1(iface);
+        if(mesh_->is_abs[ielem1]){
+            h_face2pml(iface) = nfaces_pml;
+            nfaces_pml += 1;
+        }
+    }
+
+    // allocate memory variables for acoustic 
+    pml_coupl_xi = pool_.addDevice<Real>("pml_couple_xi", nfaces_pml, NDIM, NDIM, NGLLSF);
+    pml_ddchi = pool_.addDevice<Real>("pml_ddchi", nfaces_pml, NGLLSF);
+    detail::fill(pml_ddchi, 0.0);
+    detail::fill(pml_coupl_xi, 0.0);
+
+    // allocate memory variables for elastic
+    pml_coupl_zeta = pool_.addDevice<Real>("pml_coupl_zeta", nfaces_pml, NDIM, NGLLSF);
+    pml_displ = pool_.addDevice<Real>("pml_displ", nfaces_pml, NDIM, NGLLSF);
+    detail::fill(pml_displ, 0.0);
+    detail::fill(pml_coupl_zeta, 0.0);
+
+    // allocate memory for face2pml and coefs_coupl
+    face2pml = pool_.addDevice<int>("face2pml", coupl.nfaces);
+    detail::deep_copy(face2pml, h_face2pml);
+
+    // setup PML variables for ASI
+    this ->setup_coupling_pml();
+
+}
+
+void ASISolver::setup_coupling_pml()
+{
+    using namespace constants;
+    std::vector<Real> pml_bak_vec;
+    View<Real,4> pml_bak;
+    auto &param = acsol->param;
+    bool is_rk = param.TIME_SCHEME != 1;
+    if(!is_rk) {
+        pml_bak_vec.resize(nfaces_pml * 3 * NDIM * NGLLSF, (Real)0.0);
+        
+        pml_bak = View(pml_bak_vec.data(), nfaces_pml, 3, NDIM, NGLLSF);
+    }
+    else {
+        pml_bak_vec.resize(nfaces_pml * NDIM * NGLLSF, (Real)0.0);
+        pml_bak = View(pml_bak_vec.data(), nfaces_pml, 1, NDIM, NGLLSF);
+    }
+
+    // compute recurrence coefficients for each face
+    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
+    int n = 0;
+    for(int iface = 0; iface < coupl.nfaces; iface ++) {
+        int ielem1 = coupl.face_ielem1(iface);
+        if(!mesh_->is_abs[ielem1]) continue;
+        int iel_abs = mesh_->g2abs_map[ielem1];
+
+        // temporary
+        Real temp[3][NDIM][NGLLEM];
+        if(!is_rk) {
+            get_pml_conv_coefs(
+                iel_abs, *mat_db_, param.dt,
+                &temp[0][0][0]
+            );
+
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                int igll3 = coupl.gll_nodes1(iface,igll2);
+                for(int idim = 0; idim < NDIM; idim ++) {
+                    pml_bak(n,0,idim,igll2) = temp[0][idim][igll3];
+                    pml_bak(n,1,idim,igll2) = temp[1][idim][igll3];
+                    pml_bak(n,2,idim,igll2) = temp[2][idim][igll3];
+                }
+            }
+        }
+        else {
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                int igll3 = coupl.gll_nodes1(iface,igll2);
+                for(int idim = 0; idim < NDIM; idim ++) {
+                    pml_bak(n,0,idim,igll2) = mat_db_->pml_beta(iel_abs,idim,igll3); 
+                }
+            }
+        }
+
+        // renew n
+        n += 1;
+    }
+
+    // copy to device
+    coefs_coupl = pool_.addDevice<Real>("coefs_coupl", nfaces_pml, pml_bak.extent(1), NDIM, NGLLSF);
+    detail::deep_copy(coefs_coupl, pml_bak);
+}
+
+} // namespace WaveSem3D

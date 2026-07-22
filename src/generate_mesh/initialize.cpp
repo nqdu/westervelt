@@ -52,7 +52,7 @@ read_interfaces_and_init_()
     this->use_doubling_layer = (use_dblayer) && (nlayers > 1);
     if(myrank == 0){
         fmt::print("\nreading interfaces ...\n");
-        fmt::print("# of interfaces = {}\n",nlayers + 1);
+        fmt::print("# of interfaces = {}\n",nlayers);
         if(this->use_doubling_layer){
             fmt::print("doubling layers are enabled\n");
         }
@@ -62,12 +62,26 @@ read_interfaces_and_init_()
         const auto &layer = layers["list"][ii];
         std::string interf_path = layer["interface_file"].as<std::string>();
         nelemz_per_layer[ii] = layer["nz"].as<int>();
-        if(myrank == 0)
-        fmt::print("# of elements in z in layer {}: {}\n",ii,nelemz_per_layer[ii]);
 
         // read interface from file
         Interface intf(interf_path);
         interfaces.push_back(intf);
+
+        // print min/max of this interface
+        if(myrank == 0){
+            Real zmin = 1.0e10, zmax = -1.0e10;
+            for(int iy = 0; iy < intf.ny; iy++){
+            for(int ix = 0; ix < intf.nx; ix++){
+                Real z = intf.zctrol[iy*intf.nx + ix];
+                zmin = std::min(zmin,z);
+                zmax = std::max(zmax,z);
+            }}
+            fmt::print("\ninterface {}\n", ii );
+            fmt::print("    file = {}\n", interf_path);
+            fmt::print("    nx = {}, ny = {},\n", intf.nx,intf.ny);
+            fmt::print("    no. of elements in this layer = {}\n", nelemz_per_layer[ii]);
+            fmt::print("    min/max height zmin = {}, zmax = {}\n", zmin,zmax);
+        }
     }
 
     // get # of elements for all 
@@ -436,7 +450,8 @@ create_material_tables_()
             mpi::abort(info);
         }
         material_types[i] = type;
-        if(myrank == 0) fmt::print("material {} id type  = {}\n",i,type);
+        std::string name = IO::PHYSICS_NAMES[type];
+        if(myrank == 0) fmt::print("material {} id type  = {} ({})\n",i,type,name);
     }
 
     // read elements/domain id for each region

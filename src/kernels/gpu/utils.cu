@@ -10,22 +10,26 @@ namespace kernels {
 
 namespace {
 
-__device__ void atomicMaxNonNeg(Real* addr, Real val) {
-    // valid because val >= 0: positive IEEE Reals order like ints
+// valid because val >= 0: non-negative IEEE floats/doubles order like ints
+__device__ void atomicMaxNonNeg(float* addr, float val) {
     atomicMax(reinterpret_cast<int*>(addr), __float_as_int(val));
 }
+__device__ void atomicMaxNonNeg(double* addr, double val) {
+    atomicMax(reinterpret_cast<long long*>(addr), __double_as_longlong(val));
+}
 
-__global__ void reduceAbsMax(const Real* __restrict__ data, int n, Real* result) {
-    Real m = 0.0f;                                   // abs max is >= 0
+template <typename T>
+__global__ void reduceAbsMax(const T* __restrict__ data, int n, T* result) {
+    T m = T(0);                                      // abs max is >= 0
     for (int i = blockIdx.x * blockDim.x + threadIdx.x;
          i < n;
          i += blockDim.x * gridDim.x)
-        m = fmaxf(m, fabsf(data[i]));                 // <-- the only real change
+        m = fmax(m, fabs(data[i]));
 
     for (int offset = 16; offset > 0; offset >>= 1)
-        m = fmaxf(m, __shfl_down_sync(0xffffffff, m, offset));
+        m = fmax(m, __shfl_down_sync(0xffffffff, m, offset));
 
-    __shared__ Real warpMax[32];
+    __shared__ T warpMax[32];
     int lane = threadIdx.x & 31;
     int warp = threadIdx.x >> 5;
     if (lane == 0) warpMax[warp] = m;
@@ -33,18 +37,21 @@ __global__ void reduceAbsMax(const Real* __restrict__ data, int n, Real* result)
 
     if (warp == 0) {
         int nWarps = (blockDim.x + 31) >> 5;
-        m = (lane < nWarps) ? warpMax[lane] : 0.0f;
+        m = (lane < nWarps) ? warpMax[lane] : T(0);
         for (int offset = 16; offset > 0; offset >>= 1)
-            m = fmaxf(m, __shfl_down_sync(0xffffffff, m, offset));
+            m = fmax(m, __shfl_down_sync(0xffffffff, m, offset));
         if (lane == 0) atomicMaxNonNeg(result, m);
     }
 }
 
+template __global__ void reduceAbsMax<float>(const float*, int, float*);
+template __global__ void reduceAbsMax<double>(const double*, int, double*);
+
 __global__ void 
 apply_massinv_kernel(Real* __restrict__ force, const Real* __restrict__ rmassinv, int n) {
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x;
-         i < n;
-         i += blockDim.x * gridDim.x) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int stride = blockDim.x * gridDim.x;
+    for (int i = idx; i < n; i += stride) {
         force[i] *= rmassinv[i];
     }
 }

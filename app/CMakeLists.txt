@@ -35,3 +35,7 @@ target_link_libraries(xfwd_el solver kernels database mesh shared ${EXTERNAL_LIB
 # xfwd_ac: forward acoustic modeling
 add_executable(xfwd_ac xfwd_ac.cpp)
 target_link_libraries(xfwd_ac solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
+# xasi: ASI modeling
+add_executable(xasi xasi.cpp)
+target_link_libraries(xasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
