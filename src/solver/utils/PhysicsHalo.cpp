@@ -10,6 +10,7 @@
 #endif
 
 #include <cstring>
+#include <cstdio>
 #include <algorithm>
 #include <type_traits>
 
@@ -83,6 +84,44 @@ build(
         MPI_Comm_free(&comm_); // in case build is called multiple times
     }
     MPI_Comm_dup(MPI_COMM_WORLD, &comm_);
+
+    // -------------------------------------------------------------
+    // Sanity check: each neighbor's filtered send count on this rank must equal
+    // the peer's filtered count for the reverse direction. Both sides pack/unpack
+    // by the same CSR offsets, so if a shared interface is split across MPI ranks
+    // for this physics (e.g. a fluid-solid interface cut between ranks), the two
+    // sides filter different node subsets and the buffers desync -> deadlock or
+    // silent corruption at exchange time. Catch it here with a clear error.
+    // -------------------------------------------------------------
+    if(num_nbrs > 0) {
+        std::vector<int> my_counts(num_nbrs), peer_counts(num_nbrs);
+        std::vector<MPI_Request> chk_sd(num_nbrs, MPI_REQUEST_NULL);
+        std::vector<MPI_Request> chk_rv(num_nbrs, MPI_REQUEST_NULL);
+        const int check_tag = 12042;
+        for(int ineigh = 0; ineigh < num_nbrs; ineigh++) {
+            my_counts[ineigh] = nbr_ptr[ineigh + 1] - nbr_ptr[ineigh];
+        }
+        for(int ineigh = 0; ineigh < num_nbrs; ineigh++) {
+            mpi::isend(&my_counts[ineigh], 1, nbr_ranks[ineigh], check_tag,
+                       &chk_sd[ineigh], comm_);
+            mpi::irecv(&peer_counts[ineigh], 1, nbr_ranks[ineigh], check_tag,
+                       &chk_rv[ineigh], comm_);
+        }
+        MPI_Waitall(num_nbrs, chk_rv.data(), MPI_STATUSES_IGNORE);
+        MPI_Waitall(num_nbrs, chk_sd.data(), MPI_STATUSES_IGNORE);
+
+        int myrank = mpi::rank(comm_);
+        for(int ineigh = 0; ineigh < num_nbrs; ineigh++) {
+            if(my_counts[ineigh] != peer_counts[ineigh]) {
+                fprintf(stderr,
+                    "PhysicsHalo::build: halo count mismatch between rank %d and "
+                    "neighbor rank %d (%d vs %d); a shared interface is likely split "
+                    "across MPI ranks for this physics.\n",
+                    myrank, nbr_ranks[ineigh], my_counts[ineigh], peer_counts[ineigh]);
+                MPI_Abort(comm_, 1);
+            }
+        }
+    }
 
     // -------------------------------------------------------------
     // Send/receive buffers (packed CSR layout: indexed by neighbor_ptr offsets)

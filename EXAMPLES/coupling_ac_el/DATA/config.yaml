@@ -10,7 +10,7 @@ materials:
     - tag: 1
       filename: "./tomo_files/tomo_1layer_bench.xyz"
   pml:
-    f0: 0.4
+    f0: 0.28
     order: 2
     k0: 1.0
     k1: 0.0 
@@ -58,7 +58,7 @@ receivers:
 # ==============================================================================
 simulation:
   dt: 0.05                 # Time step size
-  nstep: 1050              # Total number of time steps
+  nstep: 1350              # Total number of time steps
   
   # Time Integration Scheme
   # Options: "Newmark" (Legacy 1), "RK" (Legacy 2, >100 wavelength)
@@ -71,7 +71,7 @@ simulation:
     gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]   # Legacy: LDDRK_GAMMA (= c_i time nodes)
   
   # Diagnostics
-  stability_check_interval: 50 # Legacy: NT_CHECK
+  stability_check_interval: 100 # Legacy: NT_CHECK
   print_source_time_func: true   # Legacy: PRINT_STF
 
   # boundary fields read option
@@ -119,7 +119,7 @@ seismograms:
 # Output: Full Field (Snapshots)
 # ==============================================================================
 snapshots:
-  enabled: true       # Legacy: SAVE_SNAPSHOT > 0
+  enabled: false       # Legacy: SAVE_SNAPSHOT > 0
   save_type: "h5"  # Options: "vtk", "h5"
   interval: 50       # Legacy: NT_SNAP
   high_resolution: false  # Legacy: SNAP_HIGH_RESOLUTION

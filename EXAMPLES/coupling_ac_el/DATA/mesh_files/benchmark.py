@@ -1,9 +1,9 @@
 import numpy as np 
 import matplotlib.pyplot as plt 
 
-xmin = -60; ymin = xmin
-xmax = 60; ymax = xmax
-zmin = -60
+xmin = -100; ymin = xmin
+xmax = 100; ymax = xmax
+zmin = -100
 nx = 2; ny = 2; nz = 2
 
 # interface top
@@ -19,7 +19,7 @@ for i in range(len(y)):
 f.close()
 
 # ocean bottom
-top_z = np.ones((ny,nx)) * -10.0
+top_z = np.ones((ny,nx)) * -18.75
 f= open("./interface_ocean_bottom.dat","w")
 f.write("%f %f %f %f\n"%(xmin,xmax,ymin,ymax))
 f.write("%d %d\n"%(nx,ny))

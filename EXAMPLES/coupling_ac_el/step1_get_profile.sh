@@ -2,7 +2,7 @@
 
 # generate profile
 xmin=-60; xmax=60;
-zmin=-60; zmax=0;
+zmin=-67.5; zmax=0;
 python << EOF
 n=1024
 import numpy as np

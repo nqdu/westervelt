@@ -53,14 +53,20 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
 
     // add coupling terms if required 
     // not implemented yet, but we can add it here if needed
+    // Both coupling terms contract with the SAME stretched normal R*n so that C and
+    // C^T are exact transposes (energy-conserving coupling). CPML.pdf 3.26 commits the
+    // solid term to the elastic-side R, so el2ac (acoustic surface integral
+    // u_i R_ij n_j) must also use the elastic side -> face_ielem2/gll_nodes2 and
+    // coefs_coupl_el. The solid displacement u is read via the shared node (ig2local_el).
     kernels::add_coupling_forces_el2ac(
         param.SIMU_TYPE,
-        coupl.d_face_ielem1, coupl.d_gll_nodes1,
+        coupl.d_face_ielem2, coupl.d_gll_nodes2,
         coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         mesh_->ENABLE_PML,
+        d_g2abs_map,
         mat_db_->d_Rsum, mat_db_->d_Rtrans,
-        elsol->displ, face2pml,coefs_coupl,
+        elsol->displ, face2pml,coefs_coupl_el,
         pml_coupl_xi, pml_displ, acsol->ddchi,
         gpu::GPU_MODE
     );
@@ -80,16 +86,18 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
     // update fluid forces
     acsol->invert_mass_matrix();
 
-    // now I have updated ddchi, I can update the coupling terms if needed
-    // not implemented yet, but we can add it here if needed
+    // ac2el traction term sigma_ij R_jk n_k = p R_ik n_k carries the FLUID pressure p,
+    // so its stretched normal R uses the acoustic side -> face_ielem1/gll_nodes1 and the
+    // fluid recurrence coefs. The solid force is written via the shared node (ig2local_el).
     kernels::add_coupling_forces_ac2el(
         param.SIMU_TYPE,
         coupl.d_face_ielem1, coupl.d_gll_nodes1,
         coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         mesh_->ENABLE_PML,
+        d_g2abs_map,
         mat_db_->d_Rsum, mat_db_->d_Rtrans,
-        acsol->ddchi, face2pml,coefs_coupl,
+        acsol->ddchi, face2pml,coefs_coupl_ac,
         pml_coupl_zeta,pml_ddchi,elsol->accel,
         gpu::GPU_MODE
     );

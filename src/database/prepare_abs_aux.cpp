@@ -84,7 +84,7 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // assemble global properties
     std::vector<Real> vp_mesh(mesh.nelmnts * NGLLEM);
     auto vp = View(vp_mesh.data(),mesh.nelmnts,NGLLEM);
-    this -> assemble_global_property("vp",mesh,vp.data_handle());
+    // this -> assemble_global_property("vp",mesh,vp.data_handle());
 
     // read PML parameters
     const auto &pml_node = config["materials"]["pml"];
@@ -93,20 +93,34 @@ compute_abs_aux_profiles(const Mesh &mesh)
     Real k0 = pml_node["k0"].as<Real>();
     Real k1 = pml_node["k1"].as<Real>();
 
-    // find vpmax in PML region
-    Real vpmax = 0.0;
-    for(int idx = 0; idx < mesh.nelmnts_abs; idx ++) {
-        int ielem = mesh.abs_map[idx];
-        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
-            Real vptmp = vp(ielem,igll3);
-            if(vptmp > vpmax) {
-                vpmax = vptmp;
+    // find vpmax *per material* in the PML region. The CPML damping d0 ~ vp must
+    // use the local medium speed: a single global vpmax over-damps slow domains
+    // (e.g. a water layer sitting next to a fast solid), which can destabilize the
+    // PML. Assemble each material's vp separately and take a per-material max.
+    const int NMAT = static_cast<int>(mesh.elem_offset.size());
+    std::vector<Real> vpmax_mat(NMAT, 0.0), vpmax_mat_glob(NMAT, 0.0);
+    for(auto &item : *this) {
+        int id = static_cast<int>(item.first);
+        // assemble this material's vp into its element range
+        item.second->assemble_global_properties(mesh.elem_offset[id], "vp", vp.data_handle());
+        Real vmax = 0.0;
+        for(int e = mesh.elem_offset[id]; e < mesh.elem_offset[id] + mesh.elem_counts[id]; e++) {
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                Real vptmp = vp(e, igll3);
+                if(vptmp > vmax) vmax = vptmp;
             }
         }
+        vpmax_mat[id] = vmax;
     }
-    Real vpmax_glob = 0.0;
-    mpi::allreduce(&vpmax,&vpmax_glob,1,MPI_MAX);
-    vpmax = vpmax_glob;
+    mpi::allreduce(vpmax_mat.data(), vpmax_mat_glob.data(), NMAT, MPI_MAX);
+
+    // per-element vpmax = the element's own material max vp
+    std::vector<Real> vpmax_elem(mesh.nelmnts, 0.0);
+    for(int id = 0; id < NMAT; id ++) {
+        for(int e = mesh.elem_offset[id]; e < mesh.elem_offset[id] + mesh.elem_counts[id]; e++) {
+            vpmax_elem[e] = vpmax_mat_glob[id];
+        }
+    }
 
     // compute profiles 
     if(mesh.ENABLE_PML) {
@@ -119,8 +133,8 @@ compute_abs_aux_profiles(const Mesh &mesh)
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 pml_alpha(ielem,0,igll3) = (1. - mesh.abs_damping_x(ielem,igll3)) * alpha_max;
-                pml_alpha(ielem,1,igll3) = (1. - mesh.abs_damping_y(ielem,igll3)) * alpha_max * 0.99;
-                pml_alpha(ielem,2,igll3) = (1. - mesh.abs_damping_z(ielem,igll3)) * alpha_max * 1.01;
+                pml_alpha(ielem,1,igll3) = (1. - mesh.abs_damping_y(ielem,igll3)) * alpha_max * 1.;
+                pml_alpha(ielem,2,igll3) = (1. - mesh.abs_damping_z(ielem,igll3)) * alpha_max * 1.;
 
                 pml_kappa(ielem,0,igll3) = k0 + k1 * mesh.abs_damping_x(ielem,igll3);
                 pml_kappa(ielem,1,igll3) = k0 + k1 * mesh.abs_damping_y(ielem,igll3);
@@ -128,10 +142,10 @@ compute_abs_aux_profiles(const Mesh &mesh)
             }
         }
 
-        // compute beta 
+        // compute beta (per-element d0 from the element's own material vp)
         const double R_PML = 1e-3;
-        Real d0 = -(order + 1) * vpmax * std::log(R_PML) / (2.0);
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
+            Real d0 = -(order + 1) * vpmax_elem[mesh.abs_map[ielem]] * std::log(R_PML) / (2.0);
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 Real dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
                 Real dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);

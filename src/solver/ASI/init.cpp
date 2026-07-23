@@ -135,6 +135,12 @@ void ASISolver::initialize()
     face2pml = pool_.addDevice<int>("face2pml", coupl.nfaces);
     detail::deep_copy(face2pml, h_face2pml);
 
+    // device copy of the mesh global->absorbing element map, used by the coupling
+    // kernels to index Rsum/Rtrans (which are nelmnts_abs-sized) in the PML branch
+    d_g2abs_map = pool_.addDevice<int>("g2abs_map", mesh_->nelmnts);
+    detail::deep_copy(d_g2abs_map,
+        View<const int,1>(mesh_->g2abs_map.data(), mesh_->nelmnts));
+
     // setup PML variables for ASI
     this ->setup_coupling_pml();
 
@@ -157,47 +163,54 @@ void ASISolver::setup_coupling_pml()
         pml_bak = View(pml_bak_vec.data(), nfaces_pml, 1, NDIM, NGLLSF);
     }
 
-    // compute recurrence coefficients for each face
+    // Build per-face recurrence coefficients from ONE side of each coupling face.
+    // The memory variable decays with that side's PML rate, so the acoustic-side
+    // term (ac2el, tracking chi_ddot) uses face_ielem1/gll_nodes1, while the
+    // elastic-side term (el2ac, tracking the solid displacement u) must use
+    // face_ielem2/gll_nodes2. With per-material vpmax the two sides' pml_beta
+    // differ, so this side choice matters.
     auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
-    int n = 0;
-    for(int iface = 0; iface < coupl.nfaces; iface ++) {
-        int ielem1 = coupl.face_ielem1(iface);
-        if(!mesh_->is_abs[ielem1]) continue;
-        int iel_abs = mesh_->g2abs_map[ielem1];
+    auto build_side = [&](View<const int,1> face_ielem, View<const int,2> gll_nodes,
+                          const char *name) {
+        std::fill(pml_bak_vec.begin(), pml_bak_vec.end(), (Real)0.0);
+        int n = 0;
+        for(int iface = 0; iface < coupl.nfaces; iface ++) {
+            // gate on side-1 so n stays aligned with face2pml/nfaces_pml
+            if(!mesh_->is_abs[coupl.face_ielem1(iface)]) continue;
+            int ielem = face_ielem(iface);
+            int iel_abs = mesh_->g2abs_map[ielem];
+            if(iel_abs < 0) { n += 1; continue; } // side element not in PML: leave zeros
 
-        // temporary
-        Real temp[3][NDIM][NGLLEM];
-        if(!is_rk) {
-            get_pml_conv_coefs(
-                iel_abs, *mat_db_, param.dt,
-                &temp[0][0][0]
-            );
-
-            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
-                int igll3 = coupl.gll_nodes1(iface,igll2);
-                for(int idim = 0; idim < NDIM; idim ++) {
-                    pml_bak(n,0,idim,igll2) = temp[0][idim][igll3];
-                    pml_bak(n,1,idim,igll2) = temp[1][idim][igll3];
-                    pml_bak(n,2,idim,igll2) = temp[2][idim][igll3];
+            Real temp[3][NDIM][NGLLEM];
+            if(!is_rk) {
+                get_pml_conv_coefs(iel_abs, *mat_db_, param.dt, &temp[0][0][0]);
+                for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                    int igll3 = gll_nodes(iface,igll2);
+                    for(int idim = 0; idim < NDIM; idim ++) {
+                        pml_bak(n,0,idim,igll2) = temp[0][idim][igll3];
+                        pml_bak(n,1,idim,igll2) = temp[1][idim][igll3];
+                        pml_bak(n,2,idim,igll2) = temp[2][idim][igll3];
+                    }
                 }
             }
-        }
-        else {
-            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
-                int igll3 = coupl.gll_nodes1(iface,igll2);
-                for(int idim = 0; idim < NDIM; idim ++) {
-                    pml_bak(n,0,idim,igll2) = mat_db_->pml_beta(iel_abs,idim,igll3); 
+            else {
+                for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                    int igll3 = gll_nodes(iface,igll2);
+                    for(int idim = 0; idim < NDIM; idim ++) {
+                        pml_bak(n,0,idim,igll2) = mat_db_->pml_beta(iel_abs,idim,igll3);
+                    }
                 }
             }
+            n += 1;
         }
+        auto dev = pool_.addDevice<Real>(name, nfaces_pml, pml_bak.extent(1), NDIM, NGLLSF);
+        detail::deep_copy(dev, pml_bak);
+        return dev;
+    };
 
-        // renew n
-        n += 1;
-    }
-
-    // copy to device
-    coefs_coupl = pool_.addDevice<Real>("coefs_coupl", nfaces_pml, pml_bak.extent(1), NDIM, NGLLSF);
-    detail::deep_copy(coefs_coupl, pml_bak);
+    // acoustic side (ac2el) and elastic side (el2ac)
+    coefs_coupl_ac = build_side(coupl.face_ielem1, coupl.gll_nodes1, "coefs_coupl_ac");
+    coefs_coupl_el = build_side(coupl.face_ielem2, coupl.gll_nodes2, "coefs_coupl_el");
 }
 
 } // namespace WaveSem3D

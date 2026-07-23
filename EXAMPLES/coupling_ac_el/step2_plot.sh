@@ -24,7 +24,8 @@ xmax=`echo $info | awk '{print $2}'`
 zmin=`echo $info | awk '{print $3}'`
 zmax=`echo $info | awk '{print $4}'`
 bounds=-R$xmin/$xmax/$zmin/$zmax
-proj=-JX12c/12c
+size=`echo "$xmin $xmax $zmin $zmax" | awk '{print 12/($2-$1)*($4-$3)}'`
+proj=-JX14c/${size}c
 
 Ix=`echo $xmin $xmax |awk '{print ($2-$1)/128.}'`
 Iy=`echo $zmin $zmax |awk '{print ($2-$1)/128.}'`
@@ -37,8 +38,8 @@ if [[ `echo "$vmax + $vmin < 0" |bc` -eq 1 ]];then
 else
   vmin=-$vmax
 fi
-vmin=-10
-vmax=10
+vmin=-3
+vmax=3
 #gmt grd2cpt out_pml.grd -Cvik -I -D -Z > out1.cpt  
 echo $vmin $vmax
 gmt makecpt -Cvik -I  -T$vmin/$vmax/100+n -D -Z > out1.cpt 
@@ -64,7 +65,17 @@ cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.5c -Gyellow
 cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.5c -Gred
 #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
 gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
-
+    gmt plot -W1p,blue -l"PML boundary"  << EOF
+-52.5 -7.5
+-52.5 -60
+52.5 -60
+52.5 -7.5
+-52.5 -7.5
+EOF
+    gmt plot -W1p,black -l"Ocean Bottom" << EOF
+-60 -16
+60 -16
+EOF
 #gmt plot OUTPUT_FILES/sources.dat -Sa0.5c -Gyellow
 #gmt plot OUTPUT_FILES/receivers.dat -St0.5c -Gred 
 gmt end

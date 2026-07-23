@@ -53,8 +53,8 @@ do
         vmin=$vmin0
         vmax=$vmax0
         let counter+=1
-        vmin=-10
-        vmax=10
+        vmin=-5
+        vmax=5
     fi
     # vmin=-10
     # vmax=10
@@ -64,20 +64,21 @@ do
 
     gmt begin snapshot_it$idx jpg
 
-    gmt basemap $bounds  $proj -Bxaf -Byaf -BWSne -X13c 
+    gmt basemap $bounds  $proj -Bxaf -Byaf -BWSne+t"Time = $idx" -X13c 
     gmt grdimage out_pml.grd  $bounds $proj -Cout1.cpt -E200
     cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.2c -Gyellow
     cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.2c -Gred
     #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
     gmt plot -W1p,blue -l"PML boundary"  << EOF
--52.5 0 
--52.5 -52.308
-52.5 -52.308
-52.5 0
+-52.5 -7.5
+-52.5 -60
+52.5 -60
+52.5 -7.5
+-52.5 -7.5
 EOF
     gmt plot -W1p,black -l"Ocean Bottom" << EOF
--60 -10
-60 -10
+-60 -16
+60 -16
 EOF
     gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
 

@@ -40,7 +40,9 @@ private:
     // pointers to mesh and material database
     int nfaces_pml; // number of faces in the PML region
     View<int,1> face2pml; // shape(nfaces) mapping from coupling face to pml face index, -1 if not in pml
-    View<Real,4> coefs_coupl; // shape(nfaces_pml, 3, NDIM, NGLLSF) of recurrence coefficients (c0, c1, c2) per face, mechanism and surface GLL point
+    View<int,1> d_g2abs_map; // shape(nelmnts) device copy of mesh g2abs_map, -1 if not in absorbing layer
+    View<Real,4> coefs_coupl_ac; // ac2el (acoustic-side) recurrence coefs, from face_ielem1/gll_nodes1; shape(nfaces_pml, 3, NDIM, NGLLSF)
+    View<Real,4> coefs_coupl_el; // el2ac (elastic-side) recurrence coefs, from face_ielem2/gll_nodes2; shape(nfaces_pml, 3, NDIM, NGLLSF)
 
     const Mesh *mesh_ = nullptr;
     const MaterialDatabase *mat_db_ = nullptr;

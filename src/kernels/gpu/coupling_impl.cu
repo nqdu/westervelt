@@ -19,6 +19,7 @@ __global__ void add_coupling_forces_el2ac_kernel(
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
     bool ENABLE_PML,
+    View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> displ,
@@ -56,6 +57,7 @@ __global__ void add_coupling_forces_el2ac_kernel(
     // layer (iface1 >= 0). Interior interface faces fall through to the plain
     // coupling below even when PML is globally enabled.
     int iface1 = ENABLE_PML ? face2pml(iface) : -1;
+    const int iel_abs = (iface1 >= 0) ? g2abs_map(ielem) : -1;
     if(iface1 >= 0) {
 
         // update pml_coupl_xi and pml_displ
@@ -79,20 +81,20 @@ __global__ void add_coupling_forces_el2ac_kernel(
 
 #ifndef USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
-            dotprod += n[i] * u[i] * Rsum(ielem,i,igll3);
-            dotprod += n[i] * pml_coupl_xi(iface1,i,i,igll2)* Rtrans(ielem,i,igll3);
+            dotprod += n[i] * u[i] * Rsum(iel_abs,i,igll3);
+            dotprod += n[i] * pml_coupl_xi(iface1,i,i,igll2)* Rtrans(iel_abs,i,igll3);
         }
 #else
         for(int i= 0; i < NDIM; i++) {
             for(int j = 0; j < NDIM; j++) {
-                dotprod += n[j] * u[i] * Rsum(ielem,i*NDIM+j,igll3);
+                dotprod += n[j] * u[i] * Rsum(iel_abs,i*NDIM+j,igll3);
             }
         }
         for(int l = 0; l < NDIM; l++) {
             for(int i= 0; i < NDIM; i++) {
                 for(int j = 0; j < NDIM; j++) {
                     int idx2 = l*NDIM*NDIM + i*NDIM + j;
-                    dotprod += n[j] * pml_coupl_xi(iface1,l,i,igll2) * Rtrans(ielem,idx2,igll3);
+                    dotprod += n[j] * pml_coupl_xi(iface1,l,i,igll2) * Rtrans(iel_abs,idx2,igll3);
                 }
             }
         }
@@ -119,6 +121,7 @@ __global__ void add_coupling_forces_ac2el_kernel(
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
      bool ENABLE_PML,
+    View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,1> ddchi,
@@ -157,6 +160,7 @@ __global__ void add_coupling_forces_ac2el_kernel(
     // layer (iface1 >= 0). Interior interface faces fall through to the plain
     // coupling below even when PML is globally enabled.
     int iface1 = ENABLE_PML ? face2pml(iface) : -1;
+    const int iel_abs = (iface1 >= 0) ? g2abs_map(ielem) : -1;
     if(iface1 >= 0) {
 
         // update pml_coupl_zeta and pml_ddchi
@@ -174,21 +178,21 @@ __global__ void add_coupling_forces_ac2el_kernel(
 
 #ifndef USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
-            force[i] = Rsum(ielem,i,igll3) * n[i] * chi_dotdot;
-            force[i] += pml_coupl_zeta(iface1,i,igll2) * Rtrans(ielem,i,igll3) * n[i];
+            force[i] = Rsum(iel_abs,i,igll3) * n[i] * chi_dotdot;
+            force[i] += pml_coupl_zeta(iface1,i,igll2) * Rtrans(iel_abs,i,igll3) * n[i];
         }
 #else
         for(int i= 0; i < NDIM; i++) {
             force[i] = 0.;
             for(int k = 0; k < NDIM; k++) {
-                force[i] += Rsum(ielem,i*NDIM+k,igll3) * n[k] * chi_dotdot;
+                force[i] += Rsum(iel_abs,i*NDIM+k,igll3) * n[k] * chi_dotdot;
             }
 
             for(int l = 0; l < NDIM; l++) {
                 Real temp = pml_coupl_zeta(iface1,l,igll2);
                 for(int k = 0; k < NDIM; k++) {
                     int idx2 = l*NDIM*NDIM + i*NDIM + k;
-                    force[i] += temp * Rtrans(ielem,idx2,igll3) * n[k];
+                    force[i] += temp * Rtrans(iel_abs,idx2,igll3) * n[k];
                 }
             }
         }
@@ -220,6 +224,7 @@ void add_coupling_forces_el2ac_gpu(
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
     bool ENABLE_PML,
+    View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> displ,
@@ -236,7 +241,7 @@ void add_coupling_forces_el2ac_gpu(
     const auto stream = (cudaStream_t) gpu::stream_compute;
     add_coupling_forces_el2ac_kernel<<<gpu::grid_size(nfaces*NGLLSF), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
-        ig2local_el, ig2local_ac, ENABLE_PML, Rsum, Rtrans, displ,
+        ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans, displ,
         face2pml, coefs, pml_coupl_xi, pml_displ, force_ac);
 }
 
@@ -250,6 +255,7 @@ void add_coupling_forces_ac2el_gpu(
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
      bool ENABLE_PML,
+    View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,1> ddchi,
@@ -266,7 +272,7 @@ void add_coupling_forces_ac2el_gpu(
     const auto stream = (cudaStream_t) gpu::stream_compute;
     add_coupling_forces_ac2el_kernel<<<gpu::grid_size(nfaces*NGLLSF), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
-        ig2local_el, ig2local_ac, ENABLE_PML, Rsum, Rtrans, ddchi,
+        ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans, ddchi,
         face2pml, coefs,pml_coupl_zeta,pml_ddchi, accel);
 }
 

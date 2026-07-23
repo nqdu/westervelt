@@ -129,7 +129,7 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
         {
         case (int) MaterialType::FLUID :
             vwgt[ielem] = 10;
-        
+            break;
         case (int) MaterialType::SOLID :
             vwgt[ielem] = 40;
             break;
@@ -191,7 +191,7 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     // partition graph
     idx_t ncon = 1,edgecut = 0,npart_temp = npart;
     idx_t *eparts_temp = new idx_t [nelems];
-    Real *ubvec = new Real[ncon];
+    real_t ubvec[1];
     ubvec[0] = 1.10;
     status = METIS_PartGraphRecursive(&nelems,&ncon,xadj,adjncy,vwgt,NULL,adjwgt,
                                 &npart_temp,NULL,ubvec,metisOptions,&edgecut,eparts_temp);
@@ -206,11 +206,9 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     // fill eparts to 0 if not partitioned
     for(idx_t ielem = 0; ielem < nelems; ielem++) {
         if(npart <=1){
-            eparts[ielem] = 0;
+            eparts_temp[ielem] = 0;
         }
-        else{
-            eparts[ielem] = eparts_temp[ielem];
-        }
+        eparts[ielem] = eparts_temp[ielem];
     }
 
     // make sure the boundary elements are in the same partition
@@ -227,6 +225,10 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
         fmt::print("\n[ALERT] Manually forced {} elements to align ranks.\n", ncuts_found);
         fmt::print("        Load balance may be degraded.\n");
     }
+
+    // sync eparts_temp with the final (aligned) partition so contact_info below
+    // derives contacts from the same partition the fill loop uses
+    for(idx_t ielem = 0; ielem < nelems; ielem++) eparts_temp[ielem] = eparts[ielem];
 
     // check load balance
     double *part_weights = new double [npart]();
@@ -334,7 +336,6 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     delete[] adjwgt;
     delete[] part_weights;
     delete[] part_counts;
-    delete[] ubvec;
     METIS_Free(xadj); METIS_Free(adjncy);
 }
 

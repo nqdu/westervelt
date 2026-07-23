@@ -56,7 +56,7 @@ receivers:
 # ==============================================================================
 simulation:
   dt: 0.14                  # Time step size
-  nstep: 550              # Total number of time steps
+  nstep: 1500              # Total number of time steps
   
   # Time Integration Scheme
   # Options: "Newmark" (Legacy 1), "RK" (Legacy 2, >100 wavelength)

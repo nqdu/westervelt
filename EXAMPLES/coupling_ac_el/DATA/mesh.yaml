@@ -12,7 +12,7 @@ grid:
     x_max:  60.0
     y_min: -60.0
     y_max:  60.0
-    z_min: -60.0         # z_max is determined by the interface layers below
+    z_min: -67.5         # z_max is determined by the interface layers below
 
   elements:
     nx: 32               # Number of elements in X
@@ -29,7 +29,7 @@ layers:
     - interface_file: "./DATA/mesh_files/interface_ocean_bottom.dat"
       nz: 13             # Number of elements in Z for this layer
     - interface_file: "./DATA/mesh_files/interface_top.dat"
-      nz: 3             # Number of elements in Z for this layer
+      nz: 5             # Number of elements in Z for this layer
 
 # ==============================================================================
 # Material Definitions
@@ -53,7 +53,7 @@ domain:
     index_range:
       x: [0, 31]          # Legacy: x_begin, x_end
       y: [0, 31]          # Legacy: y_begin, y_end
-      z: [13, 15]         # Legacy: z_begin, z_end
+      z: [13, 17]         # Legacy: z_begin, z_end
   
 
 # ==============================================================================
@@ -66,7 +66,7 @@ boundaries:
   abs_thickness:
     x: [2, 2]             # [min, max]
     y: [2, 2]
-    z: [2, 0]
+    z: [2, 2]
 
 physical_groups:
   - discontinuity:
