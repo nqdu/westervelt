@@ -121,51 +121,47 @@ void compute_strain_el(View<const Real,2> displ,
         detail::compute_dudxi_single(u[0], u[1], u[2], hp, 1, dudx[0][1], dudx[1][1], dudx[2][1]);
         detail::compute_dudxi_single(u[0], u[1], u[2], hp, 2, dudx[0][2], dudx[1][2], dudx[2][2]);
 
-        // compute strain at every GLL point of this element
-        for(int k = 0; k < NGLL; ++k) {
-        for(int j = 0; j < NGLL; ++j) {
-        for(int i = 0; i < NGLL; ++i) {
-            int q = i + NGLL * (j + NGLL * k);
+        // compute strain at every GLL point of this element. q = i + NGLL*(j+NGLL*k)
+        // walks 0..NGLLEM contiguously, and dudx/jacomat/strain/pml_grad are all
+        // q-contiguous. Build the full gradient G[m][n][q] with one small (few-stream)
+        // vectorisable loop per component, then store; this keeps each loop's live
+        // register pressure low enough for the vectoriser (cf. compute_pml_strain).
+        constexpr Real half = static_cast<Real>(0.5);
+        const Real* __restrict J = &jacomat(ielem, 0, 0, 0);   // [(a*NDIM+n)*NGLLEM + q]
 
-            auto dot = [&](int m, int n) {
-                return dudx[m][0][q] * jacomat(ielem,0,n,q)
-                    + dudx[m][1][q] * jacomat(ielem,1,n,q)
-                    + dudx[m][2][q] * jacomat(ielem,2,n,q);
-            };
-
-            const Real Gxx = dot(0, 0);
-            const Real Gyy = dot(1, 1);
-            const Real Gzz = dot(2, 2);
-            constexpr Real half = static_cast<Real>(0.5);
-            const Real Gyx = dot(1, 0);
-            const Real Gzx = dot(2, 0);
-            const Real Gzy = dot(2, 1);
-            Real Gxy = dot(0, 1);
-            Real Gxz = dot(0, 2);
-            Real Gyz = dot(1, 2);
-
-            if (PML) {
-                // save G?? into pml_grad
-                pml_grad(ispec_pml, 0, 0, q) = Gxx;
-                pml_grad(ispec_pml, 0, 1, q) = Gxy;
-                pml_grad(ispec_pml, 0, 2, q) = Gxz;
-                pml_grad(ispec_pml, 1, 0, q) = Gyx;
-                pml_grad(ispec_pml, 1, 1, q) = Gyy;
-                pml_grad(ispec_pml, 1, 2, q) = Gyz;
-                pml_grad(ispec_pml, 2, 0, q) = Gzx;
-                pml_grad(ispec_pml, 2, 1, q) = Gzy;
-                pml_grad(ispec_pml, 2, 2, q) = Gzz;
+        // G[m][n][q] = sum_a dudx[m][a][q] * jacomat(ielem,a,n,q)
+        alignas(32) Real G[NDIM][NDIM][NGLLEM];
+        for(int m = 0; m < NDIM; ++m) {
+        for(int n = 0; n < NDIM; ++n) {
+            const Real* __restrict dm0 = &dudx[m][0][0];
+            const Real* __restrict dm1 = &dudx[m][1][0];
+            const Real* __restrict dm2 = &dudx[m][2][0];
+            const Real* __restrict j0 = J + (0*NDIM+n)*NGLLEM;
+            const Real* __restrict j1 = J + (1*NDIM+n)*NGLLEM;
+            const Real* __restrict j2 = J + (2*NDIM+n)*NGLLEM;
+            Real* __restrict g = &G[m][n][0];
+            for(int q = 0; q < NGLLEM; ++q) {
+                g[q] = dm0[q]*j0[q] + dm1[q]*j1[q] + dm2[q]*j2[q];
             }
-            Gxy = half * (Gxy + Gyx);
-            Gxz = half * (Gxz + Gzx);
-            Gyz = half * (Gyz + Gzy);
-            strain(ispec, 0, q) = Gxx;
-            strain(ispec, 1, q) = Gyy;
-            strain(ispec, 2, q) = Gzz;
-            strain(ispec, 3, q) = Gyz;
-            strain(ispec, 4, q) = Gxz;
-            strain(ispec, 5, q) = Gxy;
-        }}}
+        }}
+
+        if (PML) {
+            // save the full (unsymmetrised) gradient into pml_grad
+            Real* __restrict P = &pml_grad(ispec_pml, 0, 0, 0);
+            for(int i = 0; i < NDIM*NDIM; ++i) {
+                const Real* __restrict g = &G[0][0][0] + i*NGLLEM;
+                Real* __restrict p = P + i*NGLLEM;
+                for(int q = 0; q < NGLLEM; ++q) p[q] = g[q];
+            }
+        }
+
+        Real* __restrict S = &strain(ispec, 0, 0);            // [c*NGLLEM + q]
+        for(int q = 0; q < NGLLEM; ++q) S[0*NGLLEM + q] = G[0][0][q];
+        for(int q = 0; q < NGLLEM; ++q) S[1*NGLLEM + q] = G[1][1][q];
+        for(int q = 0; q < NGLLEM; ++q) S[2*NGLLEM + q] = G[2][2][q];
+        for(int q = 0; q < NGLLEM; ++q) S[3*NGLLEM + q] = half * (G[1][2][q] + G[2][1][q]);
+        for(int q = 0; q < NGLLEM; ++q) S[4*NGLLEM + q] = half * (G[0][2][q] + G[2][0][q]);
+        for(int q = 0; q < NGLLEM; ++q) S[5*NGLLEM + q] = half * (G[0][1][q] + G[1][0][q]);
     }
 }
 
@@ -200,9 +196,13 @@ void compute_internal_force_el(
         return;
     }
 
-    // get pointers
-    const Real* __restrict hpwT = libgll::hprime_wgllT.data();
-    const Real* __restrict wgll = libgll::wgll_real.data();
+    // get pointers. Carry the full 3-D quadrature weight wgll_elem(q) on sh_u and
+    // contract with the plain hprimeT: hprime_wgllT(j,i) = hprimeT(j,i)*wgll(i) bakes
+    // the summed-index weight into the operator, so weighting sh_u by all three
+    // weights and using hprimeT is equivalent — and wgll_elem has no ic dependence,
+    // which lifts the whole weight out of the ic loop (cf. compute_pml_force_el).
+    const Real* __restrict hpT    = libgll::hprimeT.data();
+    const Real* __restrict wgll3d = libgll::wgll_elem.data();
 
     // temporary buffer for stress at every GLL point of this element
     using namespace constants;
@@ -210,6 +210,7 @@ void compute_internal_force_el(
     alignas(32) Real sh_force[NDIM][NGLLEM];
     alignas(32) Real sh_u[NDIM][NGLLEM];
     alignas(32) Real temp[NDIM][NGLLEM];
+    alignas(32) Real wtmp[NGLLEM];
 
     // loop over elements
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
@@ -230,35 +231,30 @@ void compute_internal_force_el(
             sh_force[2][q] = 0;
         }
 
+        // q-contiguous per-element blocks for the jacobian, via raw restrict pointers
+        const Real* __restrict Jd = &jacodet(ielem, 0);        // [q]
+        const Real* __restrict J  = &jacomat(ielem, 0, 0, 0);  // [(ic*NDIM+d)*NGLLEM + q]
+
+        // integration weight: independent of ic, so compute it once per element
+        for(int q = 0; q < NGLLEM; ++q) wtmp[q] = Jd[q] * wgll3d[q];
+
         // loop over spatial dimensions to compute force at every GLL point of this element
         for(int ic = 0; ic < NDIM; ++ic) {
-            for(int k = 0; k < NGLL; ++k) {
-            for(int j = 0; j < NGLL; ++j) {
-            for(int i = 0; i < NGLL; ++i) {
-                int q = i + NGLL * (j + NGLL * k);
+            const Real* __restrict jx = J + (ic*NDIM+0)*NGLLEM;
+            const Real* __restrict jy = J + (ic*NDIM+1)*NGLLEM;
+            const Real* __restrict jz = J + (ic*NDIM+2)*NGLLEM;
 
-                const Real sxx = sigma[0][q], syy = sigma[1][q], szz = sigma[2][q];
-                const Real syz = sigma[3][q], sxz = sigma[4][q], sxy = sigma[5][q];
-                const Real j0x = jacomat(ielem,ic, 0, q);
-                const Real j0y = jacomat(ielem,ic, 1, q);
-                const Real j0z = jacomat(ielem,ic, 2, q);
-
-                Real weight = jacodet(ielem, q);
-                if (ic == 0) {
-                    weight *= wgll[k] * wgll[j];
-                } else if (ic == 1) {
-                    weight *= wgll[i] * wgll[k];
-                } else {
-                    weight *= wgll[i] * wgll[j];
-                }
-
-                sh_u[0][q] = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
-                sh_u[1][q] = (sxy * j0x + syy * j0y + syz * j0z) * weight;
-                sh_u[2][q] = (sxz * j0x + syz * j0y + szz * j0z) * weight;
-            }}}
+            // sh_u[i] = (sigma . jac_column_ic) * weight, split into small few-stream
+            // loops over q so each one vectorises.
+            for(int q = 0; q < NGLLEM; ++q)
+                sh_u[0][q] = (sigma[0][q]*jx[q] + sigma[5][q]*jy[q] + sigma[4][q]*jz[q]) * wtmp[q];
+            for(int q = 0; q < NGLLEM; ++q)
+                sh_u[1][q] = (sigma[5][q]*jx[q] + sigma[1][q]*jy[q] + sigma[3][q]*jz[q]) * wtmp[q];
+            for(int q = 0; q < NGLLEM; ++q)
+                sh_u[2][q] = (sigma[4][q]*jx[q] + sigma[3][q]*jy[q] + sigma[2][q]*jz[q]) * wtmp[q];
 
             // compute force at every GLL point of this element
-            detail::compute_dudxi_single(sh_u[0], sh_u[1], sh_u[2], hpwT, ic, temp[0], temp[1], temp[2]);
+            detail::compute_dudxi_single(sh_u[0], sh_u[1], sh_u[2], hpT, ic, temp[0], temp[1], temp[2]);
 
             // accumulate force at every GLL point of this element
             for(int q = 0; q < NGLLEM; ++q) {

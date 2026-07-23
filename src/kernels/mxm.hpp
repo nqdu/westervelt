@@ -56,14 +56,31 @@ compute_dudxi_impl_(
         T sum2 = T(0);
         T sum3 = T(0);
 
-        for (int p = 0; p < NG; ++p) {
-            const int idx = base + p * stride;
-            const T hval = hp[p];
+        // unroll 
+        sum1 = u1[base + 0 * stride] * hp[0] +
+               u1[base + 1 * stride] * hp[1] +
+               u1[base + 2 * stride] * hp[2] +
+               u1[base + 3 * stride] * hp[3] + 
+                u1[base + 4 * stride] * hp[4];
+        sum2 = u2[base + 0 * stride] * hp[0] +
+               u2[base + 1 * stride] * hp[1] +
+               u2[base + 2 * stride] * hp[2] +
+               u2[base + 3 * stride] * hp[3] + 
+                u2[base + 4 * stride] * hp[4];
+        sum3 = u3[base + 0 * stride] * hp[0] +
+                u3[base + 1 * stride] * hp[1] +
+                u3[base + 2 * stride] * hp[2] +
+                u3[base + 3 * stride] * hp[3] + 
+                 u3[base + 4 * stride] * hp[4];
 
-            sum1 += u1[idx] * hval;
-            sum2 += u2[idx] * hval;
-            sum3 += u3[idx] * hval;
-        }
+        // for (int p = 0; p < NG; ++p) {
+        //     const int idx = base + p * stride;
+        //     const T hval = hp[p];
+
+        //     sum1 += u1[idx] * hval;
+        //     sum2 += u2[idx] * hval;
+        //     sum3 += u3[idx] * hval;
+        // }
 
         du1dxi[out] = sum1;
         du2dxi[out] = sum2;
@@ -120,14 +137,19 @@ compute_dchidxi_single_impl_(
         else if constexpr (DIR == 1) { hp = h + j * NG; base = k * NG2 + i; }
         else { hp = h + k * NG; base = j * NG + i; }
 
-        T sum0 = T(0);
+        // T sum0 = T(0);
+        T sum0 = chi[base + 0 * stride] * hp[0] +
+                 chi[base + 1 * stride] * hp[1] +
+                 chi[base + 2 * stride] * hp[2] +
+                 chi[base + 3 * stride] * hp[3] + 
+                  chi[base + 4 * stride] * hp[4];
 
-        for (int p = 0; p < NG; ++p) {
-            const int idx = base + p * stride;
-            const T hval = hp[p];
+        // for (int p = 0; p < NG; ++p) {
+        //     const int idx = base + p * stride;
+        //     const T hval = hp[p];
 
-            sum0 += chi[idx] * hval;
-        }
+        //     sum0 += chi[idx] * hval;
+        // }
 
         dchidxi[out] = sum0;
     }}}

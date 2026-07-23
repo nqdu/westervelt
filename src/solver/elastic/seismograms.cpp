@@ -366,6 +366,7 @@ write_seismograms(int it) const
 void ElasticSolver::
 compute_seismograms(int it)
 {
+    if(nrecvs == 0) return;
     int it1 = it % param.NT_SEISMO; // index within the current chunk
 
     if(param.SAVE_SEISMO_DISPL) {

@@ -60,7 +60,7 @@ void write_seismogram_bin(std::fstream &fs, long &pos,
 
 void AcousticSolver::compute_seismograms(int it)
 {
-    if(param.NT_SEISMO <= 0 || nrecvs <= 0) {
+    if(param.NT_SEISMO <= 0 || nrecvs == 0) {
         return;
     }
 

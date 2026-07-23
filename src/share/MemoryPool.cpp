@@ -29,9 +29,15 @@ namespace detail
 namespace {
 
 struct HostAllocator final : Allocator {
+    static constexpr std::size_t kAlignment = 32;
+
     void* allocate(std::size_t nbytes) override {
-        void* p = std::malloc(nbytes);
-        if (!p && nbytes) throw std::bad_alloc();
+        if (nbytes == 0) return nullptr;
+        // aligned_alloc requires the size to be a multiple of the alignment.
+        const std::size_t aligned_bytes =
+            (nbytes + kAlignment - 1) & ~(kAlignment - 1);
+        void* p = std::aligned_alloc(kAlignment, aligned_bytes);
+        if (!p) throw std::bad_alloc();
         return p;
     }
     void deallocate(void* ptr, std::size_t) noexcept override {

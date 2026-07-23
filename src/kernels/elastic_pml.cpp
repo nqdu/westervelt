@@ -55,83 +55,76 @@ static inline void update_pml_N(
 #endif
 }
 
+/**
+ * @brief Compute the symmetric strain tensor at every GLL point of one PML
+ *        element, vectorised over the NGLLEM (q) dimension.
+ *
+ * Whole-element replacement for the former per-q, 9-scalar-reference version.
+ * Each tensor component is a pure element-wise expression in q, and q is the
+ * contiguous (fastest) index of every View, so the inner loops vectorise. The
+ * result is written to grad0[i][j][q] (already symmetrised on the off-diagonal).
+ * update_pml_N() must have run for all q before this is called: it reads Ne.
+ */
 static inline void
 compute_pml_strain(
     int ie,
-    int q,
     View<Real,4> Ne,
     View<const Real,3> Rs,
     View<const Real,3> Rt,
     View<Real,4> grad,
-    Real &exx,Real &exy,Real &exz,
-    Real &eyx,Real &eyy,Real &eyz,
-    Real &ezx,Real &ezy,Real &ezz
+    Real grad0[NDIM][NDIM][NGLLEM]
 )
 {
     using constants::NDIM;
     using constants::NGLLEM;
 
 #ifndef USE_CURVSYS
-        // update gradient
-        exx = grad(ie,0,0,q) * Rs(ie,0,q) + Ne(ie,0,0,q) * Rt(ie,0,q);
-        exy = grad(ie,0,1,q) * Rs(ie,1,q) + Ne(ie,0,1,q) * Rt(ie,1,q);
-        exz = grad(ie,0,2,q) * Rs(ie,2,q) + Ne(ie,0,2,q) * Rt(ie,2,q);
-
-        eyx = grad(ie,1,0,q) * Rs(ie,0,q) + Ne(ie,1,0,q) * Rt(ie,0,q);
-        eyy = grad(ie,1,1,q) * Rs(ie,1,q) + Ne(ie,1,1,q) * Rt(ie,1,q);
-        eyz = grad(ie,1,2,q) * Rs(ie,2,q) + Ne(ie,1,2,q) * Rt(ie,2,q);
-
-        ezx = grad(ie,2,0,q) * Rs(ie,0,q) + Ne(ie,2,0,q) * Rt(ie,0,q);
-        ezy = grad(ie,2,1,q) * Rs(ie,1,q) + Ne(ie,2,1,q) * Rt(ie,1,q);
-        ezz = grad(ie,2,2,q) * Rs(ie,2,q) + Ne(ie,2,2,q) * Rt(ie,2,q);
-
-#else
-        exx = Real(0); exy = Real(0); exz = Real(0);
-        eyx = Real(0); eyy = Real(0); eyz = Real(0);
-        ezx = Real(0); ezy = Real(0); ezz = Real(0);
-
-        // auxiliary grad
-        for(int p = 0; p < NDIM; p ++) {
-            // Rs shape(nspec_abs, NDIM^2, NGLLEM)
-            exx += Rs(ie,0*NDIM+p,q) * grad(ie,0,p,q);
-            exy += Rs(ie,0*NDIM+p,q) * grad(ie,1,p,q);
-            exz += Rs(ie,0*NDIM+p,q) * grad(ie,2,p,q);
-            eyx += Rs(ie,1*NDIM+p,q) * grad(ie,0,p,q);
-            eyy += Rs(ie,1*NDIM+p,q) * grad(ie,1,p,q);
-            eyz += Rs(ie,1*NDIM+p,q) * grad(ie,2,p,q);
-            ezx += Rs(ie,2*NDIM+p,q) * grad(ie,0,p,q);
-            ezy += Rs(ie,2*NDIM+p,q) * grad(ie,1,p,q);
-            ezz += Rs(ie,2*NDIM+p,q) * grad(ie,2,p,q);
+    // component (i,j): grad0[i][j][q] = grad(ie,i,j,q)*Rs(ie,j,q) + Ne(ie,i,j,q)*Rt(ie,j,q)
+    for(int i = 0; i < NDIM; ++i) {
+    for(int j = 0; j < NDIM; ++j) {
+        const Real* __restrict g  = &grad(ie,i,j,0);
+        const Real* __restrict n  = &Ne(ie,i,j,0);
+        const Real* __restrict rs = &Rs(ie,j,0);
+        const Real* __restrict rt = &Rt(ie,j,0);
+        Real* __restrict out = &grad0[i][j][0];
+        for(int q = 0; q < NGLLEM; ++q) {
+            out[q] = g[q] * rs[q] + n[q] * rt[q];
         }
-        for(int l = 0; l < NDIM; l ++) {
-            // Rt shape(nspec_abs, NDIM^3, NGLLEM)
-            for(int p = 0; p < NDIM; p ++) {
-                int l0 = (l*NDIM + 0) * NDIM + p;
-                int l1 = (l*NDIM + 1) * NDIM + p;
-                int l2 = (l*NDIM + 2) * NDIM + p;
+    }}
+#else
+    // grad0[a][b] = sum_p Rs(ie,a*NDIM+p,q) * grad(ie,b,p,q)
+    //             + sum_l sum_p Rt(ie,(l*NDIM+a)*NDIM+p,q) * Ne(ie,l,b*NDIM+p,q)
+    for(int a = 0; a < NDIM; ++a) {
+    for(int b = 0; b < NDIM; ++b) {
+        Real* __restrict out = &grad0[a][b][0];
+        for(int q = 0; q < NGLLEM; ++q) out[q] = Real(0);
 
-                exx += Rt(ie,l0,q) * Ne(ie,l,0*NDIM+p,q);
-                exy += Rt(ie,l0,q) * Ne(ie,l,1*NDIM+p,q);
-                exz += Rt(ie,l0,q) * Ne(ie,l,2*NDIM+p,q);
-                eyx += Rt(ie,l1,q) * Ne(ie,l,0*NDIM+p,q);
-                eyy += Rt(ie,l1,q) * Ne(ie,l,1*NDIM+p,q);
-                eyz += Rt(ie,l1,q) * Ne(ie,l,2*NDIM+p,q);
-                ezx += Rt(ie,l2,q) * Ne(ie,l,0*NDIM+p,q);
-                ezy += Rt(ie,l2,q) * Ne(ie,l,1*NDIM+p,q);
-                ezz += Rt(ie,l2,q) * Ne(ie,l,2*NDIM+p,q);
-            }
-    }
+        // Rs shape(nspec_abs, NDIM^2, NGLLEM)
+        for(int p = 0; p < NDIM; ++p) {
+            const Real* __restrict rs = &Rs(ie,a*NDIM+p,0);
+            const Real* __restrict g  = &grad(ie,b,p,0);
+            for(int q = 0; q < NGLLEM; ++q) out[q] += rs[q] * g[q];
+        }
+        // Rt shape(nspec_abs, NDIM^3, NGLLEM)
+        for(int l = 0; l < NDIM; ++l) {
+        for(int p = 0; p < NDIM; ++p) {
+            const Real* __restrict rt = &Rt(ie,(l*NDIM+a)*NDIM+p,0);
+            const Real* __restrict n  = &Ne(ie,l,b*NDIM+p,0);
+            for(int q = 0; q < NGLLEM; ++q) out[q] += rt[q] * n[q];
+        }}
+    }}
 #endif
 
-    // change to strain
+    // symmetrise the off-diagonal pairs into strain
     constexpr Real half = 0.5;
-    exy = half * (exy + eyx);
-    exz = half * (exz + ezx);
-    eyz = half * (eyz + ezy);
-    eyx = exy;
-    ezx = exz;
-    ezy = eyz;
-
+    for(int q = 0; q < NGLLEM; ++q) {
+        const Real exy = half * (grad0[0][1][q] + grad0[1][0][q]);
+        const Real exz = half * (grad0[0][2][q] + grad0[2][0][q]);
+        const Real eyz = half * (grad0[1][2][q] + grad0[2][1][q]);
+        grad0[0][1][q] = grad0[1][0][q] = exy;
+        grad0[0][2][q] = grad0[2][0][q] = exz;
+        grad0[1][2][q] = grad0[2][1][q] = eyz;
+    }
 }
 
 // /**
@@ -344,57 +337,76 @@ void compute_pml_force_el(
     constexpr int V[3][3] = {{0,5,4},{5,1,3},{4,3,2}};
     alignas(32) Real sigma_a[6][NGLLEM];
     alignas(32) Real grad[NDIM][NDIM][NGLLEM];
+    alignas(32) Real grad0[NDIM][NDIM][NGLLEM];
     alignas(32) Real sh_u[NDIM][NDIM][NGLLEM];
     alignas(32) Real sh_force[NDIM][NGLLEM];
     alignas(32) Real tempx_a[NGLLEM], tempy_a[NGLLEM], tempz_a[NGLLEM];
+    alignas(32) Real wj[NGLLEM], inv_wj[NGLLEM];
+    alignas(32) Real BT[NDIM][NGLLEM];
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ispec_abs = ispec - offset_pml;
         const int ielem = ispec + offset;
 
         // -------- step 1: update PML memory and evaluate the stress at every GLL point --------
-        
+
+        // update the PML memory variable N (and roll grad into grad_prev) for every
+        // GLL point first, so the vectorised compute_pml_strain below can read all of Ne.
         for(int q = 0; q < NGLLEM; ++q) {
-            // update PML memory variable N and get grad from pml_grad
             update_pml_N(
                 ispec_abs, q, pml_grad, pml_grad_prev,
                 pml_time_coef, pml_mem_N
             );
+        }
 
-            Real grad0[NDIM][NDIM];
-            compute_pml_strain(
-                ispec_abs, q, pml_mem_N, Rsum, Rtrans, pml_grad,
-                grad0[0][0], grad0[0][1], grad0[0][2],
-                grad0[1][0], grad0[1][1], grad0[1][2],
-                grad0[2][0], grad0[2][1], grad0[2][2]
-            );
+        // symmetric strain at every GLL point (vectorised over q), into grad0[i][j][q]
+        compute_pml_strain(
+            ispec_abs, pml_mem_N, Rsum, Rtrans, pml_grad, grad0
+        );
 
-            // compute stress
+        // compute stress at every GLL point
+        for(int q = 0; q < NGLLEM; ++q) {
             model.compute_stress(
                 ispec, q,
-                grad0[0][0], grad0[1][1], grad0[2][2], grad0[1][2], grad0[0][2], grad0[0][1],
+                grad0[0][0][q], grad0[1][1][q], grad0[2][2][q],
+                grad0[1][2][q], grad0[0][2][q], grad0[0][1][q],
                 sigma_a[0][q], sigma_a[1][q], sigma_a[2][q], sigma_a[3][q], sigma_a[4][q], sigma_a[5][q]
             );
         }
 
         // -------- step 2: heaviest part: contract stress with shape-function gradients --------
 
+        // q-contiguous per-element blocks, and the integration weight
+        // wj = jacodet*wgll3d. wj depends on neither ic, a nor b, so hoist it out of
+        // all three loops (it used to be recomputed 27x per element); the shared
+        // epilogue below reuses it too.
+        const Real* __restrict Jd = &jacodet(ielem, 0);        // [q]
+        const Real* __restrict Jm = &jacomat(ielem, 0, 0, 0);  // [(ic*NDIM+b)*NGLLEM + q]
+        Real* __restrict M        = &pml_M_rhs(ispec_abs, 0, 0, 0); // [(a*NDIM+b)*NGLLEM + q]
+        for(int q = 0; q < NGLLEM; ++q) wj[q] = wgll3d[q] * Jd[q];
+
 #ifndef USE_CURVSYS
         // set grad to 0 for next step
-        for(int i = 0; i < NDIM; i ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            for(int q = 0; q < NGLLEM; ++q) {
-                grad[i][j][q] = Real(0);
-            }
-        }}
+        for(int i = 0; i < NDIM*NDIM; ++i) {
+            Real* __restrict g = &grad[0][0][0] + i*NGLLEM;
+            for(int q = 0; q < NGLLEM; ++q) g[q] = Real(0);
+        }
+
         for(int ic = 0; ic < NDIM; ic ++) {
+            // BT[b][q] depends only on (ic,b) — not on a — so build it once per ic
+            // instead of rebuilding the same values inside the a loop.
+            for(int b = 0; b < NDIM; ++b) {
+                const Real* __restrict jb = Jm + (ic*NDIM+b)*NGLLEM;
+                Real* __restrict bt = BT[b];
+                for(int q = 0; q < NGLLEM; ++q) bt[q] = wj[q] * jb[q];
+            }
+
             for(int a = 0; a < NDIM; a ++) {
             for(int b = 0; b < NDIM; b ++) {
-                int ii = V[a][b];
-                for(int qp = 0; qp < NGLLEM; ++qp) {
-                    Real BT = wgll3d[qp] * jacodet(ielem,qp) * jacomat(ielem,ic,b,qp);
-                    sh_u[a][b][qp] = sigma_a[ii][qp] * BT;
-                }
+                const Real* __restrict s  = sigma_a[V[a][b]];
+                const Real* __restrict bt = BT[b];
+                Real* __restrict o = sh_u[a][b];
+                for(int q = 0; q < NGLLEM; ++q) o[q] = s[q] * bt[q];
             }}
 
             // compute dudxi for each component, then compute contribution to force
@@ -405,30 +417,40 @@ void compute_pml_force_el(
                     tempx_a, tempy_a, tempz_a
                 );
 
-                for(int q = 0; q < NGLLEM; ++q) {
-                    grad[a][0][q] += tempx_a[q];
-                    grad[a][1][q] += tempy_a[q];
-                    grad[a][2][q] += tempz_a[q];
-                }
+                Real* __restrict g0 = grad[a][0];
+                Real* __restrict g1 = grad[a][1];
+                Real* __restrict g2 = grad[a][2];
+                for(int q = 0; q < NGLLEM; ++q) g0[q] += tempx_a[q];
+                for(int q = 0; q < NGLLEM; ++q) g1[q] += tempy_a[q];
+                for(int q = 0; q < NGLLEM; ++q) g2[q] += tempz_a[q];
             }
         }
 
         // now compute \sum_b Q_ab Rs_{b} and \nosum Q_ab Rt_{b}, fill into M_rhs and forces
-        for(int a = 0; a < NDIM; a ++) {
-        for(int b = 0; b < NDIM; b ++) {
-            for(int q = 0; q < NGLLEM; ++q) {
-                pml_M_rhs(ispec_abs, a, b, q) = -grad[a][b][q] * Rtrans(ispec_abs, b, q);
-            }
-        }}
-        for(int q = 0; q < NGLLEM; ++q) {
-            Real tempx = 0.0, tempy = 0.0, tempz = 0.0;
+        {
+            const Real* __restrict Rt = &Rtrans(ispec_abs, 0, 0);  // [b*NGLLEM + q]
+            const Real* __restrict Rs = &Rsum(ispec_abs, 0, 0);    // [a*NGLLEM + q]
+
             for(int a = 0; a < NDIM; a ++) {
-                Real Rs = Rsum(ispec_abs, a, q);
-                tempx -= grad[0][a][q] * Rs;
-                tempy -= grad[1][a][q] * Rs;
-                tempz -= grad[2][a][q] * Rs;
+            for(int b = 0; b < NDIM; b ++) {
+                const Real* __restrict g  = grad[a][b];
+                const Real* __restrict rt = Rt + b*NGLLEM;
+                Real* __restrict m = M + (a*NDIM+b)*NGLLEM;
+                for(int q = 0; q < NGLLEM; ++q) m[q] = -g[q] * rt[q];
+            }}
+
+            // sh_force[a][q] = -sum_c grad[a][c][q] * Rsum(ispec_abs,c,q)
+            for(int a = 0; a < NDIM; a ++) {
+                const Real* __restrict g0 = grad[a][0];
+                const Real* __restrict g1 = grad[a][1];
+                const Real* __restrict g2 = grad[a][2];
+                Real* __restrict f = sh_force[a];
+                for(int q = 0; q < NGLLEM; ++q) {
+                    f[q] = -(g0[q]*Rs[0*NGLLEM + q]
+                           + g1[q]*Rs[1*NGLLEM + q]
+                           + g2[q]*Rs[2*NGLLEM + q]);
+                }
             }
-            sh_force[0][q] = tempx; sh_force[1][q] = tempy; sh_force[2][q] = tempz;
         }
 #else
         for(int a = 0; a < NDIM; a ++) {
@@ -494,14 +516,16 @@ void compute_pml_force_el(
         //     Rtrans, pml_M_rhs
         // );
 
+        // apply 1 / (jacodet * wgll3d) to M_rhs. Done as one reciprocal per GLL point
+        // followed by vectorised multiplies, instead of NDIM*NDIM divisions per point.
+        for(int q = 0; q < NGLLEM; ++q) inv_wj[q] = Real(1) / wj[q];
+        for(int i = 0; i < NDIM*NDIM; ++i) {
+            Real* __restrict m = M + i*NGLLEM;
+            for(int q = 0; q < NGLLEM; ++q) m[q] *= inv_wj[q];
+        }
+
         for(int q = 0; q < NGLLEM; ++q) {
             const int inode = conn(ispec, q);
-
-            // apply 1 / (jacodet * wgll3d) to M_rhs
-            for(int i = 0; i < NDIM; i ++) {
-            for(int j = 0; j < NDIM; j ++) {
-                pml_M_rhs(ispec_abs, i, j, q) /= (jacodet(ielem, q) * wgll3d[q]);
-            }}
 
             // update M and force using M_rhs, M_rhs_prev and M
             Real tempx = sh_force[0][q], tempy = sh_force[1][q], tempz = sh_force[2][q];

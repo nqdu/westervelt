@@ -10,6 +10,6 @@
 0.0 0.0 1.0   # fx,fy,fz 
 # 0.0  0.0 1.0 0.0 0.0 0.0 # Mxx, Mxy, Mxz, Myy Myz Mzz
 # 5.0
-2          # source time function  =0 heaviside =1 gaussian =2 dgaussian =3 ricker 
+1          # source time function  =0 heaviside =1 gaussian =2 dgaussian =3 ricker 
 
 ############ end here
