@@ -1,4 +1,5 @@
 #include "cube2sph/cube2sph.hpp"
+#include "constants.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/io/IO.hpp"
 #include "share/mpi/mpi.hpp"
@@ -8,7 +9,7 @@ int main(int argc,char *argv[]){
     namespace wsem = WaveSem3D;
     namespace IO = wsem::IO;
     namespace mpi = wsem::mpi;
-
+    namespace constants = wsem::constants;
 
     // Initialize MPI
     mpi::initialize(&argc, &argv);
@@ -68,6 +69,12 @@ int main(int argc,char *argv[]){
         {"vp","vs","rho"},
         false
     );
+
+    // check database
+    matdb.check(mesh);
+
+    // write surfaces to vtk file
+    mesh.write_surfaces_vtk(IO::OUTPUT_DIR + "/boundaries.vtkhdf");
 
     // write out mesh
     mesh.write();

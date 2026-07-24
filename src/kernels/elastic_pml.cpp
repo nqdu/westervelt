@@ -337,12 +337,18 @@ void compute_pml_force_el(
     constexpr int V[3][3] = {{0,5,4},{5,1,3},{4,3,2}};
     alignas(32) Real sigma_a[6][NGLLEM];
     alignas(32) Real grad[NDIM][NDIM][NGLLEM];
-    alignas(32) Real grad0[NDIM][NDIM][NGLLEM];
+    // grad0 holds the step-1 strain; it is fully consumed by compute_stress before
+    // step 2 first writes grad, so the two share storage (disjoint live ranges).
+    auto& grad0 = grad;
     alignas(32) Real sh_u[NDIM][NDIM][NGLLEM];
     alignas(32) Real sh_force[NDIM][NGLLEM];
     alignas(32) Real tempx_a[NGLLEM], tempy_a[NGLLEM], tempz_a[NGLLEM];
     alignas(32) Real wj[NGLLEM], inv_wj[NGLLEM];
-    alignas(32) Real BT[NDIM][NGLLEM];
+#ifndef USE_CURVSYS
+    alignas(32) Real BT[NDIM][NGLLEM];         // BT[b][q]      = wj*jacomat(ic,b)
+#else
+    alignas(32) Real BTc[NDIM][NDIM][NGLLEM];  // BTc[ic][c][q] = wj*jacomat(ic,c)
+#endif
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ispec_abs = ispec - offset_pml;
@@ -453,20 +459,33 @@ void compute_pml_force_el(
             }
         }
 #else
+        // BTc[ic][c][q] = wj[q] * jacomat(ielem,ic,c,q); depends only on (ic,c) — not
+        // on a or b — so build it once per element rather than 9x inside the a,b loops.
+        for(int ic = 0; ic < NDIM; ++ic) {
+        for(int c = 0; c < NDIM; ++c) {
+            const Real* __restrict jcc = Jm + (ic*NDIM+c)*NGLLEM;
+            Real* __restrict bt = BTc[ic][c];
+            for(int q = 0; q < NGLLEM; ++q) bt[q] = wj[q] * jcc[q];
+        }}
+
+        const Real* __restrict Rt = &Rtrans(ispec_abs, 0, 0);  // [((l*NDIM+b)*NDIM+c)*NGLLEM + q]
+        const Real* __restrict Rs = &Rsum(ispec_abs, 0, 0);    // [(b*NDIM+c)*NGLLEM + q]
+
         for(int a = 0; a < NDIM; a ++) {
-            for(int ic  = 0; ic < NDIM; ic ++) {
-            for(int b = 0; b < NDIM; b ++) {
-            for(int q = 0; q < NGLLEM; ++q) {
-               grad[ic][b][q] = Real(0);
-            }}}
+            // zero grad for this a
+            for(int i = 0; i < NDIM*NDIM; ++i) {
+                Real* __restrict g = &grad[0][0][0] + i*NGLLEM;
+                for(int q = 0; q < NGLLEM; ++q) g[q] = Real(0);
+            }
 
             for(int ic = 0; ic < NDIM; ic ++) {
                 for(int b = 0; b < NDIM; b ++) {
-                    int ii = V[a][b];
+                    const Real* __restrict s = sigma_a[V[a][b]];
                     for(int c = 0; c < NDIM; c ++) {
-                    for(int q = 0; q < NGLLEM; ++q) {
-                        sh_u[b][c][q] = sigma_a[ii][q] * pml_BT(ispec_abs, c,ic, q);
-                    }}
+                        const Real* __restrict bt = BTc[ic][c];
+                        Real* __restrict o = sh_u[b][c];
+                        for(int q = 0; q < NGLLEM; ++q) o[q] = s[q] * bt[q];
+                    }
 
                     detail::compute_dudxi_single(
                         &sh_u[b][0][0], &sh_u[b][1][0], &sh_u[b][2][0],
@@ -474,38 +493,41 @@ void compute_pml_force_el(
                         tempx_a, tempy_a, tempz_a
                     );
 
-                    for(int q = 0; q < NGLLEM; ++q) {
-                        grad[0][b][q] += tempx_a[q];
-                        grad[1][b][q] += tempy_a[q];
-                        grad[2][b][q] += tempz_a[q];
-                    }
+                    // grad[b][*] accumulates d(sigma_{a,b})/dx_c for c=0,1,2, i.e.
+                    // grad ends up laid out as [tensor_col=b][deriv_dir=c], matching
+                    // Rsum/Rtrans's own (tensor,deriv) flattening (see transform.cpp)
+                    // so the contractions below can index them with the same (b,c).
+                    Real* __restrict g0 = grad[b][0];
+                    Real* __restrict g1 = grad[b][1];
+                    Real* __restrict g2 = grad[b][2];
+                    for(int q = 0; q < NGLLEM; ++q) g0[q] += tempx_a[q];
+                    for(int q = 0; q < NGLLEM; ++q) g1[q] += tempy_a[q];
+                    for(int q = 0; q < NGLLEM; ++q) g2[q] += tempz_a[q];
                 }
             }
 
-            // sum over bc to get M_rhs and force
-            // M_rhs(l,a) = - \sum_{bc} grad[b][c] * Rtrans(l,b,c)
-            for(int q = 0; q < NGLLEM; ++q) {
-                Real tempx = 0., tempy = 0., tempz = 0.;
-                for(int b = 0; b < NDIM; b ++) {
-                for(int c = 0; c < NDIM; c ++) {
-                    tempx -= grad[b][c][q] * Rtrans(ispec_abs,(0*NDIM+b)*NDIM+c, q);
-                    tempy -= grad[b][c][q] * Rtrans(ispec_abs,(1*NDIM+b)*NDIM+c, q);
-                    tempz -= grad[b][c][q] * Rtrans(ispec_abs,(2*NDIM+b)*NDIM+c, q);
+            // M_rhs(l,a) = - sum_{bc} grad[b][c] * Rtrans(l,b,c). q is innermost so each
+            // (b,c) term is a vectorised multiply-accumulate into the M_rhs row.
+            for(int l = 0; l < NDIM; ++l) {
+                Real* __restrict m = M + (l*NDIM+a)*NGLLEM;   // pml_M_rhs(ispec_abs,l,a,q)
+                for(int q = 0; q < NGLLEM; ++q) m[q] = Real(0);
+                for(int b = 0; b < NDIM; ++b) {
+                for(int c = 0; c < NDIM; ++c) {
+                    const Real* __restrict g  = grad[b][c];
+                    const Real* __restrict rt = Rt + ((l*NDIM+b)*NDIM+c)*NGLLEM;
+                    for(int q = 0; q < NGLLEM; ++q) m[q] -= g[q] * rt[q];
                 }}
-                pml_M_rhs(ispec_abs, 0, a, q) = tempx;
-                pml_M_rhs(ispec_abs, 1, a, q) = tempy;
-                pml_M_rhs(ispec_abs, 2, a, q) = tempz;
             }
 
-            // force(a) = -sum_{bc} grad[b][c] * Rsum(b,c)  (single scalar for component a)
-            for(int q = 0; q < NGLLEM; ++q) {
-                Real fa = Real(0);
-                for(int b = 0; b < NDIM; b ++) {
-                for(int c = 0; c < NDIM; c ++) {
-                    fa -= grad[b][c][q] * Rsum(ispec_abs, (b*NDIM+c), q);
-                }}
-                sh_force[a][q] = fa;
-            }
+            // force(a) = - sum_{bc} grad[b][c] * Rsum(b,c)
+            Real* __restrict f = sh_force[a];
+            for(int q = 0; q < NGLLEM; ++q) f[q] = Real(0);
+            for(int b = 0; b < NDIM; ++b) {
+            for(int c = 0; c < NDIM; ++c) {
+                const Real* __restrict g  = grad[b][c];
+                const Real* __restrict rs = Rs + (b*NDIM+c)*NGLLEM;
+                for(int q = 0; q < NGLLEM; ++q) f[q] -= g[q] * rs[q];
+            }}
         }
 #endif
         // add surface integral contribution to pml_M_rhs (uses the full per-element stress field)

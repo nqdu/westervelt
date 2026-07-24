@@ -89,10 +89,10 @@ View(T*, Indices...) -> View<T, sizeof...(Indices)>;
  * Extents are template arguments, not constructor arguments, so unlike View
  * they cannot be deduced via CTAD — always specify them explicitly.
  */
-template<typename T, std::size_t... Extents>
-class ViewFixed : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::size_t, Extents...>>>
+template<typename T, int... Extents>
+class ViewFixed : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<int, Extents...>>>
 {
-    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::size_t, Extents...>>>;
+    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<int, Extents...>>>;
 
 public:
     using Base::Base;

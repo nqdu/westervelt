@@ -24,6 +24,9 @@ int main (int argc, char** argv) {
     wsem:: MaterialDatabase matdb;
     matdb.build(mesh);
 
+    // check database
+    matdb.check(mesh);
+
     // write to database 
     matdb.write();
 

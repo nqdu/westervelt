@@ -108,12 +108,9 @@ transform_mesh()
 
     // set value to mesh
     mesh_ptr_->is_spherical = true;
-    double scale = mesh_ptr_->SCALE_LENGTH / RADIUS;
     mesh_ptr_->EARTH_RADIUS = RADIUS;
-    mesh_ptr_->SCALE_LENGTH = RADIUS;
 
     // save original skeleton coordinates for material transformation
-    // (deep copy, as Kokkos View assignment is a shallow alias)
     skelcoord_orig_vec.resize(
         mesh_ptr_->skelcoord.extent(0) *
         mesh_ptr_->skelcoord.extent(1) *
@@ -131,29 +128,25 @@ transform_mesh()
               skelcoord_orig_vec.begin()
     );
 
-    // first rescale mesh coordinates to new scale length = RADIUS
-    for(int ielem = 0; ielem < mesh_ptr_->nelmnts; ielem ++){
-        for(int ipt = 0; ipt < NCTRLEM; ipt ++){
-            mesh_ptr_->skelcoord(ielem,ipt,0) *= scale;
-            mesh_ptr_->skelcoord(ielem,ipt,1) *= scale;
-            mesh_ptr_->skelcoord(ielem,ipt,2) *= scale;
-        }
-    }
-
     // cube2sph transform
     for(int ielem = 0; ielem < mesh_ptr_->nelmnts; ielem ++){
         // skeleton
         double x,y,z;
         for(int i = 0; i < NCTRLEM; i ++){
-            cube2sph(mesh_ptr_->skelcoord(ielem,i,0),mesh_ptr_->skelcoord(ielem,i,1),
-                    mesh_ptr_->skelcoord(ielem,i,2),1.,x,y,z);
+            double radius_scaled = RADIUS / mesh_ptr_->SCALE_LENGTH;
+            cube2sph(
+                mesh_ptr_->skelcoord(ielem,i,0),
+                mesh_ptr_->skelcoord(ielem,i,1),
+                mesh_ptr_->skelcoord(ielem,i,2), 
+                radius_scaled, x, y, z
+            );
             rotate2target(cen_colat,cen_lon,rotation_angle,x,y,z);
 
             // stretch nodes if ellipticity enabled
             if(enable_ellipticity) {
                 double radi = std::sqrt(x*x + y*y + z*z);
                 double theta = std::acos(z / radi); // geocentric colatitude
-                double f = get_ellipticity(radi / RADIUS);
+                double f = get_ellipticity(radi); // get flattening at this radius
 
                 // stretch radi 
                 double cost = std::cos(theta);
@@ -196,9 +189,9 @@ transform_mesh()
     }
 
     // rebuild PML physical exterior boundary on the deformed mesh
-    if(mesh_ptr_->ENABLE_PML) {
-        mesh_ptr_->prepare_pml_physical_bdry();
-    }
+    // if(mesh_ptr_->ENABLE_PML) {
+    //     mesh_ptr_->prepare_pml_physical_bdry();
+    // }
 
     // get min and max coordinates
     const double inf = std::numeric_limits<double>::infinity();
@@ -214,8 +207,8 @@ transform_mesh()
     mpi::allreduce(locmin,temp,NDIM,MPI_MIN); memcpy(locmin,temp,sizeof(double)*NDIM);
     mpi::allreduce(locmax,temp,NDIM,MPI_MAX); memcpy(locmax,temp,sizeof(double)*NDIM);
     for(int idim = 0; idim < NDIM; idim ++) {
-        locmin[idim] /= scale;
-        locmax[idim] /= scale;
+        locmin[idim] *= mesh_ptr_->SCALE_LENGTH;
+        locmax[idim] *= mesh_ptr_->SCALE_LENGTH;
     }
     if(myrank == 0){
         fmt::print("==============================\n");
@@ -237,8 +230,8 @@ transform_mesh()
     mpi::allreduce(locmin,temp,NDIM,MPI_MIN); memcpy(locmin,temp,sizeof(double)*NDIM);
     mpi::allreduce(locmax,temp,NDIM,MPI_MAX); memcpy(locmax,temp,sizeof(double)*NDIM);
     for(int idim = 0; idim < NDIM; idim ++) {
-        locmin[idim] *= RADIUS;
-        locmax[idim] *= RADIUS;
+        locmin[idim] *= mesh_ptr_->SCALE_LENGTH;
+        locmax[idim] *= mesh_ptr_->SCALE_LENGTH;
     }
     if(myrank == 0){
         fmt::print("==============================\n");
@@ -367,8 +360,8 @@ transform_pml()
     auto knots = libgll::knots;
 
     // set zero for Rsum
-    std::fill(db_ptr_->Rsum.data_handle(),
-              db_ptr_->Rsum.data_handle() + db_ptr_->Rsum.size(), 0.0);
+    // std::fill(db_ptr_->Rsum.data_handle(),
+    //           db_ptr_->Rsum.data_handle() + db_ptr_->Rsum.size(), 0.0);
     for(int ielem_pml = 0; ielem_pml < mesh_ptr_->nelmnts_abs; ielem_pml ++){
         int ielem = mesh_ptr_->abs_map[ielem_pml];
 
@@ -385,8 +378,9 @@ transform_pml()
             int igll3 = ix + iy * NGLL + iz * NGLLSF;
             gll_loc = std::array<double,NDIM>{knots[ix],knots[iy],knots[iz]};
         
-            // compute jacobians
-            // original
+            // compute jacobians. NOTE: compute_jacobian_one_element returns the
+            // INVERSE jacobian (jinv = d(gll_coord)/d(coord)), not the forward one.
+            // original jaco_orig(i,j) = d(gll_coord_i)/d(orig_coord_j)  (= A^{-1}, A=d x^o/d xi)
             compute_jacobian_one_element(
                 &skelcoord_orig(ielem,0,0),
                 gll_loc.data(),
@@ -395,7 +389,7 @@ transform_pml()
                 detj_orig
             );
 
-            // new
+            // new jaco_new(i,j) = d(gll_coord_i)/d(new_coord_j)  (= B^{-1}, B=d x^n/d xi)
             compute_jacobian_one_element(
                 &mesh_ptr_->skelcoord(ielem,0,0),
                 gll_loc.data(),
@@ -404,11 +398,15 @@ transform_pml()
                 detj_new
             );
 
-            // compute rtrans and rtransinv
-            // rtrans(i,j) = d(new_coord_j)/d(orig_coord_i)
-            double jaco_new_inv[9], jaco_prod[9];
-            mat3_inverse(jaco_new, jaco_new_inv);
-            mat3_mul(jaco_new_inv, jaco_orig, jaco_prod);
+            // Build the deformation gradient F = d(new_coord)/d(orig_coord) and its
+            // transpose. Inverting jaco_new recovers the forward jacobian B (jaco_new
+            // is already B^{-1}); jaco_orig is used directly since it is already A^{-1}.
+            // Thus jaco_prod = B * A^{-1} = B A^{-1} = F, and rtrans = F^T with
+            // rtrans(i,j) = d(new_coord_j)/d(orig_coord_i). rtransinv = F^{-T}.
+            // (jaco_fwd_new is B, the forward jacobian of the new mesh.)
+            double jaco_fwd_new[9], jaco_prod[9];
+            mat3_inverse(jaco_new, jaco_fwd_new);
+            mat3_mul(jaco_fwd_new, jaco_orig, jaco_prod);
             double rtrans[9], rtransinv[9];
             mat3_transpose(jaco_prod, rtrans);
             mat3_inverse(rtrans, rtransinv);
@@ -430,7 +428,10 @@ transform_pml()
             for(int j = 0; j < NDIM; j ++) {
                 double s{};
                 for(int k = 0; k < NDIM; k ++) {
-                    int idx = (k * NDIM + j) * NDIM + i; // (k,j,i) in row-major
+                    // (mode=k, tensor_row=i, deriv_col=j), matching Rsum's own
+                    // (tensor,deriv) flattening below and how elastic/acoustic PML
+                    // kernels index both arrays.
+                    int idx = (k * NDIM + i) * NDIM + j;
                     db_ptr_->Rtrans(ielem_pml,idx,igll3) = rtransinv[i*3+k] * rtrans[k*3+j] * cf2[k];
                     s += rtransinv[i*3+k] * rtrans[k*3+j] * cf1[k];
                 }

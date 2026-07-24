@@ -79,6 +79,8 @@ int main(int argc,char *argv[]){
             double lon = recv_locs[ir * NDIM + 0];
             double lat = recv_locs[ir * NDIM + 1];
             double depth = recv_locs[ir * NDIM + 2];
+            // printf("receiver %d: net = %s name = %s original coordinates = %f %f %f\n",
+            //             ir, seisobs.network[ir].c_str(), seisobs.staname[ir].c_str(), lon, lat, depth);
 
             double R[NDIM*NDIM];
             double theta,phi;

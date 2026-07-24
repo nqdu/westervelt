@@ -234,7 +234,8 @@ __device__ __forceinline__ void update_pml_M_and_force_dev(
  *        GPU kernel.
  */
 template<typename ConstitutiveModel>
-__global__ void compute_pml_force_el_kernel(
+__global__ void 
+compute_pml_force_el_kernel(
     ConstitutiveModel model, // by value: a __global__ reference param would pass a host address
     View<Real,4> pml_grad,
     View<Real,4> pml_grad_prev,
@@ -368,7 +369,9 @@ __global__ void compute_pml_force_el_kernel(
                 for(int b = 0; b < NDIM; b ++) {
                     int ii = V[a][b];
                     for(int c = 0; c < NDIM; c ++) {
-                        sh_u(b,c,q) = sigma[ii] * pml_BT(ispec_abs, c, ic, igll3);
+                        Real BT = wgll_elem[q] * jacodet(ielem,q) * jacomat(ielem,ic,c,q);
+                        //sh_u(b,c,q) = sigma[ii] * pml_BT(ispec_abs, c, ic, igll3);
+                        sh_u(b,c,q) = sigma[ii] * BT;
                     }
                 }
             }
@@ -381,9 +384,12 @@ __global__ void compute_pml_force_el_kernel(
                     hpT, i, j, k, ic,
                     tempx, tempy, tempz
                 );
-                grad[0][b] += tempx;
-                grad[1][b] += tempy;
-                grad[2][b] += tempz;
+                // grad[b][*] = d(sigma_{a,b})/dx_c for c=0,1,2, i.e. laid out as
+                // [tensor_col=b][deriv_dir=c], matching Rsum/Rtrans's own
+                // (tensor,deriv) flattening (see cube2sph/transform.cpp).
+                grad[b][0] += tempx;
+                grad[b][1] += tempy;
+                grad[b][2] += tempz;
             }
             __syncthreads();
         }

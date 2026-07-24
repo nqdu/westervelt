@@ -143,6 +143,7 @@
         "-Wall",
         "-DWAVESEM_DIM=3",
         "-DUSE_GPU",
+        "-DUSE_CURVSYS"
     ],
     "C_Cpp.doxygen.generateOnType":true,
     "C_Cpp.doxygen.generatedStyle": "/**",

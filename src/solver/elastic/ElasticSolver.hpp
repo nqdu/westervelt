@@ -99,7 +99,6 @@ public:
     // communication halos
     std::unique_ptr<PhysicsHalo> halo_ptr;
 
-
     // Newmkark Arrays
     std::unique_ptr<NewmarkSolid> nk_ptr;
 

@@ -183,24 +183,36 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     idx_t metisOptions[METIS_NOPTIONS];
     METIS_SetDefaultOptions(metisOptions);
     metisOptions[METIS_OPTION_NUMBERING] = 0;
-    metisOptions[METIS_OPTION_PTYPE] = METIS_PTYPE_KWAY; // Recursive
-    metisOptions[METIS_OPTION_CTYPE] = METIS_CTYPE_SHEM; // Sorted heavy-edge matching
-    metisOptions[METIS_OPTION_SEED] = 42;   // Any fixed integer
-    // metisOptions[METIS_OPTION_RTYPE] = METIS_RTYPE_GREEDY; // greedy algorithm
+    metisOptions[METIS_OPTION_PTYPE]   = METIS_PTYPE_KWAY;   // k-way (see PartGraphKway below)
+    metisOptions[METIS_OPTION_OBJTYPE] = METIS_OBJTYPE_CUT;  // minimise edge-cut (communication)
+    metisOptions[METIS_OPTION_CTYPE]   = METIS_CTYPE_SHEM;   // sorted heavy-edge matching
+    metisOptions[METIS_OPTION_SEED]    = 42;                 // fixed => reproducible partition
 
-    // partition graph
+    // partition graph. Use the k-way partitioner (matches PTYPE_KWAY above):
+    // METIS_PartGraphRecursive ignores PTYPE and is only preferable for nparts <= 8,
+    // whereas Kway gives lower edge-cut and scales better for many ranks.
     idx_t ncon = 1,edgecut = 0,npart_temp = npart;
     idx_t *eparts_temp = new idx_t [nelems];
+    // load-imbalance tolerance: 1.05 = allow at most 5% weight imbalance between
+    // ranks. Tighter than METIS' loose defaults because straggler ranks cost wall
+    // time directly here; raise it if edge-cut (communication) grows too much.
     real_t ubvec[1];
-    ubvec[0] = 1.10;
-    status = METIS_PartGraphRecursive(&nelems,&ncon,xadj,adjncy,vwgt,NULL,adjwgt,
-                                &npart_temp,NULL,ubvec,metisOptions,&edgecut,eparts_temp);
-    if (status != METIS_OK) {
-        fmt::print("\n***METIS returned with an error.\n");
-        exit(1);
+    ubvec[0] = 1.05;
+    // METIS_PartGraphKway (like PartGraphRecursive) requires nparts >= 2 and errors
+    // for a single partition, so short-circuit that case: everything goes to rank 0.
+    if(npart >= 2) {
+        status = METIS_PartGraphKway(&nelems,&ncon,xadj,adjncy,vwgt,NULL,adjwgt,
+                                    &npart_temp,NULL,ubvec,metisOptions,&edgecut,eparts_temp);
+        if (status != METIS_OK) {
+            fmt::print("\n***METIS returned with an error.\n");
+            exit(1);
+        }
+        else{
+            fmt::print("\nMETIS partitioning successed!\n");
+        }
     }
-    else{
-        fmt::print("\nMETIS partitioning successed!\n");
+    else {
+        fmt::print("\nnpart <= 1: assigning all elements to partition 0 (METIS skipped).\n");
     }
 
     // fill eparts to 0 if not partitioned

@@ -72,8 +72,6 @@ void ElasticSolver::build(
     );
     detail::deep_copy(dof_lookup, h_dof_lookup);
 
-    printf("ElasticSolver: ndof = %d, nspec = %d, mesh.ndof = %d, mesh.nelmnts = %d\n", ndof, nspec, mesh_->ndof, mesh_->nelmnts);
-
     // build local connectivity
     std::vector<int> tmp;
     mesh_->build_material_connectivity(
@@ -186,6 +184,9 @@ setup_sources_receivers(const SeisOBS &system)
     );
     param.t0 /= scale_t;
 
+    // sync
+    mpi::barrier_all();
+
     // check if (nevts_bak != nevts) {
     if(nevts_bak != nevts) {
         throw std::runtime_error("Error: nevts_bak != nevts");
@@ -215,14 +216,6 @@ setup_sources_receivers(const SeisOBS &system)
     auto recv_locs = View(h_recv_locs_vec.data(), nrecvs, constants::NDIM);
     auto h_recv_elemnts = View(h_recv_elemnts_vec.data(), nrecvs);
     auto h_recv_terms = View(h_recv_terms_vec.data(), nrecvs, constants::NGLLEM);
-    nrecvs = system.locate_receivers_in_material(
-        *mesh_,
-        mat_type,
-        h_recv_elemnts,
-        recv_names,
-        recv_locs,
-        h_recv_terms
-    );
     int nrecvs_bak = system.locate_receivers_in_material(
         *mesh_,
         mat_type,
@@ -245,6 +238,10 @@ setup_sources_receivers(const SeisOBS &system)
     detail::deep_copy2D(recv_terms, h_recv_terms);
     recv_elemnts = pool_.addDevice<int>("ElasticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
+
+
+    // sync
+    mpi::barrier_all();
 }
 
 void ElasticSolver::

@@ -284,7 +284,7 @@ void MaterialSolid::read_gll()
             View<Real,3> cij(cij_vec.data(), nelmnts, 21, NGLLEM);
             std::copy(xcij.data_handle(), xcij.data_handle() + xcij.size(), cij.data_handle());
             this -> rotate_cijkl(cij, true);
-            xcij = cij;
+            std::copy(cij.data_handle(), cij.data_handle() + cij.size(), xcij.data_handle());
         }
     }
     else {

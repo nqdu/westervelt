@@ -71,6 +71,9 @@ public:
     void write();
     void read();
 
+    // check database
+    void check(const Mesh &mesh) const;
+
     void 
     assemble_global_property(
         const std::string &name,

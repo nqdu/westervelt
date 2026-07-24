@@ -571,27 +571,6 @@ add_moment_tensor(int ielem,const double* loc,double Mxx,
 }
 
 /**
- * @brief get material postfix for output files
- * @param media_type 0: acoustic, 1: elastic, 2: poroelastic
- * @return std::string postfix
- */
-static std::string 
-get_material_postfix(int media_type) {
-    using namespace constants;
-    std::string postfix;
-    switch(media_type) {
-        case 0: postfix = "ac"; break;
-        case 1: postfix = "el"; break;
-        case 2: postfix = "poro"; break;
-        default:
-            fmt::print("unknown media type {}!\n", media_type);
-            mpi::abort_rank(0);
-            break;;
-    }
-    return postfix;
-}
-
-/**
  * @brief compute source time functions for a subset of local events
  *
  * @param dt time step
@@ -722,19 +701,23 @@ locate_sources_(const Mesh &mesh,bool print_info)
     double SCALE_FORCE = config["scaling"]["force"].as<double>();
 
     // keep local coordinates/distance for printing
-    std::vector<double> evtsinfo_vec(nevts * 6, 0.0);
+    std::vector<double> coords(NDIM * nevts, 0.0);
+    for(int ie = 0; ie < nevts; ie ++) {
+        coords[0*nevts + ie] = seisrcs[ie].xs;
+        coords[1*nevts + ie] = seisrcs[ie].ys;
+        coords[2*nevts + ie] = seisrcs[ie].zs;
+    }
+    auto evtsinfo_vec = mesh.locate_points(
+        &coords[0],
+        &coords[nevts],
+        &coords[2*nevts],
+        nevts
+    );
     View<double, 2> evtinfo(evtsinfo_vec.data(), nevts, 6);
 
     for(int ie = 0; ie < nevts; ie ++) {
-        // locate
-        double srcx = seisrcs[ie].xs,srcy = seisrcs[ie].ys, srcz = seisrcs[ie].zs;
-        auto ielem_loc_vec = mesh.locate_points(&srcx,&srcy,&srcz,1);
-        View<double,2> ielem_loc(ielem_loc_vec.data(), 1, 6);
-        for (int icol = 0; icol < 6; ++icol) {
-            evtinfo(ie, icol) = ielem_loc(0, icol);
-        }
-        int ielem_src = ielem_loc(0,0);
-        int rank_src = ielem_loc(0,1);
+        int ielem_src = (int)evtinfo(ie,0);
+        int rank_src = (int)evtinfo(ie,1);
         evts_ranks[ie] = rank_src;
         evts_map[ie] = ielem_src;
 
@@ -803,12 +786,16 @@ locate_sources_(const Mesh &mesh,bool print_info)
     // merge evts_terms across ranks
     MPI_Allreduce(MPI_IN_PLACE, evts_terms.data(), nevts * NDIM * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
     // mpi::allreduce(evts_terms.data(),evts_terms.data(),nevts * NDIM * NGLLEM,MPI_SUM);
-
+    
     // print first 1000 sources of each material into output files
     if(print_info) {
         for(int media_type = 0; media_type < (int)mesh.elem_counts.size(); media_type ++) {
-            if(mesh.elem_counts[media_type] <= 0) continue;
-            std::string postfix = get_material_postfix(media_type);
+            // must gate on the GLOBAL has_material, not the per-rank elem_counts:
+            // the loop below contains a collective (mpi::bcast), so all ranks have
+            // to take the same branch or the collective deadlocks.
+            if(!mesh.has_material[media_type]) continue;
+
+            std::string postfix = IO::PHYSICS_SUFFIX[media_type];
             std::string outfile = IO::OUTPUT_DIR + "output_sources_" + postfix + ".dat";
 
             int ic = 0;
@@ -850,6 +837,10 @@ locate_sources_(const Mesh &mesh,bool print_info)
                     }
                     fclose(fp);
                 }
+
+                // propagate ic from the writing rank so source numbering stays
+                // globally sequential across the appended output (also acts as the
+                // per-rank write barrier). Collective: every rank must reach it.
                 mpi::bcast(&ic,1,irank);
             }
         }
@@ -886,21 +877,22 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     std::fill(recv_terms.begin(), recv_terms.end(), 0.0);
 
     // keep local coordinates/distance for printing
-    std::vector<double> recvinfo_vec(nrecvs * 6, 0.0);
-    View<double, 2> recvinfo(recvinfo_vec.data(), nrecvs, 6);
-
+    // copy x/y/z coordinates
+    std::vector<double> coords_vec(NDIM*nrecvs, 0.0);
     for(int ir = 0; ir < nrecvs; ir ++) {
-        auto ielem_loc_vec =
-            mesh.locate_points(
-                &recv_locs[ir*NDIM +0],
-                &recv_locs[ir*NDIM +1],
-                &recv_locs[ir*NDIM +2],
-                1
-            );
-        View<double,2> ielem_loc(ielem_loc_vec.data(), 1, 6);
-        for (int icol = 0; icol < 6; ++icol) {
-            recvinfo(ir, icol) = ielem_loc(0, icol);
+        for(int idim = 0; idim < NDIM; idim ++) {
+            coords_vec[idim*nrecvs + ir] = recv_locs[ir*NDIM + idim];
         }
+    }
+
+    auto recvinfo_vec = mesh.locate_points(
+        coords_vec.data(),
+        &coords_vec[nrecvs],
+        &coords_vec[2*nrecvs],
+        nrecvs
+    );
+    View<double, 2> recvinfo(recvinfo_vec.data(), nrecvs, 6);
+    for(int ir = 0; ir < nrecvs; ir ++) {
         int ielem = recvinfo(ir,0);
         int rrank = recvinfo(ir,1);
         recv_ranks[ir] = rrank;
@@ -916,10 +908,13 @@ locate_receivers_(const Mesh &mesh,bool print_info)
 
         // check if this receiver is in PML region
         if(rrank == myrank && mesh.is_abs[ielem]){
-            std::string info = "receiver " + std::to_string(ir) + network[ir]
-                                + ": net = " + network[ir] + " name = " +
-                                staname[ir] + " is in PML region!";
-            mpi::abort(info);
+            fmt::print("receiver {}: net = {} name = {} is in PML region!\n coordinates = {} {} {}, local coordinates = {} {} {} {}\n",
+                        ir, network[ir], staname[ir], recv_locs[ir*NDIM +0], recv_locs[ir*NDIM +1], recv_locs[ir*NDIM +2],
+                    recvinfo(ir,2), recvinfo(ir,3), recvinfo(ir,4), recvinfo(ir,5));
+            // std::string info = "receiver " + std::to_string(ir) + " " + network[ir]
+            //                     + ": net = " + network[ir] + " name = " +
+            //                     staname[ir] + " is in PML region!";
+            mpi::abort();
         }
 
         // only the owning rank computes the term
@@ -940,8 +935,10 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     // print first 1000 receivers of each material into output files
     if(print_info) {
         for(int media_type = 0; media_type < (int)mesh.elem_counts.size(); media_type ++) {
-            if(mesh.elem_counts[media_type] <= 0) continue;
-            std::string postfix = get_material_postfix(media_type);
+            // global has_material, not per-rank elem_counts: the mpi::bcast below is
+            // collective, so all ranks must take the same branch (else deadlock).
+            if(!mesh.has_material[media_type]) continue;
+            std::string postfix = IO::PHYSICS_SUFFIX[media_type];
             std::string outfile = IO::OUTPUT_DIR + "output_receivers_" + postfix + ".dat";
 
             int ic = 0;
@@ -973,6 +970,11 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     }
 
     mpi::barrier_all();
+
+    // print a newline
+    if(myrank == 0) {
+        fmt::print("\n");
+    }
 }
 
 /**

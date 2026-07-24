@@ -13,25 +13,7 @@ public:
 
     Cube2SphTransformer(Mesh &mesh, MaterialDatabase &matdb)
         : mesh_ptr_(&mesh),
-          db_ptr_(&matdb) {
-              // deep copy the original skeleton coordinates (Kokkos View
-              // assignment is a shallow alias, so allocate + deep_copy)
-              skelcoord_orig_vec.resize(
-                  mesh_ptr_->skelcoord.extent(0) *
-                  mesh_ptr_->skelcoord.extent(1) *
-                  mesh_ptr_->skelcoord.extent(2)
-              );
-              skelcoord_orig = View<double,3>(
-                  skelcoord_orig_vec.data(),
-                  mesh_ptr_->skelcoord.extent(0),
-                  mesh_ptr_->skelcoord.extent(1),
-                  mesh_ptr_->skelcoord.extent(2)
-              );
-              std::copy(mesh_ptr_->skelcoord.data_handle(),
-                        mesh_ptr_->skelcoord.data_handle() +
-                        mesh_ptr_->skelcoord.size(),        
-                        skelcoord_orig_vec.begin());
-          }
+          db_ptr_(&matdb) {}
 
     Cube2SphTransformer() = default;
 

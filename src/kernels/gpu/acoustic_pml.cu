@@ -91,7 +91,11 @@ compute_pml_displ(
         uy += Rsum(ie,1*NDIM+j,q) * grad(ie,j,q);
         uz += Rsum(ie,2*NDIM+j,q) * grad(ie,j,q);
     }
-    auto Rt = ViewFixed<Real,NDIM,NDIM,NDIM,NGLLEM>(&Rtrans(ie,0,0,0));
+    // NOTE: the DEVICE Rtrans is padded to NGLL3PAD on its last axis (see
+    // gpu_init.cpp), so this reinterpret must stride by NGLL3PAD, not NGLLEM,
+    // or every (l,i,j)>0 slice reads the wrong element. (The CPU array is
+    // unpadded, so the host version of this kernel correctly uses NGLLEM.)
+    auto Rt = ViewFixed<const Real,NDIM,NDIM,NDIM,NGLL3PAD>(&Rtrans(ie,0,0));
     for(int l = 0; l < NDIM; l ++) {
         for(int j = 0; j < NDIM; j ++) {
             ux += Rt(l,0,j,q) * N(ie,l*NDIM+j,q);
@@ -243,7 +247,9 @@ compute_pml_force_ac_gpu_kernel(
     for(int a = 0; a < NDIM; a ++) {
         for(int b = 0; b < NDIM; b ++) {
             if(q < NGLLEM) {
-                sh_force(b,q) = u[a] * pml_BT(ispec_pml,b,ic,q);
+                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ispec_pml,ic,b,q);
+                // sh_force(b,q) = u[a] * pml_BT(ispec_pml,b,ic,q);
+                sh_force(b,q) = u[a] * BT;
             }
             else {
                 sh_force(b,q) = 0.0;
@@ -271,6 +277,12 @@ compute_pml_force_ac_gpu_kernel(
             Real t = temp[b];
             temp_f -= t * Rsum(ispec_pml,a*NDIM+b,q);
         }
+
+        // sync before the next (ic,a) iteration overwrites sh_force, otherwise
+        // warps still reading sh_force in compute_dudxi_single above race against
+        // the writes at the top of the loop (matches the non-curvsys branch's
+        // trailing __syncthreads).
+        __syncthreads();
     }}
 
     // copy grad to pml_M_rhs
@@ -284,7 +296,7 @@ compute_pml_force_ac_gpu_kernel(
 
     // scatter to global force
     if(q < NGLLEM) {
-        int inode = conn(ielem, q);
+        int inode = conn(ispec, q);
 
         // get fac
         Real fac = jacodet(ielem, q) * wgll3d[q];

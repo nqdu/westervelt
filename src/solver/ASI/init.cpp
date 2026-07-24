@@ -44,19 +44,34 @@ void ASISolver::check_simu_parameters()
     mesh_->check_distance(dmin,dmax);
     mesh_->check_elemsize(elsize_min,elsize_max);
 
-    // get min velocity in the mesh
+    // get min velocity in the mesh, for fluid
     Real vmin,vmax;
     Real vmin_fl, vmax_fl;
-    const auto mat_fluid_ = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
-    auto info = mat_fluid_->get_info(false);
-    vmax_fl = info["max_vp"];
-    vmin_fl = info["min_vp"];
+    if(mat_db_->check_material_exists(MaterialType::FLUID) == false){
+        vmax_fl = 0.0;
+        vmin_fl = std::numeric_limits<Real>::max();
+    }
+    else {
+        const auto mat_fluid_ = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
+        auto info = mat_fluid_->get_info(false);
+        vmax_fl = info["max_vp"];
+        vmin_fl = info["min_vp"];
+    }
 
+    // get min velocity in the mesh, for solid
     Real vmin_so, vmax_so;
-    const auto mat_solid_ = dynamic_cast<const MaterialSolid*>(mat_db_->get(MaterialType::SOLID));
-    auto info_so = mat_solid_->get_info(false);
-    vmax_so = info_so["max_vp"];
-    vmin_so = info_so["min_vs"];
+    if(mat_db_->check_material_exists(MaterialType::SOLID) == false){
+        vmax_so = 0.0;
+        vmin_so = std::numeric_limits<Real>::max();
+    }
+    else {
+        const auto mat_solid_ = dynamic_cast<const MaterialSolid*>(mat_db_->get(MaterialType::SOLID));
+        auto info_so = mat_solid_->get_info(false);
+        vmax_so = info_so["max_vp"];
+        vmin_so = info_so["min_vs"];
+    }
+
+    // get overall min/max velocity
     vmin = std::min(vmin_fl, vmin_so);
     vmax = std::max(vmax_fl, vmax_so);
 

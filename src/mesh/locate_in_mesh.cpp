@@ -82,7 +82,7 @@ locate_points(const double *xin, const double *yin,
     std::vector<double> dists_loc(npts);
     std::vector<double> xi_loc(npts), eta_loc(npts), gama_loc(npts);
     std::vector<int> ielem_loc(npts);
-    std::vector<double> locm_store(npts * 6);
+    std::vector<double> locm_store(npts * 6,0.0);
     auto locm = View<double, 2>(locm_store.data(), npts, 6);
 
     // find min/max coordinates in this slice
@@ -145,49 +145,69 @@ locate_points(const double *xin, const double *yin,
                 eta_loc[ipt] = eta;
                 gama_loc[ipt] = gama;
                 ielem_loc[ipt] = ielem;
-                break;
             }
         }
         dists_loc[ipt] = dmin;
     }
 
-    // global data 
-    int nprocs = mpi::size(), myrank = mpi::rank();
-    std::vector<double> dists_glob,xi_glob,eta_glob,gama_glob;
-    std::vector<int> ielem_glob;
-    if(myrank == 0) {
-        dists_glob.resize(nprocs * npts);
-        xi_glob.resize(nprocs * npts);
-        eta_glob.resize(nprocs * npts);
-        gama_glob.resize(nprocs * npts);
-        ielem_glob.resize(nprocs * npts);
-    }
-    mpi::gather(dists_loc.data(),dists_glob.data(),npts,0);
-    mpi::gather(xi_loc.data(),xi_glob.data(),npts,0);
-    mpi::gather(eta_loc.data(),eta_glob.data(),npts,0);
-    mpi::gather(gama_loc.data(),gama_glob.data(),npts,0);
-    mpi::gather(ielem_loc.data(),ielem_glob.data(),npts,0);
+    // find minloc of dists_loc across all procs, and get the corresponding ielem and local coordinates
+    std::vector<int> min_ranks(npts);
+    std::vector<double> min_dists(npts);
+    mpi::minloc_all(dists_loc.data(),min_dists.data(),min_ranks.data(),npts);
 
-    if(myrank == 0) {
-        // loop to find minimum distants
-        for(int ipt = 0; ipt < npts; ipt ++) {
-            int irank = 0;
-            for(int ir = 1; ir < nprocs; ir ++){
-                if(dists_glob[ir*npts + ipt] < dists_glob[irank*npts + ipt]) {
-                    irank = ir;
-                }
-            }
-            locm(ipt,0) = ielem_glob[irank*npts + ipt];
+    // now save the results to locm
+    for(int ipt = 0; ipt < npts; ipt ++){
+        int irank = min_ranks[ipt];
+        if(irank == mpi::rank()) {
+            locm(ipt,0) = ielem_loc[ipt];
             locm(ipt,1) = irank;
-            locm(ipt,2) = xi_glob[irank*npts + ipt];
-            locm(ipt,3) = eta_glob[irank*npts + ipt];
-            locm(ipt,4) = gama_glob[irank*npts + ipt];
-            locm(ipt,5) = dists_glob[irank*npts + ipt];
+            locm(ipt,2) = xi_loc[ipt];
+            locm(ipt,3) = eta_loc[ipt];
+            locm(ipt,4) = gama_loc[ipt];
+            locm(ipt,5) = min_dists[ipt];
         }
     }
 
     // bcast to all procs
-    mpi::bcast(locm.data_handle(),locm.size(),0);
+    MPI_Allreduce(MPI_IN_PLACE, locm.data_handle(), locm.size(), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+
+    // // global data 
+    // int nprocs = mpi::size(), myrank = mpi::rank();
+    // std::vector<double> dists_glob,xi_glob,eta_glob,gama_glob;
+    // std::vector<int> ielem_glob;
+    // if(myrank == 0) {
+    //     dists_glob.resize(nprocs * npts);
+    //     xi_glob.resize(nprocs * npts);
+    //     eta_glob.resize(nprocs * npts);
+    //     gama_glob.resize(nprocs * npts);
+    //     ielem_glob.resize(nprocs * npts);
+    // }
+    // mpi::gather(dists_loc.data(),dists_glob.data(),npts,0);
+    // mpi::gather(xi_loc.data(),xi_glob.data(),npts,0);
+    // mpi::gather(eta_loc.data(),eta_glob.data(),npts,0);
+    // mpi::gather(gama_loc.data(),gama_glob.data(),npts,0);
+    // mpi::gather(ielem_loc.data(),ielem_glob.data(),npts,0);
+
+    // if(myrank == 0) {
+    //     // loop to find minimum distants
+    //     for(int ipt = 0; ipt < npts; ipt ++) {
+    //         int irank = 0;
+    //         for(int ir = 1; ir < nprocs; ir ++){
+    //             if(dists_glob[ir*npts + ipt] < dists_glob[irank*npts + ipt]) {
+    //                 irank = ir;
+    //             }
+    //         }
+    //         locm(ipt,0) = ielem_glob[irank*npts + ipt];
+    //         locm(ipt,1) = irank;
+    //         locm(ipt,2) = xi_glob[irank*npts + ipt];
+    //         locm(ipt,3) = eta_glob[irank*npts + ipt];
+    //         locm(ipt,4) = gama_glob[irank*npts + ipt];
+    //         locm(ipt,5) = dists_glob[irank*npts + ipt];
+    //     }
+    // }
+
+    // // bcast to all procs
+    // mpi::bcast(locm.data_handle(),locm.size(),0);
 
     return locm_store;
 }

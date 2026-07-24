@@ -266,6 +266,9 @@ setup_sources_receivers(const SeisOBS &system)
     );
     param.t0 /= scale_t;
 
+    // sync
+    mpi::barrier_all();
+
     // keep only the pressure/force component of the source time function
     std::vector<Real> h_stf_temp_vec(nevts * param.nt);
     auto h_stf_temp = View(h_stf_temp_vec.data(), nevts, param.nt);
@@ -355,6 +358,9 @@ setup_sources_receivers(const SeisOBS &system)
     detail::deep_copy2D(recv_terms, h_recv_terms);
     recv_elemnts = pool_.addDevice<int>("AcousticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
+
+    // sync
+    mpi::barrier_all();
 }
 
 void AcousticSolver::

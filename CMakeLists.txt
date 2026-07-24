@@ -63,7 +63,7 @@ endif()
 ################# cmake setup #################
 
 # compiler 
-set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g -DUSE_MPI")
+set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g  -DUSE_MPI")
 set(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/bin)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   set(CMAKE_CXX_FLAGS_RELEASE  "${CMAKE_CXX_FLAGS_RELEASE} -march=native") 
@@ -91,6 +91,7 @@ endif ()
 # use curvilinear system
 if (USE_CURVSYS) 
   add_definitions(-DUSE_CURVSYS)
+  set(USE_LINEAR_ELEMENT OFF)
   message(STATUS "USE curvilinear system -DUSE_CURVSYS")
 endif ()
 

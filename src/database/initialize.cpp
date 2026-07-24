@@ -37,14 +37,11 @@ initialize(int nelmnts_in,bool aniso,bool att,
     xmu = pool_.addHost<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
     if(ANISOTROPY) {
         xcij = pool_.addHost<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
-        int nrot = 0;
-        if(spherical) nrot = 9;
-        rot_matrix = pool_.addHost<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
+        rot_matrix = pool_.addHost<Real>("MaterialSolid/rot_matrix", nelmnts,NDIM*NDIM,NGLLEM);
         // set value
-        int ndim = nrot / NDIM;
         for(int ispec = 0; ispec < nelmnts; ispec ++){
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-                for(int i = 0; i < ndim; i++){
+                for(int i = 0; i < NDIM; i++){
                     for(int j = 0; j < NDIM; j++){
                         if(i == j) 
                             rot_matrix(ispec,i*NDIM+j,igll3) = 1.0;

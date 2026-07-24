@@ -55,12 +55,20 @@ write_vtkhdf_groups(HDF5File &fs)
 #endif
 }
 
+// no. of VTK cell points for the linear-hexahedron (corners only) and
+// triquadratic-hexahedron (corners + edge midpoints + face/volume centers)
+// representations. These describe how a spectral element is subdivided for
+// VTK output and are independent of constants::NCTRL (the mesh geometry's
+// curvature order) since they are derived directly from the GLL grid.
+constexpr int VTK_HEX_NPTS = 8;
+constexpr int VTK_TRIQUAD_HEX_NPTS = 27;
+
 /**
- * @brief Create a the connectivity matrix for skeleton matrix, ibool_skel[iel,:] = ibool[iel,indices] 
- * 
- * @param indices, shape(NCTRLEM)
+ * @brief Create a the connectivity matrix for skeleton matrix, ibool_skel[iel,:] = ibool[iel,indices]
+ *
+ * @param indices, shape(VTK_TRIQUAD_HEX_NPTS)
  */
-static void 
+static void
 create_skel_index(int *indices)
 {
     using namespace constants;
@@ -74,36 +82,35 @@ create_skel_index(int *indices)
     SET_IBOOL(5,NGLLZ-1,0,NGLLX-1);
     SET_IBOOL(6,NGLLZ-1,NGLLY-1,NGLLX-1);
     SET_IBOOL(7,NGLLZ-1,NGLLY-1,0);
-    if(NCTRL == 3) {
-        // 8 - 11
-        SET_IBOOL(8,0,0,NGLLX/2);
-        SET_IBOOL(9,0,NGLLY/2,NGLLX-1);
-        SET_IBOOL(10,0,NGLLY-1,NGLLX/2);
-        SET_IBOOL(11,0,NGLLY/2,0);
 
-        // 12 - 15
-        SET_IBOOL(12,NGLLZ-1,0,NGLLX/2);
-        SET_IBOOL(13,NGLLZ-1,NGLLY/2,NGLLX-1);
-        SET_IBOOL(14,NGLLZ-1,NGLLY-1,NGLLX/2);
-        SET_IBOOL(15,NGLLZ-1,NGLLY/2,0);
+    // 8 - 11
+    SET_IBOOL(8,0,0,NGLLX/2);
+    SET_IBOOL(9,0,NGLLY/2,NGLLX-1);
+    SET_IBOOL(10,0,NGLLY-1,NGLLX/2);
+    SET_IBOOL(11,0,NGLLY/2,0);
 
-        // 16 -19
-        SET_IBOOL(16,NGLLZ/2,0,0);
-        SET_IBOOL(17,NGLLZ/2,0,NGLLX-1);
-        SET_IBOOL(18,NGLLZ/2,NGLLY-1,NGLLX-1);
-        SET_IBOOL(19,NGLLZ/2,NGLLY-1,0);
+    // 12 - 15
+    SET_IBOOL(12,NGLLZ-1,0,NGLLX/2);
+    SET_IBOOL(13,NGLLZ-1,NGLLY/2,NGLLX-1);
+    SET_IBOOL(14,NGLLZ-1,NGLLY-1,NGLLX/2);
+    SET_IBOOL(15,NGLLZ-1,NGLLY/2,0);
 
-        // 20-23
-        SET_IBOOL(20,NGLLZ/2,NGLLY/2,0);
-        SET_IBOOL(21,NGLLZ/2,NGLLY/2,NGLLX-1);
-        SET_IBOOL(22,NGLLZ/2,0,NGLLX/2);
-        SET_IBOOL(23,NGLLZ/2,NGLLY-1,NGLLX/2);
+    // 16 -19
+    SET_IBOOL(16,NGLLZ/2,0,0);
+    SET_IBOOL(17,NGLLZ/2,0,NGLLX-1);
+    SET_IBOOL(18,NGLLZ/2,NGLLY-1,NGLLX-1);
+    SET_IBOOL(19,NGLLZ/2,NGLLY-1,0);
 
-        // 24 - 26
-        SET_IBOOL(24,0,NGLLY/2,NGLLX/2);
-        SET_IBOOL(25,NGLLZ-1,NGLLY/2,NGLLX/2);
-        SET_IBOOL(26,NGLLZ/2,NGLLY/2,NGLLX/2);
-    }
+    // 20-23
+    SET_IBOOL(20,NGLLZ/2,NGLLY/2,0);
+    SET_IBOOL(21,NGLLZ/2,NGLLY/2,NGLLX-1);
+    SET_IBOOL(22,NGLLZ/2,0,NGLLX/2);
+    SET_IBOOL(23,NGLLZ/2,NGLLY-1,NGLLX/2);
+
+    // 24 - 26
+    SET_IBOOL(24,0,NGLLY/2,NGLLX/2);
+    SET_IBOOL(25,NGLLZ-1,NGLLY/2,NGLLX/2);
+    SET_IBOOL(26,NGLLZ/2,NGLLY/2,NGLLX/2);
 
     #undef SET_IBOOL
 }
@@ -220,15 +227,20 @@ void VTKWriter ::write_header_volume(
     int nelmnts = nelmnts_;
     fs.put_var(grp + "/NumberOfCells",&nelmnts,{1});
 
+    // no. of VTK cell points: high resolution emits a 27-point triquadratic
+    // hexahedron (corners + edge/face/volume midpoints on the GLL grid),
+    // others emit an 8-point linear hexahedron (corners only)
+    const int nctrl_out = high_resolution ? VTK_TRIQUAD_HEX_NPTS : VTK_HEX_NPTS;
+
     // connectivity matrix for corners
-    std::vector<int> ibool_skel_vec(nelmnts * NCTRLEM, 0);
-    auto ibool_skel = View<int, 2>(ibool_skel_vec.data(), nelmnts, NCTRLEM);
+    std::vector<int> ibool_skel_vec(nelmnts * nctrl_out, 0);
+    auto ibool_skel = View<int, 2>(ibool_skel_vec.data(), nelmnts, nctrl_out);
     auto h_conn = View(conn_ptr_, nelmnts, NGLLEM);
     int numdofid = nelmnts * ibool_skel.extent(1);
     fs.put_var(grp + "/NumberOfConnectivityIds",&numdofid,{1});
 
     // write get corner index
-    std::array<int,NCTRLEM> glob2skel;
+    std::array<int,VTK_TRIQUAD_HEX_NPTS> glob2skel;
     create_skel_index(glob2skel.data());
 
    // write points
@@ -238,7 +250,7 @@ void VTKWriter ::write_header_volume(
         fs.put_var(grp + "/NumberOfPoints",&ndof,{1});
         fs.put_var(grp + "/Points",globcoords_ptr_,{ndof,NDIM});
         for(int ielem = 0; ielem < nelmnts; ielem ++){
-            for(size_t i = 0; i < glob2skel.size(); i ++) {
+            for(int i = 0; i < nctrl_out; i ++) {
                 ibool_skel(ielem,i) = h_conn(ielem,glob2skel[i]);
             }
         }
@@ -289,15 +301,16 @@ void VTKWriter ::write_header_volume(
     // write connectivity matrix
     fs.put_var(grp + "/Connectivity",ibool_skel.data_handle(),{(int)ibool_skel.size()});
 
-    // types
+    // types: VTK_HEXAHEDRON (12) for 8-point cells, VTK_TRIQUADRATIC_HEXAHEDRON
+    // (29) for 27-point cells
     std::vector<uint8_t> cell_types(nelmnts);
-    for(auto &p : cell_types) p = (NCTRL == 2) ? 12 : 29;
+    for(auto &p : cell_types) p = high_resolution ? 29 : 12;
     fs.put_var(grp + "/Types",cell_types.data(),{nelmnts});
 
     //offsets
     std::vector<int> mypoint1(nelmnts + 1, 0);
     for(int ielem = 1; ielem <= nelmnts; ielem ++){
-        mypoint1[ielem] = mypoint1[ielem-1] + NCTRLEM;
+        mypoint1[ielem] = mypoint1[ielem-1] + nctrl_out;
     }
     fs.put_var(grp + "/Offsets",mypoint1.data(),{nelmnts+1});
 
@@ -327,7 +340,7 @@ void VTKWriter ::write_data_volume(
 
     // get corners for low resolution
     int nelmnts = nelmnts_;
-    std::array<int,NCTRLEM> glob2skel;
+    std::array<int,VTK_TRIQUAD_HEX_NPTS> glob2skel;
     create_skel_index(glob2skel.data());
     bool *vtk_expose = new bool[nelmnts * NGLLEM]();
     std::string option = "all";

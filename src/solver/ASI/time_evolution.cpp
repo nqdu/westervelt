@@ -102,6 +102,7 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         gpu::GPU_MODE
     );
 
+
     // update solid forces
     elsol->exchange_send();
     elsol->compute_forces(t,false);

@@ -345,6 +345,7 @@ read()
         if(NDIM == 3){
             fmt::print("zmin zmax = {:g} {:g}\n",coord[2],coord[NDIM+2]);
         }
+        fmt::print("Scale length = {:g}\n",SCALE_LENGTH);
     }
 
     // control points

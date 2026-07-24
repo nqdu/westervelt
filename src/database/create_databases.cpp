@@ -257,4 +257,92 @@ build(
     // scale the materials
 }
 
+void MaterialDatabase::
+check(const Mesh &mesh) const
+{
+    int myrank = mpi::rank();
+
+    if(myrank == 0) {
+        fmt::print("\nMaterialDatabase::check info: checking material database...\n");
+    }
+
+    // first get mesh resolution
+    Real dmax,dmin;
+    Real elsize_min,elsize_max;
+    mesh.check_distance(dmin,dmax);
+    mesh.check_elemsize(elsize_min,elsize_max);
+
+    // get min velocity in the mesh, for fluid
+    Real vmin,vmax;
+    Real vmin_fl, vmax_fl;
+    bool HAS_FLUID = this->check_material_exists(MaterialType::FLUID);
+    bool HAS_SOLID = this->check_material_exists(MaterialType::SOLID);
+    if(HAS_FLUID == false){
+        vmin_fl = std::numeric_limits<Real>::max();
+        vmax_fl = 0.0;
+    }
+    else {
+        const auto mat_fluid_ = dynamic_cast<const MaterialFluid*>(this->get(MaterialType::FLUID));
+        auto info = mat_fluid_->get_info(false);
+        vmin_fl = info["min_vp"];
+        vmax_fl = info["max_vp"];
+    }
+
+    // get min velocity in the mesh, for solid
+    Real vmin_so, vmax_so;
+    if(HAS_SOLID == false){
+        vmin_so = std::numeric_limits<Real>::max();
+        vmax_so = 0.0;
+    }
+    else {
+        const auto mat_solid_ = dynamic_cast<const MaterialSolid*>(this->get(MaterialType::SOLID));
+        auto info_so = mat_solid_->get_info(false);
+        vmin_so = info_so["min_vs"];
+        vmax_so = info_so["max_vp"];
+    }
+
+    // get overall min/max velocity
+    vmin = std::min(vmin_fl, vmin_so);
+    vmax = std::max(vmax_fl, vmax_so);
+
+    // get scale factors
+    const auto SCALE_MODULUS = this->SCALE_MODULUS;
+    const auto SCALE_RHO = this->SCALE_RHO;
+
+    if(myrank == 0){
+        std::string info = "";
+        if(HAS_FLUID && HAS_SOLID) {
+            info = "Acoustic + (visco)Elastic";
+        }
+        else if(HAS_FLUID) {
+            info = "Acoustic";
+        }
+        else if(HAS_SOLID) {
+            info = "(visco)Elastic";
+        }
+        else {
+            info = "No material";
+        }
+        // print simulation informations (CFL, max frequency)
+        fmt::print("{} Simulation\n", info);
+
+        // print dt/nt/t0 in physical unit
+        double scale_t = mesh.SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+
+        // get recommended dt
+        double dt_recommend = dmin / vmax * 0.5 * scale_t;
+
+        // compute the minimum period resolved
+        using constants::NGLLX;
+        double avg_size = elsize_max / (NGLLX - 1);
+        double pmax = avg_size / vmin * 5;
+        double maxf = 1. / pmax;
+        maxf /= scale_t;
+        fmt::print("Maximum Frequency Resolved {:g}\n", maxf);
+        fmt::print("Recommended Time Step {:g} with CFL = 0.5\n", dt_recommend);
+    }
+
+    mpi::barrier_all();
+}
+
 } // namespace WaveSem3D

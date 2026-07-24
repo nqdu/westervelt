@@ -122,6 +122,20 @@ compute_abs_aux_profiles(const Mesh &mesh)
         }
     }
 
+    Real vpmax = 0.0;
+    for(int idx = 0; idx < mesh.nelmnts_abs; idx ++) {
+        int ielem = mesh.abs_map[idx];
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+            Real vptmp = vp(ielem,igll3);
+            if(vptmp > vpmax) {
+                vpmax = vptmp;
+            }
+        }
+    }
+    Real vpmax_glob = 0.0;
+    mpi::allreduce(&vpmax,&vpmax_glob,1,MPI_MAX);
+    vpmax = vpmax_glob;
+
     // compute profiles 
     if(mesh.ENABLE_PML) {
         // allocate space
@@ -145,11 +159,12 @@ compute_abs_aux_profiles(const Mesh &mesh)
         // compute beta (per-element d0 from the element's own material vp)
         const double R_PML = 1e-3;
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
-            Real d0 = -(order + 1) * vpmax_elem[mesh.abs_map[ielem]] * std::log(R_PML) / (2.0);
+            double d0 = -(order + 1) * vpmax_elem[mesh.abs_map[ielem]] * std::log(R_PML) / (2.0);
+            //double d0 = -(order + 1) * vpmax * std::log(R_PML) / (2.0);
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
-                Real dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
-                Real dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);
-                Real dz = d0 / abs_thick_z * std::pow(mesh.abs_damping_z(ielem,igll3), order);
+                double dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
+                double dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);
+                double dz = d0 / abs_thick_z * std::pow(mesh.abs_damping_z(ielem,igll3), order);
                 pml_beta(ielem,0,igll3) = pml_alpha(ielem,0,igll3) + dx / pml_kappa(ielem,0,igll3);
                 pml_beta(ielem,1,igll3) = pml_alpha(ielem,1,igll3) + dy / pml_kappa(ielem,1,igll3);
                 pml_beta(ielem,2,igll3) = pml_alpha(ielem,2,igll3) + dz / pml_kappa(ielem,2,igll3);

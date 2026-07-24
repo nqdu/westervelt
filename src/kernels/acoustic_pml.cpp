@@ -107,7 +107,7 @@ void compute_pml_displ(
         uy += Rsum(ie,1*NDIM+j,q) * grad(ie,j,q);
         uz += Rsum(ie,2*NDIM+j,q) * grad(ie,j,q);
     }
-    auto Rt = ViewFixed<Real,NDIM,NDIM,NDIM,NGLLEM>(&Rtrans(ie,0,0,0));
+    auto Rt = ViewFixed<const Real,NDIM,NDIM,NDIM,NGLLEM>(&Rtrans(ie,0,0));
     for(int l = 0; l < NDIM; l ++) {
         for(int j = 0; j < NDIM; j ++) {
             ux += Rt(l,0,j,q) * N(ie,l*NDIM+j,q);
@@ -210,6 +210,10 @@ void compute_pml_force_ac(
     alignas(32) Real grad[NDIM][NGLLEM];
     alignas(32) Real temp[NDIM][NGLLEM];
     alignas(32) Real temp_f[NGLLEM];
+    alignas(32) Real wj[NGLLEM], inv_wj[NGLLEM];
+#ifdef USE_CURVSYS
+    alignas(32) Real BTc[NDIM][NDIM][NGLLEM];  // BTc[ic][b][q] = wj*jacomat(ic,b)
+#endif
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ispec_pml = ispec - offset_pml;
@@ -238,6 +242,13 @@ void compute_pml_force_ac(
                 u[0][q], u[1][q], u[2][q]
             );
         }
+
+        // q-contiguous per-element blocks + the integration weight wj = jacodet*wgll3D.
+        // wj depends on neither ic, a nor b, so hoist it here (the shared epilogue
+        // below reuses it too).
+        const Real* __restrict Jd = &jacodet(ielem, 0);
+        Real* __restrict M = &pml_M_rhs(ispec_pml, 0, 0);   // [a*NGLLEM + q]
+        for(int q = 0; q < NGLLEM; ++q) wj[q] = Jd[q] * wgll3D[q];
 
         // now heavest part
 #ifndef USE_CURVSYS
@@ -287,16 +298,33 @@ void compute_pml_force_ac(
             temp_f[q] = - temp_f[q];
         }
 #else
-        // set grad to 0 for next step
-        std::fill(&grad[0][0], &grad[0][0] + NDIM * NGLLEM, Real(0));
-        std::fill(temp_f, temp_f + NGLLEM, Real(0));
+        // BTc[ic][b][q] = wj * jacomat(ispec_pml,ic,b,q); depends on (ic,b) — not a —
+        // so build it once per element instead of 3x inside the a loop.
+        const Real* __restrict Jm = &jacomat(ispec_pml, 0, 0, 0);
+        for(int ic = 0; ic < NDIM; ++ic)
+        for(int b = 0; b < NDIM; ++b) {
+            const Real* __restrict jb = Jm + (ic*NDIM+b)*NGLLEM;
+            Real* __restrict bt = BTc[ic][b];
+            for(int q = 0; q < NGLLEM; ++q) bt[q] = wj[q] * jb[q];
+        }
+
+        // zero accumulators
+        for(int l = 0; l < NDIM; ++l) {
+            Real* __restrict g = grad[l];
+            for(int q = 0; q < NGLLEM; ++q) g[q] = Real(0);
+        }
+        for(int q = 0; q < NGLLEM; ++q) temp_f[q] = Real(0);
+
+        const Real* __restrict Rt = &Rtrans(ispec_pml, 0, 0);  // [((l*NDIM+a)*NDIM+b)*NGLLEM + q]
+        const Real* __restrict Rs = &Rsum(ispec_pml, 0, 0);    // [(a*NDIM+b)*NGLLEM + q]
 
         for(int ic = 0; ic < NDIM; ic ++) {
         for(int a = 0; a < NDIM; a ++) {
+            const Real* __restrict ua = u[a];
             for(int b = 0; b < NDIM; b ++) {
-                for(int q = 0; q < NGLLEM; ++q) {
-                    sh_force[b][q] = u[a][q] * pml_BT(ispec_pml,b,ic,q);
-                }
+                const Real* __restrict bt = BTc[ic][b];
+                Real* __restrict o = sh_force[b];
+                for(int q = 0; q < NGLLEM; ++q) o[q] = ua[q] * bt[q];
             }
 
             detail::compute_dudxi_single(
@@ -305,43 +333,44 @@ void compute_pml_force_ac(
                 temp[0], temp[1], temp[2]
             );
 
-            // grad_l = -\sum Rtrans(l,a,b) dudxi_b
-            for(int b = 0; b < NDIM; b ++) {
-                for(int q = 0; q < NGLLEM; ++q) {
-                    Real t = temp[b][q];
-                    grad[0][q] -= t * Rtrans(ispec_pml,(0*NDIM+a)*NDIM+b,q);
-                    grad[1][q] -= t * Rtrans(ispec_pml,(1*NDIM+a)*NDIM+b,q);
-                    grad[2][q] -= t * Rtrans(ispec_pml,(2*NDIM+a)*NDIM+b,q);
+            // grad[l] -= sum_b temp[b] * Rtrans(l,a,b);  q innermost -> vectorises
+            for(int l = 0; l < NDIM; ++l) {
+                Real* __restrict g = grad[l];
+                for(int b = 0; b < NDIM; b ++) {
+                    const Real* __restrict t  = temp[b];
+                    const Real* __restrict rt = Rt + ((l*NDIM+a)*NDIM+b)*NGLLEM;
+                    for(int q = 0; q < NGLLEM; ++q) g[q] -= t[q] * rt[q];
                 }
             }
 
-            // temp_f = - \sum_{ab} Rsum(a,b) dudxi_b
+            // temp_f -= sum_b temp[b] * Rsum(a,b)
             for(int b = 0; b < NDIM; b ++) {
-                for(int q = 0; q < NGLLEM; ++q) {
-                    Real t = temp[b][q];
-                    temp_f[q] -= t * Rsum(ispec_pml,a*NDIM+b,q);
-                }
+                const Real* __restrict t  = temp[b];
+                const Real* __restrict rs = Rs + (a*NDIM+b)*NGLLEM;
+                for(int q = 0; q < NGLLEM; ++q) temp_f[q] -= t[q] * rs[q];
             }
         }}
 
-        // copy grad to pml_M_rhs
+        // grad already holds M_rhs; the /(jacodet*wgll3D) happens in the shared epilogue
         for(int a = 0; a < NDIM; a ++) {
-            for(int q = 0; q < NGLLEM; ++q) {
-                pml_M_rhs(ispec_pml,a,q) = grad[a][q];
-            }
+            const Real* __restrict g = grad[a];
+            Real* __restrict m = M + a*NGLLEM;
+            for(int q = 0; q < NGLLEM; ++q) m[q] = g[q];
         }
 
 #endif
 
+        // apply 1/(jacodet*wgll3D) to M_rhs: one reciprocal per point + vectorised
+        // multiplies, instead of NDIM divisions per point.
+        for(int q = 0; q < NGLLEM; ++q) inv_wj[q] = Real(1) / wj[q];
+        for(int a = 0; a < NDIM; a ++) {
+            Real* __restrict m = M + a*NGLLEM;
+            for(int q = 0; q < NGLLEM; ++q) m[q] *= inv_wj[q];
+        }
+
         // scatter to force
         for(int q = 0; q < NGLLEM; ++q) {
             int inode = conn(ispec,q);
-
-            // apply jacobian and weight
-            for(int a = 0; a < NDIM; a ++) {
-                Real fac = jacodet(ielem,q) * wgll3D[q];
-                pml_M_rhs(ispec_pml,a,q) /= fac;
-            }
 
             // update pml M and force
             Real f0 = temp_f[q];
