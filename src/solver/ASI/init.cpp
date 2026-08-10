@@ -167,7 +167,7 @@ void ASISolver::setup_coupling_pml()
     std::vector<Real> pml_bak_vec;
     View<Real,4> pml_bak;
     auto &param = acsol->param;
-    bool is_rk = param.TIME_SCHEME != 1;
+    bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
     if(!is_rk) {
         pml_bak_vec.resize(nfaces_pml * 3 * NDIM * NGLLSF, (Real)0.0);
         

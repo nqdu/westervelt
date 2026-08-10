@@ -57,8 +57,12 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
         keys[i] = FaceKey{material_of(ielem), ielem, i};
     }
 
-    // sort by physics 1, physics 2, ..., physics n, and then by element index
-    std::sort(keys.begin(), keys.end(), [](const FaceKey &a, const FaceKey &b) {
+    // sort by physics 1, physics 2, ..., physics n, and then by element index.
+    // stable, because one element may carry several faces of the same surface (a
+    // corner of a discontinuity box, say) and the key does not separate them: the
+    // solver re-sorts what the mesher wrote, so ties must keep the incoming order
+    // or the two would disagree on the face order the boundary field files use.
+    std::stable_sort(keys.begin(), keys.end(), [](const FaceKey &a, const FaceKey &b) {
         if(a.imat != b.imat) return a.imat < b.imat;
         return a.ielem < b.ielem;
     });

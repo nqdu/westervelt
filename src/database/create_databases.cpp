@@ -214,8 +214,9 @@ build(
         fmt::print("\nMaterialDatabase::build info: rescaling material parameters with SCALE_RHO = {}, SCALE_MODULUS = {}\n",
             SCALE_RHO, SCALE_MODULUS);
     }
-    for(auto &item : map_){
-        item.second->rescale(); // physical -> nondimensional, factors from config.yaml
+    for(auto &mat : map_){
+        if(mat == nullptr) continue;
+        mat->rescale(); // physical -> nondimensional, factors from config.yaml
     }
 
     // read attenutaion model if exists

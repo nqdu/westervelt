@@ -25,21 +25,26 @@ void HeatSolver::build(const Mesh *mesh_in, const MaterialDatabase *matdb_in)
         mesh_->nbr_indices.data()
     );
 
+    // set initial enable_phys mask for each physics type
+    int nphys = static_cast<int>(MaterialType::SIZE);
+    for(int iph=0;iph<nphys;iph++) {
+        enable_phys[iph] = mesh_->has_material[iph];
+    }
+
+
     // build sparse matrix operator for heat equation
     spmat_ptr_ = std::make_unique<SpMatOpHeat>(*mesh_, *mat_db_);
-
-    // init mass matrix for heat equation
-    this -> initialize_mass_matrix_();
-
-    // read yaml file for heat equation
-
 }
 
 
 void HeatSolver::
 initialize_mass_matrix_() {
     // initialize the mass matrix for heat equation
-    rmass_ = pool_.addDevice<Real>("HeatSolver/rmass", ndof);
+    if(pool_.containsDevice("HeatSolver/rmass") == false) {
+        rmass_ = pool_.addDevice<Real>("HeatSolver/rmass", ndof);
+    } else {
+        rmass_ = pool_.getDevice<Real>("HeatSolver/rmass", ndof);
+    }
 
     // compute mass matrix
     std::vector<Real> h_rmass_vec(ndof, 0);

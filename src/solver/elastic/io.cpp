@@ -360,7 +360,7 @@ void ElasticSolver::
 finalize()
 {
     // save last slice if required
-    if(param.SAVE_ABS_FIELD) {
+    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> write_final_slice();
     }
 

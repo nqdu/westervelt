@@ -10,6 +10,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <fstream>
+#include <set>
 
 namespace WaveSem3D {
 
@@ -299,13 +300,13 @@ find_abs_elements_()
 
     // mask all is_abs if not enabled
     if(ABS_TYPE == 0) {
-        std::fill(is_abs.begin(), is_abs.end(), false);
-        std::fill(is_abs_xmax.begin(), is_abs_xmax.end(), false);
-        std::fill(is_abs_xmin.begin(), is_abs_xmin.end(), false);
-        std::fill(is_abs_ymax.begin(), is_abs_ymax.end(), false);
-        std::fill(is_abs_ymin.begin(), is_abs_ymin.end(), false);
-        std::fill(is_abs_zmax.begin(), is_abs_zmax.end(), false);
-        std::fill(is_abs_zmin.begin(), is_abs_zmin.end(), false);
+        std::fill(is_abs.begin(), is_abs.end(), 0);
+        std::fill(is_abs_xmax.begin(), is_abs_xmax.end(), 0);
+        std::fill(is_abs_xmin.begin(), is_abs_xmin.end(), 0);
+        std::fill(is_abs_ymax.begin(), is_abs_ymax.end(), 0);
+        std::fill(is_abs_ymin.begin(), is_abs_ymin.end(), 0);
+        std::fill(is_abs_zmax.begin(), is_abs_zmax.end(), 0);
+        std::fill(is_abs_zmin.begin(), is_abs_zmin.end(), 0);
     }
 }
 
@@ -337,17 +338,6 @@ find_free_surface_()
         for(int ix = 0; ix < nelemx; ix ++) {
             int ielem = icount + iz * nelemy * nelemx + iy * nelemx + ix;
             int iz1 = iz + izcount;
-            if(ix < NESIDE[0] || ix >= nelemx - NESIDE[1] ||
-                iy < NESIDE[2] || iy >= nelemy - NESIDE[3] || 
-                iz1 < NESIDE[4] || iz1 >= nelemz - NESIDE[5]) {
-                is_abs[ielem] = true;
-                if(ix < NESIDE[0]) is_abs_xmin[ielem] = true;
-                if(ix >= nelemx - NESIDE[1]) is_abs_xmax[ielem] = true;
-                if(iy < NESIDE[2]) is_abs_ymin[ielem] = true;
-                if(iy >= nelemy - NESIDE[3]) is_abs_ymax[ielem] = true;
-                if(iz1 < NESIDE[4]) is_abs_zmin[ielem] = true;
-                if(iz1 >= nelemz - NESIDE[5]) is_abs_zmax[ielem] = true;
-            }
 
             // add flags for free surface 
             int iside = find_face_side(iz,iy,ix,ilayer,ielem,
@@ -369,15 +359,147 @@ find_free_surface_()
     surface_map["free"] = free_surface; // add free surface to surface map
 }
 
+/**
+ * @brief build the wavefield discontinuity surface from mesh.yaml
+ *
+ * The settings live in physical_groups/discontinuity:
+ *
+ *   physical_groups:
+ *     discontinuity:
+ *       enabled: true
+ *       location:              # elements from each edge of the mesh to the box
+ *         x: [4, 4]
+ *         y: [4, 4]
+ *         z: [4, 4]
+ *       extrapolation: false
+ *
+ * `location` counts elements from the edge of the mesh inwards, so the surface is
+ * the outer boundary of the element box
+ *
+ *   ix in [x[0], nelemx - x[1]),  iy in [y[0], nelemy - y[1]),
+ *   iz in [z[0], nelemz - z[1])   (both ends inclusive in element indices below)
+ *
+ * Each face is stored as the (element, side) pair whose *element* owns it, and
+ * compute_jacobianSF() always orients a normal out of that element. Taking the
+ * faces from the elements inside the box therefore gives normals pointing out of
+ * the box; `extrapolation: true` instead names the same faces through the
+ * neighbouring elements outside the box, whose outward normals point into the
+ * box -- that is the normal reversal.
+ *
+ * Faces that the free surface already owns are dropped, so the two surfaces stay
+ * disjoint (they would otherwise be applied twice). That is why this runs after
+ * find_free_surface_().
+ */
 void MeshParams::
 find_discontinuity_surface_()
 {
-    // not implemented yet
+    using namespace constants;
     int myrank = mpi::rank();
-    if(myrank == 0) {
-        fmt::print("discontinuity surface is not implemented yet\n");
+
+    // pick the discontinuity entry of physical_groups. a missing key anywhere in
+    // the chain yields an undefined (falsy) node, so this needs no extra guard
+    auto config = YAML::LoadFile(IO::MESH_PAR_FILE);
+    const YAML::Node discon = config["physical_groups"]["discontinuity"];
+    if(!discon || !discon["enabled"] || !discon["enabled"].as<bool>()) {
+        if(myrank == 0) fmt::print("\nwavefield discontinuity is disabled, skip ...\n");
+        return;
     }
-    mpi::abort();
+
+    if(use_doubling_layer) {
+        // not implemented yet
+        if(myrank == 0) {
+            fmt::print("discontinuity surface in doubling layer is not implemented yet\n");
+        }
+        mpi::abort();
+    }
+
+    // read the box location and the normal convention
+    const auto &loc = discon["location"];
+    if(!loc) {
+        mpi::abort("discontinuity is enabled but its location is missing in " +
+                   IO::MESH_PAR_FILE + "!\n");
+    }
+    const bool extrapolation = discon["extrapolation"] &&
+                               discon["extrapolation"].as<bool>();
+
+    // the box in element indices, both ends inclusive, per direction (x,y,z)
+    const int nelemz = nelmnts / (nelemx * nelemy);
+    const int nelem[3] = {nelemx, nelemy, nelemz};
+    int lo[3], hi[3];
+    const char *dir_name[3] = {"x", "y", "z"};
+    for(int d = 0; d < 3; d ++) {
+        lo[d] = loc[dir_name[d]][0].as<int>();
+        hi[d] = nelem[d] - loc[dir_name[d]][1].as<int>() - 1;
+        if(lo[d] < 0 || hi[d] >= nelem[d] || lo[d] > hi[d]) {
+            mpi::abort(fmt::format(
+                "discontinuity: location {} = [{},{}] leaves no element in a mesh of {} "
+                "elements in that direction!\n",
+                dir_name[d], loc[dir_name[d]][0].as<int>(),
+                loc[dir_name[d]][1].as<int>(), nelem[d]));
+        }
+    }
+
+    if(myrank == 0) {
+        fmt::print("\nreading wavefield discontinuity information ...\n");
+        fmt::print("discontinuity box (element index, both ends included):\n");
+        for(int d = 0; d < 3; d ++) {
+            fmt::print("{} from {} to {}\n", dir_name[d], lo[d], hi[d]);
+        }
+        fmt::print("normal vector points {} the box\n",
+                   extrapolation ? "into" : "out of");
+    }
+
+    // faces the free surface already owns: the two surfaces must stay disjoint
+    std::set<std::tuple<int,int>> free_faces;
+    if(auto it = surface_map.find("free"); it != surface_map.end()) {
+        free_faces.insert(it->second.begin(), it->second.end());
+    }
+
+    auto elem_id = [&](const int *idx) {
+        return idx[2] * nelemy * nelemx + idx[1] * nelemx + idx[0];
+    };
+
+    // walk the box and keep the faces that sit on its shell
+    std::vector<std::tuple<int,int>> discon_surface;
+    int idx[3];
+    for(idx[2] = lo[2]; idx[2] <= hi[2]; idx[2] ++) {
+    for(idx[1] = lo[1]; idx[1] <= hi[1]; idx[1] ++) {
+    for(idx[0] = lo[0]; idx[0] <= hi[0]; idx[0] ++) {
+        // sides are ordered xmin,xmax,ymin,ymax,zmin,zmax
+        for(int iside = 0; iside < 6; iside ++) {
+            const int d = iside / 2;
+            const bool at_min = (iside % 2) == 0;
+            if(idx[d] != (at_min ? lo[d] : hi[d])) continue; // not on the shell
+
+            // the face as seen from inside the box, i.e. normal pointing outwards
+            const int ielem_in = elem_id(idx);
+            if(free_faces.count({ielem_in, iside})) continue; // the free surface owns it
+
+            if(!extrapolation) {
+                discon_surface.push_back({ielem_in, iside});
+                continue;
+            }
+
+            // extrapolation: name the same face through the element on the other
+            // side, so that its outward normal points into the box instead
+            int nbr[3] = {idx[0], idx[1], idx[2]};
+            nbr[d] += at_min ? -1 : 1;
+            if(nbr[d] < 0 || nbr[d] >= nelem[d]) continue; // box face is on the mesh edge
+            discon_surface.push_back({elem_id(nbr), at_min ? iside + 1 : iside - 1});
+        }
+    }}}
+
+    // find unique discontinuity faces and add to surface map
+    std::sort(discon_surface.begin(), discon_surface.end());
+    auto it = std::unique(discon_surface.begin(), discon_surface.end());
+    discon_surface.resize(std::distance(discon_surface.begin(), it));
+
+    if(myrank == 0) {
+        fmt::print("number of faces on the discontinuity surface = {}\n",
+                   discon_surface.size());
+    }
+
+    surface_map["discontinuity"] = discon_surface;
 }
 
 /**
@@ -425,6 +547,9 @@ initialize(int nspec_in)
     zmesh = View(zmesh_store_.data(), nelmnts, NCTRLEM);
 }
 
+/**
+ * @brief create material tables from mesh.yaml
+ */
 void MeshParams::
 create_material_tables_()
 {
@@ -635,8 +760,10 @@ read_mesh_file()
     // create absorbing layer flags
     this -> find_abs_elements_();
 
-    // find important surfaces
+    // find important surfaces. the discontinuity surface excludes whatever the
+    // free surface already owns, so it has to come second
     this -> find_free_surface_();
+    this -> find_discontinuity_surface_();
 
     // sync all procs
     mpi::barrier_all();

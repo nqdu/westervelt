@@ -99,10 +99,12 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // PML. Assemble each material's vp separately and take a per-material max.
     const int NMAT = static_cast<int>(mesh.elem_offset.size());
     std::vector<Real> vpmax_mat(NMAT, 0.0), vpmax_mat_glob(NMAT, 0.0);
-    for(auto &item : *this) {
-        int id = static_cast<int>(item.first);
+    for(int id = 0; id < NMAT_MAX; id ++) {
+        auto &mat = map_[id];
+        if(mat == nullptr) continue;
+
         // assemble this material's vp into its element range
-        item.second->assemble_global_properties(mesh.elem_offset[id], "vp", vp.data_handle());
+        mat->assemble_global_properties(mesh.elem_offset[id], "vp", vp.data_handle());
         Real vmax = 0.0;
         for(int e = mesh.elem_offset[id]; e < mesh.elem_offset[id] + mesh.elem_counts[id]; e++) {
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {

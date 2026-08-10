@@ -26,7 +26,11 @@ namespace WaveSem3D
  *
  *  - COLLATED   (layout == 0): every time step is saved. Steps are batched
  *    `nt_dump` at a time into one (nt_dump, item) block to amortise I/O; the
- *    last block is short when nt % nt_dump != 0. Call write()/read() once
+ *    last block is short when nt % nt_dump != 0, so the file is exactly
+ *    nstep * item reals -- blocking is an I/O device that overlaps transfers
+ *    with compute, it is not part of the on-disk format and never pads it.
+ *    A file written elsewhere therefore just holds nstep records back to back,
+ *    whatever nt_dump the run happens to use. Call write()/read() once
  *    **per step**. read() walks forward ('F') or backward ('B') in time,
  *    picked at open().
  *
@@ -70,7 +74,13 @@ public:
 
     /**
      * @brief Open a per-rank file for async I/O.
-     * @param item        per-step element count for this rank (n)
+     *
+     * `item == 0` is legal: a rank that owns no part of the field opens no file
+     * and allocates no buffer, and every later write()/read() only advances the
+     * step counter. Ranks can therefore keep calling this class in lockstep even
+     * when the field is empty on some of them.
+     *
+     * @param item        per-step element count for this rank (n), 0 if none
      * @param filename    base path (one file per rank: "<filename>.rank.<id>")
      * @param nstep       total number of time steps
      * @param nstep_dump  steps batched per block / decimation interval
@@ -120,6 +130,7 @@ private:
 
     void wait_io_();         // drain every in-flight row request
     void wait_row_(int r);   // drain only row r's request
+    int  rows_in_block_(int b) const; // valid rows of block b (the last one is short)
     // Issue one async read/write per row of buf_cpu for block b (0-based).
     void start_block_io_(int b, bool is_write);
     int64_t calc_offset_(int b) const;  // byte offset of block b (0-based) in this rank's file

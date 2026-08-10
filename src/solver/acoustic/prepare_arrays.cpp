@@ -15,41 +15,6 @@
 
 namespace WaveSem3D {
 
-void NewmarkFluid::init_pml(int nspec_abs)
-{
-    using constants::NDIM;
-    using constants::NGLLEM;
-    int N = NGLLEM;
-    if(gpu::GPU_MODE) {
-        N = gpu::NGLL3PAD;
-    }
-
-    pml_grad_prev = pool_.addDevice<Real>("NewmarkFluid/pml_grad_prev", nspec_abs, NDIM, N);
-    pml_M_rhs = pool_.addDevice<Real>("NewmarkFluid/pml_M_rhs", nspec_abs, NDIM, N);
-    pml_M_rhs_prev = pool_.addDevice<Real>("NewmarkFluid/pml_M_rhs_prev", nspec_abs, NDIM, N);
-    pml_time_coef = pool_.addDevice<Real>("NewmarkFluid/pml_time_coef", nspec_abs, 3, NDIM, N);
-
-    detail::fill(pml_grad_prev, 0);
-    detail::fill(pml_M_rhs, 0);
-    detail::fill(pml_M_rhs_prev, 0);
-    detail::fill(pml_time_coef, 0);
-}
-
-void NewmarkFluid::init_att(int nspec)
-{
-    constexpr int NSLS = MaterialBase::NSLS;
-    int N = constants::NGLLEM;
-    if(gpu::GPU_MODE) {
-        N = gpu::NGLL3PAD;
-    }
-
-    mem_coef = pool_.addDevice<Real>("NewmarkFluid/mem_coef", NSLS, 3);
-    att_div_prev = pool_.addDevice<Real>("NewmarkFluid/att_div_prev", nspec, N);
-
-    detail::fill(mem_coef, 0);
-    detail::fill(att_div_prev, 0);
-}
-
 void RKFluid::init_pml(int nspec_abs)
 {
     using namespace constants;
@@ -74,7 +39,6 @@ void RKFluid::init_pml(int nspec_abs)
     pml_mem_dM = View(dy_ptr + pml_mem_dN.size(), nspec_abs, NDIM, NDIM, N);
     pml_mem_N_rk = View(yrk_ptr, nspec_abs, NDIM, dim2, N);
     pml_mem_M_rk = View(yrk_ptr + pml_mem_N_rk.size(), nspec_abs, NDIM, NDIM, N);
-    detail::fill(pml_time_coef, 0);
 }
 
 /**
@@ -143,9 +107,9 @@ void AcousticSolver::prepare_arrays()
         N = gpu::NGLL3PAD;
     }
 
-    if(param.TIME_SCHEME == 1) {
+    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         // set unique_ptr for newmark data and map chi/dchi/ddchi onto its vectors
-        nk_ptr = std::make_unique<NewmarkFluid>(ndof);
+        nk_ptr = std::make_unique<NewmarkTimeScheme>(ndof);
         chi = View(nk_ptr->u.data_handle(), ndof);
         dchi = View(nk_ptr->v.data_handle(), ndof);
         ddchi = View(nk_ptr->a.data_handle(), ndof);
@@ -212,14 +176,17 @@ void AcousticSolver::prepare_arrays()
     // attenuation memory variables
     if(mat_fluid_->ATTENUATION) {
         constexpr int NSLS = MaterialBase::NSLS;
-        nk_ptr->init_att(nspec);
         att_mem_eps = pool_.addDevice<Real>("AcousticSolver/att_mem_eps", nspec, NSLS, 1, N);
+        mem_coef = pool_.addDevice<Real>("AcousticSolver/mem_coef", NSLS, 3);
+        att_div_prev = pool_.addDevice<Real>("AcousticSolver/att_div_prev", nspec, N);
         detail::fill(att_mem_eps, 0);
+        detail::fill(mem_coef, 0);
+        detail::fill(att_div_prev, 0);
 
         if(mat_db_ != nullptr && mat_db_->HAS_ATT) {
             std::vector<Real> h_mem_coef_vec(NSLS * 3, (Real)0.0);
             compute_visco_conv_coefs(NSLS, mat_db_->w_sls.data(), param.dt, h_mem_coef_vec.data());
-            detail::deep_copy(nk_ptr->mem_coef, View(h_mem_coef_vec.data(), NSLS, 3));
+            detail::deep_copy(mem_coef, View(h_mem_coef_vec.data(), NSLS, 3));
         }
     }
 
@@ -242,7 +209,7 @@ void AcousticSolver::prepare_boundary_conditions()
 
     bc_ptr->initialize(
         *mesh_, static_cast<int>(MaterialType::FLUID),
-        param.SIMU_TYPE, param.SAVE_FWD, 1
+        param.SIMU_TYPE, (param.SAVE_STATE == CheckpointOption::SUBSAMPLE), 1
     );
     bc_ptr->prepare_arrays(h_conn);
 }
@@ -330,18 +297,21 @@ void AcousticSolver::prepare_pml_coefs()
     detail::fill(pml_grad, (Real)0.0);
     
     // allocate space for rk/newmark variables in PML
-    if(param.TIME_SCHEME == 1) {
-        nk_ptr->init_pml(nspec_abs);
+    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+        pml_time_coef = pool_.addDevice<Real>("AcousticSolver/pml_time_coef", nspec_abs, 3, NDIM, N);
+        pml_M_rhs = pool_.addDevice<Real>("AcousticSolver/pml_M_rhs", nspec_abs, NDIM, N);
         pml_mem_M = pool_.addDevice<Real>("AcousticSolver/pml_mem_M", nspec_abs, NDIM, N);
         pml_mem_N = pool_.addDevice<Real>("AcousticSolver/pml_mem_N", nspec_abs, dim1, N);
+        detail::fill(pml_time_coef, 0);
+        detail::fill(pml_M_rhs, 0);
         detail::fill(pml_mem_M, 0);
         detail::fill(pml_mem_N, 0);
     }
     else {
         rk_ptr->init_pml(nspec_abs);
 
-        rk_ptr->pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
-        detail::fill(rk_ptr->pml_time_coef, 0);
+        pml_time_coef = pool_.addDevice<Real>("AcousticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
+        detail::fill(pml_time_coef, 0);
     }
 
     // temporary host arrays
@@ -349,7 +319,7 @@ void AcousticSolver::prepare_pml_coefs()
     pml_spatial_vec.resize(nspec_abs * NDIM * 2 * NGLLEM, (Real)0.0);
     View<Real,4> pml_spatial(pml_spatial_vec.data(), nspec_abs, NDIM, 2, NGLLEM);
     View<Real,4> pml_bak;
-    if(param.TIME_SCHEME == 1) {
+    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         pml_bak_vec.resize(nspec_abs * 3 * NDIM * NGLLEM, (Real)0.0);
         pml_bak = View(pml_bak_vec.data(), nspec_abs, 3, NDIM, NGLLEM);
     }
@@ -371,7 +341,7 @@ void AcousticSolver::prepare_pml_coefs()
         if(!mesh_->is_abs[iel]) continue;
         int iel_abs = mesh_->g2abs_map[iel];
 
-        if(param.TIME_SCHEME == 1) {
+        if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
             get_pml_conv_coefs(
                 iel_abs,*mat_db_,param.dt,
                 &pml_bak(ispec_abs,0,0,0)
@@ -401,12 +371,7 @@ void AcousticSolver::prepare_pml_coefs()
     // copy to device
     detail::deep_copy2D(Rtrans, h_Rtrans);
     detail::deep_copy2D(Rsum, h_Rsum);
-    if(param.TIME_SCHEME == 1) {
-        detail::deep_copy2D(nk_ptr->pml_time_coef, pml_bak);
-    }
-    else {
-        detail::deep_copy2D(rk_ptr->pml_time_coef, pml_bak);
-    }
+    detail::deep_copy2D(pml_time_coef, pml_bak);
 }
 
 } // namespace WaveSem3D

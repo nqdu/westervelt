@@ -25,22 +25,24 @@ void AcousticSolver::compute_displ()
             nspec_used_pml = cnt_pml_inner_;
         }
 
-        const auto &wd_bc = bc_ptr->discontinuity_bc;
-        kernels::compute_displ_ac(
+        const auto &wd_bc = bc_ptr->weak_discontinuity();
+        kernels::compute_displ_ac<false>(
             chi,mat_fluid_->d_xrho,
             mesh_->d_jacomat,conn,
             wd_bc.elem_lookup,wd_bc.conn,
             View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-            displ, pml_grad, ispec_start, nspec_used, elem_offset_,
-            0,false,gpu::GPU_MODE
+            pml_time_coef, Rsum, Rtrans,
+            displ, pml_grad, pml_mem_N,ispec_start, nspec_used, elem_offset_,
+            0,gpu::GPU_MODE
         );
-        if(keep_pml) kernels::compute_displ_ac(
+        if(keep_pml) kernels::compute_displ_ac<true>(
             chi,mat_fluid_->d_xrho,
             mesh_->d_jacomat,conn,
             wd_bc.elem_lookup,wd_bc.conn,
             View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-            displ, pml_grad, ispec_start_pml, nspec_used_pml, elem_offset_,
-            offset_pml, true,gpu::GPU_MODE
+            pml_time_coef, Rsum, Rtrans,
+            displ, pml_grad, pml_mem_N,ispec_start_pml, nspec_used_pml, elem_offset_,
+            offset_pml,gpu::GPU_MODE
         );
     }
 }
@@ -61,24 +63,26 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
     }
 
-    const auto &wd_bc = bc_ptr->discontinuity_bc;
+    const auto &wd_bc = bc_ptr->weak_discontinuity();
 
     // compute displacement (gradient of chi) at regular and PML elements
-    kernels::compute_displ_ac(
+    kernels::compute_displ_ac<false>(
         chi,mat_fluid_->d_xrho,
         mesh_->d_jacomat,conn,
         wd_bc.elem_lookup,wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-        displ, pml_grad, ispec_start, nspec_used, elem_offset_,
-        0,false,gpu::GPU_MODE
+        pml_time_coef, Rsum, Rtrans,
+        displ, pml_grad, pml_mem_N,ispec_start, nspec_used, elem_offset_,
+        0,gpu::GPU_MODE
     );
-    if(keep_pml) kernels::compute_displ_ac(
+    if(keep_pml) kernels::compute_displ_ac<true>(
         chi,mat_fluid_->d_xrho,
         mesh_->d_jacomat,conn,
         wd_bc.elem_lookup,wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-        displ, pml_grad, ispec_start_pml, nspec_used_pml, elem_offset_,
-        offset_pml, true,gpu::GPU_MODE
+        pml_time_coef, Rsum, Rtrans,
+        displ, pml_grad, pml_mem_N,ispec_start_pml, nspec_used_pml, elem_offset_,
+        offset_pml,gpu::GPU_MODE
     );
 
     // compute internal forces
@@ -88,11 +92,11 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         gpu::GPU_MODE
     );
     if(keep_pml) kernels::compute_pml_force_ac(
-        mat_fluid_->d_xrho, nk_ptr->pml_time_coef, 
+        pml_time_coef, 
         Rsum, Rtrans, mesh_->d_jacodet, mesh_->d_jacomat, conn, 
-        pml_grad, nk_ptr->pml_grad_prev,
-        pml_mem_N,pml_mem_M, 
-        nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev,
+        displ,
+        pml_mem_M, 
+        pml_M_rhs,
         ddchi, ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,
         gpu::GPU_MODE
     );

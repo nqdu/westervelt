@@ -122,6 +122,9 @@ private:
     // find discontinuity elements
     void find_internal_discon_();
 
+    // load the boundary surfaces listed in external_boundary_groups.dat
+    void read_boundary_surfaces_();
+    
     // find important surfaces, used only for internal mesh generation, not used for external mesh
     void find_abs_elements_();
     void find_free_surface_();

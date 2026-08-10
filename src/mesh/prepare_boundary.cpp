@@ -2,6 +2,7 @@
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
 #include "mesh/MaterialType.hpp"
+#include "share/io/IO.hpp"
 
 #include <tuple>
 
@@ -55,6 +56,49 @@ find_abs_inner_nodes()
         bdry_inner.nodes_id(ipt, 1) = std::get<1>(temp[ipt]);
     }
     bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
+}
+
+/**
+ * @brief split boundary surface into sub-surfaces for each physics type, e.g. free => free_ac/el/poro/heat
+ * @param name name of the boundary surface
+ * @param bdry 
+ */
+void Mesh::
+split_bdry_surface(const std::string &name, BoundaryFaces &bdry)
+{
+    // load module
+    using namespace constants;
+
+    // sort the faces by element index
+    bdry.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
+
+    // now split the faces into sub-surfaces for each physics type
+    auto &face_ptr = bdry.face_ptr;
+    for(int iphy = 0; iphy < (int)MaterialType::SIZE; iphy ++){
+        int istart = face_ptr[iphy];
+        int iend = face_ptr[iphy+1];
+        if(iend == istart) continue; // no faces for this physics type
+
+        // new name
+        std::string key = name + "_" + IO::PHYSICS_SUFFIX[iphy];
+        boundary_surfaces[key] = BoundaryFaces();
+        auto &bdry_phy = boundary_surfaces[key];
+        int nfaces_phy = iend - istart;
+        bdry_phy.initialize(nfaces_phy);
+
+        // copy data
+        for(int iface = 0; iface < nfaces_phy; iface ++){
+            int ic = istart + iface;
+            bdry_phy.face_ielem[iface] = bdry.face_ielem[ic];
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++){
+                bdry_phy.gll_nodes(iface,igll2) = bdry.gll_nodes(ic,igll2);
+                bdry_phy.jacoSFw(iface,igll2) = bdry.jacoSFw(ic,igll2);
+                for(int idim = 0; idim < NDIM; idim ++){
+                    bdry_phy.norm(iface,igll2,idim) = bdry.norm(ic,igll2,idim);
+                }
+            }
+        }
+    }
 }
 
 

@@ -385,16 +385,18 @@ write()
     }
 
     // write databases
-    for(auto &item : map_){
+    for(int mat_id = 0; mat_id < NMAT_MAX; mat_id ++){
+        auto &mat = map_[mat_id];
+        if(mat == nullptr) continue;
+
         // rescale to physical units before writing
-        item.second->rescale(false);
-        item.second->write_gll();
+        mat->rescale(false);
+        mat->write_gll();
 
         // rescale back to non-dimensional units
-        item.second->rescale(true);
+        mat->rescale(true);
 
         // check material type
-        int mat_id = item.first;
         has_mat[mat_id] = true;
     }
     mpi::barrier_all();
@@ -562,11 +564,12 @@ read()
     }
 
     // read gll model
-    for(auto &item : map_){
-        item.second->read_gll();
+    for(auto &mat : map_){
+        if(mat == nullptr) continue;
+        mat->read_gll();
 
         // what we've read is in physical units, rescale to non-dimensional units
-        item.second->rescale(true);
+        mat->rescale(true);
     }
     
     // clean up

@@ -244,11 +244,14 @@ setup_sources_receivers(const SeisOBS &system)
     mpi::barrier_all();
 }
 
+/**
+ * @brief Prepare checkpoint for forward/backward simulation, including creating the directory and opening the files
+ */
 void ElasticSolver::
-prepare_checkpoint_files()
+prepare_checkpointing()
 {
-    // do nothing if neither SAVE_FWD nor SAVE_ABS_FIELD is on
-    if(param.SAVE_FWD == false && param.SAVE_ABS_FIELD == false) {
+    // do nothing if no forward state is saved
+    if(param.SAVE_STATE == CheckpointOption::NONE) {
         return;
     }
 
@@ -272,9 +275,15 @@ prepare_checkpoint_files()
     }
     char order = (mode == 'w') ? 'F' : 'B';
 
+    // get no. of time steps to save
+    int nstage = 1;
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
+        nstage = rk_ptr->nstages;
+    }
+
     // when caching ABS field, we need to create the files
     int phys_id = static_cast<int>(MaterialType::SOLID);
-    if(param.SAVE_ABS_FIELD) {
+    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
 
         // create interfaces
         auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
@@ -305,16 +314,14 @@ prepare_checkpoint_files()
         wfio_ptr -> open(
             item,
             file.data(),
-            param.nt,
-            param.NT_SAMP,
+            param.nt * nstage,
+            param.NT_SAMP * nstage, // steps per block
             mode,
             0,   // collated
             order
         );
     }
-
-    // check SAVE_FWD case (decimated: one snapshot per NT_SAMP steps)
-    if(param.SAVE_FWD) {
+    else if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
         // initialize
         std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         wfio_ptr-> open(
@@ -326,6 +333,30 @@ prepare_checkpoint_files()
             1,   // decimated
             order
         );
+    }
+    else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
+        // write the whole state every NT_SAMP steps, not implemented yet
+        size_t item = ndof * NDIM * 3; // displ,veloc,accel
+        if(mat_solid_->ATTENUATION) {
+            item += att_mem_eps.size(); // add attenuation memory variables 
+        }
+        if(mesh_->ENABLE_PML) {
+            item += pml_mem_N.size() + pml_mem_M.size() + 
+                    pml_grad.size() + pml_M_rhs.size(); // add PML memory variables
+        }
+        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
+        wfio_ptr-> open(
+            (int64_t)item,
+            file.data(),
+            param.nt,
+            param.NT_SAMP,
+            mode,
+            1,   // decimated
+            order
+        );
+    }
+    else {
+        throw std::runtime_error("Error: Unknown SAVE_STATE option");
     }
 }
 
@@ -349,19 +380,19 @@ initialize()
     // initialize params 
     param.initialize();
 
-    // create checkpoint files if required
-    this -> prepare_checkpoint_files();
-
     // prepare simulation arrays
     this -> prepare_arrays();
+
+    // create checkpoint files if required
+    this -> prepare_checkpointing();
 
     // read adjoint sources if adjoint simulation
     if(param.SIMU_TYPE == 'A') {
         this -> read_adj_source();
     }
 
-    // read final slice if backward simulation with SAVE_ABS_FIELD
-    if(param.SIMU_TYPE == 'B' && param.SAVE_ABS_FIELD) {
+    // read final slice if backward simulation reconstructs from the abs field
+    if(param.SIMU_TYPE == 'B' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> read_final_slice();
     }
 

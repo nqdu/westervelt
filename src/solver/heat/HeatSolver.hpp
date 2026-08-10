@@ -53,7 +53,7 @@ public:
     std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> enable_phys; // has_material[mat_type] = 1 if this material type is used in this mesh
 
     View<int,2> conn; // connectivity for heat equation, copy from mesh.conn, shape(nelmnts,NGLLEM)
-    View<Real,1> temperature; // temperature field, shape(ndof)
+    View<Real,1> theta; // perturbation of temperature field (theta = T - T0) shape(ndof)
 
 
 public:

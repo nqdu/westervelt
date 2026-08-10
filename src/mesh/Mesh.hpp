@@ -233,6 +233,8 @@ public:
     // PML inner nodes
     void find_abs_inner_nodes();
 
+    void split_bdry_surface(const std::string &name, BoundaryFaces &bdry);
+
     // PML physical exterior boundary surface
     void prepare_pml_physical_bdry();
     

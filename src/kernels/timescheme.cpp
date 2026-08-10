@@ -98,15 +98,20 @@ void newmark_update(
     Real dtover2 = dt * (Real)0.5;
     size_t n = u.size();
     if(istage == 0) {
+        Real *__restrict a_ptr = a.data_handle();
+        Real *__restrict v_ptr = v.data_handle();
+        Real *__restrict u_ptr = u.data_handle();
         for(size_t i = 0; i < n; i++){
-            v(i) += dtover2 * a(i);
-            u(i) += dt * v(i);
-            a(i) = (Real)0.0; // reset acceleration for the next stage
+            v_ptr[i] += dtover2 * a_ptr[i];
+            u_ptr[i] += dt * v_ptr[i];
+            a_ptr[i] = (Real)0.0; // reset acceleration for the next stage
         }
     }
     else {
+        const Real *__restrict a_ptr = a.data_handle();
+        Real *__restrict v_ptr = v.data_handle();
         for(size_t i = 0; i < n; i++){
-            v(i) += dtover2 * a(i);
+            v_ptr[i] += dtover2 * a_ptr[i];
         }
     }
 }

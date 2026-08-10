@@ -50,11 +50,15 @@ TEST(AcousticPhysics, ComputeDisplAcProducesGradient)
     View<int,2> conn_wd(nullptr, 0, 0);
     View<Real,2> chi_wd(nullptr, 0, 0);
     View<Real,3> pml_chi_grad(nullptr, 0, 0, 0);
+    View<Real,3> pml_mem_N(nullptr, 0, 0, 0);
+    View<Real,4> pml_time_coef(nullptr, 0, 0, 0, 0);
 
-    kernels::compute_displ_ac(
+    kernels::compute_displ_ac<false>(
         chi, xrho, jacomat, conn, 
-        elem_look_up_wd, conn_wd, chi_wd, 
-        displ, pml_chi_grad, 0, nspec, 0, 0, false);
+        elem_look_up_wd, conn_wd, chi_wd,
+        pml_time_coef, View<Real,3>(nullptr, 0, 0, 0), View<Real,3>(nullptr, 0, 0, 0),
+        displ, pml_chi_grad, pml_mem_N, 
+        0, nspec, 0, 0, false);
 
     // For a constant chi field with identity Jacobian, gradient should be zero
     for(int q = 0; q < NGLLEM; ++q) {

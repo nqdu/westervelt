@@ -564,10 +564,10 @@ compute_global_att_ref(const Mesh &mesh)
 void MaterialDatabase::
 create_attenuation_arrays()
 {
-    for(auto &item : map_){
-        int mat_id = item.first;
+    for(int mat_id = 0; mat_id < NMAT_MAX; mat_id ++){
+        if(map_[mat_id] == nullptr) continue;
         if(mat_id == static_cast<int>(MaterialType::SOLID) ){
-            auto mat_elastic = dynamic_cast<MaterialSolid*>(item.second.get());
+            auto mat_elastic = dynamic_cast<MaterialSolid*>(map_[mat_id].get());
             if(mat_elastic -> ATTENUATION){
                 mat_elastic -> compute_att_model(
                     tau_ref_sls.data(),
@@ -576,7 +576,7 @@ create_attenuation_arrays()
             }
         }
         else if(mat_id == static_cast<int>(MaterialType::FLUID) ){
-            auto mat_fluid = dynamic_cast<MaterialFluid*>(item.second.get());
+            auto mat_fluid = dynamic_cast<MaterialFluid*>(map_[mat_id].get());
             if(mat_fluid -> ATTENUATION){
                 mat_fluid -> compute_att_model(
                     tau_ref_sls.data(),

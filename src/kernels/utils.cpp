@@ -111,14 +111,14 @@ void fill_abs_buffer(
         int inode = conn(ispec,igll3);
         for(int icomp = 0; icomp < ncomp; icomp ++) {
             if(write) {
-                field_abs_inner(ipt,0,icomp) = f0(inode,icomp);
-                field_abs_inner(ipt,1,icomp) = f1(inode,icomp);
-                field_abs_inner(ipt,2,icomp) = f2(inode,icomp);
+                field_abs_inner(ipt,icomp,0) = f0(inode,icomp);
+                field_abs_inner(ipt,icomp,1) = f1(inode,icomp);
+                field_abs_inner(ipt,icomp,2) = f2(inode,icomp);
             }
             else {
-                f0(inode,icomp) = field_abs_inner(ipt,0,icomp);
-                f1(inode,icomp) = field_abs_inner(ipt,1,icomp);
-                f2(inode,icomp) = field_abs_inner(ipt,2,icomp);
+                f0(inode,icomp) = field_abs_inner(ipt,icomp,0);
+                f1(inode,icomp) = field_abs_inner(ipt,icomp,1);
+                f2(inode,icomp) = field_abs_inner(ipt,icomp,2);
             }
         }
     }

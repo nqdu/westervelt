@@ -10,9 +10,8 @@ namespace kernels {
 
 namespace {
 
-__global__ void newmark_update_kernel(
-    int istage,
-    Real dt,
+__global__ void newmark_update_kernel_0(
+    Real dt,Real dtover2,
     Real *__restrict u, 
     Real *__restrict v, 
     Real *__restrict a,
@@ -21,17 +20,23 @@ __global__ void newmark_update_kernel(
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if(i < n) {
-        Real dtover2 = dt * (Real)0.5;
-        if(istage == 0) {
-            v[i] += dtover2 * a[i];
-            u[i] += dt * v[i];
-            a[i] = (Real)0.0; // reset acceleration for the next stage
-        }
-        else {
-            v[i] += dtover2 * a[i];
-        }
+        v[i] += dtover2 * a[i];
+        u[i] += dt * v[i];
+        a[i] = (Real)0.0; // reset acceleration for the next stage
     }
+}
 
+__global__ void newmark_update_kernel_1(
+    Real dtover2,
+    Real *__restrict v, 
+    Real *__restrict a,
+    int n
+)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) {
+        v[i] += dtover2 * a[i];
+    }
 }
 
 __global__ void newmark_implicit_predict_kernel(
@@ -41,8 +46,9 @@ __global__ void newmark_implicit_predict_kernel(
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if(i < n) {
-        u[i] += dt * v[i] + cu * a[i]; // uses old v[i]
-        v[i] += cv * a[i];
+        Real a_i = a[i];
+        u[i] += dt * v[i] + cu * a_i; // uses old v[i]
+        v[i] += cv * a_i;
     }
 }
 
@@ -53,30 +59,37 @@ __global__ void newmark_implicit_correct_kernel(
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if(i < n) {
-        u[i] += cu * a[i];
-        v[i] += cv * a[i];
+        Real a_i = a[i];
+        u[i] += cu * a_i;
+        v[i] += cv * a_i;
     }
 }
 
-__global__ void RK_update_kernel(
-    int iphase,
+__global__ void RK_update_kernel_1(
     Real dt,
-    Real *__restrict y,
     Real *__restrict y_rk,
     Real *__restrict dy,
     Real alpha,
+    int n
+)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) {
+        y_rk[i] = alpha * y_rk[i] + dt * dy[i];
+    }
+}
+
+__global__ void RK_update_kernel_2(
+    Real dt,
+    Real *__restrict y,
+    Real *__restrict y_rk,
     Real beta,
     int n
 )
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if(i < n) {
-        if(iphase == 1) {
-            y_rk[i] = alpha * y_rk[i] + dt * dy[i];
-        }
-        else {
-            y[i] += beta * y_rk[i];
-        }
+        y[i] += beta * y_rk[i];
     }
 }
 
@@ -111,8 +124,15 @@ void newmark_update_gpu(
 
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
-    newmark_update_kernel<<<numBlocks, blockSize, 0, stream>>>(
-        istage, dt, u.data_handle(), v.data_handle(), a.data_handle(), n);
+    Real dtover2 = dt * (Real)0.5;
+    if(istage == 0) {
+        newmark_update_kernel_0<<<numBlocks, blockSize, 0, stream>>>(
+            dt, dtover2, u.data_handle(), v.data_handle(), a.data_handle(), n);
+    }
+    else {
+        newmark_update_kernel_1<<<numBlocks, blockSize, 0, stream>>>(
+            dtover2, v.data_handle(), a.data_handle(), n);
+    }
 }
 
 /// @brief implicit Newmark predictor (device); see kernels/timescheme.hpp for semantics
@@ -183,8 +203,14 @@ void RK_update_gpu(
 
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
-    RK_update_kernel<<<numBlocks, blockSize, 0, stream>>>(
-        iphase, dt, y.data_handle(), y_rk.data_handle(), dy.data_handle(), alpha, beta, n);
+    if(iphase == 1) {
+        RK_update_kernel_1<<<numBlocks, blockSize, 0, stream>>>(
+            dt, y_rk.data_handle(), dy.data_handle(), alpha, n);
+    }
+    else {
+        RK_update_kernel_2<<<numBlocks, blockSize, 0, stream>>>(
+            dt, y.data_handle(), y_rk.data_handle(), beta, n);
+    }
 }
 
 } // namespace kernels

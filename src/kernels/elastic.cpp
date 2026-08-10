@@ -8,17 +8,25 @@ namespace WaveSem3D
 namespace kernels
 {
 
+using constants::NGLLEM;
+using constants::NDIM;
+
 // gpu declare
+template<bool PML>
 void compute_strain_el_gpu(View<const Real,2> displ,
                        View<const Real,4> jacomat,
                        View<const int,2>  conn,
                        View<const int,1> elem_look_up_wd,
                        View<const int,2> conn_wd,
                        View<const Real,3> displ_wd,
-                       View<Real,3>       strain,
-                       View<Real,4>       pml_grad,
-                       int ispec_start, int nspec_used, 
-                       int offset, int offset_pml,bool PML)
+                       View<const Real,4> pml_time_coef,
+                       View<const Real,3> Rsum,
+                       View<const Real,3> Rtrans,
+                       View<Real,3> strain,
+                       View<Real,4> pml_grad,
+                       View<Real,4> pml_mem_N,
+                       int ispec_start, int nspec_used,
+                       int offset, int offset_pml)
 #ifndef USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
 {}
 #else
@@ -42,6 +50,107 @@ void compute_internal_force_el_gpu(
 #endif
 
 /**
+ * @brief update pml memory variable N using grad and grad_prev, then save grad to grad_prev for next time step.
+ * @param grad shape (nspec_abs, NDIM, NDIM, NGLLEM) gradient of shape function in PML at current time step
+ * @param grad_prev shape (nspec_abs, NDIM, NDIM, NGLLEM) gradient of shape function in PML at previous time step
+ * @param coef shape (nspec_abs, 3, NDIM, NGLLEM) PML time coefficients, coef(ie, 0, idim, q) is the coefficient for N at current time step, coef(ie, 1, idim, q) is the coefficient for grad_prev, coef(ie, 2, idim, q) is the coefficient for grad
+ * @param N shape (nspec_abs, NDIM, NDIM/NDIM^2, NGLLEM) PML memory variable to be updated
+ */
+static inline void update_pml_N(
+    int ie, int q,
+    const Real grad[NDIM][NDIM][NGLLEM],
+    View<Real,4> grad_prev,
+    View<const Real,4> coef,
+    View<Real,4> N
+)
+{
+#ifndef USE_CURVSYS
+    for(int i=0;i<NDIM;++i) {
+    for(int j=0;j<NDIM;++j) {
+        N(ie,i,j,q) = coef(ie,0,j,q) * N(ie,i,j,q) +
+                      coef(ie,1,j,q) * grad_prev(ie,i,j,q) +
+                      coef(ie,2,j,q) * grad[i][j][q];
+        grad_prev(ie,i,j,q) = grad[i][j][q];
+    }}
+#else
+    for(int l = 0; l < NDIM; l ++) {
+    for(int i = 0; i < NDIM; i ++) {
+    for(int j = 0; j < NDIM; j ++) {
+        int idx = i*NDIM + j;
+        N(ie,l,idx,q) =  coef(ie,0,l,q) * N(ie,l,idx,q) +
+                         coef(ie,1,l,q) * grad_prev(ie,i,j,q) +
+                         coef(ie,2,l,q) * grad[i][j][q];
+    }}}
+    for(int i = 0; i < NDIM; i ++) {
+    for(int j = 0; j < NDIM; j ++) {
+        grad_prev(ie,i,j,q) = grad[i][j][q];
+    }}
+
+#endif
+}
+
+/**
+ * @brief Compute the symmetric strain tensor at every GLL point of one PML
+ *        element, vectorised over the NGLLEM (q) dimension.
+ *
+ * Whole-element replacement for the former per-q, 9-scalar-reference version.
+ * Each tensor component is a pure element-wise expression in q, and q is the
+ * contiguous (fastest) index of every View, so the inner loops vectorise. The
+ * result is written to grad0[i][j][q] (already symmetrised on the off-diagonal).
+ * update_pml_N() must have run for all q before this is called: it reads Ne.
+ */
+static inline void
+compute_pml_grad(
+    int ie,
+    View<Real,4> Ne,
+    View<const Real,3> Rs,
+    View<const Real,3> Rt,
+    View<Real,4> grad,
+    Real grad0[NDIM][NDIM][NGLLEM]
+)
+{
+    using constants::NDIM;
+    using constants::NGLLEM;
+
+#ifndef USE_CURVSYS
+    // component (i,j): grad0[i][j][q] = grad(ie,i,j,q)*Rs(ie,j,q) + Ne(ie,i,j,q)*Rt(ie,j,q)
+    for(int i = 0; i < NDIM; ++i) {
+    for(int j = 0; j < NDIM; ++j) {
+        const Real* __restrict g  = &grad0[i][j][0];
+        const Real* __restrict n  = &Ne(ie,i,j,0);
+        const Real* __restrict rs = &Rs(ie,j,0);
+        const Real* __restrict rt = &Rt(ie,j,0);
+        Real* __restrict out = &grad0[i][j][0];
+        for(int q = 0; q < NGLLEM; ++q) {
+            out[q] = g[q] * rs[q] + n[q] * rt[q];
+        }
+    }}
+#else
+    // grad0[a][b] = sum_p Rs(ie,a*NDIM+p,q) * grad(ie,b,p,q)
+    //             + sum_l sum_p Rt(ie,(l*NDIM+a)*NDIM+p,q) * Ne(ie,l,b*NDIM+p,q)
+    for(int a = 0; a < NDIM; ++a) {
+    for(int b = 0; b < NDIM; ++b) {
+        Real* __restrict out = &grad0[a][b][0];
+        for(int q = 0; q < NGLLEM; ++q) out[q] = Real(0);
+
+        // Rs shape(nspec_abs, NDIM^2, NGLLEM)
+        for(int p = 0; p < NDIM; ++p) {
+            const Real* __restrict rs = &Rs(ie,a*NDIM+p,0);
+            const Real* __restrict g  = &grad(ie,b,p,0);
+            for(int q = 0; q < NGLLEM; ++q) out[q] += rs[q] * g[q];
+        }
+        // Rt shape(nspec_abs, NDIM^3, NGLLEM)
+        for(int l = 0; l < NDIM; ++l) {
+        for(int p = 0; p < NDIM; ++p) {
+            const Real* __restrict rt = &Rt(ie,(l*NDIM+a)*NDIM+p,0);
+            const Real* __restrict n  = &Ne(ie,l,b*NDIM+p,0);
+            for(int q = 0; q < NGLLEM; ++q) out[q] += rt[q] * n[q];
+        }}
+    }}
+#endif
+}
+
+/**
  * @brief Compute symmetric strain tensor (Voigt form) at every GLL point.
  *
  * Voigt order: [xx, yy, zz, yz, xz, xy].
@@ -60,23 +169,33 @@ void compute_internal_force_el_gpu(
  * @param offset      offset to convert spec index to element index
  * @param offset_pml offset to convert spec index to abs element index for PML
  */
+template<bool PML>
 void compute_strain_el(View<const Real,2> displ,
                        View<const Real,4> jacomat,
                        View<const int,2>  conn,
                        View<const int,1> elem_look_up_wd,
                        View<const int,2> conn_wd,
                        View<const Real,3> displ_wd,
-                       View<Real,3>       strain,
-                       View<Real,4>       pml_grad,
+                       View<const Real,4> pml_time_coef,
+                       View<const Real,3> Rsum,
+                       View<const Real,3> Rtrans,
+                       View<Real,3> strain,
+                       View<Real,4> pml_grad,
+                       View<Real,4> pml_mem_N,
                        int ispec_start, int nspec_used,
-                       int offset, int offset_pml,bool PML,bool gpu_mode)
+                       int offset, int offset_pml,
+                       bool gpu_mode)
 {
 
     if (nspec_used <= 0) return;
 
     if(gpu_mode) {
-        compute_strain_el_gpu(displ, jacomat, conn, elem_look_up_wd, conn_wd, displ_wd, strain, pml_grad,
-                              ispec_start, nspec_used, offset, offset_pml,PML);
+        compute_strain_el_gpu<PML>(
+            displ, jacomat, conn, 
+            elem_look_up_wd, conn_wd, displ_wd, 
+            pml_time_coef, Rsum, Rtrans, strain, pml_grad, pml_mem_N,
+            ispec_start, nspec_used, offset, offset_pml
+        );
         return;
     }
 
@@ -95,6 +214,8 @@ void compute_strain_el(View<const Real,2> displ,
         const int ielem = ispec + offset;
         const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ielem) >= 0;
 
+        Real* __restrict S = &strain(ispec, 0, 0);            // [c*NGLLEM + q]
+
         // copy displacements at every GLL point of this element
         for(int q = 0; q < NGLLEM; ++q) {
             const int ig = conn(ispec, q);
@@ -104,7 +225,7 @@ void compute_strain_el(View<const Real,2> displ,
 
             // add contribution from weak discontinuity if this element is on a weak discontinuity
             if(has_wd) {
-                const int ispec_wd = elem_look_up_wd(ielem);
+                const int ispec_wd = elem_look_up_wd(ispec);
                 int idx = conn_wd(ispec_wd, q);
                 if(idx >= 0) {
                     int iface0 = idx / NGLL2;
@@ -145,23 +266,26 @@ void compute_strain_el(View<const Real,2> displ,
             }
         }}
 
-        if (PML) {
-            // save the full (unsymmetrised) gradient into pml_grad
-            Real* __restrict P = &pml_grad(ispec_pml, 0, 0, 0);
-            for(int i = 0; i < NDIM*NDIM; ++i) {
-                const Real* __restrict g = &G[0][0][0] + i*NGLLEM;
-                Real* __restrict p = P + i*NGLLEM;
-                for(int q = 0; q < NGLLEM; ++q) p[q] = g[q];
+        if constexpr (PML) {
+            // update the PML memory variable N, then compute the symmetrised strain from the updated N
+            for(int q = 0; q < NGLLEM; ++q) {
+                update_pml_N(ispec_pml, q, G, pml_grad, pml_time_coef, pml_mem_N);
             }
-        }
 
-        Real* __restrict S = &strain(ispec, 0, 0);            // [c*NGLLEM + q]
-        for(int q = 0; q < NGLLEM; ++q) S[0*NGLLEM + q] = G[0][0][q];
-        for(int q = 0; q < NGLLEM; ++q) S[1*NGLLEM + q] = G[1][1][q];
-        for(int q = 0; q < NGLLEM; ++q) S[2*NGLLEM + q] = G[2][2][q];
-        for(int q = 0; q < NGLLEM; ++q) S[3*NGLLEM + q] = half * (G[1][2][q] + G[2][1][q]);
-        for(int q = 0; q < NGLLEM; ++q) S[4*NGLLEM + q] = half * (G[0][2][q] + G[2][0][q]);
-        for(int q = 0; q < NGLLEM; ++q) S[5*NGLLEM + q] = half * (G[0][1][q] + G[1][0][q]);
+            // update the the pml_grad for the next time step, using the updated pml_mem_N
+            compute_pml_grad(ispec_pml, pml_mem_N, Rsum, Rtrans, pml_grad, G);
+
+        }
+        
+        // compute the symmetric strain tensor in Voigt form at every GLL point of this element
+        for(int q = 0; q < NGLLEM; ++q) {
+            S[0*NGLLEM + q] = G[0][0][q]; // xx
+            S[1*NGLLEM + q] = G[1][1][q]; // yy
+            S[2*NGLLEM + q] = G[2][2][q]; // zz
+            S[3*NGLLEM + q] = half * (G[1][2][q] + G[2][1][q]); // yz
+            S[4*NGLLEM + q] = half * (G[0][2][q] + G[2][0][q]); // xz
+            S[5*NGLLEM + q] = half * (G[0][1][q] + G[1][0][q]); // xy
+        }
     }
 }
 
@@ -275,6 +399,7 @@ void compute_internal_force_el(
     }
 }
 
+
 // Instantiations for all constitutive models we use in the code. Add more as needed.
 #define INSTANTIATE_MODEL(M) \
     template void compute_internal_force_el<M>( \
@@ -289,6 +414,25 @@ void compute_internal_force_el(
 INSTANTIATE_MODEL(IsoLinearElastic)
 INSTANTIATE_MODEL(AnisoLinearElastic)
 INSTANTIATE_MODEL(ViscoElastic)
+
+#define INSTANTIATE_PML(P) \
+    template void compute_strain_el<P>( \
+        View<const Real,2> displ, \
+        View<const Real,4> jacomat, \
+        View<const int,2>  conn, \
+        View<const int,1> elem_look_up_wd, \
+        View<const int,2> conn_wd, \
+        View<const Real,3> displ_wd, \
+        View<const Real,4> pml_time_coef, \
+        View<const Real,3> Rsum, \
+        View<const Real,3> Rtrans, \
+        View<Real,3> strain, \
+        View<Real,4> pml_grad, \
+        View<Real,4> pml_mem_N, \
+        int ispec_start, int nspec_used, \
+        int offset, int offset_pml,bool gpu_mode);
+INSTANTIATE_PML(true)
+INSTANTIATE_PML(false)
 
 } // namespace kernels
 } // namespace WaveSem3D

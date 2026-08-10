@@ -13,7 +13,7 @@ template<class Solver>
 struct AdjointOpt
 {
     std::unique_ptr<Solver> sol_a; // adjoint solver
-    std::unique_ptr<Solver> sol_b; // adjoint solver for backward simulation
+    std::unique_ptr<Solver> sol_f; // adjoint solver for forward simulation
 
 
     AdjointOpt() = default;

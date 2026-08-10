@@ -140,8 +140,9 @@ to_device()
 void MaterialDatabase ::to_device()
 {
     using namespace constants;
-    for(auto &item : map_) {
-        item.second->to_device();
+    for(auto &mat : map_) {
+        if(mat == nullptr) continue;
+        mat->to_device();
     }
 
     int dim1 = NDIM, dim2 = NDIM;

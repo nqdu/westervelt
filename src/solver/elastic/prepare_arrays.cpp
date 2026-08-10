@@ -9,41 +9,37 @@
 
 namespace WaveSem3D {
 
-void NewmarkSolid::init_pml(int nspec_abs)
-{
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLLEM = constants::NGLLEM;
-    int N = NGLLEM;
-    if(gpu::GPU_MODE) {
-        N = gpu::NGLL3PAD;
-    }
+// void NewmarkSolid::init_pml(int nspec_abs)
+// {
+//     constexpr int NDIM = constants::NDIM;
+//     constexpr int NGLLEM = constants::NGLLEM;
+//     int N = NGLLEM;
+//     if(gpu::GPU_MODE) {
+//         N = gpu::NGLL3PAD;
+//     }
 
-    pml_grad_prev = pool_.addDevice<Real>("NewmarkSolid/pml_grad_prev", nspec_abs, NDIM, NDIM, N);
-    pml_time_coef = pool_.addDevice<Real>("NewmarkSolid/pml_time_coef", nspec_abs, 3, NDIM, N);
-    pml_M_rhs = pool_.addDevice<Real>("NewmarkSolid/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
-    pml_M_rhs_prev = pool_.addDevice<Real>("NewmarkSolid/pml_M_rhs_prev", nspec_abs, NDIM, NDIM, N);
+//     pml_time_coef = pool_.addDevice<Real>("NewmarkSolid/pml_time_coef", nspec_abs, 3, NDIM, N);
+//     pml_M_rhs = pool_.addDevice<Real>("NewmarkSolid/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
 
-    // set zero
-    detail::fill(pml_grad_prev,0);
-    detail::fill(pml_time_coef,0);
-    detail::fill(pml_M_rhs,0);
-    detail::fill(pml_M_rhs_prev,0);
-}
+//     // set zero
+//     detail::fill(pml_time_coef,0);
+//     detail::fill(pml_M_rhs,0);
+// }
 
-void NewmarkSolid::init_att(int nspec)
-{
-    int N = constants::NGLLEM;
-    if(gpu::GPU_MODE) {
-        N = gpu::NGLL3PAD;
-    }
+// void NewmarkSolid::init_att(int nspec)
+// {
+//     int N = constants::NGLLEM;
+//     if(gpu::GPU_MODE) {
+//         N = gpu::NGLL3PAD;
+//     }
 
-    mem_coef = pool_.addDevice<Real>("NewmarkSolid/mem_coef", nspec, 3);
-    strain_prev = pool_.addDevice<Real>("NewmarkSolid/strain_prev", nspec, 6, N);
+//     mem_coef = pool_.addDevice<Real>("NewmarkSolid/mem_coef", nspec, 3);
+//     strain_prev = pool_.addDevice<Real>("NewmarkSolid/strain_prev", nspec, 6, N);
 
-    // set zero
-    detail::fill(mem_coef,0);
-    detail::fill(strain_prev,0);
-}
+//     // set zero
+//     detail::fill(mem_coef,0);
+//     detail::fill(strain_prev,0);
+// }
 
 void RKSolid::init_pml(int nspec_abs)
 {   
@@ -135,13 +131,13 @@ prepare_arrays()
         N = gpu::NGLL3PAD;
     }
 
-
     // prepare communication arrays
     this -> prepare_comm_arrays();
 
     // set unique_ptr for newmark/rk data
-    if(param.TIME_SCHEME == 1) {
-        nk_ptr = std::make_unique<NewmarkSolid>(ndof*NDIM);
+    bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    if(!is_rk) {
+        nk_ptr = std::make_unique<NewmarkTimeScheme>(ndof*NDIM);
 
         // map displ/veloc/accel to newmark variables for easier update
         displ = View(nk_ptr->u.data_handle(),ndof, NDIM);
@@ -259,7 +255,7 @@ prepare_pml_arrays()
     if(param.SIMU_TYPE == 'B') return; // no need to prepare PML arrays for backward simulation
 
     // time scheme
-    const bool is_rk = param.TIME_SCHEME != 1;
+    const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
 
     int N = NGLLEM;
     if(gpu::GPU_MODE) {
@@ -284,18 +280,21 @@ prepare_pml_arrays()
 
     // allocate space for rk/newmark variables in PML
     if(!is_rk) {
-        nk_ptr->init_pml(nspec_abs);
+        // nk_ptr->init_pml(nspec_abs);
+        pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 3, NDIM, N);
+        pml_M_rhs = pool_.addDevice<Real>("ElasticSolver/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
         pml_mem_M = pool_.addDevice<Real>("ElasticSolver/pml_mem_M", nspec_abs, NDIM, NDIM, N);
         pml_mem_N = pool_.addDevice<Real>("ElasticSolver/pml_mem_N", nspec_abs, NDIM, dim1, N);
         detail::fill(pml_mem_N, 0);
         detail::fill(pml_mem_M, 0);
+        detail::fill(pml_time_coef, 0);
+        detail::fill(pml_M_rhs, 0);
     }
     else {
         // get pointer for pml
         rk_ptr -> init_pml(nspec_abs);
-
-        rk_ptr->pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
-        detail::fill(rk_ptr->pml_time_coef, 0);
+        pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
+        detail::fill(pml_time_coef, 0);
     }
 
     // temporary arrays
@@ -357,10 +356,10 @@ prepare_pml_arrays()
     detail::deep_copy2D(Rtrans, h_Rtrans);
     detail::deep_copy2D(Rsum, h_Rsum);
     if(!is_rk) {
-        detail::deep_copy2D(nk_ptr->pml_time_coef, pml_bak);
+        detail::deep_copy2D(pml_time_coef, pml_bak);
     }
     else {
-        detail::deep_copy2D(rk_ptr->pml_time_coef, pml_bak);
+        detail::deep_copy2D(pml_time_coef, pml_bak);
     }
 }
 
@@ -379,7 +378,7 @@ prepare_att_arrays()
     att_mem_eps = pool_.addDevice<Real>("ElasticSolver/att_mem_eps", nspec, NSLS, NST_COMP, N);
     detail::fill(att_mem_eps, 0);
 #ifdef WSEM_HAS_DONE
-    if(param.TIME_SCHEME == 1) {
+    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         if(mat_solid_->ATTENUATION) {
             // resize attenuation memory variables
             alloc_mat3D(nspec,6,N,nk_data.strain_prev);
@@ -459,7 +458,7 @@ prepare_pml_coefs()
     using namespace constants;
 
     // time scheme
-    const bool is_rk = param.TIME_SCHEME != 1;
+    const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
 
     // temporary arrays
     rmat3 pml_bak(3,NDIM,N);
@@ -538,7 +537,7 @@ prepare_boundary_conditions()
 
     bc_ptr->initialize(
         *mesh_,static_cast<int>(MaterialType::SOLID),
-        param.SIMU_TYPE,param.SAVE_FWD,3
+        param.SIMU_TYPE,(param.SAVE_STATE == CheckpointOption::SUBSAMPLE),3
     );
     bc_ptr->prepare_arrays(h_conn);
 }

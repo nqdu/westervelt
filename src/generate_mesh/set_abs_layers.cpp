@@ -94,7 +94,7 @@ compute_pml_profiles(
 
     // compute profile
     abs_outer_nodes.reserve(mesh.nelmnts_abs * NGLLEM);
-    const Real thredx = 1.0e-4, thredy = thredx,thredz = thredx;
+    const double thredx = 1.0e-5, thredy = thredx,thredz = thredx;
     for (int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(!mesh.is_abs[ielem]) continue;
         int ielemg = ielem_index_global[ielem]; // global element index
@@ -103,7 +103,7 @@ compute_pml_profiles(
         if(is_abs_xmin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = -globcoord(inode,0) + pml_x0;
+            double d = -globcoord(inode,0) + pml_x0;
             prof_x1(ielem_pml,igll3) = setlim(d / Lx[0]);
             if(1 - prof_x1(ielem_pml,igll3) < thredx){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -113,7 +113,7 @@ compute_pml_profiles(
         if(is_abs_xmax[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = globcoord(inode,0) - pml_x1;
+            double d = globcoord(inode,0) - pml_x1;
             prof_x2(ielem_pml,igll3) = setlim(d / Lx[1]);
             if(1 - prof_x2(ielem_pml,igll3) < thredx){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -123,7 +123,7 @@ compute_pml_profiles(
         if(is_abs_ymin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = -globcoord(inode,1) + pml_y0;
+            double d = -globcoord(inode,1) + pml_y0;
             prof_y1(ielem_pml,igll3) = setlim(d / Ly[0]);
             if(1 - prof_y1(ielem_pml,igll3) < thredy){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -133,7 +133,7 @@ compute_pml_profiles(
         if(is_abs_ymax[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = globcoord(inode,1) - pml_y1;
+            double d = globcoord(inode,1) - pml_y1;
             prof_y2(ielem_pml,igll3) = setlim(d / Ly[1]);
             if(1 - prof_y2(ielem_pml,igll3) < thredy){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -143,7 +143,7 @@ compute_pml_profiles(
         if(is_abs_zmin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = -globcoord(inode,2) + pml_z0;
+            double d = -globcoord(inode,2) + pml_z0;
             prof_z1(ielem_pml,igll3) = setlim(d / Lz[0]);
             if(1 - prof_z1(ielem_pml,igll3) < thredz){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -153,7 +153,7 @@ compute_pml_profiles(
         if(is_abs_zmax[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = globcoord(inode,2) - pml_z1;
+            double d = globcoord(inode,2) - pml_z1;
             prof_z2(ielem_pml,igll3) = setlim(d / Lz[1]);
             if(1 - prof_z2(ielem_pml,igll3) < thredz){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -162,20 +162,20 @@ compute_pml_profiles(
     }
 
     // add all outer nodes (at outer edges) to the list
-    for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
-        if(!mesh.is_abs[ielem]) continue;
-        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-            int inode = h_conn(ielem,igll3);
-            double x = globcoord(inode,0);
-            double y = globcoord(inode,1);
-            double z = globcoord(inode,2);
-            if(x - XMIN < thredx || XMAX - x < thredx ||
-               y - YMIN < thredy || YMAX - y < thredy ||
-               z - ZMIN < thredz || ZMAX - z < thredz){
-                abs_outer_nodes.push_back({ielem,igll3});
-            }
-        }
-    }
+    // for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
+    //     if(!mesh.is_abs[ielem]) continue;
+    //     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+    //         int inode = h_conn(ielem,igll3);
+    //         double x = globcoord(inode,0);
+    //         double y = globcoord(inode,1);
+    //         double z = globcoord(inode,2);
+    //         if(x - XMIN < thredx || XMAX - x < thredx ||
+    //            y - YMIN < thredy || YMAX - y < thredy ||
+    //            z - ZMIN < thredz || ZMAX - z < thredz){
+    //             abs_outer_nodes.push_back({ielem,igll3});
+    //         }
+    //     }
+    // }
 
     return dist;
 }

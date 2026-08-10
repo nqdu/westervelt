@@ -10,7 +10,7 @@
 #include "MemoryPool.hpp"
 
 #include <memory>
-#include <map>
+#include <array>
 #include <string>
 
 namespace WaveSem3D
@@ -18,25 +18,34 @@ namespace WaveSem3D
 
 class MaterialDatabase {
 public:
+    // maximum number of materials, the material id is used as the storage index
+    static constexpr int NMAT_MAX = static_cast<int>(MaterialType::SIZE);
+
     void add_material(std::unique_ptr<MaterialBase> material) {
         int mat_id = static_cast<int>(material->type);
-        if(map_.find(mat_id) != map_.end()) {
-            throw std::runtime_error("MaterialLibrary::add_material error: material id already exists!");
-        }
-        
+
         // make sure the mat_id is less than SIZE
-        if(mat_id < 0 || mat_id >= static_cast<int>(MaterialType::SIZE)) {
+        if(mat_id < 0 || mat_id >= NMAT_MAX) {
             throw std::runtime_error("MaterialLibrary::add_material error: material id is out of range!");
+        }
+
+        if(map_[mat_id] != nullptr) {
+            throw std::runtime_error("MaterialLibrary::add_material error: material id already exists!");
         }
 
         map_[mat_id] = std::move(material);
     }
 
     size_t size() const {
-        return map_.size();
+        size_t n = 0;
+        for(const auto &mat : map_) {
+            if(mat != nullptr) n += 1;
+        }
+        return n;
     }
 
-    // iterator support 
+    // iterator support, note the entries are indexed by material id and
+    // may be nullptr if that material does not exist
     auto begin() { return map_.begin(); }
     auto end() { return map_.end(); }
     auto begin() const { return map_.begin(); }
@@ -48,16 +57,12 @@ public:
     }
 
     MaterialBase*  get (MaterialType mat_type) {
-        int mat_id = static_cast<int>(mat_type);
-        if(map_.count(mat_id) == 0) {
-            throw std::runtime_error("MaterialLibrary::get_material error: material id does not exist!");
-        }
-        return map_.at(mat_id).get();
+        return const_cast<MaterialBase*>(get_material_by_id_(mat_type));
     }
 
     bool check_material_exists(MaterialType mat_type) const {
         int mat_id = static_cast<int>(mat_type);
-        return (map_.count(mat_id) > 0);
+        return (mat_id >= 0 && mat_id < NMAT_MAX && map_[mat_id] != nullptr);
     }
 
     // vtk io
@@ -120,21 +125,21 @@ public:
     Real SCALE_RHO, SCALE_MODULUS;
 
 private:
-    // core storage, key = MaterialType id
-    std::map<int,std::unique_ptr<MaterialBase>> map_;
+    // core storage, index = MaterialType id
+    std::array<std::unique_ptr<MaterialBase>,NMAT_MAX> map_{};
 
     int to_int_(MaterialType mat_type) const {
         return static_cast<int>(mat_type);
     }
 
    // retrieve material by type
-    const MaterialBase*  
+    const MaterialBase*
     get_material_by_id_(MaterialType mat_type) const{
         int mat_id = static_cast<int>(mat_type);
-        if(map_.count(mat_id) == 0) {
+        if(mat_id < 0 || mat_id >= NMAT_MAX || map_[mat_id] == nullptr) {
             throw std::runtime_error("MaterialLibrary::get_material error: material id does not exist!");
         }
-        return map_.at(mat_id).get();
+        return map_[mat_id].get();
     }
 
     // interpolate functions

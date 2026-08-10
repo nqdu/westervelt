@@ -22,15 +22,16 @@ namespace kernels
 namespace {
 __global__ void apply_dirichlet_zero_kernel(
     int ntotal, int ncomp,
-    View<int,1> fixed_bc_nodes,
-    View<Real,2> field)
+    const int * __restrict__ fixed_bc_nodes,
+    Real * __restrict__ field
+)
 {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= ntotal) return;
 
-    const int inode = fixed_bc_nodes(idx);
+    const int inode = fixed_bc_nodes[idx];
     for (int d = 0; d < ncomp; ++d) {
-        field(inode, d) = Real(0);
+        field[inode * ncomp + d] = Real(0);
     }
 }
 } // anonymous namespace
@@ -45,7 +46,10 @@ void apply_dirichlet_zero_gpu(
 
     const auto stream = (cudaStream_t) gpu::stream_compute;
     apply_dirichlet_zero_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-        ntotal, ncomp, fixed_bc_nodes, field);
+        ntotal, ncomp, 
+        fixed_bc_nodes.data_handle(), 
+        field.data_handle()
+    );
 }
 
 // ---------------------------------------------------------------------------

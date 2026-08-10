@@ -81,8 +81,8 @@ void WavefieldIO::open(int64_t item, const std::string& filename,
         fail_("open(): order must be 'F' or 'B'");
     if (layout == 1 && order != 'B')
         fail_("open(): decimated layout supports backward ('B') read only");
-    if (item <= 0)
-        fail_("open(): item must be > 0");
+    if (item < 0)
+        fail_("open(): item must be >= 0");
     if (nstep <= 0 || nstep_dump <= 0)
         fail_("open(): nstep and nstep_dump must be > 0");
 
@@ -98,14 +98,23 @@ void WavefieldIO::open(int64_t item, const std::string& filename,
         nblocks_   = (nt_ + ndump_ - 1) / ndump_;
         last_rows_ = nt_ - (nblocks_ - 1) * ndump_;
         size       = static_cast<int64_t>(ndump_) * item_;
+        nrows_     = ndump_;
     } else {
         nblocks_   = nt_ / ndump_;
         last_rows_ = 1;
         size       = item_;
+        nrows_     = 1;
     }
-
-    nrows_ = static_cast<int>(size / item_);
+    // nrows_ is size / item_ , written out per layout so that item_ == 0 (a rank
+    // holding no part of this field) does not divide by zero.
     reqs_.resize(nrows_);
+
+    // an empty rank owns no file and no buffers: read()/write() keep counting
+    // steps (so the caller stays in step with the other ranks) but move nothing.
+    if (item_ == 0) {
+        is_open_ = true;
+        return;
+    }
 
     // device exchange buffer (one step/snapshot) + pinned host buffer holding
     // one full block (also the async I/O buffer).
@@ -165,9 +174,20 @@ void WavefieldIO::pread_all_(Real* ptr, int64_t nbytes, int64_t offset) const {
     }
 }
 
+// Valid rows of block b. Blocking is an I/O device, not part of the format: the
+// last collated block holds only the steps that are left, so it is short and the
+// file stays exactly nt steps long instead of being padded to a whole block.
+int WavefieldIO::rows_in_block_(int b) const {
+    if (layout_ != 0) return 1;                       // decimated: one snapshot
+    return (b == nblocks_ - 1) ? last_rows_ : ndump_;
+}
+
 void WavefieldIO::start_block_io_(int b, bool is_write) {
+    if (item_ == 0) return; // empty rank: no file, no buffers, nothing to move
+
     const int64_t base = calc_offset_(b);
-    for (int r = 0; r < nrows_; ++r) {
+    const int nrows_b = rows_in_block_(b);
+    for (int r = 0; r < nrows_b; ++r) {
         wait_row_(r);
         Real* ptr = buf_cpu.data_handle() + static_cast<int64_t>(r) * item_;
         int64_t off = base + static_cast<int64_t>(r) * item_ * static_cast<int64_t>(sizeof(Real));

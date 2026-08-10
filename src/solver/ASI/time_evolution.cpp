@@ -23,21 +23,15 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
     // get coupling surfaces
     auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
 
-    // read subsampled wavefield from disk for backward simulation
-    if(param.SAVE_FWD && SIMU_TYPE == 'B') {
-        if((it + 1) % param.NT_SAMP == 0) {
-
-            // read subsampled wavefield for both fluid and solid solvers
-            acsol -> read_subsample_field(it);
-            elsol -> read_subsample_field(it);
-
-            // compute strain for backward simulation, since we don't compute forces in PML for backward simulation, we need to compute strain here to update the memory variables in PML
-            elsol -> compute_strain();
-            acsol-> compute_displ();
+    // restore the forward state of both fluid and solid solvers for a backward
+    // simulation. if the wavefields are read back from disk as a whole, there is
+    // nothing left to solve for this step
+    if(backward) {
+        const bool restored_ac = acsol -> read_state(it);
+        const bool restored_el = elsol -> read_state(it);
+        if(restored_ac || restored_el) {
+            return;
         }
-
-        // for backward simulation, we need to read the wavefield from disk and overwrite the current wavefield, so we don't need to compute forces and update the wavefield
-        return; 
     }
 
     // read bcs
@@ -121,10 +115,10 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         elsol -> compute_seismograms(it);
     }
 
-    // write subsampled wavefield to disk
-    if(param.SAVE_FWD && ((it + 1) % param.NT_SAMP == 0) && SIMU_TYPE == 'F') {
-        acsol -> write_subsample_field(it);
-        elsol -> write_subsample_field(it);
+    // save the forward state required by the backward/adjoint run
+    if(SIMU_TYPE == 'F') {
+        acsol -> write_state(it);
+        elsol -> write_state(it);
     }
 
 }

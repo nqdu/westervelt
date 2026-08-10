@@ -18,138 +18,43 @@ constexpr int NGLL2 = NGLL * NGLL;
 
 namespace {
 
-/**
- * @brief update PML N. dN_i /dt = -beta_i N_i + grad_i, or d N_{li} / dt = -b_l N_{li} + grad_{i} for curvilinear system.
- * @param ie current element index
- * @param q current quadrature point index
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLLEM)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- */
-__device__ __forceinline__ void
-update_pml_N(
-    int ie, int q,
-    View<Real,3> grad,
-    View<Real,3> grad_prev,
-    View<const Real,4> coef,
-    View<Real,3> N
-)
-{
-#ifndef USE_CURVSYS
-    for(int i=0;i<NDIM;++i) {
-        N(ie,i,q) = coef(ie,0,i,q) * N(ie,i,q) +
-                    coef(ie,1,i,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,i,q) * grad(ie,i,q);
-        grad_prev(ie,i,q) = grad(ie,i,q);
-    }
-#else 
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N(ie,idx,q) = coef(ie,0,l,q) * N(ie,idx,q) +
-                    coef(ie,1,l,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,l,q) * grad(ie,i,q);
-    }}
-    for(int i = 0; i < NDIM; i ++) {
-        grad_prev(ie,i,q) = grad(ie,i,q);
-    }
-#endif
-}
 
-/**
- * @brief compute displacement in PML. u_i = 1/rho (Rsum_i grad_i + Rtrans_i N_i) for cartesian system, or u_{i} = 1/rho (Rsum_{ij} grad_j + \sum_l Rtrans_{lij} N_{lj}) for curvilinear system.
- * 
- * @param ie current element index
- * @param q current quadrature point index
- * @param xrho current density at the quadrature point, shape(nspec_pml,NGLLEM)
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM) 
- * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param ux/y/z displacement in PML, output
- */
-__device__ __forceinline__ void
-compute_pml_displ(
-    int ie,int q,
-    const Real rhoinv,
-    View<const Real,3> grad,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<const Real,3> N,
-    Real &ux, Real &uy, Real &uz
-)
-{
-#ifndef USE_CURVSYS
-    ux = Rsum(ie,0,q) * grad(ie,0,q) + Rtrans(ie,0,q) * N(ie,0,q);
-    uy = Rsum(ie,1,q) * grad(ie,1,q) + Rtrans(ie,1,q) * N(ie,1,q);
-    uz = Rsum(ie,2,q) * grad(ie,2,q) + Rtrans(ie,2,q) * N(ie,2,q);
-#else
-    ux = 0; uy = 0; uz = 0;
-    for(int j = 0; j < NDIM; j ++) {
-        ux += Rsum(ie,0*NDIM+j,q) * grad(ie,j,q);
-        uy += Rsum(ie,1*NDIM+j,q) * grad(ie,j,q);
-        uz += Rsum(ie,2*NDIM+j,q) * grad(ie,j,q);
-    }
-    // NOTE: the DEVICE Rtrans is padded to NGLL3PAD on its last axis (see
-    // gpu_init.cpp), so this reinterpret must stride by NGLL3PAD, not NGLLEM,
-    // or every (l,i,j)>0 slice reads the wrong element. (The CPU array is
-    // unpadded, so the host version of this kernel correctly uses NGLLEM.)
-    auto Rt = ViewFixed<const Real,NDIM,NDIM,NDIM,NGLL3PAD>(&Rtrans(ie,0,0));
-    for(int l = 0; l < NDIM; l ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            ux += Rt(l,0,j,q) * N(ie,l*NDIM+j,q);
-            uy += Rt(l,1,j,q) * N(ie,l*NDIM+j,q);
-            uz += Rt(l,2,j,q) * N(ie,l*NDIM+j,q);
-        }
-    }
-#endif
-
-    // multiply by 1/rho
-    ux *= rhoinv;
-    uy *= rhoinv;
-    uz *= rhoinv;
-}
-
+// The current RHS (m_cur) is held in registers; rhs is the single persistent
+// buffer holding the previous step's RHS (read g_prev, then overwrite with g_cur).
 __device__ __forceinline__ void
 update_pml_M_and_force(
-    int ispec_abs,int ie_glob,int q, 
-    const Real fac,
+    int ispec_abs,int ie_glob,int q,
+    const Real *__restrict__ m_cur,
     View<Real,3> rhs,
-    View<Real,3> rhs_prev,
     View<Real,3> Me,
     const View<const Real,4> coef,
     Real &temp)
 {
     for(int i = 0; i < NDIM; i ++) {
-        Real g_cur = rhs(ispec_abs,i,q);
-        Real g_prev = rhs_prev(ispec_abs,i,q);
+        Real g_cur = m_cur[i];
+        Real g_prev = rhs(ispec_abs,i,q);
         Me(ispec_abs,i,q) = coef(ispec_abs,0,i,q) * Me(ispec_abs,i,q) +
                             coef(ispec_abs,1,i,q) * g_prev +
                             coef(ispec_abs,2,i,q) * g_cur;
-        rhs_prev(ispec_abs,i,q) = g_cur;
+        rhs(ispec_abs,i,q) = g_cur;
     }
-    temp += fac * (Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q));
+    temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
 }
 
 
-__global__ void 
+__global__ void __launch_bounds__(gpu::NGLL3PAD,4)
 compute_pml_force_ac_gpu_kernel(
-    View<const Real,2> xrho,
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const int,2>  conn,
+    View<const Real,3> displ,
     const Real* __restrict__ wgll3d,
     const Real* __restrict__ hprimeT,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_chi_grad_prev,
-    View<Real,3> pml_mem_N,
     View<Real,3> pml_mem_M,
     View<Real,3> pml_M_rhs,
-    View<Real,3> pml_M_rhs_prev,
     View<Real,1>       force,
     int ispec_start,
     int offset, int offset_pml)
@@ -159,7 +64,6 @@ compute_pml_force_ac_gpu_kernel(
     const int ispec_pml = ispec - offset_pml;
     const int q = threadIdx.x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
-    const Real xrhoinv = 1.0 / xrho(ielem, igll3);
     int k = igll3 / NGLL2;
     int ij = igll3  - k * NGLL2;
     int j = ij / NGLL;
@@ -169,6 +73,7 @@ compute_pml_force_ac_gpu_kernel(
     auto sh_force = ViewFixed<Real, NDIM, NGLL3PAD>(shmem);
     auto sh_hpT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_force.size());
     Real u[NDIM], grad[NDIM], temp[NDIM];
+    Real m_cur[NDIM];   // current-step RHS (registers); pml_M_rhs holds the previous
     Real temp_f;
 
     // fill shared memory hprime transpose
@@ -178,21 +83,9 @@ compute_pml_force_ac_gpu_kernel(
         sh_hpT(r, s) = hprimeT[r * NGLL + s];
     }
 
-    if(q < NGLLEM) {
-        update_pml_N(
-            ispec_pml, q, 
-            pml_chi_grad, 
-            pml_chi_grad_prev, 
-            pml_time_coef, 
-            pml_mem_N
-        );
-    }
-
-    compute_pml_displ(
-        ispec_pml, q, xrhoinv,
-        pml_chi_grad, Rsum, Rtrans, pml_mem_N,
-        u[0], u[1], u[2]
-    );
+    u[0] = displ(ispec,0,q);
+    u[1] = displ(ispec,1,q);
+    u[2] = displ(ispec,2,q);
 
     // now heavest computation for force
     for(int a = 0; a < NDIM; a ++) grad[a] = 0.0;
@@ -228,10 +121,10 @@ compute_pml_force_ac_gpu_kernel(
         __syncthreads();
     }
 
-    // add to pml_M_rhs
+    // current RHS -> registers
     if(q < NGLLEM) {
         for(int a = 0; a < NDIM; a ++) {
-            pml_M_rhs(ispec_pml, a, q) = -grad[a] * Rtrans(ispec_pml,a,q);
+            m_cur[a] = -grad[a] * Rtrans(ispec_pml,a,q);
         }
     }
 
@@ -243,52 +136,61 @@ compute_pml_force_ac_gpu_kernel(
 #else
     temp_f = 0.0;
 
-    for(int ic = 0; ic < NDIM; ic ++) {
+    // jacodet*wgll3d is invariant over (ic,a,b): compute once per thread. The
+    // ternary avoids the out-of-range View/pointer read for padding threads
+    // (q >= NGLLEM), matching the guard on the fill below.
+    const Real facq = (q < NGLLEM) ? jacodet(ielem,q) * wgll3d[q] : Real(0);
+
+    // Rtrans(l,a,b) and Rsum(a,b) do not depend on ic, so pull them out of the
+    // ic sum: accumulate Sab[b] = sum_ic dudxi_b first (a outer, ic inner), then
+    // reduce once per (a,b). This reads Rtrans/Rsum once per (a,b) instead of
+    // once per (ic,a,b) -- ~3x fewer of the dominant global loads.
     for(int a = 0; a < NDIM; a ++) {
-        for(int b = 0; b < NDIM; b ++) {
-            if(q < NGLLEM) {
-                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ispec_pml,ic,b,q);
-                // sh_force(b,q) = u[a] * pml_BT(ispec_pml,b,ic,q);
-                sh_force(b,q) = u[a] * BT;
+        Real Sab[NDIM];
+        for(int b = 0; b < NDIM; b ++) Sab[b] = 0.0;
+
+        for(int ic = 0; ic < NDIM; ic ++) {
+            for(int b = 0; b < NDIM; b ++) {
+                if(q < NGLLEM) {
+                    sh_force(b,q) = u[a] * facq * jacomat(ielem,ic,b,q);
+                }
+                else {
+                    sh_force(b,q) = 0.0;
+                }
             }
-            else {
-                sh_force(b,q) = 0.0;
-            }
+
+            __syncthreads();
+
+            detail::compute_dudxi_single(
+                &sh_force(0,0), &sh_force(1,0), &sh_force(2,0),
+                sh_hpT.data_handle(), i,j,k,ic,
+                temp[0], temp[1], temp[2]
+            );
+
+            // accumulate the ic-derivative
+            for(int b = 0; b < NDIM; b ++) Sab[b] += temp[b];
+
+            // sync before the next ic iteration overwrites sh_force, otherwise
+            // warps still reading sh_force in compute_dudxi_single above race
+            // against the writes at the top of the loop (matches the non-curvsys
+            // branch's trailing __syncthreads).
+            __syncthreads();
         }
 
-        __syncthreads();
-
-        detail::compute_dudxi_single(
-            &sh_force(0,0), &sh_force(1,0), &sh_force(2,0),
-            sh_hpT.data_handle(), i,j,k,ic,
-            temp[0], temp[1], temp[2]
-        );
-
-        // grad_l = -\sum Rtrans(l,a,b) dudxi_b
+        // grad_l = -\sum_b Rtrans(l,a,b) Sab_b ; temp_f -= \sum_b Rsum(a,b) Sab_b
         for(int b = 0; b < NDIM; b ++) {
-            Real t = temp[b];
+            Real t = Sab[b];
             grad[0] -= t * Rtrans(ispec_pml,(0*NDIM+a)*NDIM+b,q);
             grad[1] -= t * Rtrans(ispec_pml,(1*NDIM+a)*NDIM+b,q);
             grad[2] -= t * Rtrans(ispec_pml,(2*NDIM+a)*NDIM+b,q);
+            temp_f  -= t * Rsum(ispec_pml,a*NDIM+b,q);
         }
+    }
 
-        // temp_f = - \sum_{ab} Rsum(a,b) dudxi_b
-        for(int b = 0; b < NDIM; b ++) {
-            Real t = temp[b];
-            temp_f -= t * Rsum(ispec_pml,a*NDIM+b,q);
-        }
-
-        // sync before the next (ic,a) iteration overwrites sh_force, otherwise
-        // warps still reading sh_force in compute_dudxi_single above race against
-        // the writes at the top of the loop (matches the non-curvsys branch's
-        // trailing __syncthreads).
-        __syncthreads();
-    }}
-
-    // copy grad to pml_M_rhs
+    // current RHS -> registers
     if(q < NGLLEM) {
         for(int a = 0; a < NDIM; a ++) {
-            pml_M_rhs(ispec_pml, a, q) = grad[a];
+            m_cur[a] = grad[a];
         }
     }
 #endif
@@ -298,18 +200,10 @@ compute_pml_force_ac_gpu_kernel(
     if(q < NGLLEM) {
         int inode = conn(ispec, q);
 
-        // get fac
-        Real fac = jacodet(ielem, q) * wgll3d[q];
-
-        // divide fac to pml_M_rhs
-        for(int a = 0; a < NDIM; a ++) {
-            pml_M_rhs(ispec_pml, a, q) /= fac;
-        }
-
-        // update pml_M_rhs and force
+        // update M memory and force; pml_M_rhs is the single persistent buffer
         update_pml_M_and_force(
-            ispec_pml, ielem, q, fac,
-            pml_M_rhs, pml_M_rhs_prev, pml_mem_M,
+            ispec_pml, ielem, q,
+            m_cur, pml_M_rhs, pml_mem_M,
             pml_time_coef, temp_f
         );
 
@@ -335,14 +229,12 @@ compute_pml_force_ac_gpu_kernel(
  * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM) 
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
  * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLLEM)
- * @param pml_BT transpose of the basis function matrix, shape(nspec_pml,NDIM,NGLLEM,NGLLEM)
  * @param conn connectivity of the mesh, shape(nspec,NDIM+1)
  * @param pml_chi_grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)  
  * @param pml_chi_grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
  * @param pml_mem_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param pml_mem_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_M_rhs M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_M_rhs_prev previous M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLEM)
+ * @param pml_M_rhs persistent previous-step RHS for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param force output force, shape(nspec)
  * @param ispec_start starting element index
  * @param nspec_used number of elements to compute
@@ -350,21 +242,17 @@ compute_pml_force_ac_gpu_kernel(
  * @param offset_pml offset for the element index in the PML region
  */
 void compute_pml_force_ac_gpu(
-    View<const Real,2> xrho,
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<const Real,2> jacodet,
-    View<const Real,4> pml_BT,
+    View<const Real,4> jacomat,
     View<const int,2>  conn,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_chi_grad_prev,
-    View<Real,3> pml_mem_N,
+    View<const Real,3> displ,
     View<Real,3> pml_mem_M,
     View<Real,3> pml_M_rhs,
-    View<Real,3> pml_M_rhs_prev,
     View<Real,1>       force,
-    int ispec_start, int nspec_used, 
+    int ispec_start, int nspec_used,
     int offset, int offset_pml)
 {
     if (nspec_used <= 0) return;
@@ -380,13 +268,13 @@ void compute_pml_force_ac_gpu(
     dim3 grid(nspec_used);
     dim3 block(NGLL3PAD);
     compute_pml_force_ac_gpu_kernel<<<grid, block, shmem_bytes, stream>>>(
-        xrho, pml_time_coef, 
+        pml_time_coef, 
         Rsum, Rtrans, 
-        jacodet,pml_BT, conn, 
+        jacodet,jacomat, conn,displ, 
         libgll::d_wgll_elem.data_handle(), 
         libgll::d_hprimeT.data_handle(),
-        pml_chi_grad, pml_chi_grad_prev, pml_mem_N, pml_mem_M, 
-        pml_M_rhs, pml_M_rhs_prev,
+        pml_mem_M,
+        pml_M_rhs,
         force, ispec_start, offset, offset_pml
     );
 

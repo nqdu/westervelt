@@ -200,9 +200,9 @@ assemble_global_property(
     }
 
     // finally
-    for(auto &item : map_) {
-        const auto mat_ptr = item.second.get();
-        int id = static_cast<int>(item.first);
+    for(int id = 0; id < NMAT_MAX; id ++) {
+        const auto mat_ptr = map_[id].get();
+        if(mat_ptr == nullptr) continue;
         mat_ptr->assemble_global_properties(
             mesh.elem_offset[id],
             name,

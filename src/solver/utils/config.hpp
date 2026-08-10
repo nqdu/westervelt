@@ -8,6 +8,21 @@
 // SEM solver
 namespace WaveSem3D {
 
+enum class CheckpointOption {
+    NONE = 0,       // no forward state is saved
+    SUBSAMPLE = 1,  // dump the whole wavefield every NT_SAMP steps
+    BACKWARD = 2,   // cache the abs field at the inner edge, replay the forward run backward
+    CKPOINTING      // periodic checkpoints, not implemented yet
+};
+
+enum class TimeSchemeOption {
+    NEWMARK = 1,      // explicit Newmark
+    RK,               // low-storage Runge-Kutta
+    NEWMARK_IMPLICIT, // not wired into the solvers yet
+    CRANK_NICOLSON,   // not wired into the solvers yet
+    SIZE
+};
+
 struct SolverConfig
 {
     // time steps and time interval
@@ -16,8 +31,7 @@ struct SolverConfig
 
     // simulation parameters
     char SIMU_TYPE = 'F'; // = F for forward, = B for backward = A for adjoint
-    bool SAVE_ABS_FIELD = false; // if cache ABS field at the inner edge
-    int TIME_SCHEME; // 1: Newmark, 2: RK
+    TimeSchemeOption TIME_SCHEME = TimeSchemeOption::NEWMARK;
 
     // if print STF 
     bool PRINT_STF = false;
@@ -40,10 +54,10 @@ struct SolverConfig
     std::vector<std::string> SNAPSHOT_FIELDS;
     int NT_SNAP = 100;
 
-    // save forward wavefield
-    bool SAVE_FWD = false;  // if save the whole wavefield
-    int NT_SAMP, SAMP_SPP; // time invervals to save, samples per period;
-    Real DUMP_F0;
+    // how the forward state is saved for the adjoint/backward run
+    CheckpointOption SAVE_STATE = CheckpointOption::NONE;
+    int NT_SAMP = 0, SAMP_SPP = 0; // time invervals to save, samples per period;
+    Real DUMP_F0 = 0.;
     std::string FWD_TMP_DIR; // directory to save temporary wavefield files
     
     // functions

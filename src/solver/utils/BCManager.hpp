@@ -9,6 +9,7 @@ namespace WaveSem3D
 
 // define several struct for boundary condition fields, including dirichlet, neumann, robin, and discontinuity
 struct BoundaryBCBase {
+    std::string name; // name of the boundary surface in Mesh::boundary_surfaces, e.g. "dirichlet_top"
     const BoundaryFaces *bdry_ptr = nullptr; // pointer to the boundary faces for this boundary condition
     int face_start= 0, nfaces= 0; // starting face index and number of faces for this boundary condition
     int ncomp = 0; // number of components for this boundary condition, e.g., 3 for 3D vector field
@@ -18,8 +19,12 @@ struct BoundaryBCBase {
     BoundaryBCBase() = default;
     ~BoundaryBCBase() = default;
 
-    void initialize(const BoundaryFaces &bdry_in,int physics_id, int ncomp_in,
-                    int nt, int nt_dump);
+    // move-only (io_ptr is a unique_ptr); required to live in a std::vector
+    BoundaryBCBase(BoundaryBCBase&&) noexcept = default;
+    BoundaryBCBase& operator=(BoundaryBCBase&&) noexcept = default;
+
+    void initialize(const std::string &name_in, const BoundaryFaces &bdry_in,
+                    int physics_id, int ncomp_in, int nt, int nt_dump);
 
 private:
     int nt_ = 0, nt_dump_ = 0; // number of time steps and dump interval for this boundary condition
@@ -59,15 +64,27 @@ struct PMLPhysicalBC : public BoundaryBCBase {
  */
 struct BCManager {
 
-    // boundary conditions
-    DirichletBC dirichlet_bc; // dirichlet boundary conditions
-    NeumannBC neumann_bc; // neumann boundary conditions
-    DiscontinuityBC discontinuity_bc; // discontinuity boundary
+    // boundary conditions, one entry per boundary surface of that kind, e.g. every
+    // surface named "dirichlet" or "dirichlet_*" gets its own DirichletBC
+    std::vector<DirichletBC> dirichlet_bcs; // dirichlet boundary conditions
+    std::vector<NeumannBC> neumann_bcs; // neumann boundary conditions
+    std::vector<DiscontinuityBC> discontinuity_bcs; // discontinuity boundary
     View<int,1> fixed_bc_nodes; // fixed boundary condition nodes, shape(npts_fixed)
     // PMLPhysicalBC pml_phy_bc; // PML physical boundary condition
 
     BCManager() = default;
     ~BCManager() = default;
+
+    /**
+     * @brief weak discontinuity data consumed by the strain/displacement kernels.
+     *
+     * Those kernels take a single (elem_lookup,conn,u) triple, so only one
+     * discontinuity surface is supported for now (initialize() aborts if the mesh
+     * carries more than one). Returns an empty record when there is none.
+     */
+    const DiscontinuityBC& weak_discontinuity() const {
+        return discontinuity_bcs.empty() ? empty_wd_ : discontinuity_bcs.front();
+    }
 
     void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in);
     void prepare_arrays(View<const int,2> h_conn);
@@ -86,6 +103,11 @@ private:
     int physics_id_; // physics id for this boundary condition
     int ncomp_; // number of components for this boundary condition, e.g., 3
     bool need_external_file_ = false; // whether to read boundary condition fields from external file, if false, we will read from the forward wavefield file
+    DiscontinuityBC empty_wd_; // empty record returned by weak_discontinuity() when no discontinuity surface exists
+
+    // collect all boundary surface names of one kind, i.e. "<base>" and "<base>_*",
+    // sorted so every rank walks them in the same (collective-safe) order
+    std::vector<std::string> collect_bc_names_(const std::string &base) const;
 
     // functions
     void prepare_fixed_bc_(View<const int,2> h_conn);

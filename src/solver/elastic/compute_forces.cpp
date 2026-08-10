@@ -28,15 +28,23 @@ compute_strain()
             nspec_used = cnt_reg_inner_;
             nspec_used_pml = cnt_pml_inner_;
         }
-        const auto &wd_bc = bc_ptr->discontinuity_bc;
-        kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
-                                    wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                                    strain, pml_grad,
-                                   ispec_start, nspec_used, elem_offset_, 0, false, gpu::GPU_MODE);
-        if(keep_pml) kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
-                                    wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                                    strain, pml_grad,
-                                   ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true, gpu::GPU_MODE);
+        const auto &wd_bc = bc_ptr->weak_discontinuity();
+        kernels::compute_strain_el<false>(
+            displ, mesh_->d_jacomat, conn, 
+            wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+            pml_time_coef, Rsum, Rtrans,
+            strain, pml_grad,pml_mem_N,
+            ispec_start, nspec_used, elem_offset_, 
+            0, gpu::GPU_MODE
+        );
+        if(keep_pml) kernels::compute_strain_el<true>(
+            displ, mesh_->d_jacomat, conn,
+            wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+            pml_time_coef, Rsum, Rtrans,
+            strain, pml_grad,pml_mem_N,
+            ispec_start_pml, nspec_used_pml, elem_offset_, 
+            offset_pml, gpu::GPU_MODE
+        );
     }
 }
 
@@ -57,17 +65,25 @@ compute_forces(Real t,bool send_stage)
         offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
     }
 
-    const auto &wd_bc = bc_ptr->discontinuity_bc;
+    const auto &wd_bc = bc_ptr->weak_discontinuity();
 
     // compute strains at regular and pml elements
-    kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
-                               wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                               strain, pml_grad,
-                               ispec_start,nspec_used, elem_offset_, 0, false, gpu::GPU_MODE);
-    kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
-                                wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                               strain, pml_grad,
-                               ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true, gpu::GPU_MODE);
+    kernels::compute_strain_el<false>(
+        displ, mesh_->d_jacomat, conn, 
+        wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+        pml_time_coef, Rsum, Rtrans,
+        strain, pml_grad,pml_mem_N,
+        ispec_start, nspec_used, elem_offset_, 
+        0, gpu::GPU_MODE
+    );
+    kernels::compute_strain_el<true>(
+        displ, mesh_->d_jacomat, conn,
+        wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+        pml_time_coef, Rsum, Rtrans,
+        strain, pml_grad,pml_mem_N,
+        ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, 
+        gpu::GPU_MODE
+    );
 
     #define run_me(model) \
         kernels::compute_internal_force_el( \
@@ -75,9 +91,9 @@ compute_forces(Real t,bool send_stage)
             mesh_->d_jacomat, conn, accel, \
         ispec_start, nspec_used, elem_offset_, gpu::GPU_MODE); \
         if(keep_pml) kernels::compute_pml_force_el( \
-            model, pml_grad, nk_ptr->pml_grad_prev, pml_mem_N, \
-            pml_mem_M, nk_ptr->pml_time_coef, Rsum, Rtrans,  \
-            nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev, \
+            model, strain, \
+            pml_mem_M, pml_time_coef, Rsum, Rtrans,  \
+            pml_M_rhs, \
             mesh_->d_jacodet, mesh_->d_jacomat, conn, accel, \
             ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, gpu::GPU_MODE);
     // compute internal forces at regular elements

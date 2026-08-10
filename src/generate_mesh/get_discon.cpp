@@ -7,6 +7,7 @@
 #include "constants.hpp"
 
 #include <fmt/core.h>
+#include <yaml-cpp/yaml.h>
 
 namespace WaveSem3D {
 
@@ -235,173 +236,7 @@ get_coupling_surfaces(Mesh &mesh) const
             discon->norm
         );
     }}
-
-    // // get #of discon faces
-    // int nfaces_ac_el = 0,nfaces_el_el = 0;
-    // std::vector<int> face_ac_el, face_el_el;
-    // std::vector<int> rank_ac_el, rank_el_el;
-    // const int FLUID = (int)MaterialType::FLUID;
-    // if(myrank == 0){
-    //     // find how many faces for ac/el and el/el
-    //     int nfaces = static_cast<int>(discon_elems.extent(0));
-    //     for(int i = 0; i < nfaces; i ++) {
-    //         int ielem1 = discon_elems(i,0);
-    //         int ielem2 = discon_elems(i,1);
-    //         if(eparts[ielem1]!= eparts[ielem2]){
-    //             mpi::abort(fmt::format("not in the same rank: {} {} {} {}\n",
-    //                         ielem1, ielem2, eparts[ielem1], eparts[ielem2]));
-    //         }
-    //         int itype1 = elem_mat_type[ielem1];
-    //         int itype2 = elem_mat_type[ielem2];
-
-    //         // make sure itype1 is always acoustic
-    //         if(itype1 != FLUID && itype2 == FLUID){ 
-    //             std::swap(itype2,itype1);
-    //         }
-
-    //         // count nfaces_ac_el and nfaces_el_el
-    //         if(itype1 == FLUID && itype2 != FLUID){
-    //             nfaces_ac_el += 1;
-    //         }
-    //         else{
-    //             nfaces_el_el += 1;
-    //         }
-    //     }
-
-    //     // resize
-    //     face_ac_el.resize(nfaces_ac_el * 2);
-    //     face_el_el.resize(nfaces_el_el * 2);
-    //     rank_ac_el.resize(nfaces_ac_el);
-    //     rank_el_el.resize(nfaces_el_el);
-
-    //     // loop again to find all elements
-    //     int n1 = 0,n2 = 0;
-    //     for(int i = 0; i < nfaces; i ++) {
-    //         int ielem1 = discon_elems(i,0);
-    //         int ielem2 = discon_elems(i,1);
-    //         int itype1 = elem_mat_type[ielem1];
-    //         int itype2 = elem_mat_type[ielem2];
-            
-
-    //         // make sure itype1 is always acoustic
-    //         if(itype1 != FLUID && itype2 == FLUID){ 
-    //             std::swap(itype2,itype1);
-    //             std::swap(ielem1,ielem2);
-    //         }
-
-    //         // count nfaces_ac_el and nfaces_el_el
-    //         if(itype1 == FLUID && itype2 != FLUID){
-    //             face_ac_el[n1*2] = ielem1;
-    //             face_ac_el[n1*2+1] = ielem2;
-    //             rank_ac_el[n1] = eparts[ielem1];
-    //             n1 += 1;
-    //         }
-    //         else{
-    //             face_el_el[n2*2] = ielem1;
-    //             face_el_el[n2*2+1] = ielem2;
-    //             rank_el_el[n2] = eparts[ielem1];
-    //             n2 += 1;
-    //         }
-    //     }
-        
-    // }
-
-    // // send arrays to other procs if required
-    // mpi::bcast_from_root(mpi::GLOB_COMM,nfaces_ac_el,nfaces_el_el);
-    // if(myrank !=0){
-    //     face_ac_el.resize(nfaces_ac_el * 2);
-    //     face_el_el.resize(nfaces_el_el * 2);
-    //     rank_ac_el.resize(nfaces_ac_el);
-    //     rank_el_el.resize(nfaces_el_el);
-    // }
-    // mpi::bcast(face_ac_el.data(),static_cast<int>(face_ac_el.size()),0);
-    // mpi::bcast(face_el_el.data(),static_cast<int>(face_el_el.size()),0);
-    // mpi::bcast(rank_ac_el.data(),static_cast<int>(rank_ac_el.size()),0);
-    // mpi::bcast(rank_el_el.data(),static_cast<int>(rank_el_el.size()),0);
-    // if(myrank == 0){
-    //     fmt::print("# of elemnts for ac_el el_el {}  {}\n",nfaces_ac_el,nfaces_el_el);
-    // }
-    // // now determine # of faces in each proc
-    // int nf_ae_loc = 0;
-    // int nf_ee_loc = 0;
-    // for(size_t i = 0; i < rank_ac_el.size(); ++i) {
-    //     nf_ae_loc += (rank_ac_el[i] == myrank) ? 1 : 0;
-    // }
-    // for(size_t i = 0; i < rank_el_el.size(); ++i) {
-    //     nf_ee_loc += (rank_el_el[i] == myrank) ? 1 : 0;
-    // }
-    // auto &bdry_ac_el = mesh.coupling_surfaces[static_cast<size_t>(CouplingSurfaceType::AC_EL)];
-    // auto &bdry_el_el = mesh.coupling_surfaces[static_cast<size_t>(CouplingSurfaceType::EL_EL)];
-    // bdry_ac_el.initialize(nf_ae_loc);
-    // bdry_el_el.initialize(nf_ee_loc);
-
-
-
-    // // loop around boundary (ac/el and el/el) elements
-    // for(int istage = 0; istage < 2; istage ++ ){
-    //     CouplingFaces *discon;
-    //     const int *myface,*rank_type;
-    //     int nfaces{};
-    //     if(istage == 0){
-    //         discon = &bdry_ac_el;
-    //         myface = face_ac_el.data();
-    //         nfaces = nfaces_ac_el;
-    //         rank_type = rank_ac_el.data();
-    //     }
-    //     else{
-    //         discon = &bdry_el_el;
-    //         myface = face_el_el.data();
-    //         nfaces = nfaces_el_el;
-    //         rank_type = rank_el_el.data();
-    //     }
-    //     int n = 0;
-    //     for(int iface = 0; iface < nfaces; iface ++){
-    //         if(rank_type[iface] != myrank) continue;
-    //         int ielemg1 = myface[iface*2];
-    //         int ielemg2 = myface[iface*2+1];
-            
-    //         // find contact faces/ielem/igll3 
-    //         int ix1[2],iy1[2],iz1[2];
-    //         int ix2[2],iy2[2],iz2[2];
-    //         get_contact_faces(ielemg1,ielemg2,ibool_skel,
-    //                          ix1,iy1,iz1,ix2,iy2,iz2);
-
-    //         // save in mesh for ielem_1
-    //         auto locit = std::find(ielem_index_global.begin(),
-    //                             ielem_index_global.end(),ielemg1);
-    //         int ielem_in = locit - ielem_index_global.begin();
-    //         discon->face_ielem1[n] = ielem_in;
-    //         int n1{};
-    //         for(int k = iz1[0]; k <= iz1[1]; k ++){
-    //         for(int j = iy1[0]; j <= iy1[1]; j ++){
-    //         for(int i = ix1[0]; i <= ix1[1]; i ++){
-    //             discon->gll_nodes1(n,n1) = INDEX2GLL(k,j,i);
-    //             n1 += 1;
-    //         }}}
-
-    //         locit = std::find(ielem_index_global.begin(),
-    //                           ielem_index_global.end(),ielemg2);
-    //         int ielem_out = locit - ielem_index_global.begin();
-    //         discon->face_ielem2[n] = ielem_out;
-    //         n1 = 0;
-    //         for(int k = iz2[0]; k <= iz2[1]; k ++){
-    //         for(int j = iy2[0]; j <= iy2[1]; j ++){
-    //         for(int i = ix2[0]; i <= ix2[1]; i ++){
-    //             discon->gll_nodes2(n,n1) = INDEX2GLL(k,j,i);
-    //             n1 += 1;
-    //         }}}
-            
-    //         // counter 
-    //         n += 1;
-    //     }
-
-    //     // compute jacobians
-    //     mesh.compute_jacobianSF(discon->nfaces,discon->face_ielem1,discon->gll_nodes1,
-    //                 discon->jacoSFw,discon->norm);
-
-    //     discon = nullptr; // avoid misuse in next stage
-    // }
-
+    
     mpi::barrier_all();
 }
 
@@ -419,10 +254,64 @@ get_boundary_surfaces(Mesh &mesh) const
         fmt::print("\ncreating boundary surfaces ...\n");
     }
 
+    // load param again to check if prescribed_free_surface is on. the group is
+    // a map holding `enabled`, so the flag is one level below the group name; a
+    // missing key anywhere in the chain gives an undefined (falsy) node
+    auto config = YAML::LoadFile(IO::MESH_PAR_FILE);
+    const YAML::Node group = config["physical_groups"]["prescribed_free_surface"];
+    const bool prescribe_free = group && group["enabled"] &&
+                                group["enabled"].as<bool>();
+
+    // physical_groups/prescribed_free_surface turns the free surface into a
+    // prescribed one: its solid faces carry a given traction ("neumann_traction")
+    // and its acoustic faces a given pressure ("dirichlet_pressure"), both read
+    // from a file at run time instead of being traction free. "free" itself is
+    // then dropped, so that no face is claimed by two boundary conditions.
+    // Faces of any other physics stay on "free" rather than being lost.
+    std::unordered_map<std::string,std::vector<std::tuple<int,int>>> prescribed;
+    if(prescribe_free) {
+        const auto it = surface_map.find("free");
+        int nsolid = 0, nfluid = 0;
+        if(it != surface_map.end()) {
+            for(const auto &t : it->second) {
+                const int imat = elem_mat_type[std::get<0>(t)];
+                if(imat == (int)MaterialType::SOLID) {
+                    prescribed["neumann_traction"].push_back(t);
+                    nsolid += 1;
+                }
+                else if(imat == (int)MaterialType::FLUID) {
+                    prescribed["dirichlet_pressure"].push_back(t);
+                    nfluid += 1;
+                }
+                else {
+                    prescribed["free"].push_back(t);
+                }
+            }
+        }
+        if(myrank == 0) {
+            fmt::print("free surface is prescribed: {} solid faces -> neumann_traction, "
+                       "{} acoustic faces -> dirichlet_pressure\n", nsolid, nfluid);
+        }
+    }
+
+    // the surfaces to write out: surface_map with "free" replaced by the split
+    // above. sorted by name, because the loop below is collective and every rank
+    // must walk the surfaces in the same order (surface_map is unordered)
+    std::vector<std::pair<std::string,const std::vector<std::tuple<int,int>>*>> surfaces;
+    for(const auto &[key, faces] : surface_map) {
+        if(prescribe_free && key == "free") continue; // replaced by `prescribed`
+        surfaces.push_back({key, &faces});
+    }
+    for(const auto &[key, faces] : prescribed) {
+        surfaces.push_back({key, &faces});
+    }
+    std::sort(surfaces.begin(), surfaces.end(),
+              [](const auto &a, const auto &b) { return a.first < b.first; });
+
     // loop all the surfaces and add it to mesh
-    for(auto &it : surface_map) {
+    for(auto &it : surfaces) {
         auto key = it.first;
-        auto &usr_sf = it.second;
+        auto &usr_sf = *it.second;
 
         // find local faces 
         int num_sfs = static_cast<int>(usr_sf.size());

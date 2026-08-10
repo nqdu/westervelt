@@ -15,36 +15,17 @@
 namespace WaveSem3D
 {
 
-struct NewmarkFluid: public NewmarkTimeScheme {
-    using NewmarkTimeScheme::NewmarkTimeScheme;
-
-    // memory variables in PML
-    View<Real,3> pml_grad_prev; // strain in PML, shape(nspec_abs,3,NGLLEM), Voigt notation
-    View<Real,4> pml_time_coef; // time coefficients for PML update, shape(nspec_abs,3,NDIM,NGLLEM)
-    View<Real,3> pml_M_rhs; // right hand side for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
-    View<Real,3> pml_M_rhs_prev; // right hand side for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
-
-    // attenuation memory variables
-    View<Real,2> mem_coef; // shape(NSLS,3)
-    View<Real,2> att_div_prev; // shape(nspec,NGLLEM)
-
-    void init_pml(int nspec_abs);
-    void init_att(int nspec);
-};
-
 struct RKFluid: public RKTimeScheme {
     using RKTimeScheme::RKTimeScheme; // inherit constructors
     size_t n_pml, n_att;
     View<Real,4> pml_mem_dN; // dN variable shape(nspec_abs,NDIM/NDIM^2,NGLLEM) or shape(nspec_abs,NDIM,NDIM,NGLLEM)
     View<Real,4> pml_mem_dM; // dM variable  shape(nspec_abs,NDIM,NGLLEM)
     View<Real,4> pml_mem_N_rk, pml_mem_M_rk; // shape as above
-    View<Real,4> pml_time_coef; // rk beta coefs shape(nspec_abs,1,NDIM,NGLLEM)
 
     // rk variables for displ and veloc
     View<Real,1> chi_rk,dchi_rk;
 
     // memory variables for attenuation
-    View<Real,4> att_mem_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
     View<Real,4> att_mem_deps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
 
     RKFluid() = default;
@@ -93,6 +74,8 @@ public:
 
     // attenuation memory variables
     View<Real,4> att_mem_eps; // shape(nspec,NSLS,1,NGLLEM) divergence memory
+    View<Real,2> mem_coef; // shape(NSLS,3)
+    View<Real,2> att_div_prev; // shape(nspec,NGLLEM)
 
     // PML arrays
     View<Real,3> Rtrans; // shape(nspec_abs,NDIM/NDIM^3,NGLLEM) transformation matrix for strain/stress in PML
@@ -100,9 +83,13 @@ public:
     View<Real,3> pml_grad; // shape(nspec_abs,NDIM,NGLLEM) gradient of shape function in PML
     View<Real,3> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
     View<Real,3> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
-    
+    View<Real,3> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
+
+    // convolutional memory variables, shared by Newmark and RK time schemes
+    View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
+
     // Newmark arrays
-    std::unique_ptr<NewmarkFluid> nk_ptr;
+    std::unique_ptr<NewmarkTimeScheme> nk_ptr;
 
     // RK arrays
     std::unique_ptr<RKFluid> rk_ptr;
@@ -195,8 +182,8 @@ public:
     void assemble_global_field(const std::string &name, Real *glob_field) const;
 
     // for save forward option
-    void read_subsample_field(int it);
-    void write_subsample_field(int it);
+    bool read_state(int it);
+    void write_state(int it);
     void write_final_slice() const;
     void read_final_slice();
 
@@ -222,10 +209,10 @@ private:
     void prepare_boundary_conditions();
 
     // prepare files for dumping/fetching forward wavefield
-    void prepare_checkpoint_files();
+    void prepare_checkpointing();
 
-    // transfer abs_inner data to global data
-    void trans_abs_inner_field(int it,const bool backward = false);
+    // transfer abs_inner data to/from global data
+    void trans_abs_inner_field(const bool read_abs);
 
     // add source
     void add_source_terms(Real t);

@@ -120,12 +120,16 @@ struct MaterialFluid : public MaterialBase {
 
 public:
     bool ATTENUATION;
+    bool NONLINEAR{false}; // is nonlinear fluid
 
     // acoustic parametesr
     View<Real,2> xrho,xkappa; // shape(nelmnts,NGLLEM)
     View<Real,2> xQkinv; // attenuation factor shape(nelmnts,NGLLEM)
     View<Real,2> scale_kappa; // scale factor for modulus, shape(nelmnts,NGLLEM)
     View<Real,3> Dfactor_k; // scale factor for memory variables, shape(nelmnts,NSLS,NGLLEM)
+
+    // nonlinear beta parameter
+    View<Real,2> xbeta; // shape(nelmnts,NGLLEM), beta = 1 + B/(2A) for nonlinear fluid, where B/A is the nonlinearity parameter
 
     // device mirror
     View<Real,2> d_xrho,d_xkappa; // shape(nelmnts,NGLL3PAD)

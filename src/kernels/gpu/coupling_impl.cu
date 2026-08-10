@@ -7,6 +7,7 @@ namespace kernels {
 
 using constants::NGLLSF;
 using constants::NDIM;
+using gpu::NGLL3PAD;
 
 namespace {
 __global__ void add_coupling_forces_el2ac_kernel(
@@ -59,20 +60,19 @@ __global__ void add_coupling_forces_el2ac_kernel(
     int iface1 = ENABLE_PML ? face2pml(iface) : -1;
     const int iel_abs = (iface1 >= 0) ? g2abs_map(ielem) : -1;
     if(iface1 >= 0) {
-
+        auto xi_view = ViewFixed<Real,NDIM,NDIM,NGLLSF>(&pml_coupl_xi(iface1, 0, 0, 0));
         // update pml_coupl_xi and pml_displ
-
         for(int l = 0; l < NDIM; l++) {
             Real c0 = coefs(iface1, 0, l, igll2);
             Real c1 = coefs(iface1, 1, l, igll2);
             Real c2 = coefs(iface1, 2, l, igll2);
             for(int i = 0; i < NDIM; i++) {
-                Real xi = pml_coupl_xi(iface1, l, i, igll2);
+                Real xi = xi_view(l, i, igll2);
                 Real u_curr = u[i];
                 Real u_prev = pml_displ(iface1, i, igll2);
-                pml_coupl_xi(iface1, l, i, igll2) = c0 * xi +
-                                                    c1 * u_prev +
-                                                    c2 * u_curr;
+                xi_view(l, i, igll2) = c0 * xi +
+                                        c1 * u_prev +
+                                        c2 * u_curr;
             }
         }
         for(int i = 0; i < NDIM; i++) {
@@ -82,19 +82,23 @@ __global__ void add_coupling_forces_el2ac_kernel(
 #ifndef USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
             dotprod += n[i] * u[i] * Rsum(iel_abs,i,igll3);
-            dotprod += n[i] * pml_coupl_xi(iface1,i,i,igll2)* Rtrans(iel_abs,i,igll3);
+            dotprod += n[i] * xi_view(i,i,igll2)* Rtrans(iel_abs,i,igll3);
         }
 #else
+        auto Rs = ViewFixed<const Real,NDIM,NDIM,NGLL3PAD>(&Rsum(iel_abs, 0, 0));
+        auto Rt = ViewFixed<const Real,NDIM,NDIM,NDIM,NGLL3PAD>(&Rtrans(iel_abs, 0, 0));
         for(int i= 0; i < NDIM; i++) {
             for(int j = 0; j < NDIM; j++) {
-                dotprod += n[j] * u[i] * Rsum(iel_abs,i*NDIM+j,igll3);
+                dotprod += n[j] * u[i] * Rs(i,j,igll3);
             }
         }
+        #pragma unroll
         for(int l = 0; l < NDIM; l++) {
+            #pragma unroll
             for(int i= 0; i < NDIM; i++) {
+                #pragma unroll
                 for(int j = 0; j < NDIM; j++) {
-                    int idx2 = l*NDIM*NDIM + i*NDIM + j;
-                    dotprod += n[j] * pml_coupl_xi(iface1,l,i,igll2) * Rtrans(iel_abs,idx2,igll3);
+                    dotprod += n[j] * xi_view(l,i,igll2) * Rt(l,i,j,igll3);
                 }
             }
         }
@@ -275,90 +279,6 @@ void add_coupling_forces_ac2el_gpu(
         ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans, ddchi,
         face2pml, coefs,pml_coupl_zeta,pml_ddchi, accel);
 }
-
-// __global__ void update_memory_variables_coupling_ac_kernel(
-//     int ntotal, int NGLLSF,
-//     View<const Real,4> coefs,
-//     View<Real,2> pml_ddchi,
-//     View<Real,2> pml_ddchi_prev,
-//     View<Real,3> pml_coupl_xi)
-// {
-//     constexpr int NDIM = constants::NDIM;
-//     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-//     if (idx >= ntotal) return;
-
-//     const int iface1 = idx / NGLLSF;
-//     const int igll2 = idx - iface1 * NGLLSF;
-
-//     Real ddchi = pml_ddchi(iface1,igll2);
-//     Real ddchi_prev = pml_ddchi_prev(iface1,igll2);
-//     for(int l = 0; l  < NDIM; l ++) {
-//        pml_coupl_xi(iface1,l,igll2) = coefs(iface1,0,l,igll2) * pml_coupl_xi(iface1,l,igll2) +
-//                                       coefs(iface1,1,l,igll2) * ddchi_prev +
-//                                       coefs(iface1,2,l,igll2) * ddchi;
-//     }
-//     pml_ddchi_prev(iface1,igll2) = ddchi;
-// }
-
-// void update_memory_variables_coupling_ac_gpu(
-//     View<const Real,4> coefs,
-//     View<Real,2> pml_ddchi,
-//     View<Real,2> pml_ddchi_prev,
-//     View<Real,3> pml_coupl_xi)
-// {
-//     using namespace constants;
-//     int nfaces_pml = pml_ddchi.extent(0);
-//     const int ntotal = nfaces_pml * NGLLSF;
-//     if (ntotal <= 0) return;
-
-//     const auto stream = (cudaStream_t) gpu::stream_compute;
-//     update_memory_variables_coupling_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-//         ntotal, NGLLSF, coefs, pml_ddchi, pml_ddchi_prev, pml_coupl_xi);
-// }
-
-// __global__ void update_memory_variables_coupling_el_kernel(
-//     int ntotal, int NGLLSF,
-//     View<const Real,4> coefs,
-//     View<Real,3> pml_displ,
-//     View<Real,3> pml_displ_prev,
-//     View<Real,4> pml_coupl_zeta)
-// {
-//     constexpr int NDIM = constants::NDIM;
-//     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-//     if (idx >= ntotal) return;
-
-//     const int iface1 = idx / NGLLSF;
-//     const int igll2 = idx - iface1 * NGLLSF;
-
-//     for(int l = 0; l  < NDIM; l ++) {
-//         for(int i = 0; i < NDIM; i++) {
-//             Real u = pml_coupl_zeta(iface1,l,i,igll2);
-//             Real u_prev = pml_displ_prev(iface1, i, igll2);
-//             Real u_curr = pml_displ(iface1, i, igll2);
-//             pml_coupl_zeta(iface1,l,i,igll2) = coefs(iface1,0,l,igll2) * u +
-//                                           coefs(iface1,1,l,igll2) * u_prev +
-//                                           coefs(iface1,2,l,igll2) * u_curr;
-//         }
-
-//         pml_displ_prev(iface1, l, igll2) = pml_displ(iface1, l, igll2);
-//     }
-// }
-
-// void update_memory_variables_coupling_el_gpu(
-//     View<const Real,4> coefs,
-//     View<Real,3> pml_displ,
-//     View<Real,3> pml_displ_prev,
-//     View<Real,4> pml_coupl_zeta)
-// {
-//     using namespace constants;
-//     int nfaces_pml = pml_displ.extent(0);
-//     const int ntotal = nfaces_pml * NGLLSF;
-//     if (ntotal <= 0) return;
-
-//     const auto stream = (cudaStream_t) gpu::stream_compute;
-//     update_memory_variables_coupling_el_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-//         ntotal, NGLLSF, coefs, pml_displ, pml_displ_prev, pml_coupl_zeta);
-// }
 
 } // namespace kernels
 } // namespace WaveSem3D

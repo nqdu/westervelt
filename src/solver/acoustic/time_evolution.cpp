@@ -54,22 +54,10 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
         t = param.t0 + (param.nt - it) * dt;
     }
 
-    // read subsampled wavefield from disk for backward simulation
-    if(param.SAVE_FWD && SIMU_TYPE == 'B') {
-        if((it + 1) % param.NT_SAMP == 0) {
-            this -> read_subsample_field(it);
-
-            // compute strain for backward simulation, since we don't compute forces in PML for backward simulation, we need to compute strain here to update the memory variables in PML
-            this -> compute_displ();
-        }
-
-        // for backward simulation, we need to read the wavefield from disk and overwrite the current wavefield, so we don't need to compute forces and update the wavefield
-        return; 
-    }
-
-    // copy PML field back to wavefield for force computation
-    if(param.SAVE_ABS_FIELD && backward) {
-        this->trans_abs_inner_field(it, true);
+    // restore the forward state for a backward simulation. if the wavefield is
+    // read back from disk as a whole, there is nothing left to solve for this step
+    if(backward && this -> read_state(it)) {
+        return;
     }
 
     // load boundary conditions for this time step
@@ -102,14 +90,9 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
         this->compute_seismograms(it);
     }
 
-    // cache PML field for backward reconstruction
-    if(param.SAVE_ABS_FIELD && SIMU_TYPE == 'F') {
-        this->trans_abs_inner_field(it, false);
-    }
-
-    // write subsampled wavefield to disk
-    if(param.SAVE_FWD && ((it + 1) % param.NT_SAMP == 0) && SIMU_TYPE == 'F') {
-        this->write_subsample_field(it);
+    // save the forward state required by the backward/adjoint run
+    if(SIMU_TYPE == 'F') {
+        this->write_state(it);
     }
 }
 

@@ -8,7 +8,7 @@ namespace kernels {
 
 
 void compute_forces_heat_gpu(
-    View<const Real,1> temperature,
+    View<const Real,1> theta,
     View<const int,2> conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -23,7 +23,7 @@ void compute_forces_heat_gpu(
 
 /**
  * @brief compute the forces for heat equation
- * @param temperature temperature field, shape(ndof)
+ * @param theta perturbation of temperature field (theta = T - T0) shape(ndof)
  * @param conn connectivity, shape(nspec, NGLLEM)
  * @param jacodet jacobian determinant, shape(nspec, NGLLEM)
  * @param jacomat jacobian matrix, shape(nspec, NDIM, NDIM, NGLLEM)
@@ -33,7 +33,7 @@ void compute_forces_heat_gpu(
  * @param force output force, shape(ndof)
  */
 void compute_forces_heat(
-    View<const Real,1> temperature,
+    View<const Real,1> theta,
     View<const int,2> conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -45,7 +45,7 @@ void compute_forces_heat(
 {
     if(gpu_mode) {
         compute_forces_heat_gpu(
-            temperature, conn, jacodet, jacomat, k_cond,
+            theta, conn, jacodet, jacomat, k_cond,
             ispec_start, nspec_used,
             force
         );
@@ -59,68 +59,71 @@ void compute_forces_heat(
 
     // temporary arrays
     alignas(32) Real u[NGLLEM], grad[NDIM][NGLLEM];
-    alignas(32) Real temp[NDIM][NGLLEM];
+    alignas(32) Real tempx[NGLLEM],tempy[NGLLEM],tempz[NGLLEM];
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
 
         // compute forces for each element
         for(int q = 0; q < NGLLEM; ++q) {
             int inode = conn(ispec,q);
-            u[q] = temperature[inode];
+            u[q] = theta[inode];
         }
 
         // compute gradient of u
-        detail::compute_du_3comps(u,hp, temp[0], temp[1], temp[2]);
+        detail::compute_du_3comps(u,hp, tempx, tempy, tempz);
+
+        // some temporary views
+        auto jm = ViewFixed<const Real, NDIM, NDIM, NGLLEM>(&jacomat(ispec, 0, 0, 0));
 
         // apply diffusivity and jacobian to compute force
         for(int q = 0; q < NGLLEM; ++q) {
-            Real dudx = temp[0][q];
-            Real dudy = temp[1][q];
-            Real dudz = temp[2][q];
+            Real dudx = tempx[q];
+            Real dudy = tempy[q];
+            Real dudz = tempz[q];
 
-            Real tempx = dudx * jacomat(ispec,0,0,q) + 
-                         dudy * jacomat(ispec,1,0,q) + 
-                         dudz * jacomat(ispec,2,0,q);
-            Real tempy = dudx * jacomat(ispec,0,1,q) +
-                         dudy * jacomat(ispec,1,1,q) +
-                         dudz * jacomat(ispec,2,1,q);
-            Real tempz = dudx * jacomat(ispec,0,2,q) +
-                         dudy * jacomat(ispec,1,2,q) +
-                         dudz * jacomat(ispec,2,2,q);
+            Real tx = dudx * jm(0,0,q) + 
+                      dudy * jm(1,0,q) + 
+                      dudz * jm(2,0,q);
+            Real ty = dudx * jm(0,1,q) +
+                      dudy * jm(1,1,q) +
+                      dudz * jm(2,1,q);
+            Real tz = dudx * jm(0,2,q) +
+                      dudy * jm(1,2,q) +
+                      dudz * jm(2,2,q);
 
             // compute diffusivity * grad(u)
-            Real diffx = k_cond(ispec,0,q) * tempx;
-            Real diffy = k_cond(ispec,1,q) * tempy;
-            Real diffz = k_cond(ispec,2,q) * tempz;
+            Real diffx = k_cond(ispec,0,q) * tx;
+            Real diffy = k_cond(ispec,1,q) * ty;
+            Real diffz = k_cond(ispec,2,q) * tz;
 
             // add to temp
-            temp[0][q] = diffx;
-            temp[1][q] = diffy;
-            temp[2][q] = diffz;
+            tempx[q] = diffx;
+            tempy[q] = diffy;
+            tempz[q] = diffz;
         }
 
         // compute divergence of diffusivity * grad(u)
         for(int q = 0; q < NGLLEM; ++q) {
             Real J = wgll3D[q] * jacodet(ispec, q);
-            Real u0[NDIM] = { temp[0][q], temp[1][q], temp[2][q] };
+            Real u0[NDIM] = { tempx[q], tempy[q], tempz[q] };
 
             for(int a = 0; a < NDIM; ++a) {
-                grad[a][q] = J * (u0[0] * jacomat(ispec, a, 0, q) +
-                               u0[1] * jacomat(ispec, a, 1, q) +
-                               u0[2] * jacomat(ispec, a, 2, q));
+                grad[a][q] = J * (u0[0] * jm(a, 0, q) +
+                                  u0[1] * jm(a, 1, q) +
+                                  u0[2] * jm(a, 2, q));
             }
         }
 
         // apply hpT 
-        detail::compute_dchidxi_single(grad[0],hpT, 0, temp[0]);
-        detail::compute_dchidxi_single(grad[1],hpT, 1, temp[1]);
-        detail::compute_dchidxi_single(grad[2],hpT, 2, temp[2]);
+        detail::compute_dchidxi_single(grad[0],hpT, 0, tempx);
+        detail::compute_dchidxi_single(grad[1],hpT, 1, tempy);
+        detail::compute_dchidxi_single(grad[2],hpT, 2, tempz);
 
 
         // compute internal force at every GLL point in this element
         for(int q = 0; q < NGLLEM; ++q) {
             int inode = conn(ispec, q);
-            Real contrib = temp[0][q] + temp[1][q] + temp[2][q];
+            Real contrib = tempx[q] + tempy[q] + tempz[q];
             force(inode) += contrib;
         }
     }

@@ -27,8 +27,12 @@ void SpMatOpHeat::initialize(Real dt, View<const Real,1> rmass, std::unique_ptr<
     }
 
     // set inv_count_ for parallel_dot
-    inv_count_ = pool_.addDevice<Real>("SpMatOpHeat/inv_count", mesh_->ndof);
-
+    if(pool_.containsDevice("SpMatOpHeat/inv_count") == false) {
+        inv_count_ = pool_.addDevice<Real>("SpMatOpHeat/inv_count", mesh_->ndof);
+    } else {
+        inv_count_ = pool_.getDevice<Real>("SpMatOpHeat/inv_count", mesh_->ndof);
+    }
+    
     // copy to device if needed
     detail::deep_copy(inv_count_, h_inv_count);
 
