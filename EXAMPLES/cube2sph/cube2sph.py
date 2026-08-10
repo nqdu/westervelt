@@ -1,5 +1,6 @@
 import numpy as np
 import sys 
+import yaml
 
 def xyz2sph(x,y,z):
     r = np.sqrt(x**2 + y**2 + z**2)
@@ -51,11 +52,23 @@ def gcdist(lon1, lat1, lon2, lat2,R):
     return c * R
 
 def main():
-    if len(sys.argv) != 9:
-        print("Usage: cube2sph.py clat clon rot R xmin xmax eta depthmin depthmax")
-        exit(1)
-    el,az,rotagl,R = map(lambda x:float(x), sys.argv[1:5])
-    ximin,ximax,eta,depmin,depmax = map(lambda x:float(x), sys.argv[5:])
+
+    # read input parameters for cube2sph
+    cparam = yaml.safe_load(open("DATA/config.yaml"))['cube2sph']
+    el = float(cparam['central_lat'])
+    az = float(cparam['central_lon'])
+    R = float(cparam['radius'])
+    rotagl = float(cparam['rot_angle'])
+
+    # read mesh info
+    mparam = yaml.safe_load(open("DATA/mesh.yaml"))['grid']['bounds']
+    ximin = float(mparam['x_min'])
+    ximax = float(mparam['x_max'])
+    eta = 0.
+    depmin = float(mparam['z_min'])
+    depmax = 0
+    print("ximin,ximax,eta,depmin,depmax,R = ",ximin,ximax,eta,depmin,depmax,R)
+
     nx = 256
     nz = 256
     xi = np.linspace(ximin,ximax,nx)
@@ -65,7 +78,7 @@ def main():
     d = np.zeros((3,nx*nz))
     for i in range(nx):
         for j in range(nz):
-            d[:,i*nz+j] = cube2sph(xi[i],eta[i],-gamma[j],R)
+            d[:,i*nz+j] = cube2sph(xi[i],eta[i],gamma[j],R)
 
     A = get_rotmatrix(90-el,az,rotagl)
     d = A @ d
@@ -77,7 +90,9 @@ def main():
 
     # comptue great circle distance
     lon0,lat0,r0 = lon[0],lat[0],r[0]
-
+    dists = gcdist(np.deg2rad(lon0),np.deg2rad(lat0),np.deg2rad(lon),np.deg2rad(lat),R)
+    degs = np.rad2deg(dists/R)
+    depth = R - r
 
 
     f = open("profile.txt","w")
@@ -89,7 +104,7 @@ def main():
     f = open("profile1.txt","w")
     for i in range(nx):
         for j in range(nz):
-            f.write("%f %f %f\n" %(d[0,j + i * nz],d[1,j + i * nz],-d[2,j + i * nz]))
+            f.write("%f %f\n" %(depth[j + i * nz],degs[j + i * nz]))
 
 
 if __name__ == "__main__": 

@@ -42,9 +42,9 @@ r_z = data_x[:,2] / r
 displ_r = data_x[:,3] * r_x + data_y[:,3] * r_y + data_z[:,3] * r_z
 
 # load distance and depth
-dist_depth = np.loadtxt("profile1.txt")
-data_x[:,0] = dist_depth[:,0]
-data_x[:,1] = -dist_depth[:,1]
+depth,deg = np.loadtxt("profile1.txt", unpack=True)
+data_x[:,0] = depth
+data_x[:,1] = deg
 data_x[:,2] = displ_r
 
 # save to file
@@ -60,8 +60,10 @@ EOF
     zmin=`echo $info | awk '{print $3}'`
     zmax=`echo $info | awk '{print $4}'`
     bounds=-R$xmin/$xmax/$zmin/$zmax
-    size=`echo "$xmin $xmax $zmin $zmax" | awk '{print 12/($2-$1)*($4-$3)}'`
-    proj=-JX14c/${size}c
+    half_length=`echo "$xmin $xmax" | awk '{print ($2-$1)/2}'`
+    proj=-JP12c+a+t$half_length+z3271
+
+    echo "bounds = $bounds proj = $proj"
 
 
     Ix=`echo $xmin $xmax |awk '{print ($2-$1)/128.}'`
@@ -79,8 +81,8 @@ EOF
         vmin=$vmin0
         vmax=$vmax0
         let counter+=1
-        vmin=-0.1
-        vmax=0.1
+        vmin=-0.05
+        vmax=0.05
     fi
     # vmin=-10
     # vmax=10
@@ -92,8 +94,8 @@ EOF
 
     gmt basemap $bounds  $proj -Bxaf -Byaf -BWSne+t"Time = $idx" -X13c 
     gmt grdimage out_pml.grd  $bounds $proj -Cout1.cpt -E200
-    cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.2c -Gyellow
-    cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.2c -Gred
+    gmt plot -W1p,black -l"CMB" $bounds $proj  cmb_location.txt
+    gmt plot -W1p,blue -l"PML boundary" $bounds $proj  pml_location.txt
     #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
 #     gmt plot -W1p,blue -l"PML boundary"  << EOF
 #     -52.5 -7.5
@@ -112,6 +114,8 @@ EOF
     #gmt plot OUTPUT_FILES/receivers.dat -St0.5c -Gred 
     gmt end
     #evince snapshot.pdf &
+
+    #exit 1
 done
 
 \rm *.grd *.cpt 

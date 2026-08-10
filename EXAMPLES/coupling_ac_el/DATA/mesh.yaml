@@ -69,27 +69,12 @@ boundaries:
     z: [2, 0]
 
 physical_groups:
-  - discontinuity:
-      enabled: false
-      settings:
-        thickness:
-          x: [4, 4]
-          y: [4, 4]
-          z: [4, 4]
-        include_top: true
-        extrapolation: false
-  - internal_discontinuity:
-      enabled: false
-
-# ==============================================================================
-# Wavefield Discontinuity (Optional)
-# ==============================================================================
-discontinuity:
-  enabled: false          # Was commented out in legacy
-  settings:
-    thickness:
+  discontinuity:
+    enabled: false
+    location: # distance from the edge to the discontinuity box, in number of elements
       x: [4, 4]
       y: [4, 4]
       z: [4, 4]
-    include_top: true
     extrapolation: false
+  prescribed_free_surface:
+    enabled: false

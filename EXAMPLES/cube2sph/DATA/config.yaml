@@ -10,7 +10,7 @@ materials:
     - tag: 1
       filename: "./tomo_files/tomo_1layer_bench.xyz"
   pml:
-    f0: 0.4
+    f0: 0.08
     order: 2
     k0: 1.0
     k1: 0.0 
@@ -52,11 +52,12 @@ receivers:
 # General Simulation Control
 # ==============================================================================
 simulation:
-  dt: 0.065                  # Time step size
-  nstep: 800              # Total number of time steps
+  dt: 0.14                  # Time step size
+  nstep: 1500              # Total number of time steps
   
   # Time Integration Scheme
-  # Options: "Newmark" (Legacy 1), "RK" (Legacy 2, >100 wavelength)
+  # Options: "Newmark", "RK" (>100 wavelength)
+  #          "NewmarkImplicit", "CrankNicolson" (not wired into the solvers yet)
   time_scheme: "Newmark"
 
   RK: # runge kutta parameters for RK
@@ -78,15 +79,19 @@ simulation:
 # Adjoint / Inversion Settings
 # ==============================================================================
 adjoint:
-  save_forward:
-    enabled: false               # Legacy: SAVE_FWD > 0
-    points_per_period: 8         # Legacy: FWD_SAMP_SPP
-    polynomial_order: 5          # Legacy: FWD_NSSAMP
-    kernel_f0: 5.0          # Legacy: FWD_DUMP_F0
-  
-  backward_reconstruction:
-    enabled: false               # Legacy: BACK_RECON > 0
-  
+  # How the forward state is saved, for adjoint kernels
+  #   "none"          : nothing is saved
+  #   "subsample"     : dump the whole wavefield every nt_dump steps,
+  #                     nt_dump is derived from points_per_period / kernel_f0
+  #   "backward"      : cache the abs field at the inner edge and replay the
+  #                     forward run backward
+  #   "checkpointing" : periodic checkpoints, not implemented yet
+  save_state:
+    type: "none"                 # Legacy: SAVE_FWD / BACK_RECON
+    points_per_period: 8         # type = subsample only, Legacy: FWD_SAMP_SPP
+    kernel_f0: 5.0               # type = subsample only, Legacy: FWD_DUMP_F0
+    nt_dump: 10                  # type = backward/checkpointing only, buffer size (nt_dump, ...)
+
   enable_preconditioner: false  # Legacy: USE_PRECOND > 0
   
   adj_sources:
@@ -110,7 +115,7 @@ seismograms:
 # Output: Full Field (Snapshots)
 # ==============================================================================
 snapshots:
-  enabled: false       # Legacy: SAVE_SNAPSHOT > 0
+  enabled: true       # Legacy: SAVE_SNAPSHOT > 0
   save_type: "h5"  # Options: "vtk", "h5"
   interval: 50       # Legacy: NT_SNAP
   high_resolution: false  # Legacy: SNAP_HIGH_RESOLUTION

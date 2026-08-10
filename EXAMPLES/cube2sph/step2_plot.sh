@@ -15,6 +15,9 @@ time ./bin/xinterp_slice $snapname profile.txt.out.bin displ_z
 time ./bin/xinterp_slice $snapname profile.txt.out.bin displ_y
 time ./bin/xinterp_slice $snapname profile.txt.out.bin displ_x
 
+# get radius
+
+
 # compute displ_r
 python << EOF
 import numpy as np
@@ -51,6 +54,11 @@ zmax=`echo $info | awk '{print $4}'`
 bounds=-R$xmin/$xmax/$zmin/$zmax
 size=`echo "$xmin $xmax $zmin $zmax" | awk '{print 12/($2-$1)*($4-$3)}'`
 proj=-JX14c/${size}c
+
+length=`echo $xmax $xmin | awk '{print $1-$2}'`
+half_length=`echo $length | awk '{print $1/2}'`
+size=`echo $length | awk '{print $1/3*2.}'`
+proj=-JPa${size}c/${half_length}z
 
 Ix=`echo $xmin $xmax |awk '{print ($2-$1)/128.}'`
 Iy=`echo $zmin $zmax |awk '{print ($2-$1)/128.}'`

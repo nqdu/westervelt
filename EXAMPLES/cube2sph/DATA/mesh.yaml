@@ -8,15 +8,15 @@ grid:
   scaling_length: 1.0     # Global scaling factor for mesh coordinates
   
   bounds:
-    x_min: -200
-    x_max:  200
-    y_min: -200
-    y_max:  200
+    x_min: -1000
+    x_max:  1000
+    y_min: -1000
+    y_max:  1000
     z_min: -400.0         # z_max is determined by the interface layers below
 
   elements:
-    nx: 32               # Number of elements in X
-    ny: 32               # Number of elements in Y
+    nx: 64               # Number of elements in X
+    ny: 64               # Number of elements in Y
 
 # ==============================================================================
 # Vertical Layering (Interfaces)
@@ -27,9 +27,9 @@ layers:
   # List of layers (from bottom to top)
   list:
     - interface_file: "./DATA/mesh_files/interface_cmb.dat"
-      nz: 16             # Number of elements in Z for this layer
+      nz: 6             # Number of elements in Z for this layer
     - interface_file: "./DATA/mesh_files/interface_top.dat"
-      nz: 16            # Number of elements in Z for this layer
+      nz: 6            # Number of elements in Z for this layer
 
 # ==============================================================================
 # Material Definitions
@@ -46,14 +46,14 @@ materials:
 domain:
   - material_tag: 0
     index_range:
-      x: [0, 31]          # Legacy: x_begin, x_end
-      y: [0, 31]          # Legacy: y_begin, y_end
-      z: [0, 15]          # Legacy: z_begin, z_end
+      x: [0, 63]          # Legacy: x_begin, x_end
+      y: [0, 63]          # Legacy: y_begin, y_end
+      z: [0, 5]          # Legacy: z_begin, z_end
   - material_tag: 1
     index_range:
-      x: [0, 31]          # Legacy: x_begin, x_end
-      y: [0, 31]          # Legacy: y_begin, y_end
-      z: [16, 31]         # Legacy: z_begin, z_end
+      x: [0, 63]          # Legacy: x_begin, x_end
+      y: [0, 63]          # Legacy: y_begin, y_end
+      z: [6, 11]         # Legacy: z_begin, z_end
   
 
 # ==============================================================================
@@ -69,27 +69,12 @@ boundaries:
     z: [2, 2]
 
 physical_groups:
-  - discontinuity:
-      enabled: false
-      settings:
-        thickness:
-          x: [4, 4]
-          y: [4, 4]
-          z: [4, 4]
-        include_top: true
-        extrapolation: false
-  - internal_discontinuity:
-      enabled: false
-
-# ==============================================================================
-# Wavefield Discontinuity (Optional)
-# ==============================================================================
-discontinuity:
-  enabled: false          # Was commented out in legacy
-  settings:
-    thickness:
+  discontinuity:
+    enabled: false
+    location: # distance from the edge to the discontinuity box, in number of elements
       x: [4, 4]
       y: [4, 4]
       z: [4, 4]
-    include_top: true
     extrapolation: false
+  prescribed_free_surface:
+    enabled: false
