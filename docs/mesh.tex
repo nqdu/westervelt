@@ -277,10 +277,56 @@ the absorbing thickness: a side with zero absorbing elements gets a
 \texttt{free} boundary there instead). Material-type discontinuities
 (acoustic/elastic coupling, etc.) are detected independently during
 \texttt{partition()} from element adjacency + differing material type, not
-from the YAML. The \texttt{discontinuity} / \texttt{physical\_groups} block
-in \texttt{mesh.yaml} configures a separate, not-yet-implemented
-wavefield-discontinuity feature (\texttt{find\_discontinuity\_surface\_}
-aborts if invoked) -- leave \texttt{enabled: false} for now.
+from the YAML.
+
+Two further surfaces are configured through \texttt{physical\_groups}, a
+map of named groups, each with its own \texttt{enabled} switch and settings
+(the legacy top-level \texttt{discontinuity:} block is no longer read):
+
+\begin{lstlisting}[style=yaml]
+physical_groups:
+  discontinuity:
+    enabled: true
+    location:            # elements from each edge of the mesh to the box
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: false
+\end{lstlisting}
+
+A group that is missing is simply off, so \texttt{physical\_groups} may be
+omitted entirely.
+
+\texttt{discontinuity} builds the \texttt{"discontinuity"} surface
+(\texttt{find\_discontinuity\_surface\_}) as the outer boundary of the
+element box $[x_0, n_x - x_1) \times [y_0, n_y - y_1) \times
+[z_0, n_z - z_1)$, so \texttt{location} counts elements from each edge of
+the mesh inwards. A face is stored as the (element, side) pair that owns
+it and normals always point out of the owning element, which fixes the two
+modes: with \texttt{extrapolation: false} the faces belong to the elements
+\emph{inside} the box and the normals point outwards (with
+\texttt{x: [4, 4]}, the box's left plane is element 4's xmin face); with
+\texttt{extrapolation: true} the same planes are named through the
+neighbouring elements \emph{outside} the box, whose outward normals point
+back into it (that same plane becomes element 3's xmax face). Faces the
+free surface already owns are dropped in both modes, so the two surfaces
+never overlap -- which is why this runs after
+\texttt{find\_free\_surface\_}.
+
+\texttt{prescribed\_free\_surface} stops the free surface from being a
+natural boundary condition: in \texttt{get\_boundary\_surfaces} its solid
+faces become the surface \texttt{"neumann\_traction"} (a prescribed
+traction) and its acoustic faces \texttt{"dirichlet\_pressure"} (a
+prescribed pressure), and \texttt{"free"} itself is dropped so no face is
+claimed twice. Faces of any other physics stay on \texttt{"free"}.
+
+All three surfaces are driven ones, so they need the per-step field files
+of Section~\ref{sec:bcfields} at run time -- named after the surface, e.g.
+\texttt{DATA/neumann\_traction\_el.bin.rank.<id>} and
+\texttt{DATA/dirichlet\_pressure\_ac.bin.rank.<id>}. Section~\ref{sec:facelookup}
+shows how to pull each rank's faces out of \texttt{mesh.h5} to build them.
 
 \section{External mesh (\texttt{external: true})}
 \label{sec:external}
@@ -369,12 +415,46 @@ if that element abuts the absorbing layer on that side (an element can have
 several flags set, e.g.\ a corner element). Elements not listed are left
 non-absorbing.
 
-\subsection{Boundary surface files (optional)}
+\subsection{\texttt{external\_boundary\_groups.dat} and the boundary surface
+files (optional)}
+\label{sec:bcgroups}
 
-For each name in \texttt{IO::VALID\_BC\_NAMES} (currently \texttt{free},
-\texttt{fixed}, \texttt{discontinuity}, \texttt{dirichlet}, \texttt{neumann},
-\texttt{robin}), if a file named \texttt{external\_<name>\_surface.dat}
-exists it is loaded as a boundary surface:
+Boundary surfaces are \emph{not} auto-discovered: \texttt{xmesh3D} loads
+exactly the files you list in \texttt{external\_boundary\_groups.dat}, one
+file name per line. Blank lines and everything after a \texttt{\#} are
+ignored, and a leading count line (as used by the other external files) is
+accepted but not required:
+
+\begin{lstlisting}
+# every boundary surface of this mesh
+external_free_surface.dat
+external_dirichlet_surface.dat
+external_dirichlet_top_surface.dat
+external_neumann_side_surface.dat
+\end{lstlisting}
+
+Every listed file must be named
+\texttt{external\_<kind>\_surface.dat} or
+\texttt{external\_<kind>\_<tag>\_surface.dat}, where \texttt{<kind>} is one
+of \texttt{IO::VALID\_BC\_NAMES} (currently \texttt{free}, \texttt{fixed},
+\texttt{discontinuity}, \texttt{dirichlet}, \texttt{neumann},
+\texttt{robin}). The part between \texttt{external\_} and
+\texttt{\_surface.dat} becomes the \textbf{surface name}, so
+\texttt{external\_dirichlet\_top\_surface.dat} registers the surface
+\texttt{dirichlet\_top}. The \texttt{<tag>} is free-form and is what lets
+one mesh carry several surfaces of the same kind: the solver's
+\texttt{BCManager} treats \texttt{<kind>} and every \texttt{<kind>\_*} as
+separate boundary conditions of that kind, each with its own field file
+(Section~\ref{sec:bcfields}). A listed file that is missing, misnamed, of an
+unknown kind, or claiming a surface name already taken aborts the run.
+
+Omitting \texttt{external\_boundary\_groups.dat} is legal and simply means
+the mesh has no boundary surface (a message is printed). Note that a file
+merely sitting in the working directory is never picked up on its own --
+if a surface is not listed in the group file, it does not exist as far as
+the mesher is concerned.
+
+Each surface file itself holds the faces of that surface:
 
 \begin{lstlisting}
 nsurface
@@ -383,13 +463,195 @@ ielem_1 iside_1
 ...
 \end{lstlisting}
 
-\texttt{iside} is the local face index of the element on that boundary
-(0..5, in the same $x_{\min}/x_{\max}/y_{\min}/y_{\max}/z_{\min}/z_{\max}$
-face-numbering convention used internally, see
+\texttt{ielem} is a global element index ($0 \le \texttt{ielem} <
+\texttt{nelmnts}$) and \texttt{iside} is the local face index of that
+element on the boundary (0..5, in the same
+$x_{\min}/x_{\max}/y_{\min}/y_{\max}/z_{\min}/z_{\max}$ face-numbering
+convention used internally, see
 \texttt{find\_face\_side}/\texttt{detail::find\_surface\_index\_ranges}).
-Any name in the valid set with no matching file is simply skipped -- e.g.\
-supply \texttt{external\_free\_surface.dat} for a free-surface boundary
-condition on part of the domain, and omit the rest.
+Both are range-checked while reading.
+
+\paragraph{Keep the surfaces disjoint.} Nothing checks this for you, and the
+consequence differs by kind, so it is worth stating plainly: \textbf{a face
+$(\texttt{ielem},\texttt{iside})$ should appear on at most one boundary
+surface}. Every surface is applied independently, in the order the solver
+sorts their names, so a face listed twice is applied twice:
+
+\begin{itemize}
+  \item \texttt{neumann} and \texttt{discontinuity} \emph{accumulate} into
+        the force vector (\texttt{apply\_traction\_bc},
+        \texttt{apply\_discontinuity\_bc}). A face carried by two such
+        surfaces contributes its surface integral twice, i.e.\ the load is
+        silently doubled -- no error, just a wrong answer.
+  \item \texttt{dirichlet} \emph{assigns} (\texttt{apply\_dirichlet\_bc}),
+        so overlapping surfaces do not double, but the one applied last
+        wins. Since the solver walks the surfaces in sorted name order, the
+        winner is decided by the alphabetical order of the tags, which is
+        not a good thing to depend on.
+  \item \texttt{fixed} (and \texttt{free} in a fluid) clamps nodes to zero
+        and runs \emph{after} \texttt{dirichlet}, so a node on both a
+        \texttt{fixed} and a \texttt{dirichlet} surface ends up zeroed and
+        the prescribed value is lost.
+\end{itemize}
+
+The rule is about duplicated \emph{faces}, not shared nodes: two surfaces
+that merely meet along an edge are fine, because the GLL points on that
+edge belong to both faces and summing their surface-integral contributions
+there is ordinary assembly, not double counting. Overlapping
+\texttt{dirichlet} surfaces are the exception -- they share the edge nodes
+too, and if they prescribe different values on them, one silently
+overwrites the other. Where two kinds must meet (a \texttt{dirichlet} strip
+next to a \texttt{fixed} one, say), split the faces between them rather
+than letting the surfaces overlap.
+
+\subsection{Boundary field files (\texttt{dirichlet}, \texttt{neumann},
+\texttt{discontinuity})}
+\label{sec:bcfields}
+
+\texttt{free} and \texttt{fixed} surfaces need nothing beyond the geometry
+above. The three \emph{driven} kinds -- \texttt{dirichlet},
+\texttt{neumann} and \texttt{discontinuity} -- also read a time series per
+face, which the solver expects in \texttt{DATA/} at run time, one file per
+surface \emph{and} physics:
+
+\begin{lstlisting}
+DATA/<surface_name>_<physics>.bin.rank.<mpi_rank>
+\end{lstlisting}
+
+\texttt{<surface\_name>} is the name derived above
+(e.g.\ \texttt{dirichlet\_top}) and \texttt{<physics>} is \texttt{ac},
+\texttt{el}, \texttt{poro} or \texttt{heat}. Each rank reads its own file,
+so the files depend on the partition and must be regenerated whenever
+\texttt{NPROC} changes. A rank owning no face of a surface needs no file at
+all.
+
+Write \textbf{exactly \texttt{nstep} records, back to back}, in time order.
+One record is everything that surface needs for one step,
+
+\[
+  \texttt{nfaces\_local} \times \texttt{NGLLSF} \times \texttt{ncomp}
+  \times \texttt{nfield}
+\]
+
+reals, the fields stored one after another: $[u][v][a]$ for
+\texttt{dirichlet} (\texttt{nfield} = 3), $[\text{traction}]$ for
+\texttt{neumann} (\texttt{nfield} = 1), $[u][a][\text{traction}]$ for
+\texttt{discontinuity} (\texttt{nfield} = 3). The file is therefore exactly
+
+\[
+  \texttt{nstep} \times \texttt{nfaces\_local} \times \texttt{NGLLSF}
+  \times \texttt{ncomp} \times \texttt{nfield} \times \texttt{sizeof(Real)}
+\]
+
+bytes, and \texttt{BCManager} checks that at start-up, aborting with the
+expected and actual byte counts if it disagrees -- usually a stale
+\texttt{nstep} or a partition the files were not regenerated for.
+
+\texttt{simulation.boundary\_fields.nt\_dump} (\texttt{config.yaml}) does
+\emph{not} enter that formula. It is purely an I/O device: the reader
+(\texttt{WavefieldIO}) fetches \texttt{nt\_dump} steps at a time on a
+background thread so the transfer overlaps with compute, and the last
+batch is simply short when \texttt{nstep} is not a multiple of it. Nothing
+about the file on disk is blocked or padded, so whoever generates these
+files can ignore \texttt{nt\_dump} entirely -- and changing it later does
+not invalidate them. Raising it trades memory (one buffered batch per
+surface) for fewer, larger reads.
+
+\subsection{Which faces belong to a rank and a physics}
+\label{sec:facelookup}
+
+To write those files you need, for each rank, the list of faces that rank
+owns on a given surface \emph{and} in a given physics -- in the order the
+solver will read them. All of it is in the mesher's output,
+\texttt{OUTPUT\_FILES/mesh.h5}, under the surface's own group:
+
+\begin{lstlisting}
+boundary_surfaces/<surface_name>/
+    nfaces      (nproc,)                  faces owned by each rank
+    face_ptr    (nproc*(NPHYS+1),)        per rank: CSR range of each physics
+    face_ielem  (sum(nfaces),)            element index of each face
+    gll_nodes   (sum(nfaces), NGLLSF)     element-local GLL index of each face point
+    jacoSFw     (sum(nfaces), NGLLSF)     surface Jacobian * quadrature weight
+    norm        (sum(nfaces), NGLLSF, 3)  outward unit normal
+\end{lstlisting}
+
+Every dataset is the per-rank arrays concatenated along the first axis, so
+rank $r$'s faces start at \texttt{sum(nfaces[:r])}. \texttt{NPHYS} is
+\texttt{MaterialType::SIZE} = 4 and the physics index is the position in
+\texttt{IO::PHYSICS\_SUFFIX}: \texttt{0 = ac}, \texttt{1 = el},
+\texttt{2 = poro}, \texttt{3 = heat}.
+
+Two facts make this work. First, the faces of each surface are stored
+already sorted by (physics, element index) -- the mesher calls
+\texttt{BoundaryFaces::sort} before writing, and the solver applies the
+same sort after reading -- so the file order \emph{is} the order in which
+\texttt{BCManager} walks the faces, i.e.\ the order of the records you
+write. Second, \texttt{face\_ptr} is the CSR index of that sorted array:
+within rank $r$, the faces of physics $p$ are
+\texttt{[face\_ptr[p], face\_ptr[p+1])}, exactly the
+\texttt{face\_start}/\texttt{nfaces} pair \texttt{BCManager::initialize}
+takes. A physics with no face on that surface gets an empty range, and a
+surface that lies entirely in another physics simply yields
+\texttt{nfaces = 0} for this one -- that rank then needs no file at all.
+
+The number of faces you get from this slice is precisely the
+\texttt{nfaces\_local} of Section~\ref{sec:bcfields}. Putting it together
+(the field values are usually evaluated at the GLL points, so the snippet
+also resolves their coordinates through \texttt{connectivity} and
+\texttt{globcoord}):
+
+\begin{lstlisting}
+import h5py, numpy as np
+
+NGLLSF, NPHYS = 25, 4          # NGLL^2 for NGLL=5, and MaterialType::SIZE
+PHYS = {"ac": 0, "el": 1, "poro": 2, "heat": 3}
+
+f     = h5py.File("OUTPUT_FILES/mesh.h5", "r")
+nproc = f.attrs["nprocs"][0]
+
+# per-rank sizes: every dataset is the ranks' arrays concatenated along axis 0
+nelmnts = f["nelmnts"][:]                       # (nproc,)
+ndof    = f["ndof"][:]                          # (nproc,)
+elem_o, dof_o = np.cumsum([0, *nelmnts]), np.cumsum([0, *ndof])
+
+def faces_of(surface, rank, physics):
+    g   = f["boundary_surfaces/" + surface]
+    nf  = g["nfaces"][:]                        # (nproc,)
+    off = np.cumsum([0, *nf])[rank]             # start of this rank's faces
+    fp  = g["face_ptr"][rank*(NPHYS+1):(rank+1)*(NPHYS+1)]
+    p   = PHYS[physics]
+    sl  = slice(off + fp[p], off + fp[p+1])     # this rank + this physics
+    return g["face_ielem"][sl], g["gll_nodes"][sl], fp[p+1] - fp[p]
+
+def coords(rank, ielem, gll_nodes):
+    conn = f["connectivity"][elem_o[rank]:elem_o[rank+1]]   # (nelmnts, NGLLEM)
+    xyz  = f["globcoord"][dof_o[rank]:dof_o[rank+1]]        # (ndof, 3), scaled
+    ig   = conn[ielem[:, None], gll_nodes]                  # (nfaces, NGLLSF)
+    return xyz[ig]                                          # (nfaces, NGLLSF, 3)
+
+for rank in range(nproc):
+    ielem, gll, nfaces_local = faces_of("dirichlet_top", rank, "el")
+    xyz = coords(rank, ielem, gll)               # where to evaluate the field
+    # ... build u/v/a of shape (nstep, nfaces_local, NGLLSF, ncomp) here ...
+    # and write them to DATA/dirichlet_top_el.bin.rank.%05d % rank
+\end{lstlisting}
+
+Within one record the face axis is the slice order above and the point
+axis is the \texttt{gll\_nodes} order (both C-contiguous, points varying
+fastest), which is the same indexing
+\texttt{bc\_field(iface, igll2, icomp)} the kernels use. Note
+\texttt{globcoord} in \texttt{mesh.h5} is in physical units (already
+multiplied by \texttt{SCALE\_LENGTH}), and that these slices depend on the
+partition -- rerunning \texttt{xmesh3D} with a different \texttt{NPROC}
+reshuffles both which rank owns a face and the order within a rank, so the
+field files must be regenerated with it.
+
+One element may well carry several faces of the same surface -- a corner
+element of a closed box carries three. The sort key is (physics, element
+index) only, so those faces are a tie; the sort is stable
+(\texttt{BoundaryFaces::sort}), which makes the tie resolve to the order
+they already have in \texttt{mesh.h5}. Reading the datasets in file order,
+as above, therefore gives the solver's order in every case.
 
 \subsection{Coupling surfaces}
 
