@@ -127,7 +127,7 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     } else {
         rhs = pool_.getDevice<Real>("HeatSolver/rhs", ndof);
     }
-    detail::deep_copy(rhs,temperature,gpu::stream_compute);
+    detail::deep_copy(rhs,theta,gpu::stream_compute);
     kernels::apply_massinv(rhs,rmass_,gpu::GPU_MODE);
 
     // scale it with 2 / dt
@@ -139,7 +139,7 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
             *mesh_,
             *mat_db_,
             enable_phys.data(),
-            temperature,
+            theta,
             rhs,
             iphase,
             gpu::GPU_MODE
@@ -150,7 +150,7 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     kernels::spmat_scal(dt/2.0, rhs, gpu::GPU_MODE);
 
     // solve (M + dt/2 * K) * T^{n+1} = rhs
-    spmat_ptr_->cg(rhs,temperature,1e-6,1000,false);
+    spmat_ptr_->cg(rhs,theta,1e-6,1000,false);
 }
 
 } // namespace WaveSem3D

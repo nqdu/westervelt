@@ -22,6 +22,10 @@ Real get_field_abs_max(View<const Real,1> f,bool gpu_mode = false);
 
 void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv,bool gpu_mode = false);
 
+/**
+ * @brief gather the absorbing-layer dofs into / scatter them out of a flat checkpoint
+ *        buffer. See utils.cpp for the full parameter list.
+ */
 void fill_abs_buffer(
     View<Real,2> f0,
     View<Real,2> f1,

@@ -9,6 +9,7 @@ namespace kernels
 {
 
 using constants::NGLLEM;
+using constants::NDIM;
 
 namespace {
 
@@ -75,6 +76,54 @@ __global__ void add_forward_source_kernel(
     atomicAdd(&field(inode,icomp), evts_terms(iev,icomp,igll) * stf);
 }
 
+// viscoacoustic forward source; see add_forward_source_visco_ac() in sources.cpp for
+// the formulation. One thread per (event, GLL point): the NSLS+1 stf rows are shared
+// by the whole element, so every thread of an event interpolates the same S and G_p
+// -- a few redundant loads in exchange for keeping the kernel flat and atomic-free
+// of any cross-thread state.
+//
+// Unlike the host routine this does NOT hoist the G_p into a per-thread array. nsls
+// is a runtime bound, so gp[] would be dynamically indexed and land in local memory:
+// the "cache" would cost a spill store plus a spill load per mechanism, to save an
+// interpolation that is two coalesced loads and a lerp off a row every thread of the
+// event is already reading. Folding it into the accumulation keeps one live scalar.
+__global__ void add_forward_source_visco_ac_kernel(
+    View<Real,1> field,
+    View<const int,2> conn,
+    View<const int,1> evts_elemnts,
+    View<const uint8_t,1> evts_is_force,
+    View<const Real,2> evts_terms,
+    View<const Real,3> stf_func,
+    View<const Real,2> scale_kappa,
+    View<const Real,3> Dfactor_k,
+    Real t, Real t0, Real dt, int nt,
+    int nevts, int nsls)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= nevts * NGLLEM) return;
+
+    const int igll = tid % NGLLEM;
+    const int iev = tid / NGLLEM;
+
+    const int ispec = evts_elemnts(iev);
+    const int inode = conn(ispec, igll);
+    const Real S = interpolate_stf(t, t0, dt, nt, stf_func, iev, 0);
+
+    // unfiltered when there is nothing to filter with (nsls == 0), or when the
+    // event is a force source
+    if(nsls == 0 || evts_is_force(iev)) {
+        atomicAdd(&field(inode), evts_terms(iev,igll) * S);
+        return;
+    }
+
+    Real acc = scale_kappa(ispec,igll) * S;
+    for(int p = 0; p < nsls; ++p) {
+        const Real gp = interpolate_stf(t, t0, dt, nt, stf_func, iev, 1 + p);
+        acc += Dfactor_k(ispec,p,igll) * gp;
+    }
+    atomicAdd(&field(inode), evts_terms(iev,igll) * acc);
+}
+
 __global__ void add_adjoint_source_kernel(
     View<Real,2> field,
     View<const int,2> conn,
@@ -125,6 +174,30 @@ void add_forward_source_gpu(View<Real,2> field,
         t, t0, dt, nt, nevts, ncomp);
 }
 
+
+
+void add_forward_source_visco_ac_gpu(View<Real,1> field,
+                        View<const int,2> conn,
+                        View<const int,1> evts_elemnts,
+                        View<const uint8_t,1> evts_is_force,
+                        View<const Real,2> evts_terms,
+                        View<const Real,3> stf_func,
+                        View<const Real,2> scale_kappa,
+                        View<const Real,3> Dfactor_k,
+                        Real t, Real t0, Real dt, int nt)
+{
+    const int nevts = static_cast<int>(evts_elemnts.extent(0));
+    if (nevts <= 0) return;
+
+    const int nsls = static_cast<int>(Dfactor_k.extent(1));
+    auto stream = (cudaStream_t)gpu::stream_compute;
+
+    const int total = nevts * NGLLEM;
+    const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    add_forward_source_visco_ac_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
+        field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
+        scale_kappa, Dfactor_k, t, t0, dt, nt, nevts, nsls);
+}
 
 
 void add_adjoint_source_gpu(View<Real,2> field,

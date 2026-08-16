@@ -24,8 +24,10 @@ void add_coupling_forces_el2ac_gpu(
     View<const int,1> face2pml,
     View<const Real,4> coefs,
     View<Real,4> pml_coupl_xi,
+    View<Real,4> pml_coupl_xi_rhs,
     View<Real,3> pml_displ,
-    View<Real,1> force_ac)
+    View<Real,1> force_ac,
+    const bool is_rk)
 #ifndef USE_GPU
 {}
 #else
@@ -49,8 +51,10 @@ void add_coupling_forces_ac2el_gpu(
     View<const int,1> face2pml,
     View<const Real,4> coefs,
     View<Real,3> pml_coupl_zeta,
+    View<Real,3> pml_coupl_zeta_rhs,
     View<Real,2> pml_ddchi,
-    View<Real,2> force_el)
+    View<Real,2> force_el,
+    const bool is_rk)
 #ifndef USE_GPU
 {}
 #else
@@ -97,8 +101,10 @@ void add_coupling_forces_ac2el_gpu(
  * @param face2pml array of shape (nfaces) mapping iface to its index iface1 in the PML arrays
  * @param coefs array of shape (nfaces_pml, NDIM, NGLLSF, NDIM) of PML coefficients for each face in the PML, where coefs(iface1, l, igll2, i) is the coefficient for coupling from elastic component l to acoustic component i
  * @param pml_coupl_xi array of shape (nfaces_pml, NDIM, NDIM, NGLLSF) of memory variables for the PML coupling term, indexed (iface1, l, i, igll2)
- * @param pml_displ array of shape (nfaces_pml, NDIM, NGLLSF) of displacement in the PML, which will be updated with contributions from the elastic domain
+ * @param pml_coupl_xi_rhs array of the same shape as pml_coupl_xi holding d(xi)/dt; written only when is_rk, empty otherwise
+ * @param pml_displ array of shape (nfaces_pml, NDIM, NGLLSF) of displacement in the PML, which will be updated with contributions from the elastic domain; unused (and may be empty) when is_rk
  * @param force_ac array of shape (ndof_ac) array of forces in the acoustic domain, which will be updated with contributions from the elastic domain
+ * @param is_rk true when the caller integrates xi with LDDRK, so this evaluates d(xi)/dt instead of applying the Newmark convolution recurrence; coefs then holds pml_beta in slot 0
  */
 void add_coupling_forces_el2ac(
     char SIMU_TYPE,
@@ -117,8 +123,10 @@ void add_coupling_forces_el2ac(
     View<const int,1> face2pml,
     View<const Real,4> coefs,
     View<Real,4> pml_coupl_xi,
+    View<Real,4> pml_coupl_xi_rhs,
     View<Real,3> pml_displ,
     View<Real,1> force_ac,
+    const bool is_rk,
     bool gpu_mode)
 {
     int nfaces = faces.extent(0);
@@ -128,7 +136,8 @@ void add_coupling_forces_el2ac(
         add_coupling_forces_el2ac_gpu(
             SIMU_TYPE, faces, gll_nodes, norm, jacoSFw, ibool,
             ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans,
-            displ, face2pml, coefs, pml_coupl_xi, pml_displ, force_ac);
+            displ, face2pml, coefs, pml_coupl_xi, pml_coupl_xi_rhs,
+            pml_displ, force_ac, is_rk);
         return;
     }
 
@@ -167,23 +176,38 @@ void add_coupling_forces_el2ac(
         
             if(iface1 >= 0) {
 
-                for(int l = 0; l < NDIM; l++) {
-                    Real c0 = coefs(iface1, 0, l, igll2);
-                    Real c1 = coefs(iface1, 1, l, igll2);
-                    Real c2 = coefs(iface1, 2, l, igll2);
-                    
-                    for(int i = 0; i < NDIM; i++) {     
-                        Real xi = pml_coupl_xi(iface1, l,i, igll2);       
-                        Real u_curr = u[i];
-                        Real u_prev = pml_displ(iface1, i, igll2);
-                        pml_coupl_xi(iface1, l, i, igll2) = c0 * xi +
-                                                            c1 * u_prev +
-                                                            c2 * u_curr;
+                if(!is_rk) {
+                    for(int l = 0; l < NDIM; l++) {
+                        Real c0 = coefs(iface1, 0, l, igll2);
+                        Real c1 = coefs(iface1, 1, l, igll2);
+                        Real c2 = coefs(iface1, 2, l, igll2);
+
+                        for(int i = 0; i < NDIM; i++) {
+                            Real xi = pml_coupl_xi(iface1, l,i, igll2);
+                            Real u_curr = u[i];
+                            Real u_prev = pml_displ(iface1, i, igll2);
+                            pml_coupl_xi(iface1, l, i, igll2) = c0 * xi +
+                                                                c1 * u_prev +
+                                                                c2 * u_curr;
+                        }
+                    }
+                    // update pml_displ
+                    for(int i = 0; i < NDIM; i++) {
+                        pml_displ(iface1, i, igll2) = u[i];
                     }
                 }
-                // update pml_displ
-                for(int i = 0; i < NDIM; i++) {
-                    pml_displ(iface1, i, igll2) = u[i];
+                else {
+                    // the integrator advances xi itself, so only evaluate
+                    // d(xi_{li})/dt = -beta_l xi_{li} + u_i. the flux below then
+                    // picks up the current xi, exactly as the Newmark path picks
+                    // up the one it just advanced.
+                    for(int l = 0; l < NDIM; l++) {
+                        Real b = coefs(iface1, 0, l, igll2);
+                        for(int i = 0; i < NDIM; i++) {
+                            pml_coupl_xi_rhs(iface1, l, i, igll2) =
+                                -b * pml_coupl_xi(iface1, l, i, igll2) + u[i];
+                        }
+                    }
                 }
 
 #ifndef USE_CURVSYS
@@ -237,9 +261,11 @@ void add_coupling_forces_el2ac(
  * @param ddchi array of shape (ndof_ac) of second time derivative of chi in the acoustic domain, which will be updated with contributions from the elastic domain
  * @param face2pml array of shape (nfaces) mapping iface to iface1 in the PML arrays
  * @param pml_coupl_zeta array of shape (nfaces_pml, NDIM, NGLLSF) of memory variables for coupling terms in the PML, where iface1 is the corresponding face in the PML arrays
+ * @param pml_coupl_zeta_rhs array of the same shape as pml_coupl_zeta holding d(zeta)/dt; written only when is_rk, empty otherwise
  * @param coefs array of shape (nfaces_pml, NDIM, NGLLSF, NDIM) of PML coefficients for each face in the PML, where coefs(iface1, l, igll2, i) is the coefficient for coupling from acoustic component l to elastic component i
- * @param pml_ddchi array of shape (nfaces_pml, NGLLSF) of second time derivative of chi in the PML, which will be updated with contributions from the elastic domain
+ * @param pml_ddchi array of shape (nfaces_pml, NGLLSF) of second time derivative of chi in the PML, which will be updated with contributions from the elastic domain; unused (and may be empty) when is_rk
  * @param force_el array of shape (ndof_el, NDIM) of forces in the elastic domain, which will be updated with contributions from the acoustic domain
+ * @param is_rk true when the caller integrates zeta with LDDRK, so this evaluates d(zeta)/dt instead of applying the Newmark convolution recurrence; coefs then holds pml_beta in slot 0
  */
 void add_coupling_forces_ac2el(
     char SIMU_TYPE,
@@ -258,8 +284,10 @@ void add_coupling_forces_ac2el(
     View<const int,1> face2pml,
     View<const Real,4> coefs,
     View<Real,3> pml_coupl_zeta,
+    View<Real,3> pml_coupl_zeta_rhs,
     View<Real,2> pml_ddchi,
     View<Real,2>  force_el,
+    const bool is_rk,
     bool gpu_mode)
 {
     using namespace constants;
@@ -270,7 +298,8 @@ void add_coupling_forces_ac2el(
         add_coupling_forces_ac2el_gpu(
             SIMU_TYPE, faces, gll_nodes, norm, jacoSFw, ibool,
             ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans,
-            ddchi, face2pml, coefs, pml_coupl_zeta, pml_ddchi, force_el);
+            ddchi, face2pml, coefs, pml_coupl_zeta, pml_coupl_zeta_rhs,
+            pml_ddchi, force_el, is_rk);
         return;
     }
 
@@ -307,19 +336,31 @@ void add_coupling_forces_ac2el(
             
             if(iface1 >= 0) {
 
-                // update pml_coupl_zeta and pml_ddchi
-                Real ddchi_prev = pml_ddchi(iface1,igll2);
-                for(int l = 0; l  < NDIM; l ++) {
-                    Real c0 = coefs(iface1,0,l,igll2);
-                    Real c1 = coefs(iface1,1,l,igll2);
-                    Real c2 = coefs(iface1,2,l,igll2);
-                    Real zeta = pml_coupl_zeta(iface1,l,igll2);
-                    pml_coupl_zeta(iface1,l,igll2) = c0 * zeta +
-                                                    c1 * ddchi_prev +
-                                                    c2 * chi_dotdot;
+                if(!is_rk) {
+                    // update pml_coupl_zeta and pml_ddchi
+                    Real ddchi_prev = pml_ddchi(iface1,igll2);
+                    for(int l = 0; l  < NDIM; l ++) {
+                        Real c0 = coefs(iface1,0,l,igll2);
+                        Real c1 = coefs(iface1,1,l,igll2);
+                        Real c2 = coefs(iface1,2,l,igll2);
+                        Real zeta = pml_coupl_zeta(iface1,l,igll2);
+                        pml_coupl_zeta(iface1,l,igll2) = c0 * zeta +
+                                                        c1 * ddchi_prev +
+                                                        c2 * chi_dotdot;
+                    }
+                    pml_ddchi(iface1,igll2) = chi_dotdot;
                 }
-                pml_ddchi(iface1,igll2) = chi_dotdot;
-        
+                else {
+                    // the integrator advances zeta itself, so only evaluate
+                    // d(zeta_l)/dt = -beta_l zeta_l + chi_dotdot
+                    for(int l = 0; l  < NDIM; l ++) {
+                        Real b = coefs(iface1,0,l,igll2);
+                        pml_coupl_zeta_rhs(iface1,l,igll2) =
+                            -b * pml_coupl_zeta(iface1,l,igll2) + chi_dotdot;
+                    }
+                }
+
+
 #ifndef USE_CURVSYS
                 // force[i] = Rs_{i} n_i chi_dotdot + Rt(i) n_i * mem_coupl(i)
                 for(int i= 0; i < NDIM; i++) {

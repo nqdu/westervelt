@@ -62,6 +62,65 @@ trans_abs_inner_field(const bool read_abs)
  * one step out of every NT_SAMP, for BACKWARD the abs inner field is cached every
  * step. Both indices are tracked by the WavefieldIO, `it` only drives the gating.
  */
+/**
+ * @brief the contiguous blocks that make up the restart state, in a fixed order
+ *
+ * Enumerating the arrays separately in the sizing code and in each of write_state /
+ * read_state means every new state array has to be remembered in three places; this
+ * is that list, built once and consumed by all three.
+ *
+ * Under RK this is the integrator's whole storage -- y, y_rk and y_rhs -- plus the
+ * additional arrays prepare_arrays() allocates outside it. y = [u, v, att_eps, pml_M,
+ * pml_N] is one allocation, so that entry stays correct however the layout grows.
+ *
+ * y_rk and y_rhs are saved rather than argued away, because both "it is dead" arguments
+ * are conditional and fail quietly:
+ *   - y_rk looks redundant since the standard LDDRK tables set alpha_0 = 0, discarding
+ *     it at the first stage of each step -- but alpha is read from simulation.RK.alpha
+ *     in the config (rk.cpp), so that is a property of the user's YAML, not of the code.
+ *   - y_rhs looks redundant since each stage rebuilds it, but only for the elements its
+ *     kernels actually touch. The attenuation slots (att_eps_rhs) are written by
+ *     ViscoElastic, which runs on regular elements only, and the pml_M_rhs/pml_N_rhs
+ *     slots are skipped entirely on a backward run, where keep_pml is false.
+ * Saving them is a few arrays and removes the need for that reasoning to stay true.
+ *
+ * Under Newmark none of that pooling applies: the scheme owns u/v/a as three separate
+ * allocations, and att_eps / pml_M / pml_N / pml_M_rhs / pml_grad are each allocated on
+ * their own, so all of them are listed individually. att_eps needs no companion buffer:
+ * it stores the shifted variable b, which is self-contained (constituitive.hpp).
+ *
+ * Rtrans, Rsum and pml_time_coef are deliberately absent from both: they are
+ * time-independent coefficients, rebuilt identically at setup.
+ */
+std::vector<std::pair<Real*,size_t>> ElasticSolver::
+checkpoint_blocks() const
+{
+    std::vector<std::pair<Real*,size_t>> blocks;
+    auto add = [&](const auto &v) {
+        if(v.size() > 0) blocks.emplace_back(v.data_handle(), v.size());
+    };
+
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        add(rk_ptr->y);
+        add(rk_ptr->y_rk);
+        add(rk_ptr->y_rhs);
+        return blocks;
+    }
+
+    add(nk_ptr->u);
+    add(nk_ptr->v);
+    add(nk_ptr->a);
+    if(mat_solid_->ATTENUATION) add(att_eps);   // b is the complete attenuation state
+    if(mesh_->ENABLE_PML) {
+        add(pml_N);
+        add(pml_M);
+        add(pml_grad);
+        add(pml_M_rhs);
+    }
+
+    return blocks;
+}
+
 void ElasticSolver::
 write_state(int it)
 {
@@ -82,30 +141,9 @@ write_state(int it)
                 size_t offset = 0;
                 Real *buf_ptr = wfio_ptr->buf.data_handle();
 
-                // disp,veloc,accel are all shape(ndof,NDIM), so we can copy them in one shot
-                detail::deep_copy(View(buf_ptr + offset, displ.size()), View(displ.data_handle(), displ.size()));
-                offset += displ.size();
-                detail::deep_copy(View(buf_ptr + offset, veloc.size()), View(veloc.data_handle(), veloc.size()));
-                offset += veloc.size();
-                detail::deep_copy(View(buf_ptr + offset, accel.size()), View(accel.data_handle(), accel.size()));
-                offset += accel.size();
-
-                // save attenuation memory variables if present
-                if(mat_solid_->ATTENUATION) {
-                    detail::deep_copy(View(buf_ptr + offset, att_mem_eps.size()), View(att_mem_eps.data_handle(), att_mem_eps.size()));
-                    offset += att_mem_eps.size();
-                }
-
-                // PML case
-                if(mesh_->ENABLE_PML) {
-                    detail::deep_copy(View(buf_ptr + offset, pml_mem_N.size()), View(pml_mem_N.data_handle(), pml_mem_N.size()));
-                    offset += pml_mem_N.size();
-                    detail::deep_copy(View(buf_ptr + offset, pml_mem_M.size()), View(pml_mem_M.data_handle(), pml_mem_M.size()));
-                    offset += pml_mem_M.size();
-                    detail::deep_copy(View(buf_ptr + offset, pml_grad.size()), View(pml_grad.data_handle(), pml_grad.size()));
-                    offset += pml_grad.size();
-                    detail::deep_copy(View(buf_ptr + offset, pml_M_rhs.size()), View(pml_M_rhs.data_handle(), pml_M_rhs.size()));
-                    offset += pml_M_rhs.size();
+                for(const auto &[ptr, len] : this->checkpoint_blocks()) {
+                    detail::deep_copy(View(buf_ptr + offset, len), View(ptr, len));
+                    offset += len;
                 }
 
                 wfio_ptr->write();
@@ -150,34 +188,14 @@ read_state(int it)
                 // read from disk into the staging buffer, then copy it back into the wavefield
                 wfio_ptr->read();
 
-                // init 
+                // init
                 size_t offset = 0;
                 Real *buf_ptr = wfio_ptr->buf.data_handle();
 
-                // read back displ,veloc,accel
-                detail::deep_copy(View(displ.data_handle(), displ.size()), View(buf_ptr + offset, displ.size()));
-                offset += displ.size();
-                detail::deep_copy(View(veloc.data_handle(), veloc.size()), View(buf_ptr + offset, veloc.size()));
-                offset += veloc.size();
-                detail::deep_copy(View(accel.data_handle(), accel.size()), View(buf_ptr + offset, accel.size()));
-                offset += accel.size();
-
-                // restore attenuation memory variables if present
-                if(mat_solid_->ATTENUATION) {
-                    detail::deep_copy(View(att_mem_eps.data_handle(), att_mem_eps.size()), View(buf_ptr + offset, att_mem_eps.size()));
-                    offset += att_mem_eps.size();
-                }
-
-                // PML case
-                if(mesh_->ENABLE_PML) {
-                    detail::deep_copy(View(pml_mem_N.data_handle(), pml_mem_N.size()), View(buf_ptr + offset, pml_mem_N.size()));
-                    offset += pml_mem_N.size();
-                    detail::deep_copy(View(pml_mem_M.data_handle(), pml_mem_M.size()), View(buf_ptr + offset, pml_mem_M.size()));
-                    offset += pml_mem_M.size();
-                    detail::deep_copy(View(pml_grad.data_handle(), pml_grad.size()), View(buf_ptr + offset, pml_grad.size()));
-                    offset += pml_grad.size();
-                    detail::deep_copy(View(pml_M_rhs.data_handle(), pml_M_rhs.size()), View(buf_ptr + offset, pml_M_rhs.size()));
-                    offset += pml_M_rhs.size();
+                // same block list, same order, opposite direction
+                for(const auto &[ptr, len] : this->checkpoint_blocks()) {
+                    detail::deep_copy(View(ptr, len), View(buf_ptr + offset, len));
+                    offset += len;
                 }
             }
             return false;

@@ -46,11 +46,18 @@ to_device()
         detail::deep_copy2D(d_xmu,xmu);
 
         if(ANISOTROPY) {
-            int nrot = SPHERICAL ? 9 : 0; // matches host rot_matrix allocation
             d_xcij = pool_.addDevice<Real>("xcij", nelmnts, 21, N);
-            d_rot_matrix = pool_.addDevice<Real>("rot_matrix", nelmnts, nrot, N);
             detail::deep_copy2D(d_xcij,xcij);
-            detail::deep_copy2D(d_rot_matrix,rot_matrix);
+
+            // rot_matrix is host-only: rotate_cijkl applies it at database time, so
+            // xcij already reaches the solver in global coordinates and no kernel
+            // reads the mirror. Only mirror it where a device consumer may appear.
+            // NOTE the host side is always (nelmnts,NDIM*NDIM,NGLLEM) whenever
+            // ANISOTROPY (initialize.cpp), so the extents must match that, not 0.
+            if(SPHERICAL) {
+                d_rot_matrix = pool_.addDevice<Real>("rot_matrix", nelmnts, NDIM*NDIM, N);
+                detail::deep_copy2D(d_rot_matrix,rot_matrix);
+            }
         }
 
         if(ATTENUATION) {
@@ -58,8 +65,8 @@ to_device()
             d_xQminv = pool_.addDevice<Real>("xQminv", nelmnts, N);
             d_scale_kappa = pool_.addDevice<Real>("scale_kappa", nelmnts, N);
             d_scale_mu = pool_.addDevice<Real>("scale_mu", nelmnts, N);
-            d_Dfactor_k = pool_.addDevice<Real>("Dfactor_k", nelmnts, NSLS, N);
-            d_Dfactor_m = pool_.addDevice<Real>("Dfactor_m", nelmnts, NSLS, N);
+            d_Dfactor_k = pool_.addDevice<Real>("Dfactor_k", nelmnts, nsls_att, N);
+            d_Dfactor_m = pool_.addDevice<Real>("Dfactor_m", nelmnts, nsls_att, N);
             detail::deep_copy2D(d_xQkinv,xQkinv);
             detail::deep_copy2D(d_xQminv,xQminv);
             detail::deep_copy2D(d_scale_kappa,scale_kappa);
@@ -98,7 +105,7 @@ to_device()
         if(ATTENUATION) {
             d_xQkinv = pool_.addDevice<Real>("xQkinv", nelmnts, N);
             d_scale_kappa = pool_.addDevice<Real>("scale_kappa", nelmnts, N);
-            d_Dfactor_k = pool_.addDevice<Real>("Dfactor_k", nelmnts, NSLS, N);
+            d_Dfactor_k = pool_.addDevice<Real>("Dfactor_k", nelmnts, nsls_att, N);
         }
 
         // deep copy to device

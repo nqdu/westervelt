@@ -6,8 +6,8 @@
 
 namespace WaveSem3D {
 
-void 
-get_sls_ref_model(double min_period,int nsls,
+void
+get_sls_ref_model(double fmin,double fmax,int nsls,
                   Real *tau_ref,
                   Real *w_ref);
 

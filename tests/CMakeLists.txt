@@ -42,6 +42,12 @@ target_link_libraries(unit_acoustic_solver_smoke solver kernels database mesh sh
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} fmt GTest::gtest_main)
 add_test(NAME unit_acoustic_solver_smoke COMMAND unit_acoustic_solver_smoke)
 
+# unit_attenuation : SLS reference model, correction recursion and its derivative
+add_executable(unit_attenuation unit_tests/attenuation.cpp)
+target_link_libraries(unit_attenuation database shared fmt
+                      ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest_main)
+add_test(NAME unit_attenuation COMMAND unit_attenuation)
+
 # unit_acoustic_physics : acoustic kernel physics validation
 add_executable(unit_acoustic_physics unit_tests/acoustic_physics.cpp)
 target_link_libraries(unit_acoustic_physics kernels shared GTest::gtest_main)

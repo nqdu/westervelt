@@ -9,62 +9,33 @@
 
 namespace WaveSem3D {
 
-// void NewmarkSolid::init_pml(int nspec_abs)
-// {
-//     constexpr int NDIM = constants::NDIM;
-//     constexpr int NGLLEM = constants::NGLLEM;
-//     int N = NGLLEM;
-//     if(gpu::GPU_MODE) {
-//         N = gpu::NGLL3PAD;
-//     }
-
-//     pml_time_coef = pool_.addDevice<Real>("NewmarkSolid/pml_time_coef", nspec_abs, 3, NDIM, N);
-//     pml_M_rhs = pool_.addDevice<Real>("NewmarkSolid/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
-
-//     // set zero
-//     detail::fill(pml_time_coef,0);
-//     detail::fill(pml_M_rhs,0);
-// }
-
-// void NewmarkSolid::init_att(int nspec)
-// {
-//     int N = constants::NGLLEM;
-//     if(gpu::GPU_MODE) {
-//         N = gpu::NGLL3PAD;
-//     }
-
-//     mem_coef = pool_.addDevice<Real>("NewmarkSolid/mem_coef", nspec, 3);
-//     strain_prev = pool_.addDevice<Real>("NewmarkSolid/strain_prev", nspec, 6, N);
-
-//     // set zero
-//     detail::fill(mem_coef,0);
-//     detail::fill(strain_prev,0);
-// }
-
-void RKSolid::init_pml(int nspec_abs)
-{   
+/**
+ * @brief size of the attenuation block inside the rk state vector, 0 without attenuation
+ */
+size_t ElasticSolver::rk_natt_() const
+{
     using namespace constants;
-    // get pointer for pml
-    size_t n0 = n - n_att - n_pml;
-    Real *dy_ptr = dy.data_handle() + n0;
-    Real *yrk_ptr = y_rk.data_handle() + n0;
+    if(!mat_solid_->ATTENUATION) return 0;
 
-    // get dimen2 
-    size_t dim2 = NDIM;
-#ifdef USE_CURVSYS
-    dim2 = NDIM * NDIM;
+    const int NST_COMP = (NDIM + 1) * NDIM / 2;
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : NGLLEM;
+    return (size_t)nspec * mat_solid_->nsls_att * NST_COMP * N;
+}
+
+/**
+ * @brief size of the PML block (pml_M + pml_N) inside the rk state vector, 0 without PML
+ */
+size_t ElasticSolver::rk_npml_() const
+{
+    using namespace constants;
+    if(!mesh_->ENABLE_PML) return 0;
+
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : NGLLEM;
+#ifndef USE_CURVSYS
+    return (size_t)nspec_abs * NDIM*NDIM * N * 2;
+#else
+    return (size_t)nspec_abs * NDIM*NDIM*(1+NDIM) * N;
 #endif
-
-    int N = constants::NGLLEM;
-    if(gpu::GPU_MODE) {
-        N = gpu::NGLL3PAD;
-    }
-
-    // views for dM/dN
-    pml_mem_dN = View(dy_ptr, nspec_abs, NDIM, dim2, N);
-    pml_mem_dM = View(dy_ptr + pml_mem_dN.size(), nspec_abs, NDIM, NDIM, N);
-    pml_mem_N_rk = View(yrk_ptr, nspec_abs, NDIM, dim2, N);
-    pml_mem_M_rk = View(yrk_ptr + pml_mem_N_rk.size(), nspec_abs, NDIM, NDIM, N);
 }
 
 /**
@@ -145,28 +116,19 @@ prepare_arrays()
         accel = View(nk_ptr->a.data_handle(),ndof, NDIM);
     }
     else {
+        // for RK method, the y = [u,v,strain_att,pml_M,pml_N]
+        // and  y_rhs = [v,a,dstrain_att,dpml_M,dpml_N]
         size_t n = ndof * NDIM * 2; // displ and veloc 
-        size_t n_att = nspec*MaterialBase::NSLS*6*N * (mat_solid_->ATTENUATION ? 1 : 0); // attenuation memory variables
-        size_t n_pml = nspec_abs*NDIM*NDIM*N * 2; // PML memory variables
-#ifdef USE_CURVSYS
-        n_pml = nspec_abs*NDIM*NDIM*(1+NDIM)*N; // PML memory variables in curvilinear coordinates
-#endif
-        rk_ptr = std::make_unique<RKSolid>(n + n_att + n_pml);
-        rk_ptr -> n_pml = n_pml;
-        rk_ptr -> n_att = n_att;
+        rk_ptr = std::make_unique<RKTimeScheme>(n + rk_natt_() + rk_npml_());
 
         // get rk coefs
         rk_ptr -> get_coefs();
 
         // map displ/veloc to rk variables for easier update
-        Real *y = rk_ptr->y.data_handle();
-        displ = View(y,ndof, NDIM);
-        veloc = View(y + ndof*NDIM, ndof, NDIM);
-        accel = View(y + ndof*NDIM*2, ndof, NDIM); // not in rk variables, but used for intermediate storage
+        displ = View(rk_ptr->y.data_handle(),ndof, NDIM);
+        veloc = View(rk_ptr->y.data_handle() + ndof*NDIM, ndof, NDIM);
+        accel = View(rk_ptr->y_rhs.data_handle() + ndof*NDIM, ndof, NDIM);
 
-        // set rk views
-        rk_ptr->displ_rk = View(rk_ptr->dy.data_handle(), ndof, NDIM);
-        rk_ptr->veloc_rk = View(rk_ptr->dy.data_handle() + ndof*NDIM, ndof, NDIM);
     }
 
     // allocate displ/accel veloc
@@ -222,7 +184,8 @@ prepare_arrays()
             }
             int ielem = ispec + elem_offset_;
             int ielem_pml = mesh_->g2abs_map[ielem];
-            for(int igll3 = 0; igll3 < N; igll3 ++) {
+            // h_conn/sponge_taper are NGLLEM-wide; N is the padded device width
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 int inode = h_conn(ispec,igll3);
                 for(int i = 0; i < NDIM; i ++) {
                     h_mask(inode,i) = mat_db_->sponge_taper(ielem_pml,igll3);
@@ -273,28 +236,42 @@ prepare_pml_arrays()
     h_Rsum = View(h_Rsum_vec.data(), nspec_abs, dim1, NGLLEM);
     Rtrans = pool_.addDevice<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
     Rsum = pool_.addDevice<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
-    pml_grad = pool_.addDevice<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, NDIM, N);
     detail::fill(Rtrans, 0);
     detail::fill(Rsum, 0);
-    detail::fill(pml_grad, (Real)0.0);
 
     // allocate space for rk/newmark variables in PML
     if(!is_rk) {
-        // nk_ptr->init_pml(nspec_abs);
         pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 3, NDIM, N);
         pml_M_rhs = pool_.addDevice<Real>("ElasticSolver/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
-        pml_mem_M = pool_.addDevice<Real>("ElasticSolver/pml_mem_M", nspec_abs, NDIM, NDIM, N);
-        pml_mem_N = pool_.addDevice<Real>("ElasticSolver/pml_mem_N", nspec_abs, NDIM, dim1, N);
-        detail::fill(pml_mem_N, 0);
-        detail::fill(pml_mem_M, 0);
+        pml_M = pool_.addDevice<Real>("ElasticSolver/pml_M", nspec_abs, NDIM, NDIM, N);
+        pml_N = pool_.addDevice<Real>("ElasticSolver/pml_N", nspec_abs, NDIM, dim1, N);
+
+        // previous step's du/dx, read back by the analytic recurrence in update_pml_N.
+        // Newmark only: the RK path differentiates N instead (compute_N_rhs) and never
+        // touches this, so it stays unallocated there -- an empty View is fine as an
+        // argument since only the !is_rk branch ever indexes it.
+        pml_grad = pool_.addDevice<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, NDIM, N);
+
         detail::fill(pml_time_coef, 0);
         detail::fill(pml_M_rhs, 0);
+        detail::fill(pml_M, 0);
+        detail::fill(pml_N, 0);
+        detail::fill(pml_grad, (Real)0.0);
     }
     else {
-        // get pointer for pml
-        rk_ptr -> init_pml(nspec_abs);
         pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
         detail::fill(pml_time_coef, 0);
+
+        // pml_M/pml_N are rk variables: y = [u,v,att,pml_M,pml_N], so the PML block
+        // is the tail. Their time derivatives occupy the same slots of y_rhs.
+        size_t offset = rk_ptr->n - rk_npml_();
+        Real *y_ptr = rk_ptr->y.data_handle() + offset;
+        Real *yrhs_ptr = rk_ptr->y_rhs.data_handle() + offset;
+
+        pml_M = View(y_ptr, nspec_abs, NDIM, NDIM, N);
+        pml_N = View(y_ptr + pml_M.size(), nspec_abs, NDIM, dim1, N);
+        pml_M_rhs = View(yrhs_ptr, nspec_abs, NDIM, NDIM, N);
+        pml_N_rhs = View(yrhs_ptr + pml_M_rhs.size(), nspec_abs, NDIM, dim1, N);
     }
 
     // temporary arrays
@@ -363,36 +340,60 @@ prepare_pml_arrays()
     }
 }
 
-
+/**
+ * @brief  prepare arrays for attenuation, including memory variables and convolution coefficients
+ */
 void ElasticSolver::
 prepare_att_arrays()
 {
     using namespace constants;
-    constexpr int NSLS = MaterialBase::NSLS;
+    const int NSLS = mat_solid_->nsls_att;
     const int NST_COMP = (NDIM + 1) * NDIM / 2;
     int N = NGLLEM;
     if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
+    bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    if(is_rk) {
+        // prepare attenuation memory variables for RK method. att_eps is a slice of the
+        // rk state vector y, and its time derivative occupies the matching slot of
+        // y_rhs -- the same pairing pml_M/pml_M_rhs and pml_N/pml_N_rhs use.
+        size_t offset = rk_ptr->n - rk_npml_() - rk_natt_();
+        att_eps = View(rk_ptr->y.data_handle() + offset, nspec, NSLS, NST_COMP, N);
+        att_eps_rhs = View(rk_ptr->y_rhs.data_handle() + offset, nspec, NSLS, NST_COMP, N);
 
-    att_mem_eps = pool_.addDevice<Real>("ElasticSolver/att_mem_eps", nspec, NSLS, NST_COMP, N);
-    detail::fill(att_mem_eps, 0);
-#ifdef WSEM_HAS_DONE
-    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
-        if(mat_solid_->ATTENUATION) {
-            // resize attenuation memory variables
-            alloc_mat3D(nspec,6,N,nk_data.strain_prev);
-        }
-        compute_visco_conv_coefs(
-            mat_solid_->NSLS,mat_db_->w_sls.data(),
-            param.dt,nk_data.mem_coef.data()
-        );
+        // allocate mem_coef
+        mem_coef = pool_.addDevice<Real>("ElasticSolver/mem_coef", NSLS, 1); // = w_sls
     }
     else {
-        
-        
+        att_eps = pool_.addDevice<Real>("ElasticSolver/att_eps", nspec, NSLS, NST_COMP, N);
+        detail::fill(att_eps, 0);
+
+        // no previous-strain buffer: att_eps holds b = att + (c1/c0)*strain, so the
+        // recurrence closes on the current strain alone. Zero start stays correct
+        // because the wavefield begins quiescent (s_0 = 0 => b_0 = 0).
+
+        // allocate mem_coef
+        mem_coef = pool_.addDevice<Real>("ElasticSolver/mem_coef", NSLS, 3); // = convolution coefficients for the memory variables
     }
-#endif
+
+    // allocate host buffers for mem_coef
+    std::vector<Real> h_mem_coef_vec(NSLS * mem_coef.extent(1), (Real)0.0);
+    auto h_mem_coef = View(h_mem_coef_vec.data(), NSLS, mem_coef.extent(1));
+    if(!is_rk) {
+        // the physical convolution coefficients (c0,c1,c2); c1 weights the previous
+        // strain, c2 the current one. ViscoElastic derives the shift c1/c0 it needs
+        // for the substituted variable b on the fly.
+        compute_visco_conv_coefs(NSLS, mat_solid_->w_sls.data(), param.dt, h_mem_coef_vec.data());
+    }
+    else {
+        for(int isls = 0; isls < NSLS; isls ++) {
+            h_mem_coef(isls,0) = mat_solid_->w_sls[isls];
+        }
+    }
+
+    // copy to device
+    detail::deep_copy(mem_coef, h_mem_coef);
 }
 
 /**
@@ -448,79 +449,6 @@ prepare_seismograms()
 
     #undef ALLOCATE_SEISMO
 
-}
-
-
-void ElasticSolver:: 
-prepare_pml_coefs()
-{
-#ifdef WSEM_HAS_DONE
-    using namespace constants;
-
-    // time scheme
-    const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
-
-    // temporary arrays
-    rmat3 pml_bak(3,NDIM,N);
-    rmat3 pml_spatial(NDIM,2,N);
-
-    for(int ispec_abs = 0; ispec_abs < nspec_abs; ispec_abs ++) {
-        int ispec = abs2el_map[ispec_abs];
-        int iel = ispec + elem_offset_;
-        int iel_abs = mesh_->g2abs_map[iel];
-
-        // compute time coefficients
-        if(!is_rk) {
-            get_pml_conv_coefs(
-                iel_abs,*mat_db_,param.dt,
-                pml_bak.data()
-            );
-
-            // fill buffers
-            memcpy(
-                &nk_data.pml_time_coef(ispec_abs,0,0,0),
-                pml_bak.data(),
-                sizeof(Real)*pml_bak.size()
-            );
-        }
-        else {
-            auto pml_time_coef = rk_data.pml_time_coef;
-            for(int igll = 0; igll < N; igll ++) {
-                pml_time_coef(ispec_abs,0,0,igll) = mat_db_->pml_beta_x(iel_abs,igll);
-                pml_time_coef(ispec_abs,0,1,igll) = mat_db_->pml_beta_y(iel_abs,igll);
-                pml_time_coef(ispec_abs,0,2,igll) = mat_db_->pml_beta_z(iel_abs,igll);
-            }
-        }
-
-        // fill pml_spatial
-#ifndef USE_CURVSYS
-        compute_pml_spatial_coefs(
-            iel_abs,*mat_db_,
-            pml_spatial.data()
-        );
-#endif
-
-#ifndef USE_CURVSYS
-            for(int idim = 0; idim < NDIM; idim ++) {
-            for(int igll = 0; igll < N; igll ++) {
-                pml_Rsum(ispec_abs,idim,igll) = pml_spatial(idim,0,igll);
-                pml_Rtrans(ispec_abs,idim,igll) = pml_spatial(idim,1,igll);
-            }}
-#else
-        // pml spatial coefs
-        for(int igll = 0; igll < N; igll ++) {
-            for(int i = 0; i < NDIM; i ++) {
-            for(int j = 0; j < NDIM; j ++) {
-                pml_Rsum(ispec_abs,i*NDIM+j,igll) = mat_db_->Rsum(iel_abs,i,j,igll);
-                for(int k = 0; k < NDIM; k ++) {
-                    pml_Rtrans(ispec_abs,(k*NDIM+i)*NDIM+j,igll) = mat_db_->Rtrans(iel_abs,k,i*NDIM+j,igll);
-                }
-            }}
-        }
-#endif
-    }
-
-#endif
 }
 
 void ElasticSolver::

@@ -662,6 +662,340 @@ combined with the per-element material \emph{type} read from
 \texttt{external\_material.dat} -- any face shared by two elements of
 different physics type becomes a coupling face.
 
+\section{Building the material database}
+\label{sec:database}
+
+Once a mesh exists, \texttt{xgen\_database} turns it into a material
+database: it reads \texttt{DATA/config.yaml}, interpolates one tomography
+file per material tag onto the GLL points of the elements carrying that tag,
+non-dimensionalises the result, derives the attenuation arrays, and writes
+everything to \texttt{OUTPUT\_FILES/database.h5}. Nothing here depends on
+which mesh mode was used.
+
+\subsection{Assigning tomography files to material tags}
+
+\begin{lstlisting}[style=yaml]
+materials:
+  domain:
+    - tag: 0
+      filename: "./tomo_files/tomo_1layer_water.xyz"
+    - tag: 1
+      filename: "./tomo_files/tomo_1layer_bench.xyz"
+\end{lstlisting}
+
+\texttt{tag} is the material tag of Section~\ref{sec:materials}, and
+\texttt{filename} is resolved relative to \texttt{DATA/}. Every tag present
+in the mesh must appear exactly once, or \texttt{MaterialDatabase::build}
+aborts.
+
+\subsection{Tomography file format}
+\label{sec:tomo}
+
+The files are plain ASCII on a regular Cartesian grid. Three header lines
+are followed by one line per grid point, varying $z$ fastest:
+
+\begin{lstlisting}
+xmin xmax ymin ymax zmin zmax
+nx ny nz
+tag_mat tag_att
+x y z  <parameters...>
+...
+\end{lstlisting}
+
+\texttt{tag\_mat} selects how the remaining columns are read, and
+\texttt{tag\_att} is 1 when the file carries quality factors:
+
+\begin{center}
+\begin{tabular}{clll}
+\toprule
+\texttt{tag\_mat} & model & columns after \texttt{x y z} & with \texttt{tag\_att}\,$=1$ \\
+\midrule
+0 & acoustic            & \texttt{rho vp}          & $+$ \texttt{Qkappa} \\
+1 & isotropic elastic   & \texttt{rho vp vs}       & $+$ \texttt{Qkappa Qmu} \\
+2 & anisotropic elastic & \texttt{rho} $+$ 21 $c_{ij}$ & $+$ \texttt{Qkappa Qmu} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\texttt{tag\_mat} must be consistent with the physics type the tag was given
+in \texttt{mesh.yaml}: 0 for acoustic, 1 or 2 for elastic. Values are
+trilinearly interpolated and clamped to the range present in the file, so a
+point outside the tomography box takes the nearest edge value rather than
+extrapolating.
+
+Attenuation is enabled for the run only if \emph{every} tomography file sets
+\texttt{tag\_att}\,$=1$; a single file without it disables attenuation
+globally. Elements of an attenuating material that fall outside their
+tomography box are given $Q = 9999$ (effectively elastic).
+
+\subsection{Non-dimensionalisation}
+
+\begin{lstlisting}[style=yaml]
+scaling:
+  density: 1.     # SCALE_RHO
+  modulus: 1.     # SCALE_MODULUS
+  force: 1.0      # SCALE_FORCE
+\end{lstlisting}
+
+Material properties are divided by these factors on the way in, so the
+solver works in non-dimensional units. Use unit values to keep the
+tomography units (typically g/cm$^3$ and km/s) throughout.
+
+\subsection{Attenuation}
+\label{sec:attenuation}
+
+Anelasticity is represented by $N$ standard linear solids (SLS), following
+Section~6.5 of \texttt{docs/CPML.pdf}. The quantities the solver needs are
+the relaxation frequencies $\omega_p$ and the anelastic coefficients
+$\tau_p$; because $\tau_p \propto Q^{-1}$ to leading order, a single
+\emph{reference} model $\{\tau'_p, \omega_p\}$ fitted at $Q = 1$ is stored
+once and rescaled per grid point, so no optimisation runs per point.
+
+Solid and fluid are configured independently and keep their own reference
+model -- including a \emph{different} number of mechanisms if wanted:
+
+\begin{lstlisting}[style=yaml]
+materials:
+  attenuation:
+    freq_ref: 1.        # omega_0: frequency the tomography moduli refer to
+
+    user_att: false     # false -> fit automatically; true -> read the lists
+    solid:
+      nsls: 5
+    fluid:
+      nsls: 3
+\end{lstlisting}
+
+\begin{description}[leftmargin=1.5em]
+\item[\texttt{freq\_ref}] The frequency, in Hz, at which the moduli in the
+  tomography files are defined ($\omega_0$ in eq.~(6.37) of
+  \texttt{CPML.pdf}). It is used on both paths to convert $M(\omega_0)$ into
+  the relaxed modulus $M_R$ the viscoelastic stress is written in terms of,
+  and so accounts for physical dispersion. 1\,Hz is the usual convention for
+  seismic velocity models.
+
+\item[\texttt{user\_att: false}] The reference model is fitted
+  automatically. The absorption band is derived from the mesh: it ends at
+  the shortest period the mesh resolves and extends downwards by as many
+  decades as \texttt{nsls} mechanisms can cover (Table~\ref{tab:nsls}).
+  \texttt{freq\_range} is \emph{not} read on this path.
+
+\item[\texttt{user\_att: true}] The coefficients are taken verbatim from the
+  configuration and no fit is performed; see below.
+\end{description}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{cc}
+\toprule
+\texttt{nsls} & band covered (decades) \\
+\midrule
+1 & 0.00 \\
+2 & 0.75 \\
+3 & 1.75 \\
+4 & 2.25 \\
+5 & 2.85 \\
+\bottomrule
+\end{tabular}
+\caption{Bandwidth $N$ mechanisms reproduce constant $Q$ over at roughly
+percent accuracy. Beyond 5, a further 0.7 decades is assumed per mechanism.
+Stretching a given \texttt{nsls} over a wider band degrades the fit at the
+band edges first.}
+\label{tab:nsls}
+\end{table}
+
+\paragraph{The solid and the fluid fit different quantities.} This is the
+single most important thing to know before writing \texttt{w\_sls} /
+\texttt{tau\_sls} by hand: the two materials use the \emph{same keys} for
+coefficients of \emph{different} functional forms, and the lists are not
+interchangeable.
+
+\begin{description}[leftmargin=1.5em]
+\item[\texttt{solid}] fits the complex \textbf{modulus} $M(\omega)$,
+  Section~6 of \texttt{CPML.pdf}. With $x_p = \omega/\omega_p$,
+  %
+  \begin{equation}
+    \frac{M(\omega)}{M_R} \;=\; 1 + \sum_p \tau_p\,\frac{i x_p}{1 + i x_p},
+    \qquad
+    Q^{-1}(\omega) \;=\; \frac{\operatorname{Im} M}{\operatorname{Re} M}
+      \;=\; \frac{\sum_p \tau_p\,x_p/(1+x_p^2)}
+                 {1 + \sum_p \tau_p\,x_p^2/(1+x_p^2)} .
+    \label{eq:sls-modulus}
+  \end{equation}
+  %
+  $M$ \emph{rises} across the absorption band, from the relaxed $M_R$ to
+  $M_R(1 + \sum_p \tau_p)$.
+
+\item[\texttt{fluid}] fits the \textbf{compliance} $J = M^{-1}$,
+  Section~7 of \texttt{CPML.pdf} (eqs.~(7.5)--(7.8)). The viscoacoustic
+  equation is divided by $M$ so that the material property multiplies a
+  zeroth-order (mass) term and no derivative of it is ever taken -- which is
+  what lets $J$ be discontinuous across material interfaces without
+  smoothing. With $y_p = \omega/\omega_p$ and the coefficients written
+  $a_p$ in that section,
+  %
+  \begin{equation}
+    \frac{J(\omega)}{J_R} \;=\; 1 - \sum_p a_p\,\frac{i y_p}{1 + i y_p},
+    \qquad
+    Q^{-1}(\omega) \;=\; \frac{-\operatorname{Im} J}{\operatorname{Re} J}
+      \;=\; \frac{\sum_p a_p\,y_p/(1+y_p^2)}
+                 {1 - \sum_p a_p\,y_p^2/(1+y_p^2)} .
+    \label{eq:sls-compliance}
+  \end{equation}
+  %
+  $J$ \emph{falls} across the band, from the relaxed $J_R$ to the unrelaxed
+  $J_U = J_R(1 - \sum_p a_p) = 1/\kappa_U$ of eq.~(7.7). The sign in the
+  denominator is the only difference, but it is not cosmetic: it adds the
+  constraint
+  %
+  \begin{equation}
+    \sum_p a_p < 1 ,
+    \label{eq:sls-sumrule}
+  \end{equation}
+  %
+  without which $J$ crosses zero inside the band and $\kappa_U$ is
+  non-positive. Eq.~(7.7) notes it holds automatically for
+  $\tau_\varepsilon > \tau_\sigma$; the fitting tool enforces it explicitly.
+\end{description}
+
+\paragraph{Both lists are positive; the sign lives in the code.} The two forms
+share the \emph{same} numerator, so the linearised problem the reference model
+is fitted on is \emph{identical}: for a given band and \texttt{nsls}, the
+$\tau'_p$ and the $\omega_p$ come out the same numbers. What separates the
+conventions is a single sign, because substituting $\tau_p \to -a_p$ in
+eq.~\eqref{eq:sls-modulus} reproduces eq.~\eqref{eq:sls-compliance} exactly,
+%
+\begin{equation*}
+  1 + \sum_p (-a_p)\,\frac{i x_p}{1 + i x_p}
+  \;=\; 1 - \sum_p a_p\,\frac{i x_p}{1 + i x_p}
+  \;=\; \frac{J(\omega)}{J_R} .
+\end{equation*}
+%
+That sign is applied inside \texttt{set\_sls\_model}, which takes an
+\texttt{is\_modulus} flag -- \texttt{true} for the solid, \texttt{false} for
+the fluid -- and negates the reference coefficients internally. A
+\texttt{tau\_sls} list in \texttt{config.yaml} is therefore always the
+physical, \emph{positive} coefficient ($\tau'_p$ or $a_p$); which convention it
+obeys follows from the material it sits under, not from how it is written.
+
+With the coefficients negated internally, every downstream expression becomes
+its compliance counterpart with no further branching:
+
+\begin{itemize}[nosep,leftmargin=1.5em]
+\item the correction recursion (6.43) in \texttt{get\_sls\_model},
+  $\delta_1 = 1/(1 - \tau_1/2)$, $\delta_{p+1} = \delta_p (1 + \tau_p/2) /
+  (1 - \tau_{p+1}/2)$, turns into its compliance counterpart
+  $1/(1 + a_1/2)$, $\delta_p (1 - a_p/2)/(1 + a_{p+1}/2)$;
+\item $\texttt{band} = 1 + \sum_p \tau_p k_p$ becomes
+  $\operatorname{Re} J(\omega_c)/J_R$;
+\item $\texttt{sum\_sls} = 1 + \sum_p \tau_p$ becomes $J_U/J_R$ of eq.~(7.7),
+  so eq.~\eqref{eq:sls-sumrule} is enforced by construction;
+\item \texttt{scale\_kappa} becomes $J_U/J(\omega_0)$ and
+  \texttt{Dfactor\_k} picks up the $+ (J_R/J_0)\,a_p \omega_p$ sign the memory
+  term of eq.~(7.10) carries.
+\end{itemize}
+
+It is also better conditioned: the denominator $1 - \tau_p/2$ becomes
+$1 + a_p/2 > 1$, so \texttt{DELTA\_DEN\_FLOOR} can never engage on the fluid
+path.
+
+\paragraph{The one expression the substitution does not cover.} The physical
+dispersion factor of eq.~(6.37),
+%
+\begin{equation*}
+  \texttt{disp} \;=\; 1 + x, \qquad
+  x \;=\; \frac{2}{\pi}\,Q^{-1} \ln\!\frac{\omega_c}{\omega_0} ,
+\end{equation*}
+%
+relates the stored $M(\omega_0)$ to $M_R$. Since $J = 1/M$ \emph{exactly}, the
+compliance takes the reciprocal $1/(1+x)$, and \texttt{set\_sls\_model} forms
+it that way under \texttt{is\_modulus = false}. Note this is \emph{not} the
+same as flipping the sign of the logarithm: $1/(1+x)$ and $1-x$ agree only to
+first order, and differ by $O(x^2)$ -- 0.13\,\% at $Q = 20$, but 0.54\,\% at
+$Q = 10$ and 2.1\,\% at $Q = 5$, over a $0.01$--$10$\,Hz band with
+$f_{\mathrm{ref}} = 1$\,Hz. Using the modulus factor unchanged for the fluid,
+rather than either form, would be wrong by $|\texttt{disp}^2 - 1| \approx 7$\,\%
+at $Q = 20$.
+
+\texttt{tools/attenuation/fit\_sls.py} produces either, selected with
+\texttt{-{}-fit}:
+
+\begin{lstlisting}[style=plain]
+# coefficients for materials.attenuation.solid
+python fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit modulus
+
+# coefficients for materials.attenuation.fluid
+python fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit compliance
+\end{lstlisting}
+
+\texttt{-{}-fit modulus} is the default. Both print \texttt{w\_sls} and
+\texttt{tau\_sls} ready to paste, and the compliance run additionally
+reports $\sum_p a_p$ and $J_U/J_R$ so that eq.~\eqref{eq:sls-sumrule} can be
+checked at a glance.
+
+\paragraph{Implementation status.} \texttt{set\_sls\_model} honours
+\texttt{is\_modulus} on both paths, so \texttt{database.h5} now carries the
+Section~7 quantities for the fluid. Nothing consumes them yet:
+\texttt{update\_attenuation\_memory\_ac} has no caller and no acoustic kernel
+reads \texttt{scale\_kappa} / \texttt{Dfactor\_k}, so fluid attenuation still
+has no effect on a run.
+
+\subsubsection{Supplying a model by hand}
+
+With \texttt{user\_att: true}, each material reads its own
+$\{\omega_p, \tau'_p\}$ and the number of mechanisms follows the length of
+the lists (the two must agree):
+
+\begin{lstlisting}[style=yaml]
+materials:
+  attenuation:
+    freq_ref: 1.
+
+    user_att: true
+    freq_range: [0.001, 1.]        # band centre -> omega_c in eq. (6.37)
+    solid:                         # MODULUS coefficients, eq. (6.1)
+      w_sls:   [1.,2.,3.,4.,5.]    # relaxation frequencies, rad/s, ascending
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]   # tau_p at Q = 1
+    fluid:                         # COMPLIANCE coefficients, eq. (7.5)
+      freq_range: [0.05, 5.]       # optional per-material override
+      w_sls:   [0.2,1.5,7.]
+      tau_sls: [0.03,0.02,0.03]    # a_p at Q = 1, positive like the solid
+\end{lstlisting}
+
+Both lists are positive and, for the same band and \texttt{nsls}, numerically
+the same; only the material they sit under decides which convention
+\texttt{set\_sls\_model} applies to them. Nothing validates the pairing, so a
+list generated for one material and pasted under the other is accepted
+silently -- the resulting $Q$ is wrong by the size of the correction and of
+the dispersion term, not obviously broken. Generate each with the matching
+\texttt{-{}-fit} and keep them labelled.
+
+\texttt{w\_sls} must be ascending in both cases: the closed-form correction
+(6.43) that turns the linearised coefficients into the ones the solver uses
+accumulates from low to high frequency, and its compliance counterpart does
+too. \texttt{freq\_range} is only consulted here, where there is no fit to
+define a band; it supplies $\omega_c = 2\pi\sqrt{f_{\min}f_{\max}}$ for
+eq.~(6.37). If it is omitted the band is taken to be the span of
+\texttt{w\_sls} itself.
+
+\subsubsection{What ends up in the database}
+
+For each attenuating material, \texttt{database.h5} stores
+\texttt{nsls\_att}, \texttt{f\_ref\_att}, \texttt{fmin\_att} /
+\texttt{fmax\_att}, and the reference model \texttt{tau\_ref\_sls} /
+\texttt{w\_sls} as attributes of its own group (\texttt{solid/} or
+\texttt{fluid/}), alongside the per-point arrays \texttt{Qkinv},
+\texttt{Qminv}, \texttt{scale\_kappa}, \texttt{scale\_mu} and
+\texttt{Dfactor\_k} / \texttt{Dfactor\_m}. The \texttt{scale\_*} and
+\texttt{Dfactor\_*} arrays already carry the $M_R/M(\omega_0)$ factor of
+eq.~(6.37), so the kernels obtain the unrelaxed modulus and the memory-variable
+terms by multiplying them with the stored modulus directly.
+
+A database written by an older build will not read back: the reference model
+moved from file-level attributes into the per-material groups when solid and
+fluid gained independent mechanism counts. Re-run \texttt{xgen\_database}
+after upgrading.
+
 \section{Common workflow}
 
 Regardless of mode, running the mesh + database + solver pipeline is the
@@ -669,7 +1003,7 @@ same:
 
 \begin{lstlisting}
 mpirun -np $NPROC ./bin/xmesh3D
-mpirun -np $NPROC ./bin/xgenerate_database
+mpirun -np $NPROC ./bin/xgen_database
 mpirun -np $NPROC ./bin/xasi        # or the relevant solver binary
 \end{lstlisting}
 

@@ -11,6 +11,10 @@ using constants::NGLLEM;
 using constants::NGLL;
 constexpr int NGLL2 = NGLL * NGLL;
 
+// Device counterparts of the routines below; the real kernels live in gpu/acoustic_pml.cu.
+// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// unconditionally. Each one mirrors its host wrapper argument for argument -- see the
+// wrapper's doc comment for shapes, physical meaning and option dependence.
 void compute_pml_force_ac_gpu(
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
@@ -19,11 +23,11 @@ void compute_pml_force_ac_gpu(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<const Real,3> displ,
-    View<Real,3> pml_mem_M,
+    View<Real,3> pml_M,
     View<Real,3> pml_M_rhs,
     View<Real,1>       force,
     int ispec_start, int nspec_used,
-    int offset, int offset_pml)
+    int offset, int offset_pml,const bool is_rk)
 #ifndef USE_GPU
 {}
 #else
@@ -32,9 +36,29 @@ void compute_pml_force_ac_gpu(
 
 namespace {
 
-// The current RHS (M_cur) is a per-element temporary; rhs is the single persistent
-// buffer holding the previous step's RHS (read g_prev, then overwrite with g_cur).
-// M_cur is the flat per-element block [a*NGLLEM + q].
+/**
+ * @brief Newmark path: advance the fluid stress-side PML memory vector M one step
+ *        with the analytic convolution recurrence, and add it to the force.
+ *
+ * Fluid counterpart of the elastic helper: M is a vector M_i, not a tensor, because
+ * the acoustic "stress" is the scalar potential flux. Integrates
+ * dM_i/dt = -beta_i M_i + M_cur (CPML.pdf 3.20/3.22) exactly for a source linear over
+ * the step. The current RHS is a per-element temporary, so one persistent buffer
+ * suffices: read the previous step's RHS, then overwrite it with this step's.
+ *
+ * The force picks up the JUST-UPDATED M, matching the Newmark convention.
+ *
+ * @param ispec_abs absorbing-element index (0..nspec_abs-1), NOT the global element id
+ * @param q         GLL point within the element
+ * @param M_cur     this step's RHS, flat per-element block [a*NGLLEM + q]; physically
+ *                  -grad_a(chi) * Rtrans_a, the stretched potential gradient
+ * @param rhs       persistent previous-step RHS, shape(nspec_abs,NDIM,N); read then
+ *                  overwritten with M_cur
+ * @param Me        the memory vector M itself, same shape as rhs; updated in place
+ * @param coef      convolution coefficients, shape(nspec_abs,3,NDIM,N);
+ *                  coef(ispec_abs,0/1/2,i,q) are c0/c1/c2 for decay rate beta_i
+ * @param temp      per-q force accumulator; sum_i M_i is added in place
+ */
 void update_pml_M_and_force(
     int ispec_abs,int q,
     const Real* __restrict M_cur,
@@ -55,28 +79,81 @@ void update_pml_M_and_force(
     temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
 }
 
+/**
+ * @brief RK path: evaluate dM/dt for this fluid element and add the current M to
+ *        the force.
+ *
+ * The LDDRK integrator advances Me itself (it is a block of the rk state vector y),
+ * so this only evaluates dM_i/dt = -beta_i M_i + M_cur (CPML.pdf 3.20/3.22) into the
+ * matching block of y_rhs. It ASSIGNS rather than accumulates, which is why
+ * rk_update() does not have to zero the PML slots.
+ *
+ * The force picks up the CURRENT (stage) M -- the whole right hand side must be
+ * evaluated at one consistent stage state.
+ *
+ * @param ispec_abs absorbing-element index (0..nspec_abs-1), NOT the global element id
+ * @param q         GLL point within the element
+ * @param M_cur     this step's RHS, flat per-element block [a*NGLLEM + q]; physically
+ *                  -grad_a(chi) * Rtrans_a, the stretched potential gradient
+ * @param rhs       dM/dt slot of the rk state vector, shape(nspec_abs,NDIM,N);
+ *                  assigned, never accumulated. Same array as the Newmark
+ *                  previous-RHS buffer, but a completely different meaning
+ * @param Me        the memory vector M, a view into the rk state vector y; read only
+ * @param coef      decay rates, shape(nspec_abs,1,NDIM,N) on this path -- slot 0 holds
+ *                  beta_i directly, NOT the (c0,c1,c2) triple Newmark stores
+ * @param temp      per-q force accumulator; sum_i M_i is added in place
+ */
+void update_M_rhs_and_force(
+    int ispec_abs,int q,
+    const Real* __restrict M_cur,
+    View<Real,3> rhs,
+    View<Real,3> Me,
+    View<const Real,4> coef,
+    Real &temp
+)
+{
+    for(int i = 0; i < NDIM; i ++) {
+        rhs(ispec_abs,i,q) = -coef(ispec_abs,0,i,q) * Me(ispec_abs,i,q) +
+                             M_cur[i*NGLLEM + q];
+    }
+    temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
+}
+
 } // namespace
 
 /**
- * @brief compute PML force for acoustic wave equation
- * 
- * @param xrho density at quadrature points, shape(nspec,NGLLEM)
- * @param pml_time_coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLLEM)
- * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM) 
+ * @brief compute PML force for acoustic wave equation, advancing the M memory variable
+ *
+ * NOTE on the M shape. Unlike pml_N, pml_M does NOT grow under USE_CURVSYS. From
+ * CPML.pdf (3.19),
+ *
+ *     N_i^lambda = e^{-beta_l t} H(t) * d_i chi        (free index i, per mechanism)
+ *     M^lambda   = R^lambda_{ik} e^{-beta_l t} H(t) * d_k u_i
+ *
+ * M is contracted over BOTH i and k, so it is a scalar per mechanism and there are
+ * NDIM mechanisms -- NDIM entries in Cartesian and curvilinear alike. N keeps a free
+ * spatial index on top of the mechanism index, which is why it is NDIM in Cartesian
+ * (where lambda coincides with the direction) and NDIM^2 = N_{li} under USE_CURVSYS.
+ * This differs from the elastic solver, where (3.11) makes M_ij a full tensor.
+ *
+ * @param pml_time_coef convolution coefficients, shape(nspec_pml,3,NDIM,NGLLEM) for
+ *                      Newmark; shape(nspec_pml,1,NDIM,NGLLEM) holding beta_l for rk
+ * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
  * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLLEM)
- * @param pml_BT transpose of the basis function matrix, shape(nspec_pml,NDIM,NGLLEM,NGLLEM)
- * @param conn connectivity of the mesh, shape(nspec,NDIM+1)
- * @param pml_chi_grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)  
- * @param pml_chi_grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param pml_mem_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_mem_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_M_rhs persistent previous-step RHS for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param force output force, shape(nspec)
+ * @param jacomat inverse jacobian matrix, shape(nspec_pml,NDIM,NDIM,NGLLEM)
+ * @param conn connectivity of the mesh, shape(nspec,NGLLEM)
+ * @param displ fluid displacement, shape(nspec,NDIM,NGLLEM)
+ * @param pml_M M memory variable, shape(nspec_pml,NDIM,NGLLEM) -- see the note above
+ * @param pml_M_rhs same shape as pml_M; the persistent previous-step RHS under
+ *                  Newmark, the dM/dt slot of y_rhs under rk
+ * @param force output force, accumulated; shape(ndof)
  * @param ispec_start starting element index
  * @param nspec_used number of elements to compute
  * @param offset offset for the element index in the global mesh
  * @param offset_pml offset for the element index in the PML region
+ * @param is_rk select the rk (derivative) path rather than the Newmark recurrence
+ * @param gpu_mode dispatch to the CUDA implementation
  */
 void compute_pml_force_ac(
     View<const Real,4> pml_time_coef,
@@ -86,18 +163,18 @@ void compute_pml_force_ac(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<const Real,3> displ,
-    View<Real,3> pml_mem_M,
+    View<Real,3> pml_M,
     View<Real,3> pml_M_rhs,
     View<Real,1>       force,
     int ispec_start, int nspec_used,
-    int offset, int offset_pml,bool gpu_mode)
+    int offset, int offset_pml,const bool is_rk,bool gpu_mode)
 {
     if(gpu_mode) {
         compute_pml_force_ac_gpu(
             pml_time_coef, Rsum, Rtrans, jacodet, jacomat,
-            conn, displ, pml_mem_M,
+            conn, displ, pml_M,
             pml_M_rhs, force,
-            ispec_start, nspec_used, offset, offset_pml
+            ispec_start, nspec_used, offset, offset_pml, is_rk
         );
         return;
     }
@@ -259,14 +336,26 @@ void compute_pml_force_ac(
 
             // update pml M and force
             Real f0 = temp_f[q];
-            update_pml_M_and_force(
-                ispec_pml,q,
-                M_local,
-                pml_M_rhs,
-                pml_mem_M,
-                pml_time_coef,
-                f0
-            );
+            if(!is_rk) {
+                update_pml_M_and_force(
+                    ispec_pml,q,
+                    M_local,
+                    pml_M_rhs,
+                    pml_M,
+                    pml_time_coef,
+                    f0
+                );
+            }
+            else {
+                update_M_rhs_and_force(
+                    ispec_pml,q,
+                    M_local,
+                    pml_M_rhs,
+                    pml_M,
+                    pml_time_coef,
+                    f0
+                );
+            }
 
             force(inode) += f0;
         }

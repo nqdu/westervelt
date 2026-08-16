@@ -512,6 +512,36 @@ void compute_att_kl_aniso_el(
     // TODO: aniso attenuation Frechet kernel is not implemented in original code either.
 }
 
+/**
+ * @brief one-sided boundary-kernel integrand at a single GLL point of one face.
+ *
+ * Shared inner routine for compute_boundary_kernels_el() (solid-solid interfaces) and
+ * compute_boundary_kernels_coupling() (the fluid-solid interface). Evaluates the
+ * jump-in-material sensitivity at one quadrature point, i.e. the contribution a
+ * perturbation of the interface position makes to the misfit, built from the
+ * continuous traction/displacement products on THIS side of the face. The caller
+ * subtracts the two sides and weights by the surface Jacobian.
+ *
+ * @param ispec      local element index on this side of the face
+ * @param igll2      surface GLL point (0..NGLLSF-1)
+ * @param iface      face index, used to look up gll_nodes/norm
+ * @param gll_nodes  surface -> volume GLL map, shape(nfaces,NGLLSF)
+ * @param norm       outward unit normal, shape(nfaces,NGLLSF,NDIM)
+ * @param conn       local element -> global dof map, shape(nspec,NGLLEM)
+ * @param xrho       density at GLL points, shape(nspec,N)
+ * @param xkappa     bulk modulus, shape(nspec,N); unused when ENABLE_ANISO
+ * @param xmu        shear modulus, shape(nspec,N); unused when ENABLE_ANISO
+ * @param xcij       anisotropic stiffness in 21-coefficient Voigt form,
+ *                   shape(nspec,21,N); read only when ENABLE_ANISO
+ * @param b_ds       forward/backward displacement gradient, shape(nspec,NDIM,NDIM,N)
+ * @param a_ds       adjoint displacement gradient, same shape
+ * @param b_displ    forward displacement at THIS node, raw pointer to NDIM components
+ * @param a_accel    adjoint acceleration at THIS node, raw pointer to NDIM components
+ * @param offset     added to ispec to reach the global mesh element
+ * @param ENABLE_ANISO select the xcij path instead of the isotropic kappa/mu one;
+ *                   changes which material Views are read, not the shapes
+ * @return the integrand at this point, to be accumulated by the caller
+ */
 static Real compute_boundary_kernels_impl(
     int ispec,int igll2,int iface,
     View<const int,2> gll_nodes,
@@ -782,6 +812,43 @@ void compute_boundary_kernels_coupling_gpu(
 {}
 #endif
 
+/**
+ * @brief boundary sensitivity kernel across the fluid-solid interface.
+ *
+ * Counterpart of compute_boundary_kernels_el() for an acoustic-elastic contact: the
+ * two sides carry different physics, so the jump is formed from the fluid potential
+ * on one side and the solid displacement/traction on the other, with each side's own
+ * element list, connectivity and material arrays. `_ac` / `_el` suffixes throughout
+ * mark which domain an argument belongs to; the two face lists are index-aligned, so
+ * entry iface refers to the same physical face on both sides.
+ *
+ * @param faces_ac/faces_el      element id per face on each side, shape(nfaces)
+ * @param gll_nodes_ac/_el       surface -> volume GLL map per side, shape(nfaces,NGLLSF)
+ * @param norm                   outward unit normal, shape(nfaces,NGLLSF,NDIM),
+ *                               oriented fluid -> solid
+ * @param conn_ac/conn_el        local element -> global dof map per side
+ * @param xrho_ac/xrho_el        density per side, shape(nspec,N)
+ * @param xkappa_ac/xkappa_el    bulk modulus per side, shape(nspec,N)
+ * @param xmu_el                 solid shear modulus, shape(nspec,N); isotropic path only
+ * @param xcij_el                solid anisotropic stiffness, shape(nspec,21,N);
+ *                               read only when ENABLE_ANISO
+ * @param b_chi/a_chi/a_ddci     forward, adjoint and adjoint-second-derivative fluid
+ *                               potentials, shape(ndof_ac)
+ * @param b_displ_ac/a_displ_ac/a_accel_ac  fluid-side displacement fields,
+ *                               shape(nspec,NDIM,N)
+ * @param b_displ_el/a_displ_el/a_accel_el  solid-side nodal fields, shape(ndof_el,NDIM)
+ * @param b_ds_ac/a_ds_ac/b_ds_el/a_ds_el   displacement gradients per side,
+ *                               shape(nspec,NDIM,NDIM,N)
+ * @param dt                     time step, the weight of this sample in the time
+ *                               integral of the kernel
+ * @param offset_el/offset_ac    added to the per-side element index to reach the
+ *                               global mesh element
+ * @param ENABLE_ANISO           use xcij_el instead of xkappa_el/xmu_el on the solid side
+ * @param bdry_kl                IN/OUT kernel accumulator, shape(nfaces,NGLLSF);
+ *                               ACCUMULATED over time steps, so zero it once up front
+ * @param gpu_mode               dispatch to the CUDA kernel; all Views must be device
+ *                               memory. Returns immediately when nfaces <= 0
+ */
 void compute_boundary_kernels_coupling(
     View<const int,1> faces_ac,
     View<const int,1> faces_el,

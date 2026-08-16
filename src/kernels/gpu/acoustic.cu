@@ -15,7 +15,6 @@ using constants::NGLL;
 using gpu::NGLL3PAD;
 constexpr int NGLL2 = NGLL * NGLL;
 
-
 namespace {
 
 /**
@@ -69,6 +68,30 @@ update_pml_N(
  * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param ux/y/z displacement in PML, output
  */
+// RK counterpart of update_pml_N: the integrator advances N itself, so only
+// evaluate dN_i/dt = -beta_i N_i + grad_i (CPML.pdf 3.20/3.22).
+__device__ __forceinline__ void
+compute_N_rhs(
+    int ie, int q,
+    const Real *__restrict__ grad,
+    View<const Real,4> coef,
+    View<const Real,3> N,
+    View<Real,3> N_rhs
+)
+{
+#ifndef USE_CURVSYS
+    for(int i = 0; i < NDIM; ++i) {
+        N_rhs(ie,i,q) = -coef(ie,0,i,q) * N(ie,i,q) + grad[i];
+    }
+#else
+    for(int l = 0; l < NDIM; l ++) {
+    for(int i = 0; i < NDIM; i ++) {
+        int idx = l * NDIM + i;
+        N_rhs(ie,idx,q) = -coef(ie,0,l,q) * N(ie,idx,q) + grad[i];
+    }}
+#endif
+}
+
 __device__ __forceinline__ void
 compute_pml_displ(
     int ie,int q,
@@ -111,10 +134,96 @@ compute_pml_displ(
     uz *= rhoinv;
 }
 
-
-template <bool PML>
+/**
+ * @brief fluid displacement u = grad(chi)/rho at the regular (non-PML) elements.
+ *        Device counterpart of kernels::compute_displ_ac, same structure.
+ */
 __global__ void
 compute_displ_ac_kernel(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1> elem_look_up_wd,
+    View<const int,2> conn_wd,
+    View<const Real,2> chi_wd,
+    const Real* __restrict__ hprime,
+    View<Real,3> displ,
+    int ispec_start,
+    int offset
+)
+{
+    // shared memory buffers for displacements and hprime
+    extern __shared__ Real shmem[];
+    auto sh_chi = ViewFixed<Real, NGLL3PAD>(shmem);
+    auto sh_hp = ViewFixed<Real, NGLL, NGLL>(shmem + sh_chi.size());
+
+    const int ispec = blockIdx.x + ispec_start;
+    const int ielem = ispec + offset;
+    const int q = threadIdx.x;
+    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+    // elem_lookup is sized nspec and keyed on ispec = ielem - offset, not on ielem
+    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
+    const Real rhoinv = Real(1.) / (xrho(ispec,igll3));
+    if (q < NGLLEM) {
+        sh_chi[q] = chi(conn(ispec, q));
+
+        // add discontinuity
+        if(has_wd) {
+            const int ispec_wd = elem_look_up_wd(ispec);
+            const int idx = conn_wd(ispec_wd, q);
+            if(idx >= 0) {
+                // conn_wd stores iface0*NGLLSF + igll2, and chi_wd is
+                // shape(nfaces,NGLLSF) -- keyed on the FACE, not on ispec_wd
+                int iface0 = idx / NGLL2;
+                int igll2 = idx - iface0 * NGLL2;
+                sh_chi[q] += chi_wd(iface0, igll2);
+            }
+        }
+    }
+    if (q < NGLL2) {
+        const int r = q / NGLL;
+        const int c = q - r * NGLL;
+        sh_hp(r,c) = hprime[r * NGLL + c];
+    }
+    __syncthreads();
+
+    const int k  = igll3 / NGLL2;
+    const int ij = igll3 - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+
+    const Real* __restrict chi_ptr = sh_chi.data_handle();
+    const Real* __restrict hp = sh_hp.data_handle();
+    Real dchidxi[NDIM],temp[NDIM];
+    for(int a = 0; a < NDIM; ++a) {
+        detail::compute_dchidxi_single(
+            chi_ptr,hp,i,j,k,a,dchidxi[a]);
+    }
+
+    temp[0] = dchidxi[0] * jacomat(ielem,0,0,igll3) + 
+              dchidxi[1] * jacomat(ielem,1,0,igll3) + 
+              dchidxi[2] * jacomat(ielem,2,0,igll3);
+    temp[1] = dchidxi[0] * jacomat(ielem,0,1,igll3) +
+              dchidxi[1] * jacomat(ielem,1,1,igll3) +
+              dchidxi[2] * jacomat(ielem,2,1,igll3);
+    temp[2] = dchidxi[0] * jacomat(ielem,0,2,igll3) +
+              dchidxi[1] * jacomat(ielem,1,2,igll3) +
+              dchidxi[2] * jacomat(ielem,2,2,igll3);
+
+    if(q < NGLLEM) {
+        displ(ispec, 0, q) = temp[0] * rhoinv;
+        displ(ispec, 1, q) = temp[1] * rhoinv;
+        displ(ispec, 2, q) = temp[2] * rhoinv;
+    }
+}
+
+/**
+ * @brief fluid displacement inside the PML, also advancing the memory vector N.
+ *        Device counterpart of kernels::compute_pml_displ_ac, same structure.
+ */
+__global__ void
+compute_pml_displ_ac_kernel(
     View<const Real,1> chi,
     View<const Real,2> xrho,
     View<const Real,4> jacomat,
@@ -128,10 +237,12 @@ compute_displ_ac_kernel(
     const Real* __restrict__ hprime,
     View<Real,3> displ,
     View<Real,3> pml_chi_grad,
-    View<Real,3> pml_mem_N,
+    View<Real,3> pml_N,
+    View<Real,3> pml_N_rhs,
     int ispec_start,
     int offset, 
-    int offset_pml
+    int offset_pml,
+    const bool is_rk
 )
 {
     // shared memory buffers for displacements and hprime
@@ -143,16 +254,19 @@ compute_displ_ac_kernel(
     const int ielem = ispec + offset;
     const int q = threadIdx.x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
-    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ielem) >= 0;
+    // elem_lookup is sized nspec and keyed on ispec = ielem - offset, not on ielem
+    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
     const Real rhoinv = Real(1.) / (xrho(ispec,igll3));
     if (q < NGLLEM) {
         sh_chi[q] = chi(conn(ispec, q));
 
         // add discontinuity
         if(has_wd) {
-            const int ispec_wd = elem_look_up_wd(ielem);
+            const int ispec_wd = elem_look_up_wd(ispec);
             const int idx = conn_wd(ispec_wd, q);
             if(idx >= 0) {
+                // conn_wd stores iface0*NGLLSF + igll2, and chi_wd is
+                // shape(nfaces,NGLLSF) -- keyed on the FACE, not on ispec_wd
                 int iface0 = idx / NGLL2;
                 int igll2 = idx - iface0 * NGLL2;
                 sh_chi[q] += chi_wd(iface0, igll2);
@@ -190,34 +304,33 @@ compute_displ_ac_kernel(
               dchidxi[1] * jacomat(ielem,1,2,igll3) +
               dchidxi[2] * jacomat(ielem,2,2,igll3);
 
-    if constexpr (PML) {
-        const int ispec_pml = ispec - offset_pml;
-        if(q < NGLLEM) {
+    // padding threads clamp onto igll3 = NGLLEM-1, so they must not run the
+    // memory-variable update: it is a read-modify-write on a real point
+    const int ispec_pml = ispec - offset_pml;
+    if(q < NGLLEM) {
+        if(!is_rk) {
             update_pml_N(
                 ispec_pml,q,temp,pml_chi_grad,
-                pml_time_coef,pml_mem_N
+                pml_time_coef,pml_N
             );
-
-            compute_pml_displ(
-                ispec_pml,q,rhoinv,temp,Rsum,Rtrans,pml_mem_N,
-                dchidxi[0],dchidxi[1],dchidxi[2]
-            );
-
-            displ(ispec, 0, q) = dchidxi[0];
-            displ(ispec, 1, q) = dchidxi[1];
-            displ(ispec, 2, q) = dchidxi[2];
         }
-    }
-    else {
-        if(q < NGLLEM) {
-            displ(ispec, 0, q) = temp[0] * rhoinv;
-            displ(ispec, 1, q) = temp[1] * rhoinv;
-            displ(ispec, 2, q) = temp[2] * rhoinv;
+        else {
+            // the rk integrator advances pml_N itself, so only evaluate dN/dt
+            compute_N_rhs(
+                ispec_pml,q,temp,
+                pml_time_coef,pml_N,pml_N_rhs
+            );
         }
 
+        compute_pml_displ(
+            ispec_pml,q,rhoinv,temp,Rsum,Rtrans,pml_N,
+            dchidxi[0],dchidxi[1],dchidxi[2]
+        );
+
+        displ(ispec, 0, q) = dchidxi[0];
+        displ(ispec, 1, q) = dchidxi[1];
+        displ(ispec, 2, q) = dchidxi[2];
     }
-
-
 }
 
 __global__ void compute_internal_force_ac_kernel(
@@ -287,27 +400,182 @@ __global__ void compute_internal_force_ac_kernel(
     }
 }
 
+// attenuation memory force of CPML.pdf (7.18); see compute_att_force_ac() in
+// acoustic.cpp. Pointwise in the element -- no derivatives, so no shared memory and no
+// halo -- one block per element, one thread per GLL point. Interior points belong to a
+// single element and can use a plain accumulate; only the element faces need an atomic.
+__global__ void compute_att_force_ac_kernel(
+    View<const Real,2> att_ddchi,
+    View<const Real,1> ddchi_prev,
+    View<const Real,2> mem_coef,
+    View<const Real,3> Dfactor_k,
+    View<const Real,2> xkappa,
+    View<const Real,2> jacodet,
+    View<const int,2>  conn,
+    const Real* __restrict__ wgll3d,
+    View<Real,1>       force,
+    int ispec_start, int offset, int nsls, int is_rk)
+{
+    const int ispec = blockIdx.x + ispec_start;
+    const int ielem = ispec + offset;
+    const int q = threadIdx.x;
+    if(q >= NGLLEM) return;
+
+    const int inode = conn(ispec, q);
+
+    // rk uses the stage value g^p straight, (7.14); newmark its explicit predictor
+    // alpha_p g^p_n + beta~_p chi..n, (7.18). is_rk is uniform across the grid, so
+    // the branch never diverges.
+    Real acc = 0.;
+    if(is_rk) {
+        for(int p = 0; p < nsls; ++p) {
+            acc += Dfactor_k(ispec,p,q) * att_ddchi(p,inode);
+        }
+    }
+    else {
+        const Real gprev = ddchi_prev(inode);
+        for(int p = 0; p < nsls; ++p) {
+            const Real v = mem_coef(p,0) * att_ddchi(p,inode) + mem_coef(p,1) * gprev;
+            acc += Dfactor_k(ispec,p,q) * v;
+        }
+    }
+
+    const Real f0 = -wgll3d[q] * jacodet(ielem, q) * acc / xkappa(ispec,q);
+
+    const int k = q / NGLL2;
+    const int ij = q - k * NGLL2;
+    const int j = ij / NGLL;
+    const int i = ij - j * NGLL;
+    const bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 ||
+                             i == 0 || i == NGLL-1);
+    if(is_on_edge) {
+        atomicAdd(&force(inode), f0);
+    }
+    else {
+        force(inode) += f0;
+    }
+}
+
+// nodal memory-variable update of CPML.pdf (7.15) line 4; see update_att_ddchi_ac() in
+// acoustic.cpp. One thread per (mechanism, dof), dof innermost so each mechanism is a
+// fully coalesced stream -- the reason att_ddchi is shaped (NSLS,ndof) and not the
+// transpose. Every dof is touched by exactly one thread, so no atomics.
+__global__ void update_att_ddchi_ac_kernel(
+    View<Real,2>       att_ddchi,
+    View<const Real,1> ddchi_prev,
+    View<const Real,1> ddchi,
+    View<const Real,2> mem_coef,
+    int nsls, int ndof)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i >= ndof) return;
+
+    const Real a_prev = ddchi_prev(i);
+    const Real a_cur  = ddchi(i);
+    for(int p = 0; p < nsls; ++p) {
+        att_ddchi(p,i) = mem_coef(p,0) * att_ddchi(p,i)
+                       + mem_coef(p,1) * a_prev
+                       + mem_coef(p,2) * a_cur;
+    }
+}
+
+// rk right-hand side of the memory ODE (7.12); see compute_att_ddchi_rhs_ac() in
+// acoustic.cpp. Same thread mapping as the newmark update above.
+__global__ void compute_att_ddchi_rhs_ac_kernel(
+    View<const Real,2> att_ddchi,
+    View<const Real,1> ddchi,
+    View<const Real,2> mem_coef,
+    View<Real,2>       att_ddchi_rhs,
+    int nsls, int ndof)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i >= ndof) return;
+
+    const Real a = ddchi(i);
+    for(int p = 0; p < nsls; ++p) {
+        att_ddchi_rhs(p,i) = -mem_coef(p,0) * att_ddchi(p,i) + a;
+    }
+}
+
 } // end anonymous namespace
 
 /**
- * @brief compute displacement (gradient of chi)/rho at every GLL point, GPU version
- * 
- * @param chi input acoustic potential, shape (ndof)
- * @param xrho density at every GLL point, shape (nspec, NGLLEM)
- * @param jacomat jacobian matrix, shape (nspec, NDIM, NDIM, NGLLEM) jaco(a,b) = d xi_a / d x_b
- * @param conn connectivity, shape (nspec, NGLLEM)
- * @param elem_look_up_wd shape (nspec), mapping from element index to  discontinuity element index, -1 if not on weak discontinuity
- * @param conn_wd shape (nspec_wd, NGLLEM), connectivity for weak discontinuity elements
- * @param chi_wd shape (nspec_wd, NGLLSF), acoustic potential on weak discontinuity elements
- * @param displ  output displacement, shape (nspec, NDIM, NGLLEM)
- * @param pml_chi_grad output gradient of chi in PML, shape (nspec_abs, NDIM, NGLLEM)
- * @param ispec_start starting spec index (inclusive)
- * @param nspec_used number of specs to use
- * @param offset offset to convert material index to global element index
- * @param offset_pml offset to convert spec index to abs element index for PML
- * @param PML whether PML is enabled
+ * @brief rk memory-variable right-hand side of (7.12), GPU version.
+ *        Parameters mirror kernels::compute_att_ddchi_rhs_ac exactly; see acoustic.cpp.
  */
-template <bool PML>
+void compute_att_ddchi_rhs_ac_gpu(
+    View<const Real,2> att_ddchi,
+    View<const Real,1> ddchi,
+    View<const Real,2> mem_coef,
+    View<Real,2>       att_ddchi_rhs)
+{
+    const int nsls = static_cast<int>(att_ddchi.extent(0));
+    const int ndof = static_cast<int>(att_ddchi.extent(1));
+    if(nsls <= 0 || ndof <= 0) return;
+
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+
+    const int block = 256;
+    const int grid = (ndof + block - 1) / block;
+    compute_att_ddchi_rhs_ac_kernel<<<grid, block, 0, stream>>>(
+        att_ddchi, ddchi, mem_coef, att_ddchi_rhs, nsls, ndof
+    );
+}
+
+/**
+ * @brief nodal memory-variable update of (7.15), GPU version.
+ *        Parameters mirror kernels::update_att_ddchi_ac exactly; see acoustic.cpp.
+ */
+void update_att_ddchi_ac_gpu(
+    View<Real,2>       att_ddchi,
+    View<const Real,1> ddchi_prev,
+    View<const Real,1> ddchi,
+    View<const Real,2> mem_coef)
+{
+    const int nsls = static_cast<int>(att_ddchi.extent(0));
+    const int ndof = static_cast<int>(att_ddchi.extent(1));
+    if(nsls <= 0 || ndof <= 0) return;
+
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+
+    const int block = 256;
+    const int grid = (ndof + block - 1) / block;
+    update_att_ddchi_ac_kernel<<<grid, block, 0, stream>>>(
+        att_ddchi, ddchi_prev, ddchi, mem_coef, nsls, ndof
+    );
+}
+
+/**
+ * @brief attenuation memory force of (7.18), GPU version.
+ *        Parameters mirror kernels::compute_att_force_ac exactly; see acoustic.cpp.
+ */
+void compute_att_force_ac_gpu(
+    View<const Real,2> att_ddchi,
+    View<const Real,1> ddchi_prev,
+    View<const Real,2> mem_coef,
+    View<const Real,3> Dfactor_k,
+    View<const Real,2> xkappa,
+    View<const Real,2> jacodet,
+    View<const int,2>  conn,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset, bool is_rk)
+{
+    if(nspec_used <= 0) return;
+
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+    const int nsls = static_cast<int>(att_ddchi.extent(0));
+
+    compute_att_force_ac_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
+        att_ddchi, ddchi_prev, mem_coef, Dfactor_k, xkappa, jacodet, conn,
+        libgll::d_wgll_elem.data_handle(),
+        force, ispec_start, offset, nsls, is_rk ? 1 : 0
+    );
+}
+
+/**
+ * @brief fluid displacement at the regular (non-PML) elements, GPU version.
+ *        Parameters mirror kernels::compute_displ_ac exactly; see acoustic.cpp.
+ */
 void compute_displ_ac_gpu(
     View<const Real,1> chi,
     View<const Real,2> xrho,
@@ -316,16 +584,10 @@ void compute_displ_ac_gpu(
     View<const int,1> elem_look_up_wd,
     View<const int,2> conn_wd,
     View<const Real,2> chi_wd,
-    View<const Real,4> pml_time_coef,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
     View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_mem_N,
     int ispec_start,
     int nspec_used,
-    int offset,
-    int offset_pml
+    int offset
 )
 {
     if(nspec_used <= 0) {
@@ -340,56 +602,61 @@ void compute_displ_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
-    compute_displ_ac_kernel<PML><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+    compute_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+        chi, xrho, jacomat, conn,
+        elem_look_up_wd, conn_wd, chi_wd,
+        libgll::d_hprime.data_handle(), displ,
+        ispec_start, offset
+    );
+}
+
+/**
+ * @brief fluid displacement inside the PML, GPU version.
+ *        Parameters mirror kernels::compute_pml_displ_ac exactly; see acoustic.cpp.
+ */
+void compute_pml_displ_ac_gpu(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1> elem_look_up_wd,
+    View<const int,2> conn_wd,
+    View<const Real,2> chi_wd,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3>       displ,
+    View<Real,3> pml_chi_grad,
+    View<Real,3> pml_N,
+    View<Real,3> pml_N_rhs,
+    int ispec_start,
+    int nspec_used,
+    int offset,
+    int offset_pml,
+    const bool is_rk
+)
+{
+    if(nspec_used <= 0) {
+        return;
+    }
+
+    // get current stream for kernel launch
+    auto stream = (cudaStream_t)(gpu::stream_compute);
+
+    // get shared memory size
+    size_t shmem_bytes = NGLL3PAD * sizeof(Real);
+    shmem_bytes += NGLL * NGLL * sizeof(Real);
+
+    // launch kernel
+    compute_pml_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         chi, xrho, jacomat, conn, 
         elem_look_up_wd, conn_wd, chi_wd, 
         pml_time_coef, Rsum, Rtrans,
         libgll::d_hprime.data_handle(), displ, pml_chi_grad, 
-        pml_mem_N,
-        ispec_start, offset, offset_pml
+        pml_N, pml_N_rhs,
+        ispec_start, offset, offset_pml, is_rk
     );   
-
 }
-
-template void compute_displ_ac_gpu<true>(
-    View<const Real,1> chi,
-    View<const Real,2> xrho,
-    View<const Real,4> jacomat,
-    View<const int,2>  conn,
-    View<const int,1> elem_look_up_wd,
-    View<const int,2> conn_wd,
-    View<const Real,2> chi_wd,
-    View<const Real,4> pml_time_coef,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_mem_N,
-    int ispec_start,
-    int nspec_used,
-    int offset,
-    int offset_pml
-);
-
-template void compute_displ_ac_gpu<false>(
-    View<const Real,1> chi,
-    View<const Real,2> xrho,
-    View<const Real,4> jacomat,
-    View<const int,2>  conn,
-    View<const int,1> elem_look_up_wd,
-    View<const int,2> conn_wd,
-    View<const Real,2> chi_wd,
-    View<const Real,4> pml_time_coef,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_mem_N,
-    int ispec_start,
-    int nspec_used,
-    int offset,
-    int offset_pml
-);
 
 /**
  * @brief compute internal force at each dof, gpu version
@@ -430,151 +697,6 @@ void compute_internal_force_ac_gpu(
         force,
         ispec_start, offset
     );
-}
-
-
-__global__ void update_attenuation_memory_ac_kernel(
-    View<const Real,3> displ,
-    View<const Real,2> mem_coef,
-    View<Real,2> att_div_prev,
-    View<Real,4> att_mem_eps,
-    int nsls, int ispec_start, int ntotal, int NGLLEM)
-{
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= ntotal) return;
-
-    const int local = idx / NGLLEM;
-    const int igll = idx - local * NGLLEM;
-    const int ispec = ispec_start + local;
-
-    const Real div_u = displ(ispec, 0, igll) + displ(ispec, 1, igll) + displ(ispec, 2, igll);
-    const Real div_prev = att_div_prev(ispec, igll);
-    for(int p = 0; p < nsls; ++p) {
-        const Real prev_mem = att_mem_eps(ispec, p, 0, igll);
-        const Real next_mem = mem_coef(p, 0) * prev_mem
-                            + mem_coef(p, 1) * div_u
-                            + mem_coef(p, 2) * div_prev;
-        att_mem_eps(ispec, p, 0, igll) = next_mem;
-    }
-    att_div_prev(ispec, igll) = div_u;
-}
-
-void update_attenuation_memory_ac_gpu(
-    View<const Real,3> displ,
-    View<const Real,2> mem_coef,
-    View<Real,2> att_div_prev,
-    View<Real,4> att_mem_eps,
-    int nsls,
-    int ispec_start,
-    int nspec_used)
-{
-    if(nspec_used <= 0 || nsls <= 0) {
-        return;
-    }
-
-    const int ntotal = nspec_used * constants::NGLLEM;
-    const auto stream = (cudaStream_t) gpu::stream_compute;
-    update_attenuation_memory_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-        displ, mem_coef, att_div_prev, att_mem_eps, nsls, ispec_start, ntotal, constants::NGLLEM);
-}
-
-__global__ void assemble_internal_force_iso_ac_kernel(
-    View<const Real,3> displ,
-    View<const Real,2> jacodet,
-    View<const Real,2> xkappa,
-    View<const int,2> conn,
-    View<Real,1> ddchi,
-    int ispec_start, int elem_offset, int ntotal, int NGLLEM,
-    ViewFixed<Real, constants::NGLLEM> wgll)
-{
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= ntotal) return;
-
-    const int local = idx / NGLLEM;
-    const int igll = idx - local * NGLLEM;
-    const int ispec = ispec_start + local;
-    const int ielem = ispec + elem_offset;
-    const int inode = conn(ispec, igll);
-
-    const Real div_u = displ(ispec, 0, igll) + displ(ispec, 1, igll) + displ(ispec, 2, igll);
-    const Real contrib = -xkappa(ispec, igll) * div_u * jacodet(ielem, igll) * wgll(igll);
-    atomicAdd(&ddchi(inode), contrib);
-}
-
-void assemble_internal_force_iso_ac_gpu(
-    View<const Real,3> displ,
-    View<const Real,2> jacodet,
-    View<const Real,2> xkappa,
-    View<const int,2> conn,
-    View<Real,1> ddchi,
-    int ispec_start,
-    int nspec_used,
-    int elem_offset)
-{
-    if(nspec_used <= 0) {
-        return;
-    }
-
-    const int ntotal = nspec_used * constants::NGLLEM;
-    const auto stream = (cudaStream_t) gpu::stream_compute;
-    assemble_internal_force_iso_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-        displ, jacodet, xkappa, conn, ddchi, ispec_start, elem_offset, ntotal,
-        constants::NGLLEM, libgll::d_wgll_elem);
-}
-
-__global__ void assemble_internal_force_visco_ac_kernel(
-    View<const Real,3> displ,
-    View<const Real,2> jacodet,
-    View<const Real,2> xkappa,
-    View<const Real,3> Dfactor_k,
-    View<const Real,4> att_mem_eps,
-    View<const int,2> conn,
-    View<Real,1> ddchi,
-    int nsls, int ispec_start, int elem_offset, int ntotal, int NGLLEM,
-    ViewFixed<Real, constants::NGLLEM> wgll)
-{
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= ntotal) return;
-
-    const int local = idx / NGLLEM;
-    const int igll = idx - local * NGLLEM;
-    const int ispec = ispec_start + local;
-    const int ielem = ispec + elem_offset;
-    const int inode = conn(ispec, igll);
-
-    const Real div_u = displ(ispec, 0, igll) + displ(ispec, 1, igll) + displ(ispec, 2, igll);
-    Real div_mem = (Real)0.0;
-    for(int p = 0; p < nsls; ++p) {
-        div_mem += Dfactor_k(ispec, p, igll) * att_mem_eps(ispec, p, 0, igll);
-    }
-
-    const Real div_total = div_u + div_mem;
-    const Real contrib = -xkappa(ispec, igll) * div_total * jacodet(ielem, igll) * wgll(igll);
-    atomicAdd(&ddchi(inode), contrib);
-}
-
-void assemble_internal_force_visco_ac_gpu(
-    View<const Real,3> displ,
-    View<const Real,2> jacodet,
-    View<const Real,2> xkappa,
-    View<const Real,3> Dfactor_k,
-    View<const Real,4> att_mem_eps,
-    View<const int,2> conn,
-    View<Real,1> ddchi,
-    int nsls,
-    int ispec_start,
-    int nspec_used,
-    int elem_offset)
-{
-    if(nspec_used <= 0) {
-        return;
-    }
-
-    const int ntotal = nspec_used * constants::NGLLEM;
-    const auto stream = (cudaStream_t) gpu::stream_compute;
-    assemble_internal_force_visco_ac_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-        displ, jacodet, xkappa, Dfactor_k, att_mem_eps, conn, ddchi, nsls,
-        ispec_start, elem_offset, ntotal, constants::NGLLEM, libgll::d_wgll_elem);
 }
 
 } // namespace kernels

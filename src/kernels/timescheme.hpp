@@ -28,23 +28,23 @@ void newmark_update(
     Real dt,
     View<Real,1> u,
     View<Real,1> v,
-    View<Real,1> a,bool gpu_mode = false
+    View<const Real,1> a,bool gpu_mode = false
 );
 
 /**
  * @brief apply one low-storage Runge-Kutta (LDDRK) update line, selected by phase (host/OpenMP)
  *
  * Implements one line of the 2N-storage update:
- *   iphase == 1:  y_rk = alpha * y_rk + dt * dy   (residual update)
+ *   iphase == 1:  y_rk = alpha * y_rk + dt * y_rhs   (residual update)
  *   otherwise:    y    = y + beta * y_rk           (solution update)
- * A full RK stage calls this once with iphase=1 (after dy has been recomputed
+ * A full RK stage calls this once with iphase=1 (after y_rhs has been recomputed
  * at the intermediate stage time) and once with iphase=2.
  *
- * @param iphase 1 to update y_rk from dy, otherwise update y from y_rk
+ * @param iphase 1 to update y_rk from y_rhs, otherwise update y from y_rk
  * @param dt time step (may be negative for backward/adjoint time stepping)
  * @param y RK solution vector, shape(n), updated in place when iphase != 1
  * @param y_rk RK residual/work vector, shape(n), updated in place when iphase == 1
- * @param dy right-hand-side (time derivative) evaluated at the current stage, shape(n)
+ * @param y_rhs right-hand-side (time derivative) evaluated at the current stage, shape(n)
  * @param alpha stage coefficient alpha[istage]
  * @param beta stage coefficient beta[istage]
  */
@@ -53,7 +53,7 @@ void RK_update(
     Real dt,
     View<Real,1> y,
     View<Real,1> y_rk,
-    View<Real,1> dy,
+    View<Real,1> y_rhs,
     Real alpha,
     Real beta,bool gpu_mode = false
 );

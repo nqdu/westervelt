@@ -105,8 +105,8 @@ struct RKTimeScheme {
     int nstages;
     std::vector<Real> alpha,beta,gamma; //beta/gamma/c parameters in Xie et al (2014)
 
-    size_t n; // size of vectors for y and dy
-    View<Real,1> y, y_rk, dy; // auxiliary variables for RK time stepping, shape
+    size_t n; // size of vectors for y and y_rhs
+    View<Real,1> y, y_rk, y_rhs; // auxiliary variables for RK time stepping, shape
 
     void get_coefs();
 

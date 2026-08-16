@@ -121,17 +121,15 @@ void AcousticSolver::sync_snapshot()
             }
 
             // compute veloc/accel from chi/dchi
-            const auto &bdry = bc_ptr->weak_discontinuity();
-            kernels::compute_displ_ac<false>(
+            const auto &bdry = bc_ptr->discontinuity_bc;
+            kernels::compute_displ_ac(
                 chi_view,mat_fluid_->d_xrho,
                 mesh_->d_jacomat,conn,
                 bdry.elem_lookup,bdry.conn,
                 View(bdry.u.data_handle(), bdry.u.extent(0), bdry.u.extent(1)),
-                pml_time_coef, Rsum, Rtrans,
-                d_buffer,View<Real,3>(nullptr,0,0,0),
-                View<Real,3>(nullptr,0,0,0),
+                d_buffer,
                 0,nspec,
-                elem_offset_,0,gpu::GPU_MODE
+                elem_offset_,gpu::GPU_MODE
             );
         }
 

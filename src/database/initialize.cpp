@@ -18,18 +18,18 @@ namespace WaveSem3D
  * @param aniso is anisotropic
  * @param att has attenuation
  * @param spherical is spherical coordinates
- * @param scale_rho scale factor for density
- * @param scale_modulus scale factor for modulus
+ * @param nsls number of standard linear solids, ignored unless att
  */
 void MaterialSolid::
 initialize(int nelmnts_in,bool aniso,bool att,
-            bool spherical)
+            bool spherical,int nsls)
 {
     using namespace constants;
     nelmnts = nelmnts_in;
     ANISOTROPY = aniso;
     ATTENUATION = att;
     SPHERICAL = spherical;
+    nsls_att = att ? nsls : 0;
 
     // allocate arrays
     xrho = pool_.addHost<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
@@ -60,8 +60,10 @@ initialize(int nelmnts_in,bool aniso,bool att,
         xQminv = pool_.addHost<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
         scale_kappa = pool_.addHost<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
         scale_mu = pool_.addHost<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
-        Dfactor_k = pool_.addHost<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
-        Dfactor_m = pool_.addHost<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
+        Dfactor_k = pool_.addHost<Real>("MaterialSolid/Dfactor_k", nelmnts,nsls_att,NGLLEM);
+        Dfactor_m = pool_.addHost<Real>("MaterialSolid/Dfactor_m", nelmnts,nsls_att,NGLLEM);
+        tau_ref_sls.assign(nsls_att, 0);
+        w_sls.assign(nsls_att, 0);
     }
 }
 
@@ -104,11 +106,12 @@ rotate_cijkl(View<Real,3> c21, bool to_global) const
 }
 
 void MaterialFluid::
-initialize(int nelmnts_in,bool att)
+initialize(int nelmnts_in,bool att,int nsls)
 {
     using namespace constants;
     nelmnts = nelmnts_in;
     ATTENUATION = att;
+    nsls_att = att ? nsls : 0;
 
     // resize arrays
     xrho = pool_.addHost<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
@@ -116,7 +119,9 @@ initialize(int nelmnts_in,bool att)
     if(ATTENUATION) {
         xQkinv = pool_.addHost<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
         scale_kappa = pool_.addHost<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
-        Dfactor_k = pool_.addHost<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        Dfactor_k = pool_.addHost<Real>("MaterialFluid/Dfactor_k", nelmnts,nsls_att,NGLLEM);
+        tau_ref_sls.assign(nsls_att, 0);
+        w_sls.assign(nsls_att, 0);
     }
 }
 

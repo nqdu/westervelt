@@ -11,6 +11,8 @@ namespace WaveSem3D {
 
 void AcousticSolver::compute_displ()
 {
+    const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
+
     bool keep_pml = true;
     if(param.SIMU_TYPE == 'B') keep_pml = false;
     for(int istage = 0; istage < 2; ++istage) {
@@ -25,30 +27,31 @@ void AcousticSolver::compute_displ()
             nspec_used_pml = cnt_pml_inner_;
         }
 
-        const auto &wd_bc = bc_ptr->weak_discontinuity();
-        kernels::compute_displ_ac<false>(
+        const auto &wd_bc = bc_ptr->discontinuity_bc;
+        kernels::compute_displ_ac(
             chi,mat_fluid_->d_xrho,
             mesh_->d_jacomat,conn,
             wd_bc.elem_lookup,wd_bc.conn,
             View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-            pml_time_coef, Rsum, Rtrans,
-            displ, pml_grad, pml_mem_N,ispec_start, nspec_used, elem_offset_,
-            0,gpu::GPU_MODE
+            displ, ispec_start, nspec_used, elem_offset_,
+            gpu::GPU_MODE
         );
-        if(keep_pml) kernels::compute_displ_ac<true>(
+        if(keep_pml) kernels::compute_pml_displ_ac(
             chi,mat_fluid_->d_xrho,
             mesh_->d_jacomat,conn,
             wd_bc.elem_lookup,wd_bc.conn,
             View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
             pml_time_coef, Rsum, Rtrans,
-            displ, pml_grad, pml_mem_N,ispec_start_pml, nspec_used_pml, elem_offset_,
-            offset_pml,gpu::GPU_MODE
+            displ, pml_grad, pml_N, pml_N_rhs,ispec_start_pml, nspec_used_pml, elem_offset_,
+            offset_pml,is_rk,gpu::GPU_MODE
         );
     }
 }
 
 void AcousticSolver::compute_forces(Real t, bool send_stage)
 {
+    const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
+
     bool keep_pml = true;
     if(param.SIMU_TYPE == 'B') keep_pml = false; // for backward simulation, we don't need to compute forces in PML, which can save some computation
 
@@ -63,26 +66,25 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
     }
 
-    const auto &wd_bc = bc_ptr->weak_discontinuity();
+    const auto &wd_bc = bc_ptr->discontinuity_bc;
 
     // compute displacement (gradient of chi) at regular and PML elements
-    kernels::compute_displ_ac<false>(
+    kernels::compute_displ_ac(
         chi,mat_fluid_->d_xrho,
         mesh_->d_jacomat,conn,
         wd_bc.elem_lookup,wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-        pml_time_coef, Rsum, Rtrans,
-        displ, pml_grad, pml_mem_N,ispec_start, nspec_used, elem_offset_,
-        0,gpu::GPU_MODE
+        displ, ispec_start, nspec_used, elem_offset_,
+        gpu::GPU_MODE
     );
-    if(keep_pml) kernels::compute_displ_ac<true>(
+    if(keep_pml) kernels::compute_pml_displ_ac(
         chi,mat_fluid_->d_xrho,
         mesh_->d_jacomat,conn,
         wd_bc.elem_lookup,wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
         pml_time_coef, Rsum, Rtrans,
-        displ, pml_grad, pml_mem_N,ispec_start_pml, nspec_used_pml, elem_offset_,
-        offset_pml,gpu::GPU_MODE
+        displ, pml_grad, pml_N, pml_N_rhs,ispec_start_pml, nspec_used_pml, elem_offset_,
+        offset_pml,is_rk,gpu::GPU_MODE
     );
 
     // compute internal forces
@@ -92,14 +94,34 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         gpu::GPU_MODE
     );
     if(keep_pml) kernels::compute_pml_force_ac(
-        pml_time_coef, 
-        Rsum, Rtrans, mesh_->d_jacodet, mesh_->d_jacomat, conn, 
+        pml_time_coef,
+        Rsum, Rtrans, mesh_->d_jacodet, mesh_->d_jacomat, conn,
         displ,
-        pml_mem_M, 
+        pml_M,
         pml_M_rhs,
         ddchi, ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,
-        gpu::GPU_MODE
+        is_rk,gpu::GPU_MODE
     );
+
+    // Attenuation memory force: the M_R sum_p a_p w_p g^p of (7.14) under rk, and its
+    // explicit Newmark predictor under (7.18) -- where the implicit half (Gamma M_R)
+    // is already inside rmassinv, so only this is left to subtract before the mass
+    // inverse. Applied over the same elements the mass matrix weighted, hence the PML
+    // batch too. att_ddchi is empty without attenuation, so this is then a no-op.
+    if(att_ddchi.size() > 0) {
+        kernels::compute_att_force_ac(
+            att_ddchi, ddchi_prev, mem_coef,
+            mat_fluid_->d_Dfactor_k, mat_fluid_->d_xkappa,
+            mesh_->d_jacodet, conn, ddchi,
+            ispec_start, nspec_used, elem_offset_, is_rk, gpu::GPU_MODE
+        );
+        if(keep_pml) kernels::compute_att_force_ac(
+            att_ddchi, ddchi_prev, mem_coef,
+            mat_fluid_->d_Dfactor_k, mat_fluid_->d_xkappa,
+            mesh_->d_jacodet, conn, ddchi,
+            ispec_start_pml, nspec_used_pml, elem_offset_, is_rk, gpu::GPU_MODE
+        );
+    }
 
     // add source terms if this is the send stage
     if(send_stage) {
@@ -120,15 +142,36 @@ void AcousticSolver::add_source_terms(Real t)
 {
     // ddchi is a scalar nodal field; view it as a single-component dof field
     View<Real,2> ddchi_2d(ddchi.data_handle(), ndof, 1);
-    View<Real,3> evts_terms_3d(evts_terms.data_handle(), evts_terms.extent(0), 1, evts_terms.extent(1));
-    View<Real,3> stf_func_3d(stf_func.data_handle(), stf_func.extent(0), 1, stf_func.extent(1));
     if(param.SIMU_TYPE != 'A') {
-        kernels::add_forward_source(ddchi_2d, conn, evts_elemnts, evts_terms_3d,
-                                    stf_func_3d, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
+        // One path whether or not the fluid attenuates: the displacement-source skip
+        // must not depend on attenuation, and the generic add_forward_source() knows
+        // nothing about it. Without attenuation the material views are empty and the
+        // kernel reduces to evts_terms * S(t).
+        kernels::add_forward_source_visco_ac(
+            ddchi, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
+            mat_fluid_->d_scale_kappa, mat_fluid_->d_Dfactor_k,
+            t, param.t0, param.dt, param.nt, gpu::GPU_MODE
+        );
     } else {
         kernels::add_adjoint_source(ddchi_2d, conn, recv_elemnts, recv_terms,
                                     stf_adj, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
+}
+
+/**
+ * @brief damp the wavefield inside the sponge layer, a no-op without one
+ *
+ * mask_taper is a per-dof multiplicative factor (1 outside the layer, decaying
+ * inwards), so this reuses apply_massinv, which is the same element-wise product.
+ */
+void AcousticSolver::apply_sponge_taper()
+{
+    if(!mesh_->ENABLE_SPONGE) return;
+
+    auto taper = View(mask_taper.data_handle(), mask_taper.size());
+    kernels::apply_massinv(View(chi.data_handle(), chi.size()), taper, gpu::GPU_MODE);
+    kernels::apply_massinv(View(dchi.data_handle(), dchi.size()), taper, gpu::GPU_MODE);
+    kernels::apply_massinv(View(ddchi.data_handle(), ddchi.size()), taper, gpu::GPU_MODE);
 }
 
 void AcousticSolver::invert_mass_matrix()
@@ -143,6 +186,23 @@ void AcousticSolver::invert_mass_matrix()
     auto ddchi_2d = View<Real,2>(ddchi.data_handle(), ndof, 1);
     bc_ptr->apply_dirichlet(ddchi_2d, conn, 2);
     bc_ptr->apply_fixed(ddchi_2d, conn);
+
+    // Advance (newmark) or differentiate (rk) the memory variables. Both are driven
+    // by chi.., so both belong here rather than before the forces: chi.. only exists
+    // once the mass inverse above has run. Under Newmark ddchi_prev still holds
+    // chi..n, parked by newmark_update(0) before the force accumulation overwrote it.
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        // d(g^p)/dt = -w_p g^p + chi.., (7.12), into the matching slot of y_rhs
+        kernels::compute_att_ddchi_rhs_ac(
+            att_ddchi, ddchi, mem_coef, att_ddchi_rhs, gpu::GPU_MODE
+        );
+    }
+    else {
+        // g^p_n+1 = alpha_p g^p_n + beta~_p chi..n + gamma~_p chi..n+1, (7.15) line 4
+        kernels::update_att_ddchi_ac(
+            att_ddchi, ddchi_prev, ddchi, mem_coef, gpu::GPU_MODE
+        );
+    }
 }
 
 } // namespace WaveSem3D

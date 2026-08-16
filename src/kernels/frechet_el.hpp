@@ -9,6 +9,15 @@ namespace WaveSem3D
 namespace kernels
 {
 
+/**
+ * Frechet (sensitivity) kernels for the elastic adjoint run. All of these ACCUMULATE
+ * over time steps into their `*_kl` output, so the caller zeroes those once before the
+ * time loop, not per step; `dt` is each sample's weight in that time integral. `b_*`
+ * arguments are the forward/backward wavefield, `a_*` the adjoint one. Shapes use N for
+ * the trailing GLL extent (constants::NGLLEM on the host, gpu::NGLL3PAD under gpu_mode).
+ * Full per-parameter documentation lives beside each definition in frechet_el.cpp.
+ */
+
 void compute_rho_kl_el(
     Real dt,
     View<const Real,2> b_displ,
@@ -17,6 +26,10 @@ void compute_rho_kl_el(
     View<const Real,2> xrho,
     View<Real,2> rho_kl,bool gpu_mode = false);
 
+/**
+ * @brief pseudo-Hessian (adjoint-adjoint) kernel, for preconditioning the gradient.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_hess_kl_el(
     Real dt,
     View<const int,2> conn,
@@ -24,6 +37,10 @@ void compute_hess_kl_el(
     View<const Real,2> a_accel,
     View<Real,2> hess_kl,bool gpu_mode = false);
 
+/**
+ * @brief isotropic kappa/mu kernels, elastic (non-attenuating) medium.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_noatt_kl_iso_el(
     Real dt,
     View<const Real,3> b_eps,
@@ -33,12 +50,20 @@ void compute_noatt_kl_iso_el(
     View<Real,2> kappa_kl,
     View<Real,2> mu_kl,bool gpu_mode = false);
 
+/**
+ * @brief anisotropic c_ij kernels, elastic (non-attenuating) medium.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_noatt_kl_aniso_el(
     Real dt,
     View<const Real,3> b_eps,
     View<const Real,3> a_eps,
     View<Real,3> cij_kl,bool gpu_mode = false);
 
+/**
+ * @brief isotropic kernels for a viscoelastic medium; also needs the memory variables.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_att_kl_iso_el(
     Real dt, int NSLS,
     View<const Real,3> b_eps,
@@ -59,6 +84,10 @@ void compute_att_kl_iso_el(
     View<Real,2> Qk_kl,
     View<Real,2> Qm_kl,bool gpu_mode = false);
 
+/**
+ * @brief anisotropic kernels for a viscoelastic medium.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_att_kl_aniso_el(
     int count, int startid, int offset,
     Real dt, int NSLS,
@@ -79,6 +108,10 @@ void compute_att_kl_aniso_el(
     View<Real,2> Qk_kl,
     View<Real,2> Qm_kl);
 
+/**
+ * @brief boundary sensitivity across a solid-solid interface.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_boundary_kernels_el(
     View<const int,1> faces1,
     View<const int,1> faces2,
@@ -102,6 +135,10 @@ void compute_boundary_kernels_el(
 );
 
 
+/**
+ * @brief boundary sensitivity across the fluid-solid interface.
+ *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
+ */
 void compute_boundary_kernels_coupling(
     View<const int,1> faces_ac,
     View<const int,1> faces_el,

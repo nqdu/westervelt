@@ -15,24 +15,6 @@
 namespace WaveSem3D
 {
 
-struct RKFluid: public RKTimeScheme {
-    using RKTimeScheme::RKTimeScheme; // inherit constructors
-    size_t n_pml, n_att;
-    View<Real,4> pml_mem_dN; // dN variable shape(nspec_abs,NDIM/NDIM^2,NGLLEM) or shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_mem_dM; // dM variable  shape(nspec_abs,NDIM,NGLLEM)
-    View<Real,4> pml_mem_N_rk, pml_mem_M_rk; // shape as above
-
-    // rk variables for displ and veloc
-    View<Real,1> chi_rk,dchi_rk;
-
-    // memory variables for attenuation
-    View<Real,4> att_mem_deps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-
-    RKFluid() = default;
-    void init_pml(int nspec_abs);
-    void init_att(int nspec);
-};
-
 class AcousticSolver
 {
 public:
@@ -57,13 +39,27 @@ public:
     View<Real,3> displ; // shape(nspec,NDIM,NGLLEM)
     View<Real,1> rmassinv; // shape(ndof)
 
+    // taper matrix, empty without a sponge layer
+    View<Real,1> mask_taper; // shape(ndof)
+
     // events
-    int nevts = 0; // local number of events
-    View<int,1> evts_elemnts; // shape nevts
-    View<int,1> evts_displ_elemnts; // shape(nevts), if single force used, u = u_0 + F
-    View<Real,2> stf_func; // shape(nevts,nt)
+    int nevts = 0; // local number of physical events
+    // Time series per event: 1 without attenuation, NSLS+1 with, where row 0 is the
+    // raw stf S and row 1+p is G_p = exp(-w_p t)H*S. The compliance filter J varies
+    // over the source element, so its per-GLL-point form is rebuilt in the kernel
+    // from these NSLS+1 series and the material arrays rather than being tabulated
+    // per point. See setup_sources_receivers() and add_forward_source_visco_ac().
+    int nstf_src = 1;
+    View<int,1> evts_elemnts; // shape(nevts)
+    // shape(nevts), 1 for a force source, 0 for a pressure source. Only the
+    // pressure source is filtered by the compliance, so this selects the branch in
+    // add_forward_source_visco_ac(). A predicate, not an index -- hence one byte.
+    View<uint8_t,1> evts_is_force;
+    View<Real,3> stf_func; // shape(nevts,nstf_src,nt)
     View<Real,2> evts_terms; // shape(nevts,NGLLEM)
-    View<Real,3> evts_displ_terms; // adjoint source time function, shape(nevts,NDIM,nt)
+    // displacement source F, already divided by w_q*jacodet so that adding it to
+    // displ reproduces the point force exactly, shape(nevts,NDIM,N)
+    View<Real,3> evts_displ_terms;
 
     // recievers
     std::vector<std::string> recv_names; // receiver names, shape(nrecvs)
@@ -72,27 +68,38 @@ public:
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
     View<Real,3> stf_adj; // adjoint source time function, shape(nrecvs,NDIM,nt)
 
-    // attenuation memory variables
-    View<Real,4> att_mem_eps; // shape(nspec,NSLS,1,NGLLEM) divergence memory
+    // Attenuation memory variables g^p of CPML.pdf (7.11), nodal rather than
+    // element-wise: (7.12) drives them with ddchi alone and a unit coefficient,
+    // so every material property stays in the weighted mass matrices and g^p is
+    // a plain C^0 field living on the same dofs as chi. Shape (NSLS,ndof) --
+    // dof innermost, matching every other per-point array here, so a thread per
+    // dof reads coalesced and the p-loop is NSLS separate coalesced streams.
+    View<Real,2> att_ddchi;   // shape(NSLS,ndof)
+    View<Real,2> att_ddchi_rhs; // rk only: d(g^p)/dt slot of y_rhs, same shape
     View<Real,2> mem_coef; // shape(NSLS,3)
-    View<Real,2> att_div_prev; // shape(nspec,NGLLEM)
+    View<Real,2> h_mem_coef; // host mirror of mem_coef, read by compute_mass_matrix
+
+    // Previous step's acceleration, the chi..n that the g^p recurrence of CPML.pdf
+    // (7.15) needs. ddchi is the force accumulator during compute_forces and is
+    // overwritten by the mass inverse, so chi..n has to be parked here first.
+    // EMPTY unless the fluid attenuates -- nothing else reads it.
+    View<Real,1> ddchi_prev; // shape(ndof)
 
     // PML arrays
     View<Real,3> Rtrans; // shape(nspec_abs,NDIM/NDIM^3,NGLLEM) transformation matrix for strain/stress in PML
     View<Real,3> Rsum; // shape(nspec_abs,NDIM/NDIM^2,NGLLEM) sum of Rtrans for each component
     View<Real,3> pml_grad; // shape(nspec_abs,NDIM,NGLLEM) gradient of shape function in PML
-    View<Real,3> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
-    View<Real,3> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
+    View<Real,3> pml_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
+    View<Real,3> pml_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
     View<Real,3> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
-
-    // convolutional memory variables, shared by Newmark and RK time schemes
+    View<Real,3> pml_N_rhs; // rk residual slot for the N memory variable, empty under Newmark
     View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
 
     // Newmark arrays
     std::unique_ptr<NewmarkTimeScheme> nk_ptr;
 
     // RK arrays
-    std::unique_ptr<RKFluid> rk_ptr;
+    std::unique_ptr<RKTimeScheme> rk_ptr;
 
     // seismograms
     View<Real,2> seismo_p; // shape(nt_seismo,nrecvs_loc)
@@ -164,6 +171,10 @@ public:
 
     // iteration
     void newmark_update(int iphase);
+    void rk_update(int istage,int iphase,Real dt);
+
+    // damp the wavefield inside the sponge layer, no-op without one
+    void apply_sponge_taper();
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false);
@@ -206,7 +217,13 @@ private:
     void prepare_arrays();
     void prepare_seismograms();
     void prepare_pml_coefs();
+    void prepare_att_arrays();
     void prepare_boundary_conditions();
+
+    // sizes of the attenuation / PML blocks inside the rk state vector
+    // y = [chi,dchi,att_ddchi,pml_M,pml_N]; each is 0 when that feature is off
+    size_t rk_natt_() const;
+    size_t rk_npml_() const;
 
     // prepare files for dumping/fetching forward wavefield
     void prepare_checkpointing();

@@ -31,11 +31,22 @@ private:
     View<Real,4> pml_coupl_xi; // shape((nfaces_pml, NDIM, NDIM, NGLLSF)
     View<Real,3> pml_coupl_zeta; // shape(nfaces_pml, NDIM,NGLLSF)
 
-    // memory variables for fluid
+    // memory variables for fluid, previous-step source of the Newmark
+    // convolution recurrence; unused (and unallocated) under RK
     View<Real,2> pml_ddchi;
 
-    // memory variables for solid
+    // memory variables for solid, previous-step source of the Newmark
+    // convolution recurrence; unused (and unallocated) under RK
     View<Real,3> pml_displ;
+
+    // Under LDDRK the coupling memory variables are ODE unknowns rather than
+    // analytic convolutions, so they get their own 2N-storage integrator with
+    // y = [pml_coupl_xi, pml_coupl_zeta]. They cannot live in the fluid/solid
+    // state vectors: those are sized by each solver's own prepare_arrays(),
+    // which runs before the coupling surfaces are known. Null under Newmark.
+    std::unique_ptr<RKTimeScheme> rk_ptr;
+    View<Real,4> pml_coupl_xi_rhs;   // same shape as pml_coupl_xi, slice of y_rhs
+    View<Real,3> pml_coupl_zeta_rhs; // same shape as pml_coupl_zeta, slice of y_rhs
 
     // pointers to mesh and material database
     int nfaces_pml; // number of faces in the PML region
@@ -85,8 +96,9 @@ public:
     void forward_simulation(); // forward simulation
     void iterate_time(int it,bool interp_seismograms = false); // iterate for one time step
 
-private: 
+private:
     void setup_coupling_pml(); // setup PML variables for ASI
+    void rk_update(int istage,Real dt); // advance the coupling memory variables one LDDRK stage
 
 };
 

@@ -8,6 +8,7 @@
 #include <memory>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace WaveSem3D
 {
@@ -33,7 +34,6 @@ struct MaterialBase {
 
     MaterialType type; // material type id
     int nelmnts; // number of elements for this material
-    static constexpr int NSLS = 5;
 
     virtual void read_gll() = 0;
     virtual void write_gll() const = 0;
@@ -67,7 +67,18 @@ public:
     bool ANISOTROPY, ATTENUATION;
     bool SPHERICAL{false}; // is spherical coordinates
 
-    // elastic material 
+    // reference SLS model, empty unless ATTENUATION. tau_ref_sls holds the
+    // Q-independent coefficients tau'_p fitted at Q = 1, w_sls the relaxation
+    // frequencies in rad/s, ascending. See database/attenuation_table.hpp.
+    int nsls_att{0};
+    std::vector<Real> tau_ref_sls; // shape(nsls_att)
+    std::vector<Real> w_sls;       // shape(nsls_att)
+    Real f_ref_att{1.};            // frequency [Hz] at which xkappa/xmu are
+                                   // defined, omega_0 in eq. (6.37)
+    Real fmin_att{0}, fmax_att{0}; // absorption band [Hz] the model is fitted
+                                   // over; its centre is omega_c in eq. (6.37)
+
+    // elastic material
     View<Real,2> xrho,xkappa,xmu; // shape(nelmnts,NGLLEM)
 
     // anisotropic media
@@ -78,7 +89,7 @@ public:
     // \dot{M^p}_ij = -M^p_ij * tauinv_p + e_ij * dfactor_p 
     View<Real,2> xQkinv,xQminv; // Qkappa^{-1} and Qmu^{-1}, shape(nelmnts,NGLLEM)    
     View<Real,2> scale_kappa,scale_mu; // scale factor for modulus, shape(nelmnts,NGLLEM)
-    View<Real,3> Dfactor_k,Dfactor_m; // scale factor for memory variables, shape(nelmnts,NSLS,NGLLEM)
+    View<Real,3> Dfactor_k,Dfactor_m; // scale factor for memory variables, shape(nelmnts,nsls_att,NGLLEM)
 
     // device mirror
     View<Real,2> d_xrho,d_xkappa,d_xmu; // deivce mirror, shape(nelmnts,NGLL3PAD)
@@ -86,7 +97,7 @@ public:
     View<Real,3> d_rot_matrix; // device rotation matrix for anisotropic media, shape(nelmnts,9,NGLL3PAD)
     View<Real,2> d_xQkinv,d_xQminv; // device Qkappa^{-1} and Qmu^{-1}, shape(nelmnts,NGLL3PAD)
     View<Real,2> d_scale_kappa,d_scale_mu; // device scale factor for modulus, shape(nelmnts,NGLL3PAD)
-    View<Real,3> d_Dfactor_k,d_Dfactor_m; // device scale factor for memory variables, shape(nelmnts,NSLS,NGLL3PAD)
+    View<Real,3> d_Dfactor_k,d_Dfactor_m; // device scale factor for memory variables, shape(nelmnts,nsls_att,NGLL3PAD)
 
     MaterialSolid() : MaterialBase(MaterialType::SOLID) {}
 
@@ -100,7 +111,7 @@ public:
        Real *__restrict glob_data)  override;
 
     void initialize(int nelmnts_in,bool aniso,bool att,
-                    bool spherical = false);
+                    bool spherical,int nsls);
 
     // scale function
     virtual void rescale(bool to_nodim = true) override;
@@ -111,8 +122,9 @@ public:
     void rotate_cijkl(View<Real,3> c21, bool to_global) const;
     void create_voigt_average();
 
-    // compute attenuation model, tauinv, scale_factor and Dfactor
-    void compute_att_model(const Real *tau_ref,const Real *om_ref);
+    // compute attenuation model, tauinv, scale_factor and Dfactor, from the
+    // reference model held in tau_ref_sls / w_sls
+    void compute_att_model();
 
 };
 
@@ -122,11 +134,20 @@ public:
     bool ATTENUATION;
     bool NONLINEAR{false}; // is nonlinear fluid
 
+    // reference SLS model, see MaterialSolid
+    int nsls_att{0};
+    std::vector<Real> tau_ref_sls; // shape(nsls_att)
+    std::vector<Real> w_sls;       // shape(nsls_att)
+    Real f_ref_att{1.};            // frequency [Hz] at which xkappa/xmu are
+                                   // defined, omega_0 in eq. (6.37)
+    Real fmin_att{0}, fmax_att{0}; // absorption band [Hz] the model is fitted
+                                   // over; its centre is omega_c in eq. (6.37)
+
     // acoustic parametesr
     View<Real,2> xrho,xkappa; // shape(nelmnts,NGLLEM)
     View<Real,2> xQkinv; // attenuation factor shape(nelmnts,NGLLEM)
     View<Real,2> scale_kappa; // scale factor for modulus, shape(nelmnts,NGLLEM)
-    View<Real,3> Dfactor_k; // scale factor for memory variables, shape(nelmnts,NSLS,NGLLEM)
+    View<Real,3> Dfactor_k; // scale factor for memory variables, shape(nelmnts,nsls_att,NGLLEM)
 
     // nonlinear beta parameter
     View<Real,2> xbeta; // shape(nelmnts,NGLLEM), beta = 1 + B/(2A) for nonlinear fluid, where B/A is the nonlinearity parameter
@@ -135,11 +156,11 @@ public:
     View<Real,2> d_xrho,d_xkappa; // shape(nelmnts,NGLL3PAD)
     View<Real,2> d_xQkinv; // attenuation factor shape(nelmnts,NGLL3PAD)
     View<Real,2> d_scale_kappa; // scale factor for modulus, shape(nelmnts,NGLL3PAD)
-    View<Real,3> d_Dfactor_k; // scale factor for memory variables, shape(nelmnts,NSLS,NGLL3PAD)
+    View<Real,3> d_Dfactor_k; // scale factor for memory variables, shape(nelmnts,nsls_att,NGLL3PAD)
 
     MaterialFluid() : MaterialBase(MaterialType::FLUID) {};
 
-    void initialize(int nelmnts_in,bool att);
+    void initialize(int nelmnts_in,bool att,int nsls);
 
     // overloaded virtual functions
     virtual void read_gll() override;
@@ -154,8 +175,9 @@ public:
     void get_quantity_scale(Real &scale_rho, 
                    Real &scale_modulus) const;
 
-    // compute attenuation model, tauinv, scale_factor and Dfactor
-    void compute_att_model(const Real *tau_ref,const Real *om_ref);
+    // compute attenuation model, tauinv, scale_factor and Dfactor, from the
+    // reference model held in tau_ref_sls / w_sls
+    void compute_att_model();
 };
 
 // temperature-dependent material properties

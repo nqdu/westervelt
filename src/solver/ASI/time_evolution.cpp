@@ -8,6 +8,35 @@
 namespace WaveSem3D
 {
 
+/**
+ * @brief advance the coupling memory variables xi/zeta by one LDDRK stage
+ *
+ * The counterpart of AcousticSolver/ElasticSolver::rk_update(istage,1,dt) for the
+ * interface unknowns. There is no phase-0 half: the coupling kernels assign their
+ * rhs slots outright (one face maps to one iface1, so nothing accumulates), and
+ * xi/zeta carry no boundary data, so nothing has to be zeroed or re-imposed here.
+ * Must be called after both coupling kernels have written y_rhs for this stage.
+ *
+ * @param istage current LDDRK stage index
+ * @param dt time step (negative for backward/adjoint stepping)
+ */
+void ASISolver::rk_update(int istage,Real dt)
+{
+    if(rk_ptr->n == 0) return;
+
+    // 2N-storage recurrence: residual register first, then the solution
+    rk_ptr->update(istage,1,dt);
+    rk_ptr->update(istage,2,dt);
+}
+
+/**
+ * @brief advance one coupled fluid-solid step, with either Newmark or LDDRK
+ *
+ * Both sub-solvers and the interface memory variables march on the same scheme
+ * and, under LDDRK, on the same stage nodes: each stage evaluates the whole
+ * coupled right hand side (fluid forces, el2ac flux, solid forces, ac2el
+ * traction) before any of the three state vectors is advanced.
+ */
 void ASISolver::iterate_time(int it,bool interp_seismograms)
 {
     // some parameters
@@ -34,80 +63,120 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         }
     }
 
-    // read bcs
-    acsol->bc_ptr->read();
-    elsol->bc_ptr->read();
+    // timescheme
+    const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    int nstages = 1;
+    if(is_rk) {
+        nstages = rk_ptr->nstages;
+    }
 
-    // newmark update
-    acsol->newmark_update(0);
-    elsol->newmark_update(0);
+    // Time labelling: sample `it` of the seismograms is t0 + it*dt. Newmark reaches
+    // that convention by cancelling two offsets -- it samples the source at t while
+    // its predictor has already advanced the state to t + dt, then records the
+    // result as sample it. So the state entering this step is labelled t - dt, and
+    // rk, which is internally consistent, has to say so explicitly: basing its stage
+    // nodes on t instead would put its samples one whole step ahead of newmark's.
+    const Real t_rk = t - dt;
 
-    // compute internal forces on fluid
-    acsol-> compute_forces(t,true);
+    for(int istage = 0; istage < nstages; istage ++) {
+        // newmark takes the whole step at t; rk evaluates stage istage at its own node
+        Real t_stage = is_rk ? t_rk + rk_ptr->gamma[istage] * dt : t;
 
-    // add coupling terms if required 
-    // not implemented yet, but we can add it here if needed
-    // Both coupling terms contract with the SAME stretched normal R*n so that C and
-    // C^T are exact transposes (energy-conserving coupling). CPML.pdf 3.26 commits the
-    // solid term to the elastic-side R, so el2ac (acoustic surface integral
-    // u_i R_ij n_j) must also use the elastic side -> face_ielem2/gll_nodes2 and
-    // coefs_coupl_el. The solid displacement u is read via the shared node (ig2local_el).
-    kernels::add_coupling_forces_el2ac(
-        param.SIMU_TYPE,
-        coupl.d_face_ielem2, coupl.d_gll_nodes2,
-        coupl.d_norm, coupl.d_jacoSFw,
-        mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
-        mesh_->ENABLE_PML,
-        d_g2abs_map,
-        mat_db_->d_Rsum, mat_db_->d_Rtrans,
-        elsol->displ, face2pml,coefs_coupl_el,
-        pml_coupl_xi, pml_displ, acsol->ddchi,
-        gpu::GPU_MODE
-    );
+        // read bcs
+        acsol->bc_ptr->read();
+        elsol->bc_ptr->read();
 
-    // send data for halo exchange
-    acsol->exchange_send();
+        // newmark: first phase advances chi/displ. rk: clear the accumulated rhs slots
+        if(is_rk) {
+            acsol->rk_update(istage,0,dt);
+            elsol->rk_update(istage,0,dt);
+        }
+        else {
+            acsol->newmark_update(0);
+            elsol->newmark_update(0);
+        }
 
-    // compute internal forces on solid
-    elsol-> compute_forces(t,true);
+        // compute internal forces on fluid
+        acsol-> compute_forces(t_stage,true);
 
-    // compute internal forces on fluid for inner elements
-    acsol-> compute_forces(t,false);
+        // add coupling terms if required
+        // not implemented yet, but we can add it here if needed
+        // Both coupling terms contract with the SAME stretched normal R*n so that C and
+        // C^T are exact transposes (energy-conserving coupling). CPML.pdf 3.26 commits the
+        // solid term to the elastic-side R, so el2ac (acoustic surface integral
+        // u_i R_ij n_j) must also use the elastic side -> face_ielem2/gll_nodes2 and
+        // coefs_coupl_el. The solid displacement u is read via the shared node (ig2local_el).
+        kernels::add_coupling_forces_el2ac(
+            param.SIMU_TYPE,
+            coupl.d_face_ielem2, coupl.d_gll_nodes2,
+            coupl.d_norm, coupl.d_jacoSFw,
+            mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+            mesh_->ENABLE_PML,
+            d_g2abs_map,
+            mat_db_->d_Rsum, mat_db_->d_Rtrans,
+            elsol->displ, face2pml,coefs_coupl_el,
+            pml_coupl_xi, pml_coupl_xi_rhs, pml_displ, acsol->ddchi,
+            is_rk, gpu::GPU_MODE
+        );
 
-    // receive data for halo exchange
-    acsol->exchange_recv();
+        // send data for halo exchange
+        acsol->exchange_send();
 
-    // update fluid forces
-    acsol->invert_mass_matrix();
+        // compute internal forces on solid
+        elsol-> compute_forces(t_stage,true);
 
-    // ac2el traction term sigma_ij R_jk n_k = p R_ik n_k carries the FLUID pressure p,
-    // so its stretched normal R uses the acoustic side -> face_ielem1/gll_nodes1 and the
-    // fluid recurrence coefs. The solid force is written via the shared node (ig2local_el).
-    kernels::add_coupling_forces_ac2el(
-        param.SIMU_TYPE,
-        coupl.d_face_ielem1, coupl.d_gll_nodes1,
-        coupl.d_norm, coupl.d_jacoSFw,
-        mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
-        mesh_->ENABLE_PML,
-        d_g2abs_map,
-        mat_db_->d_Rsum, mat_db_->d_Rtrans,
-        acsol->ddchi, face2pml,coefs_coupl_ac,
-        pml_coupl_zeta,pml_ddchi,elsol->accel,
-        gpu::GPU_MODE
-    );
+        // compute internal forces on fluid for inner elements
+        acsol-> compute_forces(t_stage,false);
+
+        // receive data for halo exchange
+        acsol->exchange_recv();
+
+        // update fluid forces
+        acsol->invert_mass_matrix();
+
+        // ac2el traction term sigma_ij R_jk n_k = p R_ik n_k carries the FLUID pressure p,
+        // so its stretched normal R uses the acoustic side -> face_ielem1/gll_nodes1 and the
+        // fluid recurrence coefs. The solid force is written via the shared node (ig2local_el).
+        kernels::add_coupling_forces_ac2el(
+            param.SIMU_TYPE,
+            coupl.d_face_ielem1, coupl.d_gll_nodes1,
+            coupl.d_norm, coupl.d_jacoSFw,
+            mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+            mesh_->ENABLE_PML,
+            d_g2abs_map,
+            mat_db_->d_Rsum, mat_db_->d_Rtrans,
+            acsol->ddchi, face2pml,coefs_coupl_ac,
+            pml_coupl_zeta, pml_coupl_zeta_rhs, pml_ddchi, elsol->accel,
+            is_rk, gpu::GPU_MODE
+        );
 
 
-    // update solid forces
-    elsol->exchange_send();
-    elsol->compute_forces(t,false);
-    elsol->exchange_recv();
+        // update solid forces
+        elsol->exchange_send();
+        elsol->compute_forces(t_stage,false);
+        elsol->exchange_recv();
 
-    // apply inverse mass matrix for solid
-    elsol->invert_mass_matrix();
+        // apply inverse mass matrix for solid
+        elsol->invert_mass_matrix();
 
-    // newmark update for both fluid and solid solvers
-    acsol->newmark_update(1);
-    elsol->newmark_update(1);
+        // newmark: second phase advances dchi/veloc. rk: advance all three state
+        // vectors, the interface one first while displ/ddchi still hold the stage values
+        if(is_rk) {
+            this -> rk_update(istage,dt);
+            acsol->rk_update(istage,1,dt);
+            elsol->rk_update(istage,1,dt);
+        }
+        else {
+            acsol->newmark_update(1);
+            elsol->newmark_update(1);
+        }
+    }
+
+    // damp both wavefields inside the sponge layer, if there is one. this is a
+    // per-step multiplicative mask, so it belongs outside the stage loop: applying
+    // it per rk stage would compound it nstages times per step
+    acsol->apply_sponge_taper();
+    elsol->apply_sponge_taper();
 
     // update seismograms
     if(interp_seismograms && SIMU_TYPE == 'F') {

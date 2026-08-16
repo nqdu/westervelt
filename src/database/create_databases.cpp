@@ -64,6 +64,88 @@ check_file(
 }
 
 /**
+ * @brief number of SLS mechanisms configured for one material
+ *
+ * Read from the material's own sub-block of materials.attenuation, e.g.
+ *
+ *     attenuation:
+ *       user_att: true
+ *       freq_ref: 1.
+ *       solid:
+ *         w_sls:   [...]   # user_att, nsls follows the list length
+ *         tau_sls: [...]
+ *       fluid:
+ *         nsls: 3          # otherwise, mechanisms for the automatic fit
+ *
+ * @param key "solid" or "fluid"
+ */
+static int
+read_att_nsls(const YAML::Node &node_att,const std::string &key,bool user_att)
+{
+    const int nsls_default = 5;
+    const auto node = node_att[key];
+    if(!node) {
+        if(user_att) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: materials.attenuation." + key +
+                " is required when user_att is set"
+            );
+        }
+        return nsls_default;
+    }
+
+    if(user_att) {
+        if(!node["w_sls"]) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: materials.attenuation." + key +
+                ".w_sls is required when user_att is set"
+            );
+        }
+        return static_cast<int>(node["w_sls"].size());
+    }
+
+    return node["nsls"] ? node["nsls"].as<int>() : nsls_default;
+}
+
+/**
+ * @brief absorption band for one material, from freq_range: [fmin, fmax] in Hz
+ *
+ * Only meaningful for a user-provided model: the automatic fit derives its band
+ * from the mesh instead, in compute_global_att_ref(). Taken from the material's
+ * own sub-block if it has one, otherwise from the shared
+ * materials.attenuation.freq_range, and left at zero when neither is given.
+ *
+ * @param key "solid" or "fluid"
+ */
+static void
+read_att_band(const YAML::Node &node_att,const std::string &key,
+              Real &fmin,Real &fmax)
+{
+    // note assigning to a YAML::Node writes through to the document rather than
+    // rebinding the handle, so the node has to be picked before it is bound
+    const auto node_mat = node_att[key];
+    const bool has_override = node_mat && node_mat["freq_range"];
+    const YAML::Node node_range = has_override ? node_mat["freq_range"]
+                                               : node_att["freq_range"];
+    if(!node_range) return;
+
+    const auto range = node_range.as<std::vector<double>>();
+    if(range.size() != 2) {
+        throw std::runtime_error(
+            "MaterialDatabase::build error: freq_range must be [fmin, fmax]"
+        );
+    }
+    if(!(range[0] > 0.) || !(range[1] > range[0])) {
+        throw std::runtime_error(
+            "MaterialDatabase::build error: freq_range must satisfy 0 < fmin < fmax"
+        );
+    }
+
+    fmin = static_cast<Real>(range[0]);
+    fmax = static_cast<Real>(range[1]);
+}
+
+/**
  * @brief build material database from mesh and parameter file
  * @param mesh Mesh class
  * @param filename Parameter file name, like config.yaml
@@ -125,6 +207,22 @@ build(
     }
     HAS_ATT = att;
 
+    // number of SLS mechanisms, needed before the materials are allocated.
+    // Solid and fluid are configured independently, in their own sub-blocks of
+    // materials.attenuation, and need not use the same number of mechanisms.
+    const auto node_att = config["materials"]["attenuation"];
+    const bool user_att = att && node_att && node_att["user_att"] &&
+                          node_att["user_att"].as<bool>();
+
+    int nsls_solid = 5, nsls_fluid = 5;
+    if(att && node_att) {
+        nsls_solid = read_att_nsls(node_att, "solid", user_att);
+        nsls_fluid = read_att_nsls(node_att, "fluid", user_att);
+    }
+    if(att && (nsls_solid < 1 || nsls_fluid < 1)) {
+        throw std::runtime_error("MaterialDatabase::build error: nsls must be >= 1");
+    }
+
     // create material objects and add to database
     for(int imat = 0; imat < static_cast<int>(MaterialType::SIZE); imat ++) {
         if(mesh.has_material[imat]) {
@@ -139,7 +237,7 @@ build(
                 {
                     int nelmnts_ac = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialFluid>();
-                    mat->initialize(nelmnts_ac,att);
+                    mat->initialize(nelmnts_ac,att,nsls_fluid);
                     this -> add_material(std::move(mat));
                 }
                 break;
@@ -147,7 +245,7 @@ build(
                 {
                     int nelmnts_el = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialSolid>();
-                    mat->initialize(nelmnts_el,aniso,att,mesh.is_spherical);
+                    mat->initialize(nelmnts_el,aniso,att,mesh.is_spherical,nsls_solid);
                     this -> add_material(std::move(mat));
                 }
                 break;
@@ -221,32 +319,63 @@ build(
 
     // read attenutaion model if exists
     if(att) {
-        auto node_att = config["materials"]["attenuation"];
-        bool user_att = node_att["user_att"] ? node_att["user_att"].as<bool>() : false;
-        if(user_att) {
-            if(myrank == 0) {
-                fmt::print("\nMaterialDatabase::build info: using user-provided attenuation model...\n");
-            }
-            // read w_sls and tau_sls
-            std::vector<double> w_sls_vec, tau_sls_vec;
-            w_sls_vec = node_att["w_sls"].as<std::vector<double>>();
-            tau_sls_vec = node_att["tau_sls"].as<std::vector<double>>();
-            if(w_sls_vec.size() != NSLS || tau_sls_vec.size() != NSLS) {
-                throw std::runtime_error("MaterialDatabase::build error: size of w_sls and tau_sls do not match");
-            }
-
-            // copy to tau_ref_sls and w_sls
-            for(int i = 0; i < NSLS; i ++) {
-                tau_ref_sls[i] = tau_sls_vec[i];
-                w_sls[i] = w_sls_vec[i];
-            }
+        // omega_0 of eq. (6.37): the frequency the tomography moduli refer to.
+        // 1 Hz is the usual convention for seismic velocity models.
+        Real freq_ref = 1.;
+        if(node_att && node_att["freq_ref"]) {
+            freq_ref = node_att["freq_ref"].as<Real>();
         }
-        else {
-            if(myrank == 0) {
-                fmt::print("\nMaterialDatabase::build info: using automatic attenuation model...\n");
-            }
+        if(freq_ref <= 0) {
+            throw std::runtime_error("MaterialDatabase::build error: freq_ref must be > 0");
+        }
+
+        if(myrank == 0) {
+            fmt::print("\nMaterialDatabase::build info: using {} attenuation model...\n",
+                       user_att ? "user-provided" : "automatic");
+        }
+
+        this -> for_each_att_material([&](auto &mat) { mat.f_ref_att = freq_ref; });
+
+        if(!user_att) {
+            // the automatic model fits over the band the mesh actually
+            // resolves, so freq_range does not apply here
             this -> compute_global_att_ref(mesh);
         }
+
+        // solid and fluid each carry their own reference model, read from their
+        // own sub-block of materials.attenuation
+        this -> for_each_att_material([&](auto &mat) {
+            if(!user_att) return;
+
+            const std::string key =
+                (mat.type == MaterialType::SOLID) ? "solid" : "fluid";
+            const auto node = node_att[key];
+
+            // omega_c of eq. (6.37) is the centre of this band
+            read_att_band(node_att, key, mat.fmin_att, mat.fmax_att);
+
+            const auto w_sls_vec = node["w_sls"].as<std::vector<double>>();
+            const auto tau_sls_vec = node["tau_sls"].as<std::vector<double>>();
+            if((int)w_sls_vec.size() != mat.nsls_att ||
+               (int)tau_sls_vec.size() != mat.nsls_att) {
+                throw std::runtime_error(
+                    "MaterialDatabase::build error: size of materials.attenuation." +
+                    key + ".w_sls and .tau_sls do not match"
+                );
+            }
+
+            for(int i = 0; i < mat.nsls_att; i ++) {
+                mat.w_sls[i] = w_sls_vec[i];
+                mat.tau_ref_sls[i] = tau_sls_vec[i];
+            }
+
+            // with no freq_range given, take the band the mechanisms span
+            if(!(mat.fmin_att > 0)) {
+                const Real two_pi = 2. * M_PI;
+                mat.fmin_att = mat.w_sls[0] / two_pi;
+                mat.fmax_att = mat.w_sls[mat.nsls_att - 1] / two_pi;
+            }
+        });
 
         // set sls model to materials
         this -> create_attenuation_arrays();
@@ -306,24 +435,79 @@ check(const Mesh &mesh) const
     vmin = std::min(vmin_fl, vmin_so);
     vmax = std::max(vmax_fl, vmax_so);
 
+    // The PML runs the ELASTIC law even when attenuation is on, because the C-PML here
+    // is derived for an elastic medium: the force routine is handed the coordinate-
+    // STRETCHED strain, so driving memory variables off it would not be the viscoelastic
+    // C-PML but an underived mixture. That approximation is only accurate where the model
+    // has tapered Q up before the layer. Check that it did, at database-build time so the
+    // problem surfaces before anyone runs a simulation. Warn rather than abort: accepting
+    // the reflection is a legitimate choice, it just should not be a silent one.
+    if(mesh.ENABLE_PML) {
+        // assemble Qk/Qm over the whole domain, the same way vp is assembled for the
+        // CPML damping profile. Materials without attenuation report Q = inf, so they
+        // simply never lower the minimum.
+        using constants::NGLLEM;
+        std::vector<Real> qbuf((size_t)mesh.nelmnts * NGLLEM,
+                               std::numeric_limits<Real>::infinity());
+        auto qview = View<Real,2>(qbuf.data(), mesh.nelmnts, NGLLEM);
+
+        Real qmin_loc = std::numeric_limits<Real>::infinity();
+        for(const auto &name : {"Qk", "Qm"}) {
+            for(int id = 0; id < NMAT_MAX; id ++) {
+                auto &mat = map_[id];
+                if(mat == nullptr) continue;
+                mat->assemble_global_properties(mesh.elem_offset[id], name, qbuf.data());
+            }
+
+            // smallest Q anywhere in the absorbing layer -- the worst case for the
+            // elastic-PML approximation
+            for(int e = 0; e < mesh.nelmnts; e ++) {
+                if(!mesh.is_abs[e]) continue;
+                for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                    const Real qv = qview(e, igll3);
+                    if(qv > 0 && qv < qmin_loc) qmin_loc = qv;
+                }
+            }
+        }
+
+        Real qmin = 0;
+        mpi::min_all(&qmin_loc, &qmin, 1);
+
+        // |R| ~ 1/(4Q) off the interface, against a well-tuned C-PML floor of ~1e-3
+        const Real Q_TOL = (Real)250.;
+        if(myrank == 0 && qmin < Q_TOL) {
+            fmt::print(
+                "\nWARNING: attenuation is not tapered out before the PML.\n"
+                "  min(Q) over absorbing elements = {:.4g} (Q^-1 = {:.3e})\n"
+                "  The PML uses the elastic law there, so this leaves a spurious\n"
+                "  interface reflection of order 1/(4Q) = {:.1e}, comparable to or\n"
+                "  larger than the PML's own floor (~1e-3). Taper Q up to 9999 (the\n"
+                "  database's own no-attenuation value) over a couple of elements before\n"
+                "  the layer to remove it.\n\n",
+                qmin, 1.0 / qmin, 0.25 / qmin
+            );
+        }
+    }
+
     // get scale factors
     const auto SCALE_MODULUS = this->SCALE_MODULUS;
     const auto SCALE_RHO = this->SCALE_RHO;
 
     if(myrank == 0){
         std::string info = "";
-        if(HAS_FLUID && HAS_SOLID) {
-            info = "Acoustic + (visco)Elastic";
+        for(int i = 0; i < static_cast<int>(MaterialType::SIZE); i ++) {
+            if(map_[i] != nullptr) {
+                info += IO::PHYSICS_NAMES[i] + " + ";
+            }
         }
-        else if(HAS_FLUID) {
-            info = "Acoustic";
-        }
-        else if(HAS_SOLID) {
-            info = "(visco)Elastic";
+        // remove last " + "
+        if(info.size() > 3) {
+            info = info.substr(0, info.size() - 3);
         }
         else {
-            info = "No material";
+            info = "no physics";
         }
+
         // print simulation informations (CFL, max frequency)
         fmt::print("{} Simulation\n", info);
 

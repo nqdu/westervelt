@@ -100,16 +100,16 @@ void AcousticSolver::write_state(int it)
 
                 // save attenuation memory variables if present
                 if(mat_fluid_->ATTENUATION) {
-                    detail::deep_copy(View(buf_ptr + offset, att_mem_eps.size()), View(att_mem_eps.data_handle(), att_mem_eps.size()));
-                    offset += att_mem_eps.size();
+                    detail::deep_copy(View(buf_ptr + offset, att_ddchi.size()), View(att_ddchi.data_handle(), att_ddchi.size()));
+                    offset += att_ddchi.size();
                 }
 
                 // PML case
                 if(mesh_->ENABLE_PML) {
-                    detail::deep_copy(View(buf_ptr + offset, pml_mem_N.size()), View(pml_mem_N.data_handle(), pml_mem_N.size()));
-                    offset += pml_mem_N.size();
-                    detail::deep_copy(View(buf_ptr + offset, pml_mem_M.size()), View(pml_mem_M.data_handle(), pml_mem_M.size()));
-                    offset += pml_mem_M.size();
+                    detail::deep_copy(View(buf_ptr + offset, pml_N.size()), View(pml_N.data_handle(), pml_N.size()));
+                    offset += pml_N.size();
+                    detail::deep_copy(View(buf_ptr + offset, pml_M.size()), View(pml_M.data_handle(), pml_M.size()));
+                    offset += pml_M.size();
                     detail::deep_copy(View(buf_ptr + offset, pml_grad.size()), View(pml_grad.data_handle(), pml_grad.size()));
                     offset += pml_grad.size();
                     detail::deep_copy(View(buf_ptr + offset, pml_M_rhs.size()), View(pml_M_rhs.data_handle(), pml_M_rhs.size()));
@@ -176,16 +176,16 @@ bool AcousticSolver::read_state(int it)
 
                 // restore attenuation memory variables if present
                 if(mat_fluid_->ATTENUATION) {
-                    detail::deep_copy(View(att_mem_eps.data_handle(), att_mem_eps.size()), View(buf_ptr + offset, att_mem_eps.size()));
-                    offset += att_mem_eps.size();
+                    detail::deep_copy(View(att_ddchi.data_handle(), att_ddchi.size()), View(buf_ptr + offset, att_ddchi.size()));
+                    offset += att_ddchi.size();
                 }
 
                 // PML case
                 if(mesh_->ENABLE_PML) {
-                    detail::deep_copy(View(pml_mem_N.data_handle(), pml_mem_N.size()), View(buf_ptr + offset, pml_mem_N.size()));
-                    offset += pml_mem_N.size();
-                    detail::deep_copy(View(pml_mem_M.data_handle(), pml_mem_M.size()), View(buf_ptr + offset, pml_mem_M.size()));
-                    offset += pml_mem_M.size();
+                    detail::deep_copy(View(pml_N.data_handle(), pml_N.size()), View(buf_ptr + offset, pml_N.size()));
+                    offset += pml_N.size();
+                    detail::deep_copy(View(pml_M.data_handle(), pml_M.size()), View(buf_ptr + offset, pml_M.size()));
+                    offset += pml_M.size();
                     detail::deep_copy(View(pml_grad.data_handle(), pml_grad.size()), View(buf_ptr + offset, pml_grad.size()));
                     offset += pml_grad.size();
                     detail::deep_copy(View(pml_M_rhs.data_handle(), pml_M_rhs.size()), View(buf_ptr + offset, pml_M_rhs.size()));

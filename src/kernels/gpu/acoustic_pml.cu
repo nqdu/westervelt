@@ -41,6 +41,24 @@ update_pml_M_and_force(
     temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
 }
 
+// RK counterpart: the integrator advances Me itself, so only evaluate
+// dM_i/dt = -beta_i M_i + m_cur (CPML.pdf 3.20/3.22). The force still picks up
+// the current M, exactly as in the Newmark path.
+__device__ __forceinline__ void
+update_M_rhs_and_force(
+    int ispec_abs,int ie_glob,int q,
+    const Real *__restrict__ m_cur,
+    View<Real,3> rhs,
+    View<Real,3> Me,
+    const View<const Real,4> coef,
+    Real &temp)
+{
+    for(int i = 0; i < NDIM; i ++) {
+        rhs(ispec_abs,i,q) = -coef(ispec_abs,0,i,q) * Me(ispec_abs,i,q) + m_cur[i];
+    }
+    temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
+}
+
 
 __global__ void __launch_bounds__(gpu::NGLL3PAD,4)
 compute_pml_force_ac_gpu_kernel(
@@ -53,11 +71,11 @@ compute_pml_force_ac_gpu_kernel(
     View<const Real,3> displ,
     const Real* __restrict__ wgll3d,
     const Real* __restrict__ hprimeT,
-    View<Real,3> pml_mem_M,
+    View<Real,3> pml_M,
     View<Real,3> pml_M_rhs,
     View<Real,1>       force,
     int ispec_start,
-    int offset, int offset_pml)
+    int offset, int offset_pml,const bool is_rk)
 {
     const int ispec = blockIdx.x + ispec_start;
     const int ielem = ispec + offset;
@@ -201,11 +219,21 @@ compute_pml_force_ac_gpu_kernel(
         int inode = conn(ispec, q);
 
         // update M memory and force; pml_M_rhs is the single persistent buffer
-        update_pml_M_and_force(
-            ispec_pml, ielem, q,
-            m_cur, pml_M_rhs, pml_mem_M,
-            pml_time_coef, temp_f
-        );
+        // under Newmark, and the rk residual slot under RK
+        if(!is_rk) {
+            update_pml_M_and_force(
+                ispec_pml, ielem, q,
+                m_cur, pml_M_rhs, pml_M,
+                pml_time_coef, temp_f
+            );
+        }
+        else {
+            update_M_rhs_and_force(
+                ispec_pml, ielem, q,
+                m_cur, pml_M_rhs, pml_M,
+                pml_time_coef, temp_f
+            );
+        }
 
         bool is_on_edge = (i == 0 || i == NGLL-1 || j == 0 || j == NGLL-1 || k == 0 || k == NGLL-1);
         if(!is_on_edge) {
@@ -232,8 +260,8 @@ compute_pml_force_ac_gpu_kernel(
  * @param conn connectivity of the mesh, shape(nspec,NDIM+1)
  * @param pml_chi_grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)  
  * @param pml_chi_grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param pml_mem_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_mem_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
+ * @param pml_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
+ * @param pml_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param pml_M_rhs persistent previous-step RHS for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param force output force, shape(nspec)
  * @param ispec_start starting element index
@@ -249,11 +277,11 @@ void compute_pml_force_ac_gpu(
     View<const Real,4> jacomat,
     View<const int,2>  conn,
     View<const Real,3> displ,
-    View<Real,3> pml_mem_M,
+    View<Real,3> pml_M,
     View<Real,3> pml_M_rhs,
     View<Real,1>       force,
     int ispec_start, int nspec_used,
-    int offset, int offset_pml)
+    int offset, int offset_pml,const bool is_rk)
 {
     if (nspec_used <= 0) return;
 
@@ -273,9 +301,9 @@ void compute_pml_force_ac_gpu(
         jacodet,jacomat, conn,displ, 
         libgll::d_wgll_elem.data_handle(), 
         libgll::d_hprimeT.data_handle(),
-        pml_mem_M,
+        pml_M,
         pml_M_rhs,
-        force, ispec_start, offset, offset_pml
+        force, ispec_start, offset, offset_pml, is_rk
     );
 
 }

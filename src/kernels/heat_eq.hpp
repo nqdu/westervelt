@@ -5,6 +5,10 @@ namespace WaveSem3D {
 namespace kernels {
 
 
+/**
+ * @brief conductive flux -div(k grad T) for the heat solver, accumulated into `force`.
+ *        See heat_eq.cpp for the full parameter list.
+ */
 void compute_forces_heat(
     View<const Real,1> temperature,
     View<const int,2> conn,

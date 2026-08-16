@@ -113,13 +113,33 @@ public:
     View<Real,2> sponge_taper; // shape(nelmnts_abs,NGLLEM)
     void compute_abs_aux_profiles(const Mesh &mesh);
 
-    // attention reference arrays 
+    // attenuation. The reference SLS model itself (nsls_att, tau_ref_sls,
+    // w_sls) is owned by MaterialSolid / MaterialFluid; the database only
+    // derives it and hands the same model to every attenuating material.
     bool HAS_ATT;
-    static constexpr int NSLS = MaterialBase::NSLS;
-    std::array<Real,NSLS> tau_ref_sls;
-    std::array<Real,NSLS> w_sls;
     void compute_global_att_ref(const Mesh &mesh);
     void create_attenuation_arrays();
+
+    // apply fn(mat) to every attenuating material, mat being the concrete
+    // MaterialSolid / MaterialFluid. The reference SLS model lives on those
+    // types, which share no base holding it, so the dispatch is spelled out
+    // once here; fn is normally a generic lambda taking auto&. nsls_att is per
+    // material: solid and fluid need not use the same number of mechanisms.
+    template <class F>
+    void for_each_att_material(F &&fn) {
+        for(int mat_id = 0; mat_id < NMAT_MAX; mat_id ++) {
+            if(map_[mat_id] == nullptr) continue;
+
+            if(mat_id == static_cast<int>(MaterialType::SOLID)) {
+                auto *mat = dynamic_cast<MaterialSolid*>(map_[mat_id].get());
+                if(mat -> ATTENUATION) fn(*mat);
+            }
+            else if(mat_id == static_cast<int>(MaterialType::FLUID)) {
+                auto *mat = dynamic_cast<MaterialFluid*>(map_[mat_id].get());
+                if(mat -> ATTENUATION) fn(*mat);
+            }
+        }
+    }
 
     // scale factors
     Real SCALE_RHO, SCALE_MODULUS;

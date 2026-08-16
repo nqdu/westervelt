@@ -5,6 +5,10 @@ namespace WaveSem3D
 {
 namespace kernels
 {
+// Device counterparts of the routines below; the real kernels live in gpu/seismograms.cu.
+// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// unconditionally. Each one mirrors its host wrapper argument for argument -- see the
+// wrapper's doc comment for shapes, physical meaning and option dependence.
 
 // gpu stubs 
 

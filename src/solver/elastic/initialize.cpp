@@ -335,15 +335,11 @@ prepare_checkpointing()
         );
     }
     else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
-        // write the whole state every NT_SAMP steps, not implemented yet
-        size_t item = ndof * NDIM * 3; // displ,veloc,accel
-        if(mat_solid_->ATTENUATION) {
-            item += att_mem_eps.size(); // add attenuation memory variables 
-        }
-        if(mesh_->ENABLE_PML) {
-            item += pml_mem_N.size() + pml_mem_M.size() + 
-                    pml_grad.size() + pml_M_rhs.size(); // add PML memory variables
-        }
+        // write the whole state every NT_SAMP steps, not implemented yet. The buffer
+        // has to hold exactly what write_state/read_state move, so take the size from
+        // the same block list they walk rather than re-deriving it here.
+        size_t item = 0;
+        for(const auto &[ptr, len] : this->checkpoint_blocks()) item += len;
         std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         wfio_ptr-> open(
             (int64_t)item,

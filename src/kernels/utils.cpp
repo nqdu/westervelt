@@ -6,6 +6,10 @@ namespace WaveSem3D
 namespace kernels
 {
 
+// Device counterparts of the routines below; the real kernels live in gpu/utils.cu.
+// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// unconditionally. Each one mirrors its host wrapper argument for argument -- see the
+// wrapper's doc comment for shapes, physical meaning and option dependence.
 Real get_field_abs_max_gpu(View<const Real,1> f)
 #ifndef USE_GPU
 {return 0.0;}
@@ -13,6 +17,17 @@ Real get_field_abs_max_gpu(View<const Real,1> f)
 ;
 #endif
 
+/**
+ * @brief max |f| over a flat field, used by the per-run stability check.
+ *
+ * A reduction, so the GPU path is not bit-reproducible run to run; expect
+ * differences at float32 roundoff between otherwise identical runs.
+ *
+ * @param f        any field flattened to rank 1 (displ, chi, ...), in SOLVER units --
+ *                 the caller rescales to physical units afterwards
+ * @param gpu_mode reduce on the device; f must then be device memory
+ * @return the maximum absolute value, 0 for an empty field
+ */
 Real get_field_abs_max(View<const Real,1> f,bool gpu_mode)
 {
     Real max_val = 0.0;
@@ -34,6 +49,18 @@ void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
 ;
 #endif
 
+/**
+ * @brief in-place element-wise product force *= rmassinv.
+ *
+ * Named for its main use -- turning the assembled force into an acceleration with the
+ * inverse of the (diagonal, lumped) mass matrix -- but it is a plain element-wise
+ * multiply, so it is also how the sponge taper is applied (apply_sponge_taper()).
+ *
+ * @param force     field to scale in place, shape(n); any field flattened to rank 1
+ * @param rmassinv  per-dof multiplier, shape(n); the inverse lumped mass, or a taper
+ * @param gpu_mode  run on the device; both Views must then be device memory
+ * @throws std::runtime_error if the two extents differ
+ */
 void apply_massinv(View<Real,1> force, View<const Real,1> rmassinv,bool gpu_mode)
 {
     if(force.extent(0) != rmassinv.extent(0)) {

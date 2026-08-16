@@ -15,23 +15,6 @@
 namespace WaveSem3D
 {
 
-struct RKSolid: public RKTimeScheme {
-    using RKTimeScheme::RKTimeScheme; // inherit constructors
-    size_t n_pml, n_att;
-    View<Real,4> pml_mem_dN; // dN variable shape(nspec_abs,NDIM,NDIM^2,NGLLEM) or shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_mem_dM; // dM variable  shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_mem_N_rk, pml_mem_M_rk; // shape as above
-    // rk variables for displ and veloc
-    View<Real,2> displ_rk,veloc_rk;
-
-    // memory variables for attenuation
-    View<Real,4> att_mem_deps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-
-    RKSolid() = default;
-    void init_pml(int nspec_abs);
-    void init_att(int nspec);
-};
-
 class ElasticSolver
 {
 public:
@@ -80,7 +63,7 @@ public:
     std::unique_ptr<NewmarkTimeScheme> nk_ptr;
 
     // Runge-Kutta arrays
-    std::unique_ptr<RKSolid> rk_ptr;
+    std::unique_ptr<RKTimeScheme> rk_ptr;
 
     // boundary conditions
     std::unique_ptr<BCManager> bc_ptr;
@@ -108,17 +91,28 @@ private:
     View<Real,4> pml_grad; // shape(nspec_abs,NDIM,NDIM,NGLLEM) gradient of shape function in PML
     View<Real,3> Rtrans; // shape(nspec_abs,NDIM/NDIM^3,NGLLEM) transformation matrix for strain/stress in PML
     View<Real,3> Rsum; // shape(nspec_abs,NDIM/NDIM^2,NGLLEM) sum of Rtrans for each component
-    View<Real,4> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM,NDIM/NDIM^2,NGLLEM)
-    View<Real,4> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
+    View<Real,4> pml_N; // N memory variables for PML, shape(nspec_abs,NDIM,NDIM/NDIM^2,NGLLEM)
+    View<Real,4> pml_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
     View<Real,4> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
+    View<Real,4> pml_N_rhs; // rk residual slot for the N memory variable, empty under Newmark
 
-    // attenuation memory variables
-    View<Real,4> att_mem_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-    View<Real,2> mem_coef; // shape(NSLS,3)
-    View<Real,3> strain_prev; // shape(nspec,6,NGLLEM)  voigt notation
+    // attenuation memory variables, advanced inside ViscoElastic::compute_stress
+    // (kernels/constituitive.hpp) rather than by a pass of their own. Under Newmark
+    // att_eps stores the SHIFTED variable b = att + (c1/c0)*strain, which makes it the
+    // complete attenuation state; under RK it is a slice of the rk state vector.
+    View<Real,4> att_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
+    // rk d(att)/dt slot of y_rhs, shape(nspec,NSLS,6,NGLLEM); empty under Newmark,
+    // where the shifted variable b needs no previous-strain buffer
+    View<Real,4> att_eps_rhs;
+    View<Real,2> mem_coef; // shape(NSLS,3) = (c0,c1,c2) Newmark; (NSLS,1) = w_sls RK
 
     // convolutional memory variables, shared by Newmark and RK time schemes
     View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
+
+    // The contiguous blocks that make up this solver's restart state, in a fixed
+    // order shared by the buffer sizing and both CKPOINTING paths so the three can
+    // never drift apart. See checkpoint.cpp.
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
 
     // checkpointing for forward wavefield
     std::unique_ptr<WavefieldIO> wfio_ptr;
@@ -170,13 +164,15 @@ public:
     void compute_forces(Real t,bool send_stage);
     void invert_mass_matrix();
 
-    // iteration 
+    // iteration
     void newmark_update(int iphase);
-    void runge_kutta(int istage,int iphase);
+    void rk_update(int istage,int iphase,Real dt);
+
+    // damp the wavefield inside the sponge layer, no-op without one
+    void apply_sponge_taper();
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false); 
-    void iterate_time_rk(int it,bool interp_seismograms = false); 
 
     // synchronize
     void exchange_send();
@@ -215,9 +211,13 @@ private:
     void prepare_arrays();
     void prepare_seismograms();
     void prepare_pml_arrays();
-    void prepare_pml_coefs();
     void prepare_att_arrays();
     void prepare_boundary_conditions();
+
+    // sizes of the attenuation / PML blocks inside the rk state vector
+    // y = [u,v,att_eps,pml_M,pml_N]; each is 0 when that feature is off
+    size_t rk_natt_() const;
+    size_t rk_npml_() const;
 
     // prepare files for dumping/fetching forward wavefield
     void prepare_checkpointing();
@@ -227,9 +227,6 @@ private:
 
     // add source
     void add_source_terms(Real t);
-
-    // taper
-    void apply_taper();
 
     // host-device transfer for gpu solver
     void sync_host();

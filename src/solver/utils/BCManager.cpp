@@ -10,6 +10,7 @@
 #include <fmt/core.h>
 #include <filesystem>
 #include <algorithm>
+#include <unordered_set>
 
 namespace WaveSem3D
 {
@@ -100,7 +101,20 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     // read nt/nt_dump from config.yaml
     YAML::Node param =  YAML::LoadFile(IO::CONFIG_PAR_FILE);
     nt_ = param["simulation"]["nstep"].as<int>();
-    nt_dump_ = param["simulation"]["boundary_fields"]["nt_dump"].as<int>();
+    const auto &bc_node = param["simulation"]["boundary_conditions"];
+    nt_dump_ = bc_node["nt_dump"].as<int>();
+
+    // surfaces the user switched off, no boundary condition is built on them
+    std::unordered_set<std::string> disabled_bcs;
+    if(bc_node["disabled_bcs"].IsDefined()) {
+        auto names = bc_node["disabled_bcs"].as<std::vector<std::string>>();
+        disabled_bcs.insert(names.begin(), names.end());
+    }
+    auto is_disabled = [&](const std::string &bc_name) {
+        if(disabled_bcs.count(bc_name) == 0) return false;
+        if(myrank == 0) fmt::print("BC on surface {} disabled by config, skip ...\n", bc_name);
+        return true;
+    };
 
 
     // get suffix for current physics_id, and get the filename for boundary condition fields
@@ -167,6 +181,8 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
     // dirichlet
     for(const auto &bc_name : this->collect_bc_names_("dirichlet")) {
+        // if disabled or adjoint simulation, as dirichlet BC is fixed in adjoint simulation, we skip it
+        if(is_disabled(bc_name) || simu_type_ == 'A') continue;
         auto &bdry = bs_all.at(bc_name);
 
         // init
@@ -196,6 +212,8 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
     // neumann
     for(const auto &bc_name : this->collect_bc_names_("neumann")) {
+        // if disabled or adjoint simulation, as neumann BC is free in adjoint simulation, we skip it
+        if(is_disabled(bc_name) || simu_type_ == 'A') continue;
         auto &bdry = bs_all.at(bc_name);
 
         // init
@@ -222,12 +240,22 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
     // discontinuity
     for(const auto &bc_name : this->collect_bc_names_("discontinuity")) {
+        // if disabled or adjoint simulation, as discontinuity BC is fixed in adjoint simulation, we skip it
+        if(is_disabled(bc_name) || simu_type_ == 'A') continue;
         auto &bdry = bs_all.at(bc_name);
 
         // init
         DiscontinuityBC bc;
         bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_);
         if(!bc.is_enabled) continue;
+
+        // the strain/displacement kernels take a single weak discontinuity record
+        // (see BCManager::discontinuity_bc), so several of them cannot be
+        // combined yet -- bail out instead of silently dropping all but the first.
+        if(discontinuity_bc.is_enabled) {
+            mpi::abort("Error: only one discontinuity boundary surface is supported, found "
+                       + discontinuity_bc.name + " and " + bc_name + "!\n");
+        }
 
         if(need_open_file) {
             std::string filename = IO::DATA_DIR + bc_name + suffix + ".bin";
@@ -242,18 +270,10 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         }
 
         if(myrank == 0) fmt::print("Discontinuity BC enabled on surface {} ...\n", bc_name);
-        discontinuity_bcs.push_back(std::move(bc));
+        discontinuity_bc = std::move(bc);
     }
-    if(discontinuity_bcs.empty() && myrank == 0) {
+    if(!discontinuity_bc.is_enabled && myrank == 0) {
         fmt::print("No Discontinuity BC enabled, skip ...\n");
-    }
-
-    // the strain/displacement kernels take a single weak discontinuity record
-    // (see BCManager::weak_discontinuity()), so several of them cannot be
-    // combined yet -- bail out instead of silently dropping all but the first.
-    if(discontinuity_bcs.size() > 1) {
-        mpi::abort("Error: only one discontinuity boundary surface is supported, found " +
-                   std::to_string(discontinuity_bcs.size()) + "!\n");
     }
 }
 
@@ -289,12 +309,11 @@ prepare_fixed_bc_(View<const int,2> h_conn)
 
     // loop fixed boundary condition faces and mark the nodes in temp
     const auto &bs_all = mesh_->boundary_surfaces;
-    if(need_external_file_) {
-        std::string bc_name = "fixed";
-        if(physics_id_ == (int)MaterialType::FLUID) {
-            bc_name = "free"; 
-        }
-
+    std::vector<std::string> bc_names = {"fixed", "dirichlet"};
+    if(physics_id_ == (int)MaterialType::FLUID) {
+        bc_names = {"free", "dirichlet"};
+    }
+    for(const auto &bc_name : bc_names) {
         // get boundary faces for this physics and mark the nodes in temp. every
         // surface named "<bc_name>" or "<bc_name>_*" counts, which covers both the
         // per-physics split ("fixed_el") and user named surfaces ("fixed_bottom")
@@ -376,7 +395,8 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
     int offset = mesh_->elem_offset[physics_id_];
     int nspec = mesh_->elem_counts[physics_id_];
 
-    for(auto &bc : discontinuity_bcs) {
+    if(discontinuity_bc.is_enabled) {
+        auto &bc = discontinuity_bc;
         const auto &bdry = *bc.bdry_ptr;
 
         // allocate lookup arrays
@@ -438,137 +458,6 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
     }
 }
 
-// void BCManager::prepare_pml_phy_bc_(View<const int,2> h_conn)
-// {
-//     // for backward simulation, do not include PML
-//     if(simu_type_ == 'B') {
-//         return;
-//     }
-
-//     using namespace constants;
-
-//     // This function is a placeholder for preparing PML physical boundary conditions
-//     // Currently, it does nothing, but it can be implemented in the future if needed
-//     auto &bdry_pml = mesh_->boundary_surfaces.at("pml_phy");
-//     int cnt_reg_mpi_ = mesh_->material_batches[physics_id_].cnt_reg_mpi;
-//     int cnt_pml_mpi_ = mesh_->material_batches[physics_id_].cnt_pml_mpi;
-//     int cnt_reg_inner_ = mesh_->material_batches[physics_id_].cnt_reg_inner;
-//     int cnt_pml_inner_ = mesh_->material_batches[physics_id_].cnt_pml_inner;
-//     int nspec = mesh_->elem_counts[physics_id_];
-//     int elem_offset_ = mesh_->elem_offset[physics_id_];
-//     int myrank = mpi::rank();
-
-//     // get how many abs elements
-//     int nspec_abs = cnt_pml_mpi_ + cnt_pml_inner_;
-//     std::vector<int> h_elem_lookup_vec(nspec_abs, -1); // initialize to -1
-//     View<int,1> h_elem_lookup(h_elem_lookup_vec.data(), nspec_abs);
-
-//     // loop all faces
-//     int nspec_phy = 0; // counter for weak discontinuity elements
-//     pml_phy_bc.initialize(bdry_pml, physics_id_, ncomp_, nt_, nt_dump_);
-//     for(int iface0 = 0; iface0 < pml_phy_bc.nfaces; iface0 ++) {
-//         int iface = iface0 + pml_phy_bc.face_start;
-//         int ielem = bdry_pml.face_ielem(iface);
-//         if(ielem < elem_offset_ || ielem >= elem_offset_ + nspec) {
-//             continue; // skip if the element is not in this physics batch
-//         }
-//         int ispec = ielem - elem_offset_;
-
-//         // get ispec_abs
-//         int ispec_abs = 0;
-//         if( ispec < cnt_reg_mpi_ + cnt_pml_mpi_) {
-//             ispec_abs = ispec - cnt_reg_mpi_;
-//         }
-//         else if(ispec >= cnt_reg_mpi_ + cnt_pml_mpi_ + cnt_reg_inner_) {
-//             ispec_abs = ispec - cnt_reg_mpi_ - cnt_reg_inner_ - cnt_pml_mpi_;
-//         }
-//         else {
-//             mpi::abort_rank(0,"Error in preparing PML arrays: cannot find corresponding ispec_abs for ispec " + std::to_string(ispec) + " in rank " + std::to_string(myrank));
-//         }
-
-//         if(h_elem_lookup[ispec_abs] == -1) {
-//             h_elem_lookup[ispec_abs] = nspec_phy; // map from ispec_abs to nspec_phy
-//             nspec_phy ++;
-//         }
-//     }
-
-//     // allocate conn_phy
-//     std::vector<int> h_conn_phy_vec(nspec_phy * NGLLEM, -1);
-//     View<int,2> h_conn_phy(h_conn_phy_vec.data(), nspec_phy, NGLLEM);
-
-//     for(int iface0 = 0; iface0 < pml_phy_bc.nfaces; iface0 ++) {
-//         int iface = iface0 + pml_phy_bc.face_start;
-//         int ielem = bdry_pml.face_ielem(iface);
-//         if(ielem < elem_offset_ || ielem >= elem_offset_ + nspec) {
-//             continue; // skip if the element is not in this physics batch
-//         }
-//         int ispec = ielem - elem_offset_;
-
-//         // get ispec_abs
-//         int ispec_abs = 0;
-//         if( ispec < cnt_reg_mpi_ + cnt_pml_mpi_) {
-//             ispec_abs = ispec - cnt_reg_mpi_;
-//         }
-//         else {
-//             ispec_abs = ispec - cnt_reg_mpi_ - cnt_reg_inner_ - cnt_pml_mpi_;
-//         }
-//         int ispec_phy = h_elem_lookup[ispec_abs];
-//         for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
-//             int igll3 = bdry_pml.gll_nodes(iface,igll2);
-//             h_conn_phy(ispec_phy,igll3) = iface * NGLLSF + igll2; // map to weak discontinuity node index
-//         }
-//     }
-
-//     // copy h_elem_lookup and h_conn_phy to device
-//     pml_phy_bc.elem_lookup = pool_.addDevice<int>("BCManager/pml_phy_elem_lookup", nspec_abs);
-//     detail::deep_copy(pml_phy_bc.elem_lookup, h_elem_lookup);
-//     pml_phy_bc.conn = pool_.addDevice<int>("BCManager/pml_phy_conn_phy", nspec_phy, NGLLEM);
-//     detail::deep_copy(pml_phy_bc.conn, h_conn_phy);
-
-//     // get pml physical surfaces
-//     std::vector<int> h_pml2faces_vec(nspec_abs * 6, -1); // 6 faces for each element, value is the face index in bdry_pml
-//     auto h_pml2faces = View<int,2>(h_pml2faces_vec.data(), nspec_abs, 6); // 6 faces for each element, value is the face index in bdry_pml
-//     int nfaces_used = 0;
-//     for(int iface0 = 0; iface0 < pml_phy_bc.nfaces; iface0 ++) {
-//         int iface = iface0 + pml_phy_bc.face_start;
-//         int ielem = bdry_pml.face_ielem(iface);
-//         if(ielem < elem_offset_ || ielem >= elem_offset_ + nspec) {
-//             continue; // skip if the element is not in this physics batch
-//         }
-//         int ispec = ielem - elem_offset_;
-
-//         // get ispec_abs
-//         int ispec_abs = 0;
-//         if( ispec < cnt_reg_mpi_ + cnt_pml_mpi_) {
-//             ispec_abs = ispec - cnt_reg_mpi_;
-//         }
-//         else {
-//             ispec_abs = ispec - cnt_reg_mpi_ - cnt_reg_inner_ - cnt_pml_mpi_;
-//         }
-
-//         // check if this face is visited
-//         for(int j = 0; j < 6; j ++) {
-//             if(h_pml2faces(ispec_abs,j) == -1) {
-//                 h_pml2faces(ispec_abs,j) = iface;
-//                 nfaces_used ++;
-//                 break;
-//             }
-//         }
-//     }
-//     pml_phy_bc.face_lookup = pool_.addDevice<int>("BCManager/pml_phy_face_lookup", nspec_abs, 6);
-//     detail::deep_copy(pml_phy_bc.face_lookup, h_pml2faces);
-
-//     int ndoes_all = 0;
-//     mpi::allreduce(&nfaces_used, &ndoes_all, 1, MPI_SUM);
-//     if(mpi::rank() == 0) {
-//         if(ndoes_all > 0) {
-//             fmt::print("PML Physical BC enabled, total physical faces = {}\n", ndoes_all);
-//         } else {
-//             fmt::print("No PML Physical BC enabled, skip ...\n");
-//         }
-//     }
-// }
-
 void BCManager::prepare_arrays(View<const int,2> h_conn)
 {
     using namespace constants;
@@ -578,9 +467,6 @@ void BCManager::prepare_arrays(View<const int,2> h_conn)
 
     // discontinuity bc
     this -> prepare_discontinuity_bc_(h_conn);
-
-    // // PML physical bc
-    // this -> prepare_pml_phy_bc_(h_conn);
 }
 
 void BCManager::read()
@@ -617,8 +503,8 @@ void BCManager::read()
             View(bc.io_ptr->buf.data_handle(), n)
         );
     }
-    for(auto &bc : discontinuity_bcs) {
-        if(!bc.is_enabled) continue;
+    if(discontinuity_bc.is_enabled) {
+        auto &bc = discontinuity_bc;
         bc.io_ptr->read();
         int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for u,a,traction
         detail::deep_copy(
@@ -705,9 +591,9 @@ apply_discontinuity_force(
     // get offset
     int offset = mesh_->elem_offset[physics_id_];
 
-    // apply every discontinuity boundary condition to the field
-    for(const auto &bc : discontinuity_bcs) {
-        if(bc.nfaces <= 0) continue; // nothing on this rank
+    // apply the discontinuity boundary condition to the field
+    if(discontinuity_bc.nfaces > 0) { // nothing on this rank otherwise
+        const auto &bc = discontinuity_bc;
         auto &bdry = *bc.bdry_ptr;
 
         kernels::apply_discontinuity_bc(

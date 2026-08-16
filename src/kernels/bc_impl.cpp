@@ -13,7 +13,6 @@ namespace kernels
 // as no-op stubs in bc_impl.cpp so callers can invoke them unconditionally; the
 // real device kernels live in the .cu build.
 // ---------------------------------------------------------------------------
-
 /**
  * @brief GPU counterpart of apply_dirichlet_zero(); see bc_impl.cpp for details.
  */

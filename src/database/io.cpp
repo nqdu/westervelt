@@ -68,13 +68,19 @@ write_gll() const
     fs.put_var(NAME(nelmnts), &nelmnts, {1});
 
     // write reference sls model
+    fs.put_attr("nsls_att", &nsls_att, 1, group_name);
     if(ATTENUATION) {
+        fs.put_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.put_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.put_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.put_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.put_attr("w_sls", w_sls.data(), nsls_att, group_name);
         fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(Qminv), xQminv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_mu), scale_mu.data_handle(), {nelmnts, NGLLEM});
-        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
-        fs.put_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
+        fs.put_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     // write elastic model
@@ -138,11 +144,18 @@ void MaterialFluid::write_gll() const
     fs.put_var(NAME(nelmnts), &nelmnts, {1});
 
     // write reference sls model
+    fs.put_attr("nsls_att", &nsls_att, 1, group_name);
     if(ATTENUATION) {
+        fs.put_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.put_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.put_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.put_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.put_attr("w_sls", w_sls.data(), nsls_att, group_name);
+
         // arrays
         fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
-        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     // write fluid model
@@ -264,10 +277,11 @@ void MaterialSolid::read_gll()
     fs.get_attr("ANISOTROPY", &ANISOTROPY, 1, group_name);
     fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);
     fs.get_attr("SPHERICAL", &SPHERICAL, 1, group_name);
+    fs.get_attr("nsls_att", &nsls_att, 1, group_name);
     fs.get_var(group_name + "nelmnts", &nelmnts, {1});
 
     // initialize arrays
-    this -> initialize(nelmnts,ANISOTROPY,ATTENUATION,SPHERICAL);
+    this -> initialize(nelmnts,ANISOTROPY,ATTENUATION,SPHERICAL,nsls_att);
 
     std::vector<Real> buffer_vec(nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
@@ -295,10 +309,17 @@ void MaterialSolid::read_gll()
 
     // attenuation
     if(ATTENUATION) {
+        fs.get_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.get_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.get_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.get_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.get_attr("w_sls", w_sls.data(), nsls_att, group_name);
         fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(Qminv), xQminv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
-        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.get_var(NAME(scale_mu), scale_mu.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
+        fs.get_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     fs.close();
@@ -330,10 +351,11 @@ void MaterialFluid::read_gll()
 
     // read flags
     fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);
+    fs.get_attr("nsls_att", &nsls_att, 1, group_name);
     fs.get_var(NAME(nelmnts), &nelmnts, {1});
 
     // initialize arrays
-    this -> initialize(nelmnts,ATTENUATION);
+    this -> initialize(nelmnts,ATTENUATION,nsls_att);
 
     std::vector<Real> buffer_vec(nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM); 
@@ -344,10 +366,14 @@ void MaterialFluid::read_gll()
 
     // attenuation
     if(ATTENUATION) {
+        fs.get_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.get_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.get_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.get_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.get_attr("w_sls", w_sls.data(), nsls_att, group_name);
         fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
-        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
-        
+        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     fs.close();
@@ -414,12 +440,8 @@ write()
     fs.put_attr("SCALE_RHO", &SCALE_RHO, 1);
     fs.put_attr("SCALE_MODULUS", &SCALE_MODULUS, 1);
 
-    // write reference SLS model
+    // the reference SLS model itself is written per material, in write_gll()
     fs.put_attr("HAS_ATT", &HAS_ATT, 1);
-    if(HAS_ATT){
-        fs.put_attr("./tau_ref_sls", tau_ref_sls.data(), NSLS);
-        fs.put_attr("./w_sls", w_sls.data(), NSLS);
-    }
 
     // write PML profiles
     fs.put_attr("ABS_TYPE", &ABS_TYPE, 1);
@@ -475,12 +497,8 @@ read()
         throw std::runtime_error("MaterialDatabase::read error: file not found " + DATABASE_FILE);
     }
 
-    // read reference SLS model
+    // the reference SLS model itself is read per material, in read_gll()
     fs.get_attr("HAS_ATT", &HAS_ATT, 1);
-    if(HAS_ATT){
-        fs.get_attr("./tau_ref_sls", tau_ref_sls.data(), NSLS);
-        fs.get_attr("./w_sls", w_sls.data(), NSLS);
-    }
 
     using namespace constants;
 

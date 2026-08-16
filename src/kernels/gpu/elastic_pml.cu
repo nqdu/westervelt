@@ -85,6 +85,53 @@ __device__ __forceinline__ void update_pml_M_and_force_dev(
 #endif
 }
 
+__device__ __forceinline__ void  update_M_rhs_and_force(
+    int ie, int q,
+    const Real (&rhs)[NDIM][NDIM],
+    View<Real,4> rhs_prev0,
+    View<Real,4> Me0,
+    View<const Real,4> coef0,
+    Real &tempx, Real &tempy, Real &tempz
+)
+{
+    auto Me   = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&Me0(ie, 0, 0, 0));
+    auto rhsp = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&rhs_prev0(ie, 0, 0, 0));
+    auto coef = ViewFixed<const Real, NDIM, NGLL3PAD>(&coef0(ie, 0, 0, 0));
+#ifndef USE_CURVSYS
+    // Cartesian: time-coef indexed by tensor column (coef(.,jj,q)); force is the
+    // row-sum of the memory tensor.
+    // rhsp(ii,jj,q) = - coef(jj,q)* Me(ii,jj,q) + rhs[ii][jj]
+    #pragma unroll
+    for(int ii = 0; ii < NDIM; ii ++) {
+    #pragma unroll
+    for(int jj = 0; jj < NDIM; jj ++) {
+        rhsp(ii, jj, q) = - coef(jj, q) * Me(ii, jj, q) + rhs[ii][jj];
+    }}
+    #pragma unroll
+    for(int jj = 0; jj < NDIM; jj ++) {
+        tempx += Me(0, jj, q);
+        tempy += Me(1, jj, q);
+        tempz += Me(2, jj, q);
+    }
+#else
+    // curvilinear: time-coef indexed by tensor row (coef(.,l,q)); force is the
+    // column-sum of the memory tensor.
+    // rhsp(l,ii,q) = - coef(l,q)* Me(l,ii,q) + rhs[l][ii]
+    #pragma unroll
+    for(int l = 0; l < NDIM; l ++) {
+    #pragma unroll
+    for(int ii = 0; ii < NDIM; ii ++) {
+        rhsp(l, ii, q) = - coef(l, q) * Me(l, ii, q) + rhs[l][ii];
+    }}
+    #pragma unroll
+    for(int l = 0; l < NDIM; l ++) {
+        tempx += Me(l, 0, q);
+        tempy += Me(l, 1, q);
+        tempz += Me(l, 2, q);
+    }
+#endif
+}
+
 } // namespace
 
 /**
@@ -106,7 +153,7 @@ __global__ void __launch_bounds__(gpu::NGLL3PAD,4)
 compute_pml_force_el_kernel(
     ConstitutiveModel model, // by value: a __global__ reference param would pass a host address
     View<const Real,3> strain,
-    View<Real,4> pml_mem_M,
+    View<Real,4> pml_M,
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -117,6 +164,7 @@ compute_pml_force_el_kernel(
     View<Real,2>       force,
     int ispec_start,
     int offset, int offset_pml,
+    const bool is_rk,
     const Real *__restrict wgll_elem,
     const Real *__restrict hprimeT
 )
@@ -142,13 +190,20 @@ compute_pml_force_el_kernel(
     if (q < NGLL2) sh_hpT[q] = hprimeT[q];
 
     // step 1: stress at this GLL point (per-thread registers)
-    Real sigma[6];
-    model.compute_stress(
-        ispec, igll3,
-        strain(ispec, 0, igll3), strain(ispec, 1, igll3), strain(ispec, 2, igll3),
-        strain(ispec, 3, igll3), strain(ispec, 4, igll3), strain(ispec, 5, igll3),
-        sigma[0], sigma[1], sigma[2], sigma[3], sigma[4], sigma[5]
-    );
+    Real sigma[6] = {0, 0, 0, 0, 0, 0};
+    // Same padding guard as the regular force kernel: every read of sigma below sits
+    // behind q < NGLLEM, so the clamped threads need not evaluate the law at all. Only
+    // LinearElastic is instantiated here today (attenuation is tapered out before the
+    // PML, see compute_forces.cpp), but the guard keeps this correct if a stateful law
+    // is ever used in the layer.
+    if (q < NGLLEM) {
+        model.compute_stress(
+            ispec, igll3,
+            strain(ispec, 0, igll3), strain(ispec, 1, igll3), strain(ispec, 2, igll3),
+            strain(ispec, 3, igll3), strain(ispec, 4, igll3), strain(ispec, 5, igll3),
+            sigma[0], sigma[1], sigma[2], sigma[3], sigma[4], sigma[5]
+        );
+    }
     __syncthreads();   // publish sh_hpT
 
     const int k  = igll3 / NGLL2;
@@ -277,11 +332,22 @@ compute_pml_force_el_kernel(
 
     // step 3 (common): advance the PML memory tensor and scatter the volume force.
     if (q < NGLLEM) {
-        update_pml_M_and_force_dev(
-            ispec_abs, q,
-            Mrhs, pml_M_rhs, pml_mem_M, pml_time_coef,
-            fpml[0], fpml[1], fpml[2]
-        );
+        // pml_M_rhs is the single persistent previous-RHS buffer under Newmark, and
+        // the rk residual slot under RK (matching the host in elastic_pml.cpp)
+        if(!is_rk) {
+            update_pml_M_and_force_dev(
+                ispec_abs, q,
+                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                fpml[0], fpml[1], fpml[2]
+            );
+        }
+        else {
+            update_M_rhs_and_force(
+                ispec_abs, q,
+                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                fpml[0], fpml[1], fpml[2]
+            );
+        }
 
         const int inode = conn(ispec, igll3);
         bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
@@ -301,7 +367,7 @@ template<typename ConstitutiveModel>
 void compute_pml_force_el_gpu(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
-    View<Real,4> pml_mem_M,
+    View<Real,4> pml_M,
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -311,7 +377,9 @@ void compute_pml_force_el_gpu(
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used,
-    int offset, int offset_pml)
+    int offset, int offset_pml,
+    const bool is_rk
+)
 {
     static_assert(NDIM == 3, "compute_pml_force_el is hardcoded for NDIM == 3");
 
@@ -328,9 +396,9 @@ void compute_pml_force_el_gpu(
     size_t shmem_bytes = sizeof(Real) * (6*NDIM*NGLL3PAD + NGLL*NGLL);
 #endif
     compute_pml_force_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
-        model, strain, pml_mem_M, pml_time_coef,
+        model, strain, pml_M, pml_time_coef,
         Rsum, Rtrans, pml_M_rhs, jacodet, jacomat,
-        conn, force, ispec_start, offset, offset_pml,
+        conn, force, ispec_start, offset, offset_pml, is_rk,
         libgll::d_wgll_elem.data_handle(),
         libgll::d_hprimeT.data_handle()
     );
@@ -342,7 +410,7 @@ void compute_pml_force_el_gpu(
     template void compute_pml_force_el_gpu<M>( \
         const M& model, \
         View<const Real,3> strain, \
-        View<Real,4> pml_mem_M, \
+        View<Real,4> pml_M, \
         View<const Real,4> pml_time_coef, \
         View<const Real,3> Rsum, \
         View<const Real,3> Rtrans, \
@@ -352,11 +420,12 @@ void compute_pml_force_el_gpu(
         View<const int,2>  conn, \
         View<Real,2>       force, \
         int ispec_start, int nspec_used,  \
-        int offset, int offset_pml);
+        int offset, int offset_pml, const bool is_rk);
 
-INSTANTIATE_MODEL(IsoLinearElastic)
-INSTANTIATE_MODEL(AnisoLinearElastic)
-INSTANTIATE_MODEL(ViscoElastic)
+// Only LinearElastic: the PML runs the elastic law even under attenuation (see
+// solver/elastic/compute_forces.cpp for why), so ViscoElastic is never instantiated
+// here and the hot PML kernel stays free of the SLS loop and the att_eps traffic.
+INSTANTIATE_MODEL(LinearElastic)
 
 } // namespace kernels
 } // namespace WaveSem3D

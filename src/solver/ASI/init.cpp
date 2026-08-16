@@ -134,17 +134,34 @@ void ASISolver::initialize()
         }
     }
 
-    // allocate memory variables for acoustic 
-    pml_coupl_xi = pool_.addDevice<Real>("pml_couple_xi", nfaces_pml, NDIM, NDIM, NGLLSF);
-    pml_ddchi = pool_.addDevice<Real>("pml_ddchi", nfaces_pml, NGLLSF);
-    detail::fill(pml_ddchi, 0.0);
-    detail::fill(pml_coupl_xi, 0.0);
+    // allocate the coupling memory variables xi (acoustic side) and zeta (elastic
+    // side). Newmark owns them outright and needs the previous-step sources
+    // pml_ddchi/pml_displ; RK instead maps them onto its own state vector
+    // y = [pml_coupl_xi, pml_coupl_zeta] and only needs the rhs slices.
+    if(acsol->param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+        pml_coupl_xi = pool_.addDevice<Real>("pml_couple_xi", nfaces_pml, NDIM, NDIM, NGLLSF);
+        pml_ddchi = pool_.addDevice<Real>("pml_ddchi", nfaces_pml, NGLLSF);
+        detail::fill(pml_ddchi, 0.0);
+        detail::fill(pml_coupl_xi, 0.0);
 
-    // allocate memory variables for elastic
-    pml_coupl_zeta = pool_.addDevice<Real>("pml_coupl_zeta", nfaces_pml, NDIM, NGLLSF);
-    pml_displ = pool_.addDevice<Real>("pml_displ", nfaces_pml, NDIM, NGLLSF);
-    detail::fill(pml_displ, 0.0);
-    detail::fill(pml_coupl_zeta, 0.0);
+        pml_coupl_zeta = pool_.addDevice<Real>("pml_coupl_zeta", nfaces_pml, NDIM, NGLLSF);
+        pml_displ = pool_.addDevice<Real>("pml_displ", nfaces_pml, NDIM, NGLLSF);
+        detail::fill(pml_displ, 0.0);
+        detail::fill(pml_coupl_zeta, 0.0);
+    }
+    else {
+        const size_t nxi = (size_t)nfaces_pml * NDIM * NDIM * NGLLSF;
+        const size_t nzeta = (size_t)nfaces_pml * NDIM * NGLLSF;
+        rk_ptr = std::make_unique<RKTimeScheme>(nxi + nzeta);
+        rk_ptr->get_coefs();
+
+        Real *y = rk_ptr->y.data_handle();
+        Real *y_rhs = rk_ptr->y_rhs.data_handle();
+        pml_coupl_xi = View(y, nfaces_pml, NDIM, NDIM, NGLLSF);
+        pml_coupl_zeta = View(y + nxi, nfaces_pml, NDIM, NGLLSF);
+        pml_coupl_xi_rhs = View(y_rhs, nfaces_pml, NDIM, NDIM, NGLLSF);
+        pml_coupl_zeta_rhs = View(y_rhs + nxi, nfaces_pml, NDIM, NGLLSF);
+    }
 
     // allocate memory for face2pml and coefs_coupl
     face2pml = pool_.addDevice<int>("face2pml", coupl.nfaces);

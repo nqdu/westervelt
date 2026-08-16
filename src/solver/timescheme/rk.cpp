@@ -42,7 +42,7 @@ get_coefs() {
 
 /**
  * @brief allocate the RK solution/residual arrays and zero them out
- * @param n_ size of the degree-of-freedom vector (y, y_rk, dy all have shape(n_))
+ * @param n_ size of the degree-of-freedom vector (y, y_rk, y_rhs all have shape(n_))
  */
 void RKTimeScheme::
 init(size_t n_) {
@@ -51,12 +51,12 @@ init(size_t n_) {
     // allocate memory
     y = pool_.addDevice<Real>("RK/y",n);
     y_rk = pool_.addDevice<Real>("RK/y_rk",n);
-    dy = pool_.addDevice<Real>("RK/dy",n);
+    y_rhs = pool_.addDevice<Real>("RK/y_rhs",n);
 
     // set 0
     detail::fill(y,0);
     detail::fill(y_rk,0);
-    detail::fill(dy,0);
+    detail::fill(y_rhs,0);
 }
 
 /**
@@ -71,8 +71,8 @@ RKTimeScheme::RKTimeScheme(size_t n_) {
  * @brief advance one phase of LDDRK stage `istage` using its alpha/beta coefficients
  *
  * Looks up alpha[istage]/beta[istage] and forwards to RK_update_phase(), which
- * updates y or y_rk in place depending on iphase (1 = residual update from dy,
- * 2 = solution update from y_rk). The caller (e.g. ElasticSolver::iterate_time_rk)
+ * updates y or y_rk in place depending on iphase (1 = residual update from y_rhs,
+ * 2 = solution update from y_rk). The caller (e.g. ElasticSolver::rk_update)
  * invokes this twice per stage, with iphase=1 then iphase=2.
  *
  * @param istage current RK stage index (0..nstages-1); selects alpha/beta
@@ -80,12 +80,12 @@ RKTimeScheme::RKTimeScheme(size_t n_) {
  * @param dt time step (may be negative for backward/adjoint time stepping)
  */
 void RKTimeScheme::update(int istage, int iphase, Real dt) {
-    // This function can be called in-place, i.e., y and dy are updated at each stage
+    // This function can be called in-place, i.e., y and y_rhs are updated at each stage
     const Real alpha = this -> alpha[istage];
     const Real beta = this -> beta[istage];
 
     // implementation here
-    kernels::RK_update(iphase, dt, y, y_rk, dy,alpha, beta, gpu::GPU_MODE);
+    kernels::RK_update(iphase, dt, y, y_rk, y_rhs,alpha, beta, gpu::GPU_MODE);
 
 }
 

@@ -15,34 +15,74 @@
 
 namespace WaveSem3D {
 
-void RKFluid::init_pml(int nspec_abs)
+/**
+ * @brief size of the attenuation block inside the rk state vector, 0 without attenuation
+ */
+size_t AcousticSolver::rk_natt_() const
 {
-    using namespace constants;
-    // get pointer for pml
-    size_t n0 = n - n_att - n_pml;
-    Real *dy_ptr = dy.data_handle() + n0;
-    Real *yrk_ptr = y_rk.data_handle() + n0;
+    if(!mat_fluid_->ATTENUATION) return 0;
 
-    // get dimen2 
-    size_t dim2 = NDIM;
-#ifdef USE_CURVSYS
-    dim2 = NDIM * NDIM;
-#endif
-
-    int N = constants::NGLLEM;
-    if(gpu::GPU_MODE) {
-        N = gpu::NGLL3PAD;
-    }
-
-    // views for dM/dN
-    pml_mem_dN = View(dy_ptr, nspec_abs, NDIM, dim2, N);
-    pml_mem_dM = View(dy_ptr + pml_mem_dN.size(), nspec_abs, NDIM, NDIM, N);
-    pml_mem_N_rk = View(yrk_ptr, nspec_abs, NDIM, dim2, N);
-    pml_mem_M_rk = View(yrk_ptr + pml_mem_N_rk.size(), nspec_abs, NDIM, NDIM, N);
+    // att_ddchi is NODAL, shape(NSLS,ndof) -- no GLL padding, unlike the
+    // element-wise arrays: g^p of (7.11) lives on the dofs, not the quadrature
+    // points of an element.
+    return (size_t)mat_fluid_->nsls_att * ndof;
 }
 
 /**
- * @brief compute global mass matrix
+ * @brief size of the PML block (pml_M + pml_N) inside the rk state vector, 0 without PML
+ */
+size_t AcousticSolver::rk_npml_() const
+{
+    using namespace constants;
+    if(!mesh_->ENABLE_PML) return 0;
+
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : NGLLEM;
+#ifndef USE_CURVSYS
+    return (size_t)nspec_abs * (NDIM + NDIM) * N;        // pml_M(NDIM) + pml_N(NDIM)
+#else
+    return (size_t)nspec_abs * (NDIM + NDIM*NDIM) * N;   // pml_N is N_{li} in curvilinear coordinates
+#endif
+}
+
+/**
+ * @brief compute the global mass matrix
+ *
+ * Without attenuation the acoustic equation (3.17) is kappa^-1 chi_tt = ..., so
+ * the mass weight is the compliance J = 1/kappa.
+ *
+ * With attenuation the viscoacoustic weak form (7.13) replaces it by the
+ * UNRELAXED compliance,
+ *
+ *     (J_U chi_tt, phi) + sum_p a_p w_p (J_R g^p, phi) + (rho^-1 grad chi, grad phi)
+ *         = (J * s, phi).
+ *
+ * Only the first term is a mass matrix. The memory term is accumulated
+ * ELEMENT-WISE in compute_forces, like every other force contribution, so no
+ * per-mechanism matrix is assembled here.
+ *
+ * The weight comes straight out of the database. set_sls_model(is_modulus=false)
+ * tabulates it relative to the stored kappa = M(omega_0), so with J_0 = 1/kappa
+ *
+ *     scale_kappa   = J_U / J_0            ->  J_U       = scale_kappa / kappa
+ *     Dfactor_k(p)  = (J_R/J_0) a_p w_p    ->  a_p w_p J_R = Dfactor_k(p) / kappa
+ *
+ * i.e. the fluid DIVIDES by the stored modulus where the solid multiplies -- the
+ * compliance being the reciprocal. Only the first is needed here; Dfactor_k
+ * enters solely through the c2 coupling below and, at force time, element-wise.
+ *
+ * NEWMARK and the c2 coupling. The memory variables are advanced by the analytic
+ * recurrence g^{p,n+1} = c0_p g^{p,n} + c1_p chi_tt^n + c2_p chi_tt^{n+1}, whose
+ * last term is the acceleration being solved for. Substituting it into (7.13)
+ * and collecting chi_tt^{n+1} moves that part onto the left-hand side:
+ *
+ *     [ J_U + sum_p (a_p w_p J_R) c2_p ] chi_tt^{n+1}
+ *         = f - K chi^{n+1} - sum_p (a_p w_p J_R) [ c0_p g^{p,n} + c1_p chi_tt^n ],
+ *
+ * so the effective mass carries an extra sum_p Dfactor_k(p) c2_p. It is a
+ * strictly positive addition (Dfactor_k > 0 in the compliance convention, and
+ * c2 > 0), so the matrix stays invertible. Under RK there is no such coupling --
+ * the integrator advances g^p from the stage state and (7.12) is evaluated at
+ * that state -- so the weight is J_U alone.
  */
 void AcousticSolver::compute_mass_matrix()
 {
@@ -52,6 +92,10 @@ void AcousticSolver::compute_mass_matrix()
 
     using constants::NGLLEM;
     using libgll::wgll_elem;
+
+    const bool att = mat_fluid_->ATTENUATION;
+    const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    const int NSLS = att ? mat_fluid_->nsls_att : 0;
 
     std::vector<Real> temp(mesh_->ndof, (Real)0.0);
 
@@ -63,9 +107,23 @@ void AcousticSolver::compute_mass_matrix()
 
         for(int igll3 = 0; igll3 < NGLLEM; igll3++) {
             const int inode = mesh_->conn(ielem, igll3);
-            double mass_loc = mesh_->jacodet(ielem, igll3) * wgll_elem[igll3];
-            mass_loc /= mat_fluid_->xkappa(ispec, igll3);
-            temp[inode] += mass_loc;
+            const double jw = mesh_->jacodet(ielem, igll3) * wgll_elem[igll3];
+            const double kappa_inv = 1. / mat_fluid_->xkappa(ispec, igll3);
+
+            if(!att) {
+                temp[inode] += jw * kappa_inv;
+                continue;
+            }
+
+            // J_U, plus the implicit part of the memory term under Newmark
+            double weight = mat_fluid_->scale_kappa(ispec, igll3);
+            if(!is_rk) {
+                for(int p = 0; p < NSLS; p ++) {
+                    weight += mat_fluid_->Dfactor_k(ispec, p, igll3)
+                            * h_mem_coef(p, 2);   // c2_p
+                }
+            }
+            temp[inode] += jw * weight * kappa_inv;
         }
     }
 
@@ -115,29 +173,21 @@ void AcousticSolver::prepare_arrays()
         ddchi = View(nk_ptr->a.data_handle(), ndof);
     }
     else {
+        // for RK method, the y = [chi,dchi,att_ddchi,pml_M,pml_N]
+        // and  y_rhs = [dchi,ddchi,dg^p,dpml_M,dpml_N]
         size_t n = ndof * 2; // chi/dchi
-        size_t n_att = nspec*MaterialBase::NSLS*3*N * (mat_fluid_->ATTENUATION ? 1 : 0); // attenuation memory variables
-        size_t n_pml = nspec_abs*NDIM*NDIM*N * 2; // PML memory variables
-#ifdef USE_CURVSYS
-        n_pml = nspec_abs*NDIM*NDIM*(1+NDIM)*N; // PML memory variables in curvilinear coordinates
-#endif
-        rk_ptr = std::make_unique<RKFluid>(n + n_att + n_pml);
-        rk_ptr->n_pml = n_pml;
-        rk_ptr->n_att = n_att;
+        rk_ptr = std::make_unique<RKTimeScheme>(n + rk_natt_() + rk_npml_());
 
         // get  rk coefs
         rk_ptr->get_coefs();
 
-        // mapping chi/dchi onto rk_ptr
+        // mapping chi/dchi onto rk_ptr. ddchi is not an rk variable: it is the
+        // dchi slot of y_rhs, i.e. the time derivative the force kernels write into
         Real *y = rk_ptr->y.data_handle();
         chi = View(y, ndof);
         dchi = View(y + ndof, ndof);
-        ddchi = View(rk_ptr->dy.data_handle(), ndof);
+        ddchi = View(rk_ptr->y_rhs.data_handle() + ndof, ndof);
 
-        // set rk_views
-        Real *dy = rk_ptr->dy.data_handle();
-        rk_ptr->chi_rk = View(dy, ndof);
-        rk_ptr->dchi_rk = View(dy + ndof, ndof);
     }
 
     // host mirrors for chi/dchi/ddchi
@@ -168,31 +218,46 @@ void AcousticSolver::prepare_arrays()
 
     this->prepare_comm_arrays();
     this->prepare_seismograms();
+
+    // attenuation memory variables. MUST precede compute_mass_matrix: under
+    // Newmark the c2 coefficient of the g^p recurrence folds into the mass
+    // matrix (see there), so h_mem_coef has to exist first.
+    if(mat_fluid_->ATTENUATION) {
+        this->prepare_att_arrays();
+    }
+
     this->compute_mass_matrix();
 
     // prepare boundary condition arrays
     this->prepare_boundary_conditions();
 
-    // attenuation memory variables
-    if(mat_fluid_->ATTENUATION) {
-        constexpr int NSLS = MaterialBase::NSLS;
-        att_mem_eps = pool_.addDevice<Real>("AcousticSolver/att_mem_eps", nspec, NSLS, 1, N);
-        mem_coef = pool_.addDevice<Real>("AcousticSolver/mem_coef", NSLS, 3);
-        att_div_prev = pool_.addDevice<Real>("AcousticSolver/att_div_prev", nspec, N);
-        detail::fill(att_mem_eps, 0);
-        detail::fill(mem_coef, 0);
-        detail::fill(att_div_prev, 0);
-
-        if(mat_db_ != nullptr && mat_db_->HAS_ATT) {
-            std::vector<Real> h_mem_coef_vec(NSLS * 3, (Real)0.0);
-            compute_visco_conv_coefs(NSLS, mat_db_->w_sls.data(), param.dt, h_mem_coef_vec.data());
-            detail::deep_copy(mem_coef, View(h_mem_coef_vec.data(), NSLS, 3));
-        }
-    }
-
     // memory variables for PML
     if(mesh_->ENABLE_PML) {
         this ->prepare_pml_coefs();
+    }
+
+    // set taper to mass matrix if required
+    if(mesh_->ENABLE_SPONGE) {
+        std::vector<Real> h_mask_vec(ndof, (Real)1.0);
+        View<Real,1> h_mask(h_mask_vec.data(), ndof);
+        for(int ispec_abs = 0; ispec_abs < nspec_abs; ispec_abs ++) {
+            int ispec = 0;
+            // elements are [reg_mpi, pml_mpi, reg_inner, pml_inner]
+            if(ispec_abs < cnt_pml_mpi_) {
+                ispec = ispec_abs + cnt_reg_mpi_;
+            }
+            else {
+                ispec = ispec_abs + cnt_reg_mpi_ + cnt_reg_inner_;
+            }
+            int ielem = ispec + elem_offset_;
+            int ielem_pml = mesh_->g2abs_map[ielem];
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                int inode = h_conn(ispec,igll3);
+                h_mask(inode) = mat_db_->sponge_taper(ielem_pml,igll3);
+            }
+        }
+        mask_taper = pool_.addDevice<Real>("AcousticSolver/mask_taper", ndof);
+        detail::deep_copy(mask_taper, h_mask);
     }
 }
 
@@ -300,18 +365,28 @@ void AcousticSolver::prepare_pml_coefs()
     if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         pml_time_coef = pool_.addDevice<Real>("AcousticSolver/pml_time_coef", nspec_abs, 3, NDIM, N);
         pml_M_rhs = pool_.addDevice<Real>("AcousticSolver/pml_M_rhs", nspec_abs, NDIM, N);
-        pml_mem_M = pool_.addDevice<Real>("AcousticSolver/pml_mem_M", nspec_abs, NDIM, N);
-        pml_mem_N = pool_.addDevice<Real>("AcousticSolver/pml_mem_N", nspec_abs, dim1, N);
+        pml_M = pool_.addDevice<Real>("AcousticSolver/pml_M", nspec_abs, NDIM, N);
+        pml_N = pool_.addDevice<Real>("AcousticSolver/pml_N", nspec_abs, dim1, N);
         detail::fill(pml_time_coef, 0);
         detail::fill(pml_M_rhs, 0);
-        detail::fill(pml_mem_M, 0);
-        detail::fill(pml_mem_N, 0);
+        detail::fill(pml_M, 0);
+        detail::fill(pml_N, 0);
     }
     else {
-        rk_ptr->init_pml(nspec_abs);
-
         pml_time_coef = pool_.addDevice<Real>("AcousticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
         detail::fill(pml_time_coef, 0);
+
+        // pml_M/pml_N are rk variables: y = [chi,dchi,att_ddchi,pml_M,pml_N], so the
+        // PML block is the tail. pml_M/pml_N are rank 3 for the fluid (M_i and
+        // N_i/N_{li}), not rank 4 as in the solid
+        size_t offset = rk_ptr->n - rk_npml_();
+        Real *y_ptr = rk_ptr->y.data_handle() + offset;
+        Real *yrhs_ptr = rk_ptr->y_rhs.data_handle() + offset;
+
+        pml_M = View(y_ptr, nspec_abs, NDIM, N);
+        pml_N = View(y_ptr + pml_M.size(), nspec_abs, dim1, N);
+        pml_M_rhs = View(yrhs_ptr, nspec_abs, NDIM, N);
+        pml_N_rhs = View(yrhs_ptr + pml_M_rhs.size(), nspec_abs, dim1, N);
     }
 
     // temporary host arrays
@@ -372,6 +447,87 @@ void AcousticSolver::prepare_pml_coefs()
     detail::deep_copy2D(Rtrans, h_Rtrans);
     detail::deep_copy2D(Rsum, h_Rsum);
     detail::deep_copy2D(pml_time_coef, pml_bak);
+}
+
+/**
+ * @brief prepare arrays for fluid attenuation: the memory variables g^p and the
+ *        convolution coefficients. Fluid counterpart of ElasticSolver::prepare_att_arrays.
+ *
+ * The memory variables are NODAL, shape(NSLS,ndof), not element-wise like the
+ * solid's att_eps. CPML.pdf (7.11)-(7.12) define
+ *
+ *     g^p(t) = e^{-w_p t} H(t) * ddchi(t),    d g^p/dt = -w_p g^p + ddchi,
+ *
+ * with the relaxed compliance J_R deliberately left OUTSIDE the definition. That
+ * is what makes them nodal: the driving term is ddchi alone with unit
+ * coefficient, w_p is a global constant for a constant-Q model, and the discrete
+ * ddchi lives in the same C^0 space as chi -- so g^p is continuous and needs one
+ * scalar per dof per mechanism. Every material property is relegated to weighted
+ * mass matrices assembled once at setup. Had the variable been rescaled as
+ * J_R a_p w_p g^p its driving term would carry the discontinuous J_R(x), forcing
+ * an element-wise (L^2) quantity stored at every quadrature point and update
+ * coefficients that are spatially varying fields rather than scalars.
+ *
+ * Layout is (NSLS,ndof), dof innermost. This matches every other per-point array
+ * in the solver and is what the device wants: one thread per dof reads
+ * att_ddchi(p,idof) with consecutive threads hitting consecutive addresses, so
+ * the p-loop is NSLS separate fully coalesced streams. The transpose (ndof,NSLS)
+ * would make each thread's NSLS values contiguous but scatter the threads by a
+ * stride of NSLS, which is the wrong trade on GPU.
+ *
+ * @warning Nothing consumes this state yet -- no acoustic kernel reads
+ *          att_ddchi, scale_kappa or Dfactor_k, so a fluid run with ATTENUATION
+ *          on propagates elastically. The weak form (7.13) still has to be
+ *          wired into compute_forces.
+ */
+void AcousticSolver::prepare_att_arrays()
+{
+    const int NSLS = mat_fluid_->nsls_att;
+
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        // g^p is an rk variable: y = [chi,dchi,att_ddchi,pml_M,pml_N], so it
+        // sits between [chi,dchi] and the PML block, with d(g^p)/dt in the
+        // matching slot of y_rhs -- the pairing pml_M/pml_M_rhs also uses.
+        size_t offset = rk_ptr->n - rk_npml_() - rk_natt_();
+        att_ddchi     = View(rk_ptr->y.data_handle() + offset, NSLS, ndof);
+        att_ddchi_rhs = View(rk_ptr->y_rhs.data_handle() + offset, NSLS, ndof);
+    }
+    else {
+        att_ddchi = pool_.addDevice<Real>("AcousticSolver/att_ddchi", NSLS, ndof);
+        detail::fill(att_ddchi, 0);   // g^p(0) = 0, eq. (7.12)
+
+        // chi..n, saved by newmark_update(0) before ddchi becomes the force
+        // accumulator. Only the Newmark recurrence (7.15) needs it: under RK the
+        // g^p are state inside y and the integrator supplies their history.
+        ddchi_prev = pool_.addDevice<Real>("AcousticSolver/ddchi_prev", ndof);
+        detail::fill(ddchi_prev, 0);
+    }
+
+    // Per mechanism coefficients, shape(NSLS,3), meaning set by the time scheme --
+    // the same split ElasticSolver uses:
+    //   newmark: (alpha_p, beta~_p, gamma~_p), the analytic recurrence (7.16). c2
+    //            also folds into the mass matrix, which is why a host mirror is kept.
+    //   rk:      column 0 holds w_p itself. The integrator owns g^p, so all the
+    //            kernels need is the relaxation rate of the ODE (7.12).
+    mem_coef = pool_.addDevice<Real>("AcousticSolver/mem_coef", NSLS, 3);
+    h_mem_coef = pool_.addHost<Real>("AcousticSolver/h_mem_coef", NSLS, 3);
+    detail::fill(mem_coef, 0);
+    for(int p = 0; p < NSLS; p ++) {
+        for(int c = 0; c < 3; c ++) h_mem_coef(p,c) = (Real)0.;
+    }
+
+    if(mat_db_ != nullptr && mat_db_->HAS_ATT) {
+        if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+            for(int p = 0; p < NSLS; p ++) {
+                h_mem_coef(p,0) = mat_fluid_->w_sls[p];
+            }
+        }
+        else {
+            compute_visco_conv_coefs(NSLS, mat_fluid_->w_sls.data(), param.dt,
+                                     h_mem_coef.data_handle());
+        }
+        detail::deep_copy(mem_coef, h_mem_coef);
+    }
 }
 
 } // namespace WaveSem3D

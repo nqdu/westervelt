@@ -436,14 +436,17 @@ interp_aniso_model(
     std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
-    // model limit
+    // model limit. read_model_tomo stores parameter-major, model[ipar*size + idx],
+    // the same layout interp_iso_model's row_minmax walks -- NOT interleaved per
+    // grid point, which would mix distinct parameters into one min/max pair and
+    // hand set_params clamp bounds spanning e.g. rho together with c11 and c22.
     std::vector<double> limit_vec(npars*2);
     auto limit = View(limit_vec.data(),npars,2);
     for(int i = 0; i < npars; i ++) {
         double vmin = std::numeric_limits<double>::infinity();
         double vmax = -std::numeric_limits<double>::infinity();
         for(int idx = 0; idx < size; idx ++) {
-            double v = model[i + idx * npars];
+            double v = model[i * size + idx];
             vmin = std::min(vmin, v);
             vmax = std::max(vmax, v);
         }
@@ -511,7 +514,30 @@ interp_aniso_model(
 }
 
 /**
- * @brief compute global attenuation reference model based on mesh properties
+ * @brief absorption band to fall back on when the config gives no freq_range
+ *
+ * Anchored at the shortest period the mesh resolves and widened downwards by as
+ * many decades as nsls mechanisms can cover at a useful accuracy.
+ */
+static void
+default_att_band(double min_period,int nsls,Real &fmin,Real &fmax)
+{
+    const double theta[5] = {0.0, 0.75, 1.75, 2.25, 2.85};
+    const double decades = (nsls <= 5) ? theta[nsls - 1]
+                                       : theta[4] + 0.7 * (nsls - 5);
+
+    min_period *= 0.99;
+    fmax = static_cast<Real>(1.0 / min_period);
+    fmin = static_cast<Real>(fmax / std::pow(10.0, decades));
+}
+
+/**
+ * @brief fit the reference SLS model of every attenuating material
+ *
+ * Each material is fitted over its own band (fmin_att, fmax_att) with its own
+ * number of mechanisms, so solid and fluid may end up with different models.
+ * Materials left without a band fall back to one derived from the mesh.
+ *
  * @param mesh Mesh class
  */
 void MaterialDatabase::
@@ -549,17 +575,20 @@ compute_global_att_ref(const Mesh &mesh)
     dmax = dmax / percent / NGLL * mesh.SCALE_LENGTH;
     Real min_period = dmax / vpmin * 5;
 
-    // get sls ref model
-    get_sls_ref_model(
-        min_period,
-        NSLS,
-        tau_ref_sls.data(),
-        w_sls.data()
+    this -> for_each_att_material(
+        [&](auto &mat) {
+            if(!(mat.fmin_att > 0) || !(mat.fmax_att >= mat.fmin_att)) {
+                default_att_band(min_period, mat.nsls_att,
+                                 mat.fmin_att, mat.fmax_att);
+            }
+            get_sls_ref_model(mat.fmin_att, mat.fmax_att, mat.nsls_att,
+                              mat.tau_ref_sls.data(), mat.w_sls.data());
+        }
     );
 }
 
 /**
- * @brief create attenuation arrays for all materials in the database, based on the global reference SLS model
+ * @brief create attenuation arrays for all materials in the database, based on the reference SLS model each one holds
  */
 void MaterialDatabase::
 create_attenuation_arrays()
@@ -569,19 +598,13 @@ create_attenuation_arrays()
         if(mat_id == static_cast<int>(MaterialType::SOLID) ){
             auto mat_elastic = dynamic_cast<MaterialSolid*>(map_[mat_id].get());
             if(mat_elastic -> ATTENUATION){
-                mat_elastic -> compute_att_model(
-                    tau_ref_sls.data(),
-                    w_sls.data()
-                );
+                mat_elastic -> compute_att_model();
             }
         }
         else if(mat_id == static_cast<int>(MaterialType::FLUID) ){
             auto mat_fluid = dynamic_cast<MaterialFluid*>(map_[mat_id].get());
             if(mat_fluid -> ATTENUATION){
-                mat_fluid -> compute_att_model(
-                    tau_ref_sls.data(),
-                    w_sls.data()
-                );
+                mat_fluid -> compute_att_model();
             }
         }
         else {

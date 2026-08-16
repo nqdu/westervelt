@@ -16,9 +16,16 @@ materials:
     f0: 0.4
     order: 2
   attenuation:
+    freq_ref: 1.  # reference frequency for background model
+
     user_att: true  # if true read w_sls and tau_sls below
-    w_sls: [1.,2.,3.,4.,5.]
-    tau_sls: [0.1,0.05,0.02,0.01,0.005]
+    freq_range: [0.001,1.] # frequency range for attenuation (Hz)1.
+    solid:
+      w_sls: [1.,2.,3.,4.,5.]
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
+    fluid:
+      w_sls: [1.,2.,3.,4.,5.]
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
 
 cube2sph:
   enabled: false
@@ -73,9 +80,13 @@ simulation:
   stability_check_interval: 100  # Legacy: NT_CHECK
   print_source_time_func: true   # Legacy: PRINT_STF
 
-  # boundary fields read option
-  boundary_fields:
+  # boundary conditions
+  boundary_conditions:
     nt_dump: 5                  # buffer size (nt_dump, ...)
+
+    # surfaces skipped entirely, whatever the mesh carries.
+    # names are the mesh boundary surface names, e.g. ["dirichlet_top", "neumann"]
+    disabled_bcs: []
 
 # ==============================================================================
 # Adjoint / Inversion Settings

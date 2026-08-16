@@ -68,23 +68,17 @@ struct BCManager {
     // surface named "dirichlet" or "dirichlet_*" gets its own DirichletBC
     std::vector<DirichletBC> dirichlet_bcs; // dirichlet boundary conditions
     std::vector<NeumannBC> neumann_bcs; // neumann boundary conditions
-    std::vector<DiscontinuityBC> discontinuity_bcs; // discontinuity boundary
+    // weak discontinuity data consumed by the strain/displacement kernels. Those
+    // kernels take a single (elem_lookup,conn,u) triple, so only one discontinuity
+    // surface is supported for now (initialize() aborts if the mesh carries more
+    // than one). Left default-constructed (is_enabled false, nfaces 0) when there
+    // is none.
+    DiscontinuityBC discontinuity_bc;
     View<int,1> fixed_bc_nodes; // fixed boundary condition nodes, shape(npts_fixed)
     // PMLPhysicalBC pml_phy_bc; // PML physical boundary condition
 
     BCManager() = default;
     ~BCManager() = default;
-
-    /**
-     * @brief weak discontinuity data consumed by the strain/displacement kernels.
-     *
-     * Those kernels take a single (elem_lookup,conn,u) triple, so only one
-     * discontinuity surface is supported for now (initialize() aborts if the mesh
-     * carries more than one). Returns an empty record when there is none.
-     */
-    const DiscontinuityBC& weak_discontinuity() const {
-        return discontinuity_bcs.empty() ? empty_wd_ : discontinuity_bcs.front();
-    }
 
     void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in);
     void prepare_arrays(View<const int,2> h_conn);
@@ -103,7 +97,6 @@ private:
     int physics_id_; // physics id for this boundary condition
     int ncomp_; // number of components for this boundary condition, e.g., 3
     bool need_external_file_ = false; // whether to read boundary condition fields from external file, if false, we will read from the forward wavefield file
-    DiscontinuityBC empty_wd_; // empty record returned by weak_discontinuity() when no discontinuity surface exists
 
     // collect all boundary surface names of one kind, i.e. "<base>" and "<base>_*",
     // sorted so every rank walks them in the same (collective-safe) order

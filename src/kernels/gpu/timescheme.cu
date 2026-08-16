@@ -14,7 +14,7 @@ __global__ void newmark_update_kernel_0(
     Real dt,Real dtover2,
     Real *__restrict u, 
     Real *__restrict v, 
-    Real *__restrict a,
+    const Real *__restrict a,
     int n
 )
 {
@@ -22,14 +22,13 @@ __global__ void newmark_update_kernel_0(
     if(i < n) {
         v[i] += dtover2 * a[i];
         u[i] += dt * v[i];
-        a[i] = (Real)0.0; // reset acceleration for the next stage
     }
 }
 
 __global__ void newmark_update_kernel_1(
     Real dtover2,
     Real *__restrict v, 
-    Real *__restrict a,
+    const Real *__restrict a,
     int n
 )
 {
@@ -68,14 +67,14 @@ __global__ void newmark_implicit_correct_kernel(
 __global__ void RK_update_kernel_1(
     Real dt,
     Real *__restrict y_rk,
-    Real *__restrict dy,
+    Real *__restrict y_rhs,
     Real alpha,
     int n
 )
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if(i < n) {
-        y_rk[i] = alpha * y_rk[i] + dt * dy[i];
+        y_rk[i] = alpha * y_rk[i] + dt * y_rhs[i];
     }
 }
 
@@ -114,7 +113,7 @@ void newmark_update_gpu(
     Real dt,
     View<Real,1> u,
     View<Real,1> v,
-    View<Real,1> a
+    View<const Real,1> a
 )
 {
     int n = static_cast<int>(u.size());
@@ -173,16 +172,16 @@ void newmark_implicit_correct_gpu(
  * @brief apply one low-storage Runge-Kutta (LDDRK) update line, selected by phase (host/OpenMP)
  *
  * Implements one line of the 2N-storage update:
- *   iphase == 1:  y_rk = alpha * y_rk + dt * dy   (residual update)
+ *   iphase == 1:  y_rk = alpha * y_rk + dt * y_rhs   (residual update)
  *   otherwise:    y    = y + beta * y_rk           (solution update)
- * A full RK stage calls this once with iphase=1 (after dy has been recomputed
+ * A full RK stage calls this once with iphase=1 (after y_rhs has been recomputed
  * at the intermediate stage time) and once with iphase=2.
  *
- * @param iphase 1 to update y_rk from dy, otherwise update y from y_rk
+ * @param iphase 1 to update y_rk from y_rhs, otherwise update y from y_rk
  * @param dt time step (may be negative for backward/adjoint time stepping)
  * @param y RK solution vector, shape(n), updated in place when iphase != 1
  * @param y_rk RK residual/work vector, shape(n), updated in place when iphase == 1
- * @param dy right-hand-side (time derivative) evaluated at the current stage, shape(n)
+ * @param y_rhs right-hand-side (time derivative) evaluated at the current stage, shape(n)
  * @param alpha stage coefficient alpha[istage]
  * @param beta stage coefficient beta[istage]
  */
@@ -191,7 +190,7 @@ void RK_update_gpu(
     Real dt,
     View<Real,1> y,
     View<Real,1> y_rk,
-    View<Real,1> dy,
+    View<Real,1> y_rhs,
     Real alpha,
     Real beta
 )
@@ -205,7 +204,7 @@ void RK_update_gpu(
 
     if(iphase == 1) {
         RK_update_kernel_1<<<numBlocks, blockSize, 0, stream>>>(
-            dt, y_rk.data_handle(), dy.data_handle(), alpha, n);
+            dt, y_rk.data_handle(), y_rhs.data_handle(), alpha, n);
     }
     else {
         RK_update_kernel_2<<<numBlocks, blockSize, 0, stream>>>(
