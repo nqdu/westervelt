@@ -32,8 +32,20 @@ jobs:
     name: ${{ matrix.backend }}
 
     steps:
+      # The CUDA job links ~14 GB of toolkit plus fat device-code archives and used
+      # to die with "No space left on device" on the very last links. The hosted
+      # image ships ~25 GB of runtimes this build never touches; drop them first.
+      - name: Free disk space
+        if: ${{ matrix.needs_cuda }}
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/share/boost /usr/share/swift \
+                      "${AGENT_TOOLSDIRECTORY}"
+          sudo docker image prune -af || true
+          df -h /
+
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install system packages
         run: |
@@ -48,6 +60,9 @@ jobs:
 
       - name: Install CUDA toolkit
         if: ${{ matrix.needs_cuda }}
+        env:
+          # apt suffix of the toolkit release, e.g. 12-9 -> /usr/local/cuda-12.9
+          CUDA_APT_VERSION: 12-9
         run: |
           sudo rm -f /etc/apt/sources.list.d/archive_uri-http_developer_download_nvidia_com_compute_cuda_repos_ubuntu2404_x86_64_-noble.list
           sudo rm -f /etc/apt/sources.list.d/cuda-ubuntu2404-x86_64.list
@@ -55,7 +70,13 @@ jobs:
             https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i ${RUNNER_TEMP}/cuda-keyring.deb
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cuda-toolkit-12
+          # Not cuda-toolkit-12: that meta-package drags in cuBLAS/cuFFT/cuSPARSE,
+          # Nsight and the samples, none of which this project links. nvcc plus the
+          # runtime dev package covers everything the build needs, including the
+          # cudadevrt/cudart_static that separable compilation links against.
+          sudo apt-get install -y --no-install-recommends \
+            cuda-nvcc-${CUDA_APT_VERSION} \
+            cuda-cudart-dev-${CUDA_APT_VERSION}
           nvcc_path=$(command -v nvcc || find /usr/local -path '*/bin/nvcc' | head -n 1)
           if [[ -z "${nvcc_path}" ]]; then
             echo "nvcc was not found after installing CUDA toolkit" >&2
@@ -74,6 +95,10 @@ jobs:
 
       - name: Build project
         run: cmake --build build -j$(nproc)
+
+      - name: Report disk usage
+        if: ${{ always() && matrix.needs_cuda }}
+        run: df -h /
 
       - name: Run tests
         if: ${{ matrix.run_tests }}
