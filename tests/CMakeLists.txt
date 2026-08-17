@@ -53,6 +53,12 @@ add_executable(unit_acoustic_physics unit_tests/acoustic_physics.cpp)
 target_link_libraries(unit_acoustic_physics kernels shared GTest::gtest_main)
 add_test(NAME unit_acoustic_physics COMMAND unit_acoustic_physics)
 
+# unit_heat_solver : heat kernel and standalone solver validation
+add_executable(unit_heat_solver unit_tests/heat_solver.cpp)
+target_link_libraries(unit_heat_solver solver kernels database mesh shared
+                      ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} fmt GTest::gtest)
+add_test(NAME unit_heat_solver COMMAND unit_heat_solver)
+
 # --- integration tests ---------------------------------------------------------
 
 # integration_spmat_solvers : CG / GMRES Krylov solvers

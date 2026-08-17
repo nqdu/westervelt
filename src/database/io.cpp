@@ -198,6 +198,8 @@ void MaterialHeat::write_gll() const
 
     // scalars
     fs.put_attr("T0", &T0, 1, group_name);
+    fs.put_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);
+    fs.put_attr("phys_mask", phys_mask.data(), (int)phys_mask.size(), group_name);
     fs.put_var(NAME(nelmnts), &nelmnts, {1});
 
     // heat capacity * density, shape(nelmnts,NGLLEM)
@@ -231,6 +233,8 @@ void MaterialHeat::read_gll()
 
     // scalars
     fs.get_attr("T0", &T0, 1, group_name);
+    fs.get_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);
+    fs.get_attr("phys_mask", phys_mask.data(), (int)phys_mask.size(), group_name);
     fs.get_var(NAME(nelmnts), &nelmnts, {1});
 
     // allocate arrays
@@ -425,6 +429,15 @@ write()
         // check material type
         has_mat[mat_id] = true;
     }
+
+    // heat is not one of the exclusive per-element types, so it is written
+    // separately and flagged separately
+    const bool has_heat = (heat_ != nullptr);
+    if(has_heat) {
+        heat_->rescale(false);
+        heat_->write_gll();
+        heat_->rescale(true);
+    }
     mpi::barrier_all();
 
     // open file
@@ -434,6 +447,7 @@ write()
 
     // write material existence flags
     fs.put_attr("has_material", has_mat, max_size_mat);
+    fs.put_attr("has_heat", &has_heat, 1);
     delete [] has_mat;
 
     // write scale factors
@@ -538,6 +552,8 @@ read()
     const int max_size_mat = static_cast<int>(MaterialType::SIZE);
     bool *has_mat = new bool[max_size_mat]();
     fs.get_attr("has_material", has_mat, max_size_mat);
+    bool has_heat = false;
+    fs.get_attr("has_heat", &has_heat, 1);
 
     // read scale factors
     fs.get_attr("SCALE_RHO", &SCALE_RHO, 1);
@@ -563,13 +579,6 @@ read()
                     this -> add_material(std::move(mat));
                 }
                 break;
-            case static_cast<int>(MaterialType::HEAT):
-                {
-                    // read_gll() reads nelmnts from the file and allocates.
-                    auto mat = std::make_unique<MaterialHeat>();
-                    this -> add_material(std::move(mat));
-                }
-                break;
             case static_cast<int>(MaterialType::POROUS):
                 {
                     // porous material not implemented yet
@@ -581,6 +590,11 @@ read()
         }
     }
 
+    // heat lives outside map_, read_gll() reads nelmnts from the file and allocates
+    if(has_heat) {
+        this -> set_heat_material(std::make_unique<MaterialHeat>());
+    }
+
     // read gll model
     for(auto &mat : map_){
         if(mat == nullptr) continue;
@@ -588,6 +602,10 @@ read()
 
         // what we've read is in physical units, rescale to non-dimensional units
         mat->rescale(true);
+    }
+    if(heat_ != nullptr) {
+        heat_->read_gll();
+        heat_->rescale(true);
     }
     
     // clean up

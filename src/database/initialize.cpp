@@ -334,30 +334,6 @@ apply_scale(Real *value,size_t n, Real scale) {
     }
 };
 
-/**
- * @brief Load the [scaling] block from config.yaml. Missing file or keys fall
- *        back to unit (no-op) scaling so callers never need to guard.
- */
-MaterialScaling read_scaling_from_config()
-{
-    MaterialScaling s;
-    try {
-        YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
-        YAML::Node sc = config["scaling"];
-        if(sc) {
-            if(sc["density"]) s.density = sc["density"].as<Real>();
-            if(sc["modulus"]) s.modulus = sc["modulus"].as<Real>();
-            if(sc["force"])   s.force   = sc["force"].as<Real>();
-            if(sc["cv"])      s.cv      = sc["cv"].as<Real>();
-            if(sc["k"])       s.k       = sc["k"].as<Real>();
-            if(sc["alpha_T"]) s.alpha_T = sc["alpha_T"].as<Real>();
-        }
-    }
-    catch(const std::exception &) {
-        // no config file / no [scaling] section: keep unit scaling (no-op)
-    }
-    return s;
-}
 
 /**
  * @brief rescale solid material properties using config.yaml [scaling].
@@ -456,21 +432,20 @@ get_info(bool disp) const
 }
 
 /**
- * @brief rescale heat material properties using config.yaml [scaling].
+ * @brief rescale heat material properties.
  *
- * Scales from the temperature-scaling factors:
- *   Cv*rho          ~ density * cv
- *   conductivity k  ~ k          (thermal conductivity stored directly, W/m/K)
- * NOTE: verify this matches your intended nondimensionalization scheme.
+ * The conductivity factor is derived, not configured: it is fixed by the
+ * requirement that the heat equation keep its form under the same time scale
+ * the wave solvers use. See heat_scales() and HeatScaling in material.hpp.
  *
  * @param to_nodim if true, physical -> nondimensional, else nondimensional -> physical
  */
 void MaterialHeat::
 rescale(bool to_nodim)
 {
-    const MaterialScaling s = read_scaling_from_config();
-    Real scale_Cvrho = s.density * s.cv;
-    Real scale_kappa = s.k;
+    const HeatScaling h = heat_scales(read_scaling_from_config(), SCALE_LENGTH);
+    Real scale_Cvrho = h.rhocv;
+    Real scale_kappa = h.k;
     if(to_nodim){
         scale_Cvrho = 1. / scale_Cvrho;
         scale_kappa = 1. / scale_kappa;

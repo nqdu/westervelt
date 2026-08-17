@@ -50,6 +50,24 @@ time_scheme_from_string(const std::string &name,bool &ok)
 }
 
 /**
+ * @brief name of TIME_SCHEME, the inverse of time_scheme_from_string()
+ *
+ * Defined next to the parser so the two lists cannot drift. The strings are the
+ * ones the parameter file uses, so what a run prints can be pasted straight
+ * back into simulation.time_scheme.
+ */
+std::string SolverConfig::time_scheme_name() const
+{
+    switch(TIME_SCHEME) {
+        case TimeSchemeOption::NEWMARK:          return "Newmark";
+        case TimeSchemeOption::RK:               return "RK";
+        case TimeSchemeOption::NEWMARK_IMPLICIT: return "NewmarkImplicit";
+        case TimeSchemeOption::CRANK_NICOLSON:   return "CrankNicolson";
+        default:                                 return "unknown";
+    }
+}
+
+/**
  * @brief read paramters from parameter file, regex based
  * 
  * @param par_file parameter file

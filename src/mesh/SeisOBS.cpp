@@ -1,4 +1,5 @@
 #include "mesh/SeisOBS.hpp"
+#include "share/misc/scaling.hpp"
 #include "constants.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
@@ -71,6 +72,9 @@ void SeisOBS:: read()
             else if(src.type == 0) {
                 fs.get_attr("pressure",&src.pressure,1,group_name);
             }
+            else if(src.type == 3) {
+                fs.get_attr("heat_rate",&src.heat_rate,1,group_name);
+            }
             else {
                 throw std::runtime_error("SeisOBS::read error: unknown source type!");
             }
@@ -113,6 +117,10 @@ void SeisOBS:: read()
             else if(src.type == 0) {
                 read_file_param(infile,src.pressure);
             }
+            else if(src.type == 3) {
+                // scalar heat injection rate Q [W]
+                read_file_param(infile,src.heat_rate);
+            }
             else {
                 throw std::runtime_error("SeisOBS::read error: unknown source type!");
             }
@@ -142,6 +150,9 @@ void SeisOBS:: read()
             src.Myy *= factor;
             src.Myz *= factor;
             src.Mzz *= factor;
+        }
+        else if(src.type == 3) {
+            src.heat_rate *= factor;
         }
         else {
             src.pressure *= factor;
@@ -239,6 +250,9 @@ write() const
                 factor = std::max({std::abs(src.Mxx), std::abs(src.Myy), std::abs(src.Mzz),
                                        std::abs(src.Mxy), std::abs(src.Mxz), std::abs(src.Myz)});
             }
+            else if(src.type == 3) {
+                factor = std::abs(src.heat_rate);
+            }
             else {
                 factor = std::abs(src.pressure);
             }
@@ -257,6 +271,8 @@ write() const
             } else if(src.type == 2) {
                 fprintf(fp, "%.17g %.17g %.17g %.17g %.17g %.17g\n", 
                 src.Mxx / factor, src.Myy / factor, src.Mzz / factor, src.Myz / factor, src.Mxz / factor, src.Mxy / factor);
+            } else if(src.type == 3) {
+                fprintf(fp, "%.17g\n", src.heat_rate / factor);
             } else {
                 fprintf(fp, "%.17g\n", src.pressure / factor);
             }
@@ -362,6 +378,8 @@ uint64_t SeisOBS::get_hash() const
             hash_double(hash, src.Myy);
             hash_double(hash, src.Myz);
             hash_double(hash, src.Mzz);
+        } else if(src.type == 3) {
+            hash_double(hash, src.heat_rate);
         } else {
             hash_double(hash, src.pressure);
         }
@@ -735,13 +753,21 @@ locate_sources_(const Mesh &mesh,bool print_info)
         // material type of the element containing this source
         int phy_type = mesh.elem_mat_type[ielem_src];
         int type = seisrcs[ie].type;
-        if(phy_type == static_cast<int>(MaterialType::FLUID) && type > 1) {
-            mpi::abort_rank(myrank,"acoustic source can only with pressure/force source type");
-        }
-        if(phy_type == static_cast<int>(MaterialType::SOLID) && (type != 1) && (type != 2) ) {
-            std::string info = "elastic source can only with force/moment source type, now type = "
-                                + std::to_string(type);
-            mpi::abort_rank(myrank,info);
+
+        // A heat source (type 3) is a scalar injection into the temperature
+        // equation, which is solved over whichever mechanical regions the user
+        // selects, so it is legal in any element type and skips the mechanical
+        // checks below. The mechanical solvers reject it in turn.
+        const bool is_heat = (type == 3);
+        if(!is_heat) {
+            if(phy_type == static_cast<int>(MaterialType::FLUID) && type > 1) {
+                mpi::abort_rank(myrank,"acoustic source can only with pressure/force source type");
+            }
+            if(phy_type == static_cast<int>(MaterialType::SOLID) && (type != 1) && (type != 2) ) {
+                std::string info = "elastic source can only with force/moment source type, now type = "
+                                    + std::to_string(type);
+                mpi::abort_rank(myrank,info);
+            }
         }
 
         std::array<double,NGLLEM*NDIM> temp{};
@@ -767,6 +793,17 @@ locate_sources_(const Mesh &mesh,bool print_info)
                 Mxz,Myy,Myz,Mzz,
                 mesh,temp.data()
             );
+        }
+        else if(type == 3) {
+            // Scalar heat injection rate Q [W]. The weight is Q*l_q(x_s), the
+            // discrete delta -- the same shape as the pressure source but with
+            // no sign flip, since the heat solver's force_ already holds the
+            // full right-hand side -K*theta + F. SCALE_Q is derived, not
+            // configured, see share/misc/scaling.hpp.
+            const HeatScaling hs = heat_scales(read_scaling_from_config(),
+                                               mesh.SCALE_LENGTH);
+            double q = seisrcs[ie].heat_rate / hs.Q;
+            add_single_force(1,&evtinfo(ie,2),&q,temp.data());
         }
         else {
             // pressure source
@@ -826,6 +863,10 @@ locate_sources_(const Mesh &mesh,bool print_info)
                             fmt::print(fp, "components: Mxx = {} Mxy = {} Mxz = {} Myy = {} Myz = {} Mzz = {}\n",
                                        seisrcs[ie].Mxx, seisrcs[ie].Mxy, seisrcs[ie].Mxz,
                                        seisrcs[ie].Myy, seisrcs[ie].Myz, seisrcs[ie].Mzz);
+                        }
+                        else if(seisrcs[ie].type == 3) {
+                            fmt::print(fp, "source is heat source\n");
+                            fmt::print(fp, "component: heat rate = {} W\n", seisrcs[ie].heat_rate);
                         }
                         else {
                             fmt::print(fp, "source is pressure source\n");
@@ -985,7 +1026,7 @@ locate_receivers_(const Mesh &mesh,bool print_info)
  * @return int number of local events in this material
  */
 int SeisOBS::
-get_local_evts_count(const Mesh &mesh,int media_type) const
+get_local_evts_count(const Mesh &mesh,int media_type,bool heat_sources) const
 {
     int myrank = mpi::rank();
 
@@ -997,6 +1038,7 @@ get_local_evts_count(const Mesh &mesh,int media_type) const
     int nevts_loc = 0;
     for(int ie = 0; ie < nevts; ie ++) {
         if(evts_ranks[ie] != myrank) continue;
+        if((seisrcs[ie].type == 3) != heat_sources) continue;
         int ielem = evts_map[ie];
         bool is_in_media = (ielem >= offset) && (ielem < offset + nelem_media);
         if(!is_in_media) continue;
@@ -1048,7 +1090,8 @@ locate_sources_in_material(
     View<int,1> evts_map_out,
     Real &t0,
     View<Real, 3> stf_func,
-    View<Real, 3> evts_terms_out
+    View<Real, 3> evts_terms_out,
+    bool heat_sources
 ) const
 {
     using namespace constants;
@@ -1063,6 +1106,7 @@ locate_sources_in_material(
     evts_index_glob.reserve(nevts);
     for(int ie = 0; ie < nevts; ie ++) {
         if(evts_ranks[ie] != myrank) continue;
+        if((seisrcs[ie].type == 3) != heat_sources) continue;
         int ielem = evts_map[ie];
         bool is_in_media = (ielem >= offset) && (ielem < offset + nelem_media);
         if(!is_in_media) continue;

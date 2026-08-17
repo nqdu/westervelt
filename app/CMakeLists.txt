@@ -36,6 +36,10 @@ target_link_libraries(xfwd_el solver kernels database mesh shared ${EXTERNAL_LIB
 add_executable(xfwd_ac xfwd_ac.cpp)
 target_link_libraries(xfwd_ac solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
+# xfwd_heat: forward heat conduction modeling
+add_executable(xfwd_heat xfwd_heat.cpp)
+target_link_libraries(xfwd_heat solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
 # xasi: ASI modeling
 add_executable(xasi xasi.cpp)
 target_link_libraries(xasi solver kernels database mesh shared ${EXTERNAL_LIBS} )

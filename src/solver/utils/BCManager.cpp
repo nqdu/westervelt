@@ -17,7 +17,8 @@ namespace WaveSem3D
 
 void BoundaryBCBase ::
 initialize(const std::string &name_in, const BoundaryFaces &bdry_in,
-            int physics_id, int ncomp_in, int nt, int nt_dump)
+            int physics_id, int ncomp_in, int nt, int nt_dump,
+            const uint8_t *enable_phys)
 {
     // read nt/nt_dump from for this boundary condition
     using namespace constants;
@@ -27,8 +28,27 @@ initialize(const std::string &name_in, const BoundaryFaces &bdry_in,
     nt_ = nt;
     nt_dump_ = nt_dump;
     bdry_ptr = &bdry_in;
-    face_start = bdry_in.face_ptr[physics_id];
-    nfaces = bdry_in.face_ptr[physics_id + 1] - face_start;
+    face_ranges.clear();
+    nfaces = 0;
+    if(physics_id == PHYSICS_ID_GLOBAL) {
+        // this solver spans every enabled material type rather than one of them,
+        // so its faces are the union of theirs
+        const int nphys = static_cast<int>(MaterialType::SIZE);
+        for(int iph = 0; iph < nphys; ++iph) {
+            if(enable_phys != nullptr && enable_phys[iph] == 0) continue;
+            const int start = bdry_in.face_ptr[iph];
+            const int count = bdry_in.face_ptr[iph + 1] - start;
+            if(count > 0) {
+                face_ranges.emplace_back(start, count);
+                nfaces += count;
+            }
+        }
+        face_start = face_ranges.empty() ? 0 : face_ranges.front().first;
+    } else {
+        face_start = bdry_in.face_ptr[physics_id];
+        nfaces = bdry_in.face_ptr[physics_id + 1] - face_start;
+        if(nfaces > 0) face_ranges.emplace_back(face_start, nfaces);
+    }
     int nfaces_all = 0;
     mpi::allreduce(&nfaces, &nfaces_all, 1, MPI_SUM);
 
@@ -80,7 +100,8 @@ collect_bc_names_(const std::string &base) const
  * @param ncomp_in      Number of components for this boundary condition, e.g., 3 for 3D vector field
  */
 void BCManager::
-initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in)
+initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in,
+           const uint8_t *enable_phys)
 {
     // load module 
     using namespace constants;
@@ -91,6 +112,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     save_fwd_ = save_fwd_in;
     ncomp_ = ncomp_in;
     physics_id_ = physics_id;
+    for(size_t i = 0; i < enable_phys_.size(); ++i) {
+        enable_phys_[i] = enable_phys != nullptr ? enable_phys[i] : mesh.has_material[i];
+    }
 
     // print info
     int myrank = mpi::rank();
@@ -117,8 +141,12 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     };
 
 
-    // get suffix for current physics_id, and get the filename for boundary condition fields
-    std::string suffix = "_" + IO::PHYSICS_SUFFIX[physics_id_];
+    // get suffix for current physics_id, and get the filename for boundary condition fields.
+    // PHYSICS_ID_GLOBAL is not indexable into PHYSICS_SUFFIX -- it spans every type
+    // rather than being one of them -- so it carries its own name.
+    std::string suffix = "_" + (physics_id_ == PHYSICS_ID_GLOBAL
+                                    ? IO::HEAT_SUFFIX
+                                    : IO::PHYSICS_SUFFIX[physics_id_]);
 
     // get flag if we need to open the file
     bool need_open_file = false;
@@ -187,7 +215,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
         // init
         DirichletBC bc;
-        bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_);
+        bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_, enable_phys_.data());
         if(!bc.is_enabled) continue; // no face of this physics on that surface
 
         // get filename and check if the file exists
@@ -218,7 +246,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
         // init
         NeumannBC bc;
-        bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_);
+        bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_, enable_phys_.data());
         if(!bc.is_enabled) continue;
 
         if(need_open_file) {
@@ -246,7 +274,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
         // init
         DiscontinuityBC bc;
-        bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_);
+        bc.initialize(bc_name, bdry, physics_id_, ncomp_, nt_, nt_dump_, enable_phys_.data());
         if(!bc.is_enabled) continue;
 
         // the strain/displacement kernels take a single weak discontinuity record
@@ -287,13 +315,25 @@ prepare_fixed_bc_(View<const int,2> h_conn)
     using namespace constants;
 
     // find max in h_conn to get the number of nodes
-    int offset = mesh_->elem_offset[physics_id_];
-    int nspec = mesh_->elem_counts[physics_id_];
-    if(physics_id_ > (int)MaterialType::POROUS) { 
-        // heat covers the whole mesh, so we need to use the whole mesh to find the max in h_conn
-        offset = 0;
-        nspec = mesh_->nelmnts;
-    }
+    const bool is_global = (physics_id_ == PHYSICS_ID_GLOBAL);
+    int offset = is_global ? 0 : mesh_->elem_offset[physics_id_];
+    int nspec = is_global ? mesh_->nelmnts : mesh_->elem_counts[physics_id_];
+    auto is_active_element = [&](int ielem) {
+        if(!is_global) {
+            return ielem >= offset && ielem < offset + nspec;
+        }
+        // spans every enabled material type, so an element is active if any of
+        // them owns it
+        const int nphys = static_cast<int>(MaterialType::SIZE);
+        for(int iph = 0; iph < nphys; ++iph) {
+            if(enable_phys_[iph] == 0) continue;
+            const int start = mesh_->elem_offset[iph];
+            const int count = mesh_->elem_counts[iph];
+            if(ielem >= start && ielem < start + count) return true;
+        }
+        return false;
+    };
+
     int ndof = 0;
     for(int i = 0; i < nspec; i ++) {
         for(int j = 0; j < NGLLEM; j ++) {
@@ -321,8 +361,8 @@ prepare_fixed_bc_(View<const int,2> h_conn)
             auto &bdry = bs_all.at(name);
             for(int iface = 0; iface < bdry.nfaces; iface ++) {
                 int ielem = bdry.face_ielem(iface);
-                if(ielem < offset || ielem >= offset + nspec) {
-                    continue; // skip if the element is not in this physics batch
+                if(!is_active_element(ielem)) {
+                    continue;
                 }
                 int ispec = ielem - offset;
                 for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
@@ -528,22 +568,32 @@ apply_dirichlet(
     View<Real,2> field, View<const int,2> conn,
     int deriv)
 {
-    // get offset
-    int offset = mesh_->elem_offset[physics_id_];
+    // a global-domain solver indexes its field over the whole mesh, so no offset
+    int offset = physics_id_ == PHYSICS_ID_GLOBAL ? 0 : mesh_->elem_offset[physics_id_];
 
-    // apply every dirichlet boundary condition to the field
     for(const auto &bc : dirichlet_bcs) {
-        if(bc.nfaces <= 0) continue; // nothing on this rank
+        if(bc.nfaces <= 0) continue;
         auto &bdry = *bc.bdry_ptr;
+        const auto bc_field = (deriv == 0) ? bc.u : (deriv == 1) ? bc.v : bc.a;
 
-        kernels::apply_dirichlet_bc(
-            bc.face_start, bc.nfaces, offset,
-            ncomp_, bdry.face_ielem,
-            bdry.gll_nodes, conn,
-            (deriv == 0) ? bc.u : (deriv == 1) ? bc.v : bc.a,
-            field,
-            gpu::GPU_MODE
-        );
+        int bc_face_offset = 0;
+        for(const auto &range : bc.face_ranges) {
+            const int face_start = range.first;
+            const int nfaces = range.second;
+            if(nfaces <= 0) continue;
+            View<const Real,3> bc_view(
+                bc_field.data_handle() + static_cast<int64_t>(bc_face_offset) * constants::NGLLSF * ncomp_,
+                nfaces, constants::NGLLSF, ncomp_);
+            kernels::apply_dirichlet_bc(
+                face_start, nfaces, offset,
+                ncomp_, bdry.face_ielem,
+                bdry.gll_nodes, conn,
+                bc_view,
+                field,
+                gpu::GPU_MODE
+            );
+            bc_face_offset += nfaces;
+        }
     }
 }
 
@@ -551,22 +601,31 @@ void BCManager::
 apply_neumann(
     View<Real,2> field, View<const int,2> conn)
 {
-    // get offset
-    int offset = mesh_->elem_offset[physics_id_];
+    // a global-domain solver indexes its field over the whole mesh, so no offset
+    int offset = physics_id_ == PHYSICS_ID_GLOBAL ? 0 : mesh_->elem_offset[physics_id_];
 
-    // apply every neumann boundary condition to the field
     for(const auto &bc : neumann_bcs) {
-        if(bc.nfaces <= 0) continue; // nothing on this rank
+        if(bc.nfaces <= 0) continue;
         auto &bdry = *bc.bdry_ptr;
 
-        kernels::apply_traction_bc(
-            bc.face_start, bc.nfaces, offset,
-            ncomp_, bdry.d_face_ielem,
-            bdry.d_gll_nodes, bdry.d_jacoSFw, conn,
-            bc.traction,
-            field,
-            gpu::GPU_MODE
-        );
+        int bc_face_offset = 0;
+        for(const auto &range : bc.face_ranges) {
+            const int face_start = range.first;
+            const int nfaces = range.second;
+            if(nfaces <= 0) continue;
+            View<const Real,3> traction_view(
+                bc.traction.data_handle() + static_cast<int64_t>(bc_face_offset) * constants::NGLLSF * ncomp_,
+                nfaces, constants::NGLLSF, ncomp_);
+            kernels::apply_traction_bc(
+                face_start, nfaces, offset,
+                ncomp_, bdry.d_face_ielem,
+                bdry.d_gll_nodes, bdry.d_jacoSFw, conn,
+                traction_view,
+                field,
+                gpu::GPU_MODE
+            );
+            bc_face_offset += nfaces;
+        }
     }
 }
 
@@ -578,6 +637,19 @@ apply_fixed(
 
     kernels::apply_dirichlet_zero(
         fixed_bc_nodes,
+        field,
+        gpu::GPU_MODE
+    );
+}
+
+void BCManager::
+apply_identity(View<const Real,2> source, View<Real,2> field)
+{
+    if(fixed_bc_nodes.extent(0) <= 0) return;
+
+    kernels::apply_dirichlet_identity(
+        fixed_bc_nodes,
+        source,
         field,
         gpu::GPU_MODE
     );

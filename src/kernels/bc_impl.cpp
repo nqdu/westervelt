@@ -21,8 +21,13 @@ void apply_dirichlet_zero_gpu(
     View<Real,2> field);
 
 /**
- * @brief GPU counterpart of apply_dirichlet_bc(); see bc_impl.cpp for details.
+ *  GPU counterpart of apply_dirichlet_identity(); see bc_impl.cpp for details.
  */
+void apply_dirichlet_identity_gpu(
+    View<int,1> fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field);
+
 void apply_dirichlet_bc_gpu(
     int iface_start,int nfaces,int elem_offset,int ncomp,
     View<const int,1> faces,
@@ -102,6 +107,33 @@ void apply_dirichlet_zero(
         }
     }
 
+}
+
+
+
+/**
+ * @brief Apply identity rows on constrained nodes for matrix-free operators.
+ */
+void apply_dirichlet_identity(
+    View<int,1> fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field,bool gpu_mode)
+{
+    const int ntotal = fixed_bc_nodes.extent(0);
+    const int ncomp = field.extent(1);
+    if (ntotal <= 0) return;
+
+    if(gpu_mode) {
+        kernels::apply_dirichlet_identity_gpu(fixed_bc_nodes, source, field);
+        return;
+    }
+
+    for (int idx = 0; idx < ntotal; ++idx) {
+        const int inode = fixed_bc_nodes(idx);
+        for (int d = 0; d < ncomp; ++d) {
+            field(inode, d) = source(inode, d);
+        }
+    }
 }
 
 /**
@@ -352,6 +384,12 @@ void apply_discontinuity_bc(
 #ifndef USE_GPU
 void apply_dirichlet_zero_gpu(
     View<int,1> fixed_bc_nodes,
+    View<Real,2> field)
+{}
+
+void apply_dirichlet_identity_gpu(
+    View<int,1> fixed_bc_nodes,
+    View<const Real,2> source,
     View<Real,2> field)
 {}
 

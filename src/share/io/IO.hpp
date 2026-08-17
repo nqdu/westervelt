@@ -8,6 +8,8 @@
 #include <sstream>
 
 #include <unordered_set>
+#include <string>
+#include <vector>
 
 namespace WaveSem3D {
 
@@ -51,7 +53,10 @@ const inline std::unordered_set<std::string> VALID_MATERIAL_NAMES = {
         "c55", "c56",
         "c66",
         "Qk",
-        "Qm"
+        "Qm",
+        // heat, written by MaterialHeat only
+        "rhocv",
+        "kx", "ky", "kz"
     };
 
 // supported boundary condition types
@@ -64,20 +69,24 @@ const inline std::unordered_set<std::string> VALID_BC_NAMES = {
     "robin",
 };
 
-// supported physics types
+// supported physics types, indexed by MaterialType
 const inline std::vector<std::string> PHYSICS_SUFFIX = {
     "ac",
     "el",
-    "poro",
-    "heat"
+    "poro"
 };
 
 const inline std::vector<std::string> PHYSICS_NAMES = {
     "acoustic",
     "elastic",
-    "poroelastic",
-    "heat"
+    "poroelastic"
 };
+
+// Heat is not a MaterialType (it owns no elements, see mesh/MaterialType.hpp),
+// so it cannot be indexed out of the tables above. Its output filenames use
+// these standalone names instead.
+const inline std::string HEAT_SUFFIX = "heat";
+const inline std::string HEAT_NAME = "heat";
 
 
 // useful functions

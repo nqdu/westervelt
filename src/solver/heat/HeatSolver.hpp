@@ -6,6 +6,13 @@
 #include "database/database.hpp"
 #include "solver/utils/config.hpp"
 #include "solver/utils/PhysicsHalo.hpp"
+#include "solver/utils/BCManager.hpp"
+#include "mesh/SeisOBS.hpp"
+
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace WaveSem3D
 {
@@ -23,12 +30,17 @@ public:
     View<const Real,1> temperature_;
     View<const Real,3> conductivity_; // shape(nelmnts,NDIM,NGLLEM)
     View<const Real,1> rmass_; // mass matrix for heat equation, shape(ndof)
+    mutable View<Real,1> mass_workspace_; // workspace for M*x, shape(ndof)
     const uint8_t *enable_phys_; // masks for each physics type, shape(MaterialType::SIZE)
     Real dt_; // time step size
+    View<int,2> conn_;
+    BCManager *bc_ptr_ = nullptr;
 
     mutable PhysicsHalo *halo_ptr; // halo for heat equation, used for MPI communication
 
-    void initialize(Real dt, View<const Real,1> rmass, std::unique_ptr<PhysicsHalo> halo);
+    void initialize(Real dt, View<const Real,1> rmass,
+                    const uint8_t *enable_phys, PhysicsHalo *halo,
+                    View<int,2> conn, BCManager *bc_ptr);
     void set_vars(View<const Real,1> temperature,
                   View<const Real,3> conductivity) {
         temperature_ = temperature;
@@ -36,6 +48,12 @@ public:
     }
 
     virtual void Adotx(View<const Real,1> x, View<Real,1> y) const override; // y = A * x
+
+    // assemble a nodal field across ranks, matching AcousticSolver/ElasticSolver.
+    // Takes the field because Adotx() assembles its output y, not a member.
+    // Both are no-ops without a halo.
+    void exchange_send(View<Real,1> field) const;
+    void exchange_recv(View<Real,1> field) const;
 };
 
 class HeatSolver
@@ -55,12 +73,33 @@ public:
     View<int,2> conn; // connectivity for heat equation, copy from mesh.conn, shape(nelmnts,NGLLEM)
     View<Real,1> theta; // perturbation of temperature field (theta = T - T0) shape(ndof)
 
+    int nevts = 0; // number of local heat sources
+    Real t0 = 0; // source time-function reference time
+    View<int,1> evts_elemnts; // whole-mesh element id for each source, shape(nevts)
+    View<Real,3> evts_terms; // source spatial weights, shape(nevts,1,NGLLEM)
+    View<Real,3> stf_func; // source time functions, shape(nevts,1,nstep)
+
+    std::vector<std::string> recv_names; // receiver names, shape(nrecvs)
+    int nrecvs = 0; // number of local heat receivers
+    View<int,1> recv_elemnts; // whole-mesh receiver element ids, shape(nrecvs)
+    View<Real,2> recv_terms; // receiver interpolation weights, shape(nrecvs,NGLLEM)
+    View<Real,3> seismo_theta; // receiver theta time series, shape(nstep,nrecvs,1)
+
 
 public:
     HeatSolver(const Mesh &mesh, const MaterialDatabase &db);
 
+    // solver configuration, read from config.yaml [simulation]. dt/nstep above
+    // are copies of param.dt/param.nt, kept because the kernels take them
+    // directly.
+    SolverConfig param;
+
     // configs
-    void build(const Mesh *mesh_in, const MaterialDatabase *matdb_in);
+    void build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
+               const SolverConfig &param_in);
+
+    // one time step with whichever scheme param.TIME_SCHEME selects
+    void iterate_time_dispatch(int it,bool interp_seismograms = false);
 
     // iterate for one time step, forward Euler scheme
     void iterate_time(int it,bool interp_seismograms = false);
@@ -68,7 +107,33 @@ public:
     // iterate for one time step with Crank-Nicolson scheme
     void iterate_time_cn(int it,bool interp_seismograms = false);
 
+    View<const Real,1> mass() const { return rmass_; }
+
     void initialize();
+
+    void setup_sources_receivers(const SeisOBS &system);
+    void compute_seismograms(int it);
+
+    // time loop, seismograms, snapshots and progress reporting
+    void forward_simulation();
+
+    // CG iterations taken by the last Crank-Nicolson step. The operator
+    // C + dt/2 K is solved unpreconditioned, so this is the dominant cost of an
+    // implicit run and worth watching when a run feels slow.
+    int cg_iters_last = 0;
+
+    // report the diffusion number and, for the explicit scheme, refuse to run
+    // past its stability limit
+    void check_simu_parameters() const;
+
+    // largest |theta| anywhere, reduced across ranks
+    Real check_stability() const;
+
+    // outputs
+    void write_seismograms() const;
+    void write_snapshot(int it);
+    void assemble_global_field(const std::string &name, Real *glob_field) const;
+    void finalize();
 
 private:
     const Mesh *mesh_ = nullptr;
@@ -86,12 +151,30 @@ private:
     // halo for heat equation, used for MPI communication
     std::unique_ptr<PhysicsHalo> halo_ptr_;
 
+    // boundary conditions for heat equation
+    std::unique_ptr<BCManager> bc_ptr_;
+
     // forces for K * T 
     View<Real,1> force_; // forces for K * T, shape(ndof)
+    View<Real,1> rhs_; // Crank-Nicolson right-hand side, shape(ndof)
 
 
     // functions
+    // Assemble -K_theta*theta into force_ for one element batch, mirroring
+    // ElasticSolver::compute_forces: send_stage picks the MPI-boundary batch so the
+    // halo exchange can overlap the inner one, and carries the heat loads (Neumann
+    // flux and sources) so they land before the exchange assembles them. Accumulates,
+    // so force_ must be zeroed before the first call.
+    void compute_forces(Real t, bool send_stage);
     void initialize_mass_matrix_();
+    void add_source_terms_(View<Real,1> field, Real t);
+
+    // assemble a nodal field across ranks, matching AcousticSolver/ElasticSolver.
+    // Takes the field because both the explicit and the Crank-Nicolson step
+    // assemble force_ while SpMatOpHeat assembles its own output. No-ops
+    // without a halo.
+    void exchange_send(View<Real,1> field);
+    void exchange_recv(View<Real,1> field);
 };
 
 } // namespace WaveSem3D

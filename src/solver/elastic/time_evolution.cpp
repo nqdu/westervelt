@@ -179,6 +179,11 @@ forward_simulation()
     int myrank = mpi::rank();
     auto start = std::chrono::steady_clock::now();
 
+    if(myrank == 0) {
+        fmt::print("\ntime scheme: {}, nt = {}, dt = {}\n",
+                   param.time_scheme_name(), nt, param.dt);
+    }
+
     // now iterate to solve wave equation
     for(int it = 0; it < nt; it++) {        // save snapshot
 

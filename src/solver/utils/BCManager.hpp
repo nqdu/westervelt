@@ -2,7 +2,11 @@
 #define _WAVESEM_SOLVER_BC_MANAGER_HPP
 
 #include "mesh/Mesh.hpp"
+#include "mesh/MaterialType.hpp"
 #include "share/io/WavefieldIO.hpp"
+
+#include <array>
+#include <utility>
 
 namespace WaveSem3D
 {
@@ -12,6 +16,7 @@ struct BoundaryBCBase {
     std::string name; // name of the boundary surface in Mesh::boundary_surfaces, e.g. "dirichlet_top"
     const BoundaryFaces *bdry_ptr = nullptr; // pointer to the boundary faces for this boundary condition
     int face_start= 0, nfaces= 0; // starting face index and number of faces for this boundary condition
+    std::vector<std::pair<int,int>> face_ranges; // compact list of (face_start, nfaces) ranges
     int ncomp = 0; // number of components for this boundary condition, e.g., 3 for 3D vector field
     bool is_enabled = false; // whether this boundary condition is enabled
     std::unique_ptr<WavefieldIO> io_ptr = nullptr; // WavefieldIO object for this boundary condition
@@ -24,7 +29,8 @@ struct BoundaryBCBase {
     BoundaryBCBase& operator=(BoundaryBCBase&&) noexcept = default;
 
     void initialize(const std::string &name_in, const BoundaryFaces &bdry_in,
-                    int physics_id, int ncomp_in, int nt, int nt_dump);
+                    int physics_id, int ncomp_in, int nt, int nt_dump,
+                    const uint8_t *enable_phys = nullptr);
 
 private:
     int nt_ = 0, nt_dump_ = 0; // number of time steps and dump interval for this boundary condition
@@ -80,12 +86,14 @@ struct BCManager {
     BCManager() = default;
     ~BCManager() = default;
 
-    void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in);
+    void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in,
+                    const uint8_t *enable_phys = nullptr);
     void prepare_arrays(View<const int,2> h_conn);
     void read();
     void apply_dirichlet(View<Real,2> field, View<const int,2> conn, int deriv=0);
     void apply_neumann(View<Real,2> field, View<const int,2> conn);
     void apply_fixed(View<Real,2> field, View<const int,2> conn);
+    void apply_identity(View<const Real,2> source, View<Real,2> field);
     void apply_discontinuity_force(View<const Real,2> xrho,View<Real,2> field, View<const int,2> conn);
 
 private:
@@ -97,6 +105,7 @@ private:
     int physics_id_; // physics id for this boundary condition
     int ncomp_; // number of components for this boundary condition, e.g., 3
     bool need_external_file_ = false; // whether to read boundary condition fields from external file, if false, we will read from the forward wavefield file
+    std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> enable_phys_{};
 
     // collect all boundary surface names of one kind, i.e. "<base>" and "<base>_*",
     // sorted so every rank walks them in the same (collective-safe) order

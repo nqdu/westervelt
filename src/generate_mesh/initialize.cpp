@@ -570,7 +570,7 @@ create_material_tables_()
         type = matdef["type"].as<int>();
 
         // check type
-        if(type < 0 || type > (int)MaterialType::SIZE){
+        if(type < 0 || type >= (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }

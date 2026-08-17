@@ -270,13 +270,112 @@ interp_acoustic_model(const std::string &tomo_file,
 }
 
 /**
+ * @brief read a heat tomography model and interpolate over specific elements
+ *
+ * File layout, one ".heat" sibling per mechanical tomography file:
+ *
+ *     xmin xmax ymin ymax zmin zmax
+ *     nx ny nz
+ *     3  aniso_k                     <- tag 3 = heat, aniso_k = 0/1
+ *     x y z  rhocv  k                (aniso_k = 0)
+ *     x y z  rhocv  kx ky kz         (aniso_k = 1)
+ *
+ * rhocv is the volumetric heat capacity rho*cv (J/m^3/K) given directly rather
+ * than as rho and cv separately: when heat is used as a smoothing operator it is
+ * a fictitious weight (rhocv = 1, k = sigma^2/2 gives a Gaussian of width sigma),
+ * not a physical density, so inheriting the mechanical rho would be wrong.
+ *
+ * Heat arrays span every element, so they are indexed by the global local
+ * element id with no material offset.
+ *
+ * @param tomo_file path to the heat tomography model
+ * @param mesh Mesh class
+ * @param mat heat material to fill
+ * @param interp_this_elem if true, interpolate on this element
+ */
+static void
+interp_heat_model(const std::string &tomo_file,
+                  const Mesh &mesh,
+                  MaterialHeat &mat,
+                  const bool * interp_this_elem)
+{
+    double xmin,xmax,ymin,ymax,zmin,zmax;
+    int nx,ny,nz,aniso_k;
+
+    // read meta data and compute coordinate system
+    read_tomo_header(tomo_file,mesh.SCALE_LENGTH,xmin,xmax,ymin,ymax,zmin,zmax,nx,ny,nz,aniso_k);
+
+    // compute coordinates
+    std::vector<double> cordx(nx),cordy(ny),cordz(nz);
+    for(int ix = 0; ix < nx; ix++) cordx[ix] = xmin + (xmax - xmin) /(nx-1) * ix;
+    for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
+    for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
+
+    // allocate space for tomo model: rhocv + (1 or 3) conductivity components
+    const int nk = aniso_k ? 3 : 1;
+    int size = nz * ny * nx;
+    int npars = 1 + nk;
+    std::vector<double> model(npars*size);
+    read_model_tomo(tomo_file,npars,size,model.data());
+
+    // get min and max params, to clamp the interpolant the same way the
+    // mechanical models do
+    auto row_minmax = [&](int row, double &vmin, double &vmax) {
+        vmin = std::numeric_limits<double>::infinity();
+        vmax = -std::numeric_limits<double>::infinity();
+        for(int idx = 0; idx < size; idx ++) {
+            double v = model[row * size + idx];
+            vmin = std::min(vmin, v);
+            vmax = std::max(vmax, v);
+        }
+    };
+
+    double rhocv_min, rhocv_max;
+    row_minmax(0, rhocv_min, rhocv_max);
+    double k_min[3], k_max[3];
+    for(int d = 0; d < nk; d ++) {
+        row_minmax(1 + d, k_min[d], k_max[d]);
+    }
+
+    // now loop each element
+    for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
+        if(interp_this_elem[ielem] == false) continue;
+        for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
+            int inode = mesh.conn(ielem,igll3);
+            Real x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
+            Real z = mesh.globcoord(inode,2);
+
+            double rhocv = trilinear_interp(
+                model.data() + 0 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,
+                x,y,z
+            );
+            mat.Cvxrho(ielem,igll3) = set_params(rhocv,rhocv_min,rhocv_max);
+
+            for(int d = 0; d < constants::NDIM; d ++) {
+                // isotropic files carry one column, reused on all three axes
+                const int row = aniso_k ? d : 0;
+                double kd = trilinear_interp(
+                    model.data() + (1 + row) * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,
+                    x,y,z
+                );
+                mat.xkappa_T(ielem,d,igll3) = set_params(kd,k_min[row],k_max[row]);
+            }
+        }
+    }
+}
+
+/**
  * @brief read elastic isotropic tomography model and interpolate over specific elements
- * 
+ *
  * @param tomo_file path to tomography model
  * @param mesh Mesh class
- * @param interp_this_elem if true, interpolate on this element 
+ * @param interp_this_elem if true, interpolate on this element
  */
-static void 
+static void
 interp_iso_model(
     const std::string &tomo_file,
     const Mesh &mesh,
@@ -665,6 +764,32 @@ interp_from_external_file(
     else {
         throw std::runtime_error("MaterialDatabase::interp_from_external_file error: unsupported intp_flag " + std::to_string(intp_flag));
     }
+}
+
+/**
+ * @brief interpolate heat properties from one ".heat" tomography file
+ * @param mesh Mesh class
+ * @param filename heat tomography file
+ * @param interp_me shape(nelmnts), if true, interpolate on this element
+ */
+void MaterialDatabase::
+interp_heat_from_external_file(
+    const Mesh &mesh,
+    const std::string &filename,
+    const bool* interp_me
+)
+{
+    if(heat_ == nullptr) {
+        throw std::runtime_error(
+            "MaterialDatabase::interp_heat_from_external_file error: no heat material"
+        );
+    }
+
+    if(mpi::rank() == 0){
+        fmt::print("\ninterpolating heat properties from file: {} ...\n",filename);
+    }
+
+    interp_heat_model(filename, mesh, *heat_, interp_me);
 }
 
 } // namespace WaveSem3D

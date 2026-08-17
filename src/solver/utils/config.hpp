@@ -19,7 +19,7 @@ enum class TimeSchemeOption {
     NEWMARK = 1,      // explicit Newmark
     RK,               // low-storage Runge-Kutta
     NEWMARK_IMPLICIT, // not wired into the solvers yet
-    CRANK_NICOLSON,   // not wired into the solvers yet
+    CRANK_NICOLSON,   // heat solver only
     SIZE
 };
 
@@ -65,6 +65,10 @@ struct SolverConfig
     void compute_ntsamp();
     void check() const;
     void initialize();
+
+    // Name of TIME_SCHEME, as spelled in simulation.time_scheme. Each forward
+    // simulation prints this before its time loop.
+    std::string time_scheme_name() const;
 
     Real get_stf_by_interp(Real t, const Real *__restrict wvlet) const;
 };

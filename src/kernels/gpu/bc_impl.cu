@@ -53,6 +53,45 @@ void apply_dirichlet_zero_gpu(
 }
 
 // ---------------------------------------------------------------------------
+//  apply_dirichlet_identity_gpu — constrained matrix rows as identity
+// ---------------------------------------------------------------------------
+namespace {
+__global__ void apply_dirichlet_identity_kernel(
+    int ntotal, int ncomp,
+    const int * __restrict__ fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field
+)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= ntotal) return;
+
+    const int inode = fixed_bc_nodes[idx];
+    for (int d = 0; d < ncomp; ++d) {
+        field(inode, d) = source(inode, d);
+    }
+}
+} // anonymous namespace
+
+void apply_dirichlet_identity_gpu(
+    View<int,1> fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field)
+{
+    const int ntotal = static_cast<int>(fixed_bc_nodes.extent(0));
+    const int ncomp  = static_cast<int>(field.extent(1));
+    if (ntotal <= 0) return;
+
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    apply_dirichlet_identity_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
+        ntotal, ncomp,
+        fixed_bc_nodes.data_handle(),
+        source,
+        field
+    );
+}
+
+// ---------------------------------------------------------------------------
 //  apply_dirichlet_bc_gpu — impose prescribed Dirichlet values
 // ---------------------------------------------------------------------------
 namespace {

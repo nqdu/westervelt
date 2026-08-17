@@ -4,6 +4,7 @@ file(GLOB SOURCE CONFIGURE_DEPENDS
     "utils/*.cpp"
     "elastic/*.cpp"
     "acoustic/*.cpp"
+    "heat/*.cpp"
     "ASI/*.cpp"
     "spmat/*.cpp"
     "timescheme/*.cpp")

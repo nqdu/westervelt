@@ -18,6 +18,14 @@ void apply_dirichlet_zero(
     View<Real,2> field,bool gpu_mode = false);
 
 /**
+ *  Replace constrained rows with identity action, field(node,:) = source(node,:).
+ */
+void apply_dirichlet_identity(
+    View<int,1> fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field,bool gpu_mode = false);
+
+/**
  * @brief Apply prescribed Dirichlet values on selected faces; see bc_impl.cpp
  *        for details.
  */

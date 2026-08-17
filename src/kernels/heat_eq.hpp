@@ -6,8 +6,10 @@ namespace kernels {
 
 
 /**
- * @brief conductive flux -div(k grad T) for the heat solver, accumulated into `force`.
- *        See heat_eq.cpp for the full parameter list.
+ * @brief conductive flux for the heat solver, accumulated into `force` as
+ *        -K_theta*theta with K_theta the POSITIVE conductivity matrix of heat.pdf (23).
+ *        The sign matches the elastic/acoustic force kernels, so heat loads can be
+ *        added on top without a rescale. See heat_eq.cpp for the full parameter list.
  */
 void compute_forces_heat(
     View<const Real,1> temperature,

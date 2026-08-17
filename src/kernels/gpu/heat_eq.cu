@@ -26,10 +26,16 @@ __global__ void compute_forces_heat_kernel(
     View<Real,1> force,
     int ispec_start)
 {
-    // shared memory buffers for displacements and hprime
+    // Shared buffers for the temperature and BOTH derivative tables.
+    //
+    // hprime and hprimeT get a buffer each rather than sharing one: overwriting a
+    // single table in place would race with the threads still reading it out of
+    // the gradient stage, and there is no cheap way to order that without an
+    // extra barrier per element.
     extern __shared__ Real shmem[];
-    auto sh_u = ViewFixed<Real,NGLL3PAD>(shmem);
-    auto sh_h = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size());
+    auto sh_u  = ViewFixed<Real,NGLL3PAD>(shmem);
+    auto sh_h  = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size());
+    auto sh_hT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size() + sh_h.size());
 
     const int ispec = blockIdx.x + ispec_start;
     const int q = threadIdx.x;
@@ -40,18 +46,18 @@ __global__ void compute_forces_heat_kernel(
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
 
-    // fill shared memory with temperature and hprime
+    // fill shared memory with temperature and both derivative tables
     if(q < NGLLEM) {
         sh_u(q) = temperature(inode);
-
-        if(q < NGLL2) {
-            const int r = q / NGLL;
-            const int s = q % NGLL;
-            sh_h(r,s) = hprime[r * NGLL + s];
-        }
     }
     else {
         sh_u(q) = Real(0);
+    }
+    if(q < NGLL2) {
+        const int r = q / NGLL;
+        const int s = q % NGLL;
+        sh_h(r,s)  = hprime[r * NGLL + s];
+        sh_hT(r,s) = hprimeT[r * NGLL + s];
     }
     __syncthreads();
 
@@ -84,20 +90,17 @@ __global__ void compute_forces_heat_kernel(
     tempy = k_cond(ispec,1,q) * tempy;
     tempz = k_cond(ispec,2,q) * tempz;
 
-    // fill into shared memory
-    if(q < NGLL2) {
-        const int r = q / NGLL;
-        const int s = q % NGLL;
-        sh_h(r,s) = hprimeT[r * NGLL + s];
-    }
-
     Real out[NDIM];
     Real J = jacodet(ispec,q) * wgll3d[q];
     for(int a = 0; a < NDIM; a ++) {
+        // barrier BEFORE the write: on a = 0 it orders the overwrite of sh_u
+        // against the gradient reads above, and on later passes against the
+        // previous pass's reads
+        __syncthreads();
         if(q < NGLLEM) {
-            sh_u(q) = tempx * jacomat(ispec,a,0,q) + 
-                      tempy * jacomat(ispec,a,1,q) + 
-                      tempz * jacomat(ispec,a,2,q);
+            sh_u(q) = J * (tempx * jacomat(ispec,a,0,q) +
+                           tempy * jacomat(ispec,a,1,q) +
+                           tempz * jacomat(ispec,a,2,q));
         }
         else{
             sh_u(q) = Real(0);
@@ -105,17 +108,16 @@ __global__ void compute_forces_heat_kernel(
         __syncthreads();
 
         detail::compute_dchidxi_single(
-            sh_u.data_handle(),sh_h.data_handle(),
+            sh_u.data_handle(),sh_hT.data_handle(),
             i,j,k,a,out[a]
         );
-
-        __syncthreads();
     }
 
     // write to global memory
     if(q < NGLLEM) {
         const bool is_on_edge = (i == 0 || i == NGLL-1 || j == 0 || j == NGLL-1 || k == 0 || k == NGLL-1);
-        tempx = out[0] + out[1] + out[2];
+        // minus: this returns -K_theta*theta, see the host kernel
+        tempx = -(out[0] + out[1] + out[2]);
         if(!is_on_edge) {
             force(inode) += tempx;
         }
@@ -142,7 +144,7 @@ void compute_forces_heat_gpu(
     auto stream = (cudaStream_t) gpu::stream_compute;
 
     // get shared memory size
-    size_t shmem_size = (NGLL3PAD + NGLL2) * sizeof(Real);
+    size_t shmem_size = (NGLL3PAD + 2 * NGLL2) * sizeof(Real);
 
     // launch kernel
     const int nthreads = NGLL3PAD;

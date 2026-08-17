@@ -4,7 +4,9 @@
 #include "numerical.hpp"
 #include "MemoryPool.hpp"
 #include "mesh/MaterialType.hpp"
+#include "share/misc/scaling.hpp"
 
+#include <array>
 #include <memory>
 #include <map>
 #include <string>
@@ -13,26 +15,20 @@
 namespace WaveSem3D
 {
 
-// Nondimensionalization factors, read from config.yaml [scaling].
-struct MaterialScaling {
-    Real density = 1;   // SCALE_RHO
-    Real modulus = 1;   // SCALE_MODULUS
-    Real force   = 1;   // SCALE_FORCE
-    Real cv      = 1;   // specific heat capacity (temperature scaling)
-    Real k       = 1;   // thermal conductivity (temperature scaling), W/m/K
-    Real alpha_T = 1;   // thermal expansion coefficient (temperature scaling)
-};
-
-// Load the [scaling] block from config.yaml. A missing file or missing key
-// falls back to unit (no-op) scaling, so callers never need to guard.
-MaterialScaling read_scaling_from_config();
+// MaterialScaling, HeatScaling, read_scaling_from_config() and heat_scales()
+// live in share/misc/scaling.hpp, included above: the source machinery in `mesh`
+// needs them too, and mesh cannot depend on database.
 
 struct MaterialBase {
     // functions
     MaterialBase(MaterialType mat_type) : type(mat_type) {}
     virtual ~MaterialBase() {}
 
-    MaterialType type; // material type id
+    // Material type id, and the index into MaterialDatabase::map_. Heat is the
+    // one material with no exclusive per-element type, so it carries
+    // MaterialType::SIZE here and is stored outside map_; add_material()
+    // rejects it on that basis.
+    MaterialType type;
     int nelmnts; // number of elements for this material
 
     virtual void read_gll() = 0;
@@ -180,7 +176,12 @@ public:
     void compute_att_model();
 };
 
-// temperature-dependent material properties
+// Heat conduction properties.
+//
+// Unlike the mechanical materials, heat owns no elements: the heat operator is
+// applied over whichever mechanical regions the user selects at run time, so
+// these arrays always span every local element (nelmnts_all) and the unselected
+// ones simply stay zero. It is stored in MaterialDatabase::heat_, not in map_.
 struct MaterialHeat : public MaterialBase {
 public:
     // note the heat covers the whole domain (nelments_all)
@@ -193,9 +194,21 @@ public:
     View<Real,3> d_xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLL3PAD),
 
     // average temperature for each element
-    Real T0; // reference temperature
+    Real T0 = 0; // reference temperature
 
-    MaterialHeat() : MaterialBase(MaterialType::HEAT) {}
+    // mesh.SCALE_LENGTH, needed by rescale() to derive the conductivity scale.
+    // Held here (and persisted) because it can be derived from the mesh extent
+    // rather than read from mesh.yaml, so it is not recoverable from config.
+    Real SCALE_LENGTH = 1;
+
+    // Which mechanical regions the heat operator runs over (config.yaml
+    // heat.physics), shape(MaterialType::SIZE). Carried on the material and
+    // persisted so the solver cannot disagree with the regions the database was
+    // actually built for.
+    std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> phys_mask{};
+
+    // MaterialType::SIZE = "not an exclusive per-element type"
+    MaterialHeat() : MaterialBase(MaterialType::SIZE) {}
 
     void initialize(int nelmnts_in);
 
@@ -207,7 +220,7 @@ public:
     virtual void assemble_global_properties(int elem_offset,const std::string &name,
        Real *__restrict glob_data) override;
 
-    // heat properties are stored dimensionally; rescale is a no-op for now
+    // physical <-> nondimensional, using the derived factors of heat_scales()
     virtual void rescale(bool to_nodim = true) override;
 };
 

@@ -34,6 +34,7 @@ __pycache__/
 
 # Build directories
 /build/
+/build_gpu/
 /bin/
 /lib/
 /CMakeFiles/

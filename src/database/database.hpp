@@ -12,6 +12,7 @@
 #include <memory>
 #include <array>
 #include <string>
+#include <utility>
 
 namespace WaveSem3D
 {
@@ -63,6 +64,30 @@ public:
     bool check_material_exists(MaterialType mat_type) const {
         int mat_id = static_cast<int>(mat_type);
         return (mat_id >= 0 && mat_id < NMAT_MAX && map_[mat_id] != nullptr);
+    }
+
+    // ---- heat --------------------------------------------------------------
+    // Heat conduction owns no elements (see mesh/MaterialType.hpp), so its
+    // material is not one of the exclusive per-element types in map_ and is not
+    // reachable through get()/check_material_exists(). It is a single
+    // whole-domain object, present only when the user enables heat, and its
+    // arrays span every local element regardless of which regions the heat
+    // operator is actually applied over.
+    void set_heat_material(std::unique_ptr<MaterialHeat> material) {
+        heat_ = std::move(material);
+    }
+
+    bool has_heat_material() const { return heat_ != nullptr; }
+
+    const MaterialHeat* heat() const {
+        if(heat_ == nullptr) {
+            throw std::runtime_error("MaterialDatabase::heat error: no heat material exists!");
+        }
+        return heat_.get();
+    }
+
+    MaterialHeat* heat() {
+        return const_cast<MaterialHeat*>(std::as_const(*this).heat());
     }
 
     // vtk io
@@ -148,6 +173,10 @@ private:
     // core storage, index = MaterialType id
     std::array<std::unique_ptr<MaterialBase>,NMAT_MAX> map_{};
 
+    // whole-domain heat material, outside map_ because heat is not an exclusive
+    // per-element type. nullptr unless heat is enabled.
+    std::unique_ptr<MaterialHeat> heat_{};
+
     int to_int_(MaterialType mat_type) const {
         return static_cast<int>(mat_type);
     }
@@ -168,6 +197,17 @@ private:
         const std::string &filename,
         const bool* interp_me,
         int intp_flag
+    );
+
+    // Interpolate heat properties from one ".heat" tomography file. Collective:
+    // the header and model are read on rank 0 and broadcast, so every rank must
+    // call this for the same file in the same order, whether or not it owns any
+    // element of the region. Densities come from whichever mechanical material
+    // owns the element, so this must run after the mechanical interpolation.
+    void interp_heat_from_external_file(
+        const Mesh &mesh,
+        const std::string &filename,
+        const bool* interp_me
     );
 
     MemoryPool pool_;

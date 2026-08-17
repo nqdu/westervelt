@@ -50,7 +50,26 @@ check_file(
         throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
     }
 
-    // check now 
+    // A heat file (tag 3) reuses the same header shape but its second slot is an
+    // anisotropy flag for the conductivity, not attenuation, and it says nothing
+    // about the mechanical model. Reject it here so it can never be handed to
+    // materials.domain and silently flip the global aniso/att flags: heat files
+    // are found from the mechanical ones by the ".heat" suffix instead.
+    if(tag_mat == 3) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_file error: " + filename + " is a heat model "
+            "(tag 3). Heat files are not listed in materials.domain; they are read "
+            "as <mechanical file>.heat for the regions selected by heat.physics."
+        );
+    }
+    if(tag_mat < 0 || tag_mat > 2) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_file error: " + filename +
+            " has unknown material tag " + std::to_string(tag_mat)
+        );
+    }
+
+    // check now
     if(tag_mat == 0 || tag_mat == 1) {
         aniso = false;
     }
@@ -59,8 +78,62 @@ check_file(
     }
     intp_flag = tag_mat;
 
-    // att 
+    // att
     att = (tag_att == 1);
+}
+
+/**
+ * @brief which mechanical regions the heat operator acts on, from config.yaml
+ *
+ *     heat:
+ *       physics: ["fluid", "solid"]   # absent or empty => heat disabled
+ *
+ * The selection is a run-time property, not a mesh one: a plain heat run or a
+ * TASI coupling takes every region, while using heat as a smoothing operator
+ * often takes just one. See mesh/MaterialType.hpp.
+ *
+ * @param config parsed config.yaml
+ * @param enable_heat output, true if any region is selected
+ * @return mask over MaterialType, shape(MaterialType::SIZE)
+ */
+static std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)>
+read_heat_physics(const YAML::Node &config, bool &enable_heat)
+{
+    std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> mask{};
+    enable_heat = false;
+
+    const auto node = config["heat"];
+    if(!node || !node["physics"]) return mask;
+
+    // accept either the MaterialType spelling or the IO physics naming, since
+    // both appear in the config files and the two vocabularies differ
+    // (MaterialType::FLUID vs IO::PHYSICS_NAMES "acoustic")
+    static const std::map<std::string,MaterialType> aliases = {
+        {"fluid",       MaterialType::FLUID},
+        {"acoustic",    MaterialType::FLUID},
+        {"ac",          MaterialType::FLUID},
+        {"solid",       MaterialType::SOLID},
+        {"elastic",     MaterialType::SOLID},
+        {"el",          MaterialType::SOLID},
+        {"porous",      MaterialType::POROUS},
+        {"poroelastic", MaterialType::POROUS},
+        {"poro",        MaterialType::POROUS},
+    };
+
+    const auto names = node["physics"].as<std::vector<std::string>>();
+    for(const auto &name : names) {
+        const auto it = aliases.find(name);
+        if(it == aliases.end()) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: heat.physics has unknown region '" +
+                name + "', expected one of fluid/solid/porous"
+            );
+        }
+        mask[static_cast<int>(it->second)] = 1;
+        enable_heat = true;
+    }
+
+    return mask;
 }
 
 /**
@@ -172,6 +245,10 @@ build(
     SCALE_RHO = config["scaling"]["density"].as<Real>();
     SCALE_MODULUS = config["scaling"]["modulus"].as<Real>();
 
+    // which regions, if any, the heat operator runs over
+    bool enable_heat = false;
+    const auto heat_phys = read_heat_physics(config, enable_heat);
+
     // first check all material file, let me know if it contains att/aniso
     int nmat_ids = mesh.mat_id_list.size();
     std::map<int,std::string> tomo_files;
@@ -250,16 +327,6 @@ build(
                 }
                 break;
 
-            case static_cast<int>(MaterialType::HEAT):
-                {
-                    // heat is a whole-domain property (coexists with the
-                    // mechanical materials), so it spans all local elements.
-                    auto mat = std::make_unique<MaterialHeat>();
-                    mat->initialize(mesh.nelmnts);
-                    this -> add_material(std::move(mat));
-                }
-                break;
-
             case static_cast<int>(MaterialType::POROUS):
                 throw std::runtime_error("MaterialDatabase::build error: POROUS material not implemented yet.");
                 break;
@@ -307,6 +374,69 @@ build(
     }
     mpi::barrier_all();
 
+    // ------------------------------------------------------------------
+    // heat. Runs after the mechanical loop above: heat owns no elements of
+    // its own, so it is built over whichever regions heat.physics selects,
+    // reading one "<mechanical file>.heat" sibling per selected region.
+    // ------------------------------------------------------------------
+    if(enable_heat) {
+        if(myrank == 0) {
+            fmt::print("\nMaterialDatabase::build info: heat enabled over region(s)");
+            for(int iph = 0; iph < static_cast<int>(MaterialType::SIZE); iph ++) {
+                if(heat_phys[iph]) fmt::print(" {}", IO::PHYSICS_NAMES[iph]);
+            }
+            fmt::print("\n");
+        }
+
+        auto mat_heat = std::make_unique<MaterialHeat>();
+        mat_heat->initialize(mesh.nelmnts);
+        mat_heat->SCALE_LENGTH = mesh.SCALE_LENGTH;
+        mat_heat->phys_mask = heat_phys;
+        const auto node_heat = config["materials"]["heat"];
+        if(node_heat && node_heat["T0"]) {
+            mat_heat->T0 = node_heat["T0"].as<Real>();
+        }
+        this -> set_heat_material(std::move(mat_heat));
+
+        // The material type of each tag, reduced across ranks: a rank owning no
+        // element of a tag cannot see its type locally, but the loop below reads
+        // files collectively and so must agree on which tags are selected.
+        std::vector<int> tag_type(nmat_ids, -1), tag_type_all(nmat_ids, -1);
+        for(int i = 0; i < nmat_ids; i ++) {
+            const int mat_id = mesh.mat_id_list[i];
+            for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+                if(mesh.elem_mat_id[ielem] == mat_id) {
+                    tag_type[i] = mesh.elem_mat_type[ielem];
+                    break;
+                }
+            }
+        }
+        mpi::allreduce(tag_type.data(), tag_type_all.data(), nmat_ids, MPI_MAX);
+
+        for(int i = 0; i < nmat_ids; i ++) {
+            const int mat_id = mesh.mat_id_list[i];
+            const int itype = tag_type_all[i];
+            if(itype < 0 || heat_phys[itype] == 0) continue;
+
+            const std::string heat_file = tomo_files[mat_id] + ".heat";
+            if(!IO::sys_inquire(heat_file)) {
+                throw std::runtime_error(
+                    "MaterialDatabase::build error: heat.physics selects " +
+                    IO::PHYSICS_NAMES[itype] + ", but its heat model " + heat_file +
+                    " does not exist."
+                );
+            }
+
+            bool *interp_me = new bool[mesh.nelmnts];
+            for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+                interp_me[ielem] = (mesh.elem_mat_id[ielem] == mat_id);
+            }
+            this -> interp_heat_from_external_file(mesh, heat_file, interp_me);
+            delete[] interp_me;
+        }
+    }
+    mpi::barrier_all();
+
     // rescale materials
     if (myrank == 0) {
         fmt::print("\nMaterialDatabase::build info: rescaling material parameters with SCALE_RHO = {}, SCALE_MODULUS = {}\n",
@@ -315,6 +445,9 @@ build(
     for(auto &mat : map_){
         if(mat == nullptr) continue;
         mat->rescale(); // physical -> nondimensional, factors from config.yaml
+    }
+    if(heat_ != nullptr) {
+        heat_->rescale();
     }
 
     // read attenutaion model if exists
@@ -499,6 +632,9 @@ check(const Mesh &mesh) const
             if(map_[i] != nullptr) {
                 info += IO::PHYSICS_NAMES[i] + " + ";
             }
+        }
+        if(heat_ != nullptr) {
+            info += IO::HEAT_NAME + " + ";
         }
         // remove last " + "
         if(info.size() > 3) {

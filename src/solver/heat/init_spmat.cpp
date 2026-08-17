@@ -3,6 +3,8 @@
 #include "share/gpu/gpu.hpp"
 #include "solver/utils/PhysicsHalo.hpp"
 
+#include <vector>
+
 namespace WaveSem3D
 {
 
@@ -12,8 +14,15 @@ SpMatOpHeat::SpMatOpHeat(const Mesh &mesh, const MaterialDatabase &db)
     db_ = &db;
 }
 
-void SpMatOpHeat::initialize(Real dt, View<const Real,1> rmass, std::unique_ptr<PhysicsHalo> halo) {
+void SpMatOpHeat::initialize(Real dt, View<const Real,1> rmass,
+                             const uint8_t *enable_phys, PhysicsHalo *halo,
+                             View<int,2> conn, BCManager *bc_ptr) {
     rmass_ = rmass;
+    if(pool_.containsDevice("SpMatOpHeat/mass_workspace") == false) {
+        mass_workspace_ = pool_.addDevice<Real>("SpMatOpHeat/mass_workspace", mesh_->ndof);
+    } else {
+        mass_workspace_ = pool_.getDevice<Real>("SpMatOpHeat/mass_workspace", mesh_->ndof);
+    }
     // initialize the mass matrix for heat equation
 
     // get inv_count
@@ -38,9 +47,14 @@ void SpMatOpHeat::initialize(Real dt, View<const Real,1> rmass, std::unique_ptr<
 
     // set value
     dt_ = dt;
+    enable_phys_ = enable_phys;
+    conn_ = conn;
+    bc_ptr_ = bc_ptr;
+    nrows = mesh_->ndof;
+    ncols = mesh_->ndof;
 
     // set halo for heat equation
-    halo_ptr = halo.get();
+    halo_ptr = halo;
 
     // this is symmetric, so set is_symmetric_ to true
     is_symmetric_ = true;

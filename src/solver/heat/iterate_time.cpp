@@ -3,6 +3,8 @@
 #include "kernels/heat_eq.hpp"
 #include "kernels/spmat_blas.hpp"
 #include "kernels/utils.hpp"
+#include "kernels/sources.hpp"
+#include "kernels/seismograms.hpp"
 
 namespace WaveSem3D
 {
@@ -18,8 +20,11 @@ void compute_forces_with_mask(
     bool gpu_mode
 ) {
     int nphys = static_cast<int>(MaterialType::SIZE);
-    auto mat_heat = dynamic_cast<const MaterialHeat*>(db.get(MaterialType::HEAT));
+    auto mat_heat = db.heat();
 
+    // enable_phys selects which mechanical regions the heat operator acts on:
+    // every one of them for a plain heat run or TASI coupling, a single one when
+    // heat is used to smooth just that material
     for(int iph = 0; iph < nphys; iph++) {
         if(enable_phys[iph] == 0) {
             continue;
@@ -49,29 +54,84 @@ void compute_forces_with_mask(
 
 } // namespace
 
+void HeatSolver::compute_forces(Real t, bool send_stage)
+{
+    compute_forces_with_mask(
+        *mesh_,
+        *mat_db_,
+        enable_phys.data(),
+        theta,
+        force_,
+        send_stage ? 0 : 1,
+        gpu::GPU_MODE
+    );
+
+    // heat loads, on the same side of the equation as -K*theta now that the kernel
+    // carries the minus. Added at the send stage so the halo assembles them along
+    // with the stiffness, exactly as ElasticSolver::compute_forces does.
+    if(send_stage) {
+        if(bc_ptr_) {
+            View<Real,2> force_2d(force_.data_handle(), ndof, 1);
+            bc_ptr_->apply_neumann(force_2d, conn);
+        }
+        add_source_terms_(force_, t);
+    }
+}
+
+void HeatSolver::exchange_send(View<Real,1> field)
+{
+    if(!halo_ptr_) return;
+    View<Real,2> field_2d(field.data_handle(), field.extent(0), 1);
+    halo_ptr_->async_send(field_2d);
+}
+
+void HeatSolver::exchange_recv(View<Real,1> field)
+{
+    if(!halo_ptr_) return;
+    View<Real,2> field_2d(field.data_handle(), field.extent(0), 1);
+    halo_ptr_->async_update(field_2d);
+}
+
+void SpMatOpHeat::exchange_send(View<Real,1> field) const
+{
+    if(halo_ptr == nullptr) return;
+    View<Real,2> field_2d(field.data_handle(), field.extent(0), 1);
+    halo_ptr->async_send(field_2d);
+}
+
+void SpMatOpHeat::exchange_recv(View<Real,1> field) const
+{
+    if(halo_ptr == nullptr) return;
+    View<Real,2> field_2d(field.data_handle(), field.extent(0), 1);
+    halo_ptr->async_update(field_2d);
+}
+
 void HeatSolver::iterate_time(int it,bool interp_seismograms) 
 {
-    int nphys = static_cast<int>(MaterialType::SIZE);
-    auto mat_heat = dynamic_cast<const MaterialHeat*>(mat_db_->get(MaterialType::HEAT));
+    auto theta_2d = View<Real,2>(theta.data_handle(), ndof, 1);
+    if(bc_ptr_) {
+        bc_ptr_->read();
+        bc_ptr_->apply_fixed(theta_2d, conn);
+        bc_ptr_->apply_dirichlet(theta_2d, conn, 0);
+    }
 
     // set force to 0
     detail::fill(force_, 0.0);
 
-    // compute forces for each physics type, in two phases: mpi and inner
-    for(int iphase = 0; iphase < 2; iphase++) {
-        compute_forces_with_mask(
-            *mesh_,
-            *mat_db_,
-            enable_phys.data(),
-            temperature,
-            force_,
-            iphase,
-            gpu::GPU_MODE
-        );
-    }
+    // -K*theta plus the heat loads, MPI boundary first so the exchange overlaps the
+    // inner batch. force_ is the full right-hand side afterwards, no rescale needed.
+    //
+    // NOTE the source time is absolute, t0 + it*dt, as in ElasticSolver: the stf
+    // table is indexed by (t - t0)/dt, so passing it*dt would start sampling the
+    // wavelet at t = 0 -- its peak -- and throw away the whole rising limb.
+    const Real t_src = t0 + it * dt;
+    this -> compute_forces(t_src, true);
+    this -> exchange_send(force_);
+    this -> compute_forces(t_src, false);
+    this -> exchange_recv(force_);
 
-    // scale force by dt and mass matrix
-    kernels::spmat_scal(dt,force_,gpu::GPU_MODE);
+    // theta <- theta + dt * C^-1 (F - K theta), forward Euler on heat.pdf (21) row 3
+    kernels::spmat_scal(dt, force_, gpu::GPU_MODE);
     kernels::apply_massinv(
         force_,
         rmassinv_,
@@ -79,78 +139,118 @@ void HeatSolver::iterate_time(int it,bool interp_seismograms)
     );
 
     // update temperature field
-    kernels::spmat_axpy(1.0,force_,temperature,gpu::GPU_MODE);
+    kernels::spmat_axpy(1.0,force_,theta,gpu::GPU_MODE);
+    if(bc_ptr_) {
+        bc_ptr_->apply_fixed(theta_2d, conn);
+        bc_ptr_->apply_dirichlet(theta_2d, conn, 0);
+    }
+    if(interp_seismograms) {
+        compute_seismograms(it);
+    }
+}
+
+void HeatSolver::compute_seismograms(int it)
+{
+    if(nrecvs <= 0 || seismo_theta.extent(0) == 0) return;
+
+    kernels::compute_seismogram_dof(
+        it,
+        View<Real,2>(theta.data_handle(), ndof, 1),
+        conn,
+        recv_elemnts,
+        recv_terms,
+        seismo_theta,
+        gpu::GPU_MODE
+    );
+}
+
+void HeatSolver::add_source_terms_(View<Real,1> field, Real t)
+{
+    if(nevts <= 0) return;
+
+    kernels::add_forward_source(
+        View<Real,2>(field.data_handle(), ndof, 1),
+        conn,
+        evts_elemnts,
+        evts_terms,
+        stf_func,
+        t, t0, dt, nstep,
+        gpu::GPU_MODE
+    );
 }
 
 void SpMatOpHeat::Adotx(View<const Real,1> x, View<Real,1> y) const {
-    // y = A * x
-    // A = M + dt/2 * K
-    // M is the mass matrix, K is the stiffness matrix
+    // A = M + dt/2 * K, where K is assembled as a positive heat stiffness.
+    detail::fill(y, 0.0);
 
-    // compute y = M * x
-    detail::deep_copy(y,x,gpu::stream_compute);
-    kernels::apply_massinv(y,rmass_,gpu::GPU_MODE);
+    // same two-batch shape as HeatSolver::compute_forces, but on the operator's own
+    // input/output rather than theta/force_
+    compute_forces_with_mask(*mesh_, *db_, enable_phys_, x, y, 0, gpu::GPU_MODE);
+    this -> exchange_send(y);
+    compute_forces_with_mask(*mesh_, *db_, enable_phys_, x, y, 1, gpu::GPU_MODE);
+    this -> exchange_recv(y);
+    // y holds -K x, so the negative scale rebuilds +dt/2 K x for A = C + dt/2 K
+    kernels::spmat_scal(-dt_/2.0, y, gpu::GPU_MODE);
 
-    // scale it with 2 / dt
-    kernels::spmat_scal(2.0/dt_, y, gpu::GPU_MODE);
+    detail::deep_copy(mass_workspace_, x, gpu::stream_compute);
+    kernels::apply_massinv(mass_workspace_, rmass_, gpu::GPU_MODE);
+    kernels::spmat_axpy(1.0, mass_workspace_, y, gpu::GPU_MODE);
 
-    // compute y += K * x
-    auto &batch = mesh_->material_batches;
-    int nmats = batch.size();
-    for(int iphase = 0; iphase < 2; iphase ++) {
-        compute_forces_with_mask(
-            *mesh_,
-            *db_,
-            enable_phys_,
-            x,
-            y,
-            iphase,
-            gpu::GPU_MODE
+    if(bc_ptr_) {
+        bc_ptr_->apply_identity(
+            View<const Real,2>(x.data_handle(), ncols, 1),
+            View<Real,2>(y.data_handle(), nrows, 1)
         );
     }
-
-    // scale back
-    kernels::spmat_scal(dt_/2.0, y, gpu::GPU_MODE);
-
 }
 
 void HeatSolver::iterate_time_cn(int it,bool interp_seismograms) 
 {
-    // Crank-Nicolson scheme
-    // (M + dt/2 * K) * T^{n+1} = (M - dt/2 * K) * T^n
-
-    // compute rhs = (M - dt/2 * K) * T^n
-    // first compute rhs = M * T^n
-    View<Real,1> rhs;
-    if(pool_.containsDevice("HeatSolver/rhs") == false) {
-        rhs = pool_.addDevice<Real>("HeatSolver/rhs", ndof);
-    } else {
-        rhs = pool_.getDevice<Real>("HeatSolver/rhs", ndof);
-    }
-    detail::deep_copy(rhs,theta,gpu::stream_compute);
-    kernels::apply_massinv(rhs,rmass_,gpu::GPU_MODE);
-
-    // scale it with 2 / dt
-    kernels::spmat_scal(2.0/dt, rhs, gpu::GPU_MODE);
-
-    // compute rhs -= K * T^n
-    for(int iphase = 0; iphase < 2; iphase ++) {
-        compute_forces_with_mask(
-            *mesh_,
-            *mat_db_,
-            enable_phys.data(),
-            theta,
-            rhs,
-            iphase,
-            gpu::GPU_MODE
-        );
+    auto theta_2d = View<Real,2>(theta.data_handle(), ndof, 1);
+    auto force_2d = View<Real,2>(force_.data_handle(), ndof, 1);
+    if(bc_ptr_) {
+        bc_ptr_->read();
+        bc_ptr_->apply_fixed(theta_2d, conn);
+        bc_ptr_->apply_dirichlet(theta_2d, conn, 0);
     }
 
-    // scale back
-    kernels::spmat_scal(dt/2.0, rhs, gpu::GPU_MODE);
+    // Crank-Nicolson: (M + dt/2 K) theta_{n+1} = (M - dt/2 K) theta_n.
+    detail::deep_copy(rhs_, theta, gpu::stream_compute);
+    kernels::apply_massinv(rhs_, rmass_, gpu::GPU_MODE);
 
-    // solve (M + dt/2 * K) * T^{n+1} = rhs
-    spmat_ptr_->cg(rhs,theta,1e-6,1000,false);
+    // Crank-Nicolson needs the stiffness on its own -- its loads are sampled at
+    // t_{n+1/2}, not at t_n -- so this goes through compute_forces_with_mask rather
+    // than compute_forces(), which would fold in the loads at the wrong time.
+    detail::fill(force_, 0.0);
+    compute_forces_with_mask(*mesh_, *mat_db_, enable_phys.data(),
+                             theta, force_, 0, gpu::GPU_MODE);
+    this -> exchange_send(force_);
+    compute_forces_with_mask(*mesh_, *mat_db_, enable_phys.data(),
+                             theta, force_, 1, gpu::GPU_MODE);
+    this -> exchange_recv(force_);
+
+    // force_ holds -K theta_n, so this is rhs_ += -dt/2 K theta_n
+    kernels::spmat_axpy(dt/2.0, force_, rhs_, gpu::GPU_MODE);
+    detail::fill(force_, 0.0);
+    if(bc_ptr_) {
+        bc_ptr_->apply_neumann(force_2d, conn);
+    }
+    add_source_terms_(force_, t0 + (it + 0.5) * dt);  // t_{n+1/2}, absolute
+    kernels::spmat_axpy(dt, force_, rhs_, gpu::GPU_MODE);
+    if(bc_ptr_) {
+        auto rhs_2d = View<Real,2>(rhs_.data_handle(), ndof, 1);
+        bc_ptr_->apply_fixed(rhs_2d, conn);
+        bc_ptr_->apply_dirichlet(rhs_2d, conn, 0);
+    }
+
+    cg_iters_last = spmat_ptr_->cg(rhs_, theta, 1e-6, 1000, false);
+    if(bc_ptr_) {
+        bc_ptr_->apply_fixed(theta_2d, conn);
+        bc_ptr_->apply_dirichlet(theta_2d, conn, 0);
+    }
+    if(interp_seismograms) {
+        compute_seismograms(it);
+    }
 }
 
 } // namespace WaveSem3D

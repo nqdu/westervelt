@@ -152,6 +152,9 @@ void MaterialDatabase ::to_device()
         mat->to_device();
     }
 
+    // heat lives outside map_
+    if(heat_ != nullptr) heat_->to_device();
+
     int dim1 = NDIM, dim2 = NDIM;
     int nelmnts_abs = pml_beta.extent(0);
 #ifdef USE_CURVSYS

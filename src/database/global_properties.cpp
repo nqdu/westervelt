@@ -66,10 +66,14 @@ assemble_global_properties(
 /**
  * @brief Assemble global properties for heat material.
  *
- * The shared VTK property set (VALID_MATERIAL_NAMES: rho/vp/vs/cij/Qk/Qm) has no
- * heat-specific entries, so none of them map cleanly onto Cv*rho / thermal
- * conductivity. Until heat property names are added there, this fills NaN for
- * any requested name so the whole-domain output stays well-defined.
+ * Heat spans every element, so it is always called with elem_offset = 0 and runs
+ * after the mechanical materials. It claims only the heat-specific names and
+ * returns without touching glob_data for anything else, so a mechanical property
+ * already written there survives.
+ *
+ * @param elem_offset offset of element index in global array (always 0 for heat)
+ * @param name name of the property to assemble
+ * @param glob_data pointer to global data array
  */
 void MaterialHeat ::
 assemble_global_properties(
@@ -83,10 +87,18 @@ assemble_global_properties(
         throw std::runtime_error("MaterialHeat::assemble_global_properties error: invalid property name!");
     }
 
+    // conductivity component this name selects, -1 for the scalar Cv*rho
+    int idim = -1;
+    if     (name == "kx") idim = 0;
+    else if(name == "ky") idim = 1;
+    else if(name == "kz") idim = 2;
+    else if(name != "rhocv") return; // a mechanical property, not ours
+
     for(int ispec = 0; ispec < nelmnts; ispec ++) {
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
         size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
-        glob_data[idx_glob] = std::numeric_limits<Real>::quiet_NaN();
+        glob_data[idx_glob] = (idim < 0) ? Cvxrho(ispec,igll3)
+                                         : xkappa_T(ispec,idim,igll3);
     }}
 }
 
@@ -207,6 +219,12 @@ assemble_global_property(
             mesh.elem_offset[id],
             name,
             glob_data);
+    }
+
+    // heat spans every element, so it writes at offset 0. It runs last and only
+    // claims the heat-specific names, leaving the mechanical ones untouched.
+    if(heat_ != nullptr) {
+        heat_->assemble_global_properties(0, name, glob_data);
     }
 }
 

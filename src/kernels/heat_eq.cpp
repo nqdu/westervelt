@@ -124,11 +124,15 @@ void compute_forces_heat(
         detail::compute_dchidxi_single(grad[2],hpT, 2, tempz);
 
 
-        // compute internal force at every GLL point in this element
+        // Scatter with a MINUS: what is accumulated is -K_theta*theta, not +K_theta,
+        // so the caller can add its heat loads straight on top -- the same convention
+        // compute_internal_force_ac and the elastic force kernels use. heat.pdf (23)
+        // defines K_theta = int (grad N)^T k (grad N) POSITIVE, so this routine
+        // returns its negative.
         for(int q = 0; q < NGLLEM; ++q) {
             int inode = conn(ispec, q);
             Real contrib = tempx[q] + tempy[q] + tempz[q];
-            force(inode) += contrib;
+            force(inode) -= contrib;
         }
     }
 }
