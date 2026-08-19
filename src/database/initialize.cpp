@@ -202,7 +202,6 @@ get_info(bool disp) const
     info["max_qk"] = -std::numeric_limits<double> ::infinity();
     info["min_qm"] = std::numeric_limits<double> ::infinity();;
     info["max_qm"] = -std::numeric_limits<double> ::infinity();
-
     // loop over all elements
     for(int ispec = 0; ispec < nelmnts; ispec ++){
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
@@ -220,6 +219,17 @@ get_info(bool disp) const
                 info["max_qk"] = std::max(info["max_qk"] ? info["max_qk"] : qk, (double)qk);
                 info["min_qm"] = std::min(info["min_qm"] ? info["min_qm"] : qm, (double)qm);
                 info["max_qm"] = std::max(info["max_qm"] ? info["max_qm"] : qm, (double)qm);
+
+                // Report the UNRELAXED moduli, so vp/vs below are vp_U/vs_U.
+                // Those are the speeds that matter: the analytic memory-variable
+                // scheme is unconditionally stable in dt/tau, so the time step is
+                // limited only by the CFL condition evaluated with c_U
+                // (CPML.pdf sec. 7.6). The stored moduli are M(omega_0) at f_ref,
+                // and set_sls_model(is_modulus = true) tabulates
+                // scale = M_U / M(omega_0), so the solid MULTIPLIES by it.
+                vp_modulus = scale_kappa(ispec,igll3) * xkappa(ispec,igll3)
+                           + 4.0 / 3.0 * scale_mu(ispec,igll3) * xmu(ispec,igll3);
+                vs_modulus = scale_mu(ispec,igll3) * xmu(ispec,igll3);
             }
             vs = std::sqrt(vs_modulus / rho);
             vp = std::sqrt(vp_modulus / rho);
@@ -253,8 +263,12 @@ get_info(bool disp) const
     if(disp && myrank == 0) {
         fmt::print("\nSolid Material:\n");
         fmt::print("min and max density = {:g} {:g}\n",info["min_rho"],info["max_rho"]);
-        fmt::print("min and max vp = {:g} {:g}\n",info["min_vp"],info["max_vp"]);
-        fmt::print("min and max vs = {:g} {:g}\n",info["min_vs"],info["max_vs"]);
+        // the names say which modulus the speeds came from, since with
+        // attenuation on min_vp/min_vs hold the UNRELAXED speeds
+        fmt::print("min and max {} = {:g} {:g}\n",
+                   ATTENUATION ? "vp_U" : "vp", info["min_vp"], info["max_vp"]);
+        fmt::print("min and max {} = {:g} {:g}\n",
+                   ATTENUATION ? "vs_U" : "vs", info["min_vs"], info["max_vs"]);
         if(ATTENUATION) {
             fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
             fmt::print("min and max Qmu = {:g} {:g}\n",info["min_qm"],info["max_qm"]);
@@ -290,13 +304,21 @@ get_info(bool disp) const
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             Real rho = xrho(ispec,igll3);
             Real kappa = xkappa(ispec,igll3);
-            Real vp = std::sqrt(kappa / rho);
             Real qk = 9999.;
             if(ATTENUATION) {
                 qk = 1. / xQkinv(ispec,igll3);
                 info["min_qk"] = std::min(info["min_qk"] ? info["min_qk"] : qk, (double)qk);
                 info["max_qk"] = std::max(info["max_qk"] ? info["max_qk"] : qk, (double)qk);
+
+                // Report the UNRELAXED modulus, so vp below is vp_U -- the speed
+                // the CFL limit sees (CPML.pdf sec. 7.6). The fluid fits the
+                // COMPLIANCE, so set_sls_model(is_modulus = false) tabulates
+                // scale_kappa = J_U / J_0 with J_0 = 1/kappa; the unrelaxed
+                // modulus is kappa / scale_kappa. The fluid DIVIDES by the stored
+                // modulus where the solid multiplies (attenuation_model.cpp).
+                kappa = kappa / scale_kappa(ispec,igll3);
             }
+            Real vp = std::sqrt(kappa / rho);
 
             // update info
             info["min_vp"] = std::min(info["min_vp"] ? info["min_vp"] : vp, (double)vp);
@@ -318,7 +340,9 @@ get_info(bool disp) const
     if(disp && myrank == 0) {
         fmt::print("\nFluid Material:\n");
         fmt::print("min and max density = {:g} {:g}\n",info["min_rho"],info["max_rho"]);
-        fmt::print("min and max vp = {:g} {:g}\n",info["min_vp"],info["max_vp"]);
+        // with attenuation on min_vp/max_vp hold the UNRELAXED speed
+        fmt::print("min and max {} = {:g} {:g}\n",
+                   ATTENUATION ? "vp_U" : "vp", info["min_vp"], info["max_vp"]);
         if(ATTENUATION) {
             fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
         }

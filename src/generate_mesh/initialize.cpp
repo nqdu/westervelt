@@ -174,8 +174,11 @@ create_coordinates_()
                 int idx3 = k * NCTRL * NCTRL + idx2;
                 xmesh(idx,idx3) = x1D(ix,i);
                 ymesh(idx,idx3) = y1D(iy,j);
-                Real dz = (ztop(iy*nelemx+ix,idx2) - zbot(iy*nelemx+ix,idx2)) /nz;
+                double dz = (ztop(iy*nelemx+ix,idx2) - zbot(iy*nelemx+ix,idx2)) /nz;
                 zmesh(idx,idx3) = zbot(iy*nelemx+ix,idx2) + iz * dz + dz / (NCTRL-1) * k;
+
+                // force case k == NCTRL - 1 zmesh = ztop
+                //if(k == NCTRL - 1) zmesh(idx,idx3) = ztop(iy*nelemx+ix,idx2);
             }}}
         }}}
 
@@ -493,6 +496,16 @@ find_discontinuity_surface_()
     std::sort(discon_surface.begin(), discon_surface.end());
     auto it = std::unique(discon_surface.begin(), discon_surface.end());
     discon_surface.resize(std::distance(discon_surface.begin(), it));
+
+    // make sure the discon_surface is not in PML
+    for(auto &face : discon_surface) {
+        const int ielem = std::get<0>(face);
+        if(is_abs[ielem]) {
+            mpi::abort(fmt::format(
+                "discontinuity surface includes element {} which is in the absorbing layer!\n",
+                ielem));
+        }
+    }
 
     if(myrank == 0) {
         fmt::print("number of faces on the discontinuity surface = {}\n",

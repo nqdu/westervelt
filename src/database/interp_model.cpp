@@ -223,7 +223,10 @@ interp_acoustic_model(const std::string &tomo_file,
     row_minmax(0, rho_min, rho_max);
     double Qk_min= 9999.,Qk_max = 9999.;
     if(has_q && mat.ATTENUATION){
-        row_minmax(3, Qk_min, Qk_max);
+        // row 2, not 3: the fluid file is (rho, vp, Qk) so npars = 2 + has_q.
+        // Row 3 is the SOLID layout (rho, vp, vs, Qk, Qm) and reads one row past
+        // the end of model, whose garbage then clamps Qk through set_params below.
+        row_minmax(2, Qk_min, Qk_max);
     }
 
     // now loop each element 
