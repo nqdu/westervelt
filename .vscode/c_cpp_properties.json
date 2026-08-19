@@ -8,11 +8,12 @@
                 "~/software/hdf5/serial/include",
                 "/usr/local/cuda/include",
                 "~/software/metis-5.1.0/32/include",
-                "~/software/petsc-3.25.0/double/int64/include",
                 "~/software/yaml-cpp/include",
                 "/usr/local/cuda/include",
                 "~/software/mdspan/include",
-                "~/software/fmt/include"
+                "~/software/fmt/include",
+                "~/software/miniforge3/lib/python3.14/site-packages/pybind11/include",
+                "/home/nqdu/software/miniforge3/include/python3.14"
             ],
             "defines": [],
             "compilerPath": "/usr/bin/g++",

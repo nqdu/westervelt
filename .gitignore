@@ -39,8 +39,10 @@ __pycache__/
 /lib/
 /CMakeFiles/
 /cmake-build-*/
+tools/**/build/
 
 /EXAMPLES/*/OUTPUT_FILES/
+/EXAMPLES/*/BC_FIELD
 
 # CMake generated files
 CMakeCache.txt
