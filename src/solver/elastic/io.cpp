@@ -31,7 +31,7 @@ read_adj_source()
     // host mirror to assemble the adjoint source on host before copying to device
     View<Real,3> h_stf_adj;
     if(gpu_mode_) {
-        h_stf_adj = dm_host_.add<Real>("ElasticSolver/h_stf_adj",nrecvs,NDIM,param.nt);
+        h_stf_adj = pool_.addHost<Real>("ElasticSolver/h_stf_adj",nrecvs,NDIM,param.nt);
     }
     else{
         h_stf_adj = View(stf_adj.data_handle(),nrecvs,NDIM,param.nt);
@@ -60,13 +60,15 @@ read_adj_source()
         detail::deep_copy(stf_adj, h_stf_adj);
 
         // free the host mirror if gpu_mode_ is true
-        if(gpu_mode_) dm_host_.erase("ElasticSolver/h_stf_adj");
+        if(gpu_mode_) pool_.eraseHost("ElasticSolver/h_stf_adj");
         return;
     }
 
     // read h5 file
     int nprocs = mpi::size(), myrank = mpi::rank();
-    HDF5File fs(IO::SEISMO_ADJ_H5_FILE,"r");
+    int phyid = static_cast<int>(MaterialType::FLUID);
+    std::string h5name = IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+    HDF5File fs(h5name,"r");
     for(int irank = 0; irank  < nprocs; irank ++){
         if(myrank == irank){
             for(int ir = 0; ir < nrecvs; ir ++){
@@ -93,7 +95,7 @@ read_adj_source()
     detail::deep_copy(stf_adj, h_stf_adj);
 
     // free the host mirror if gpu_mode_ is true
-    if(gpu_mode_) dm_host_.erase("ElasticSolver/h_stf_adj");
+    if(gpu_mode_) pool_.eraseHost("ElasticSolver/h_stf_adj");
 }
 
 
@@ -124,70 +126,70 @@ assemble_global_field(
         int inode = h_conn(ispec,igll);
         Real value;
         if(name == "displ_x") {
-            value = h_displ_(inode,0);
+            value = h_displ(inode,0);
         }
         else if(name == "displ_y") {
-            value = h_displ_(inode,1);
+            value = h_displ(inode,1);
         }
         else if(name == "displ_z") {
-            value = h_displ_(inode,2);
+            value = h_displ(inode,2);
         }
         else if(name == "veloc_x") {
-            value = h_veloc_(inode,0);
+            value = h_veloc(inode,0);
         }
         else if(name == "veloc_y") {
-            value = h_veloc_(inode,1);
+            value = h_veloc(inode,1);
         }
         else if(name == "veloc_z") {
-            value = h_veloc_(inode,2);
+            value = h_veloc(inode,2);
         }
         else if(name == "accel_x") {
-            value = h_accel_(inode,0);
+            value = h_accel(inode,0);
         }
         else if(name == "accel_y") {
-            value = h_accel_(inode,1);
+            value = h_accel(inode,1);
         }
         else if(name == "accel_z") {
-            value = h_accel_(inode,2);
+            value = h_accel(inode,2);
         }
         else if(name == "displ_norm") {
             value = std::sqrt(
-                h_displ_(inode,0) * h_displ_(inode,0) +
-                h_displ_(inode,1) * h_displ_(inode,1) +
-                h_displ_(inode,2) * h_displ_(inode,2)
+                h_displ(inode,0) * h_displ(inode,0) +
+                h_displ(inode,1) * h_displ(inode,1) +
+                h_displ(inode,2) * h_displ(inode,2)
             );
         }
         else if(name == "veloc_norm") {
             value = std::sqrt(
-                h_veloc_(inode,0) * h_veloc_(inode,0) +
-                h_veloc_(inode,1) * h_veloc_(inode,1) +
-                h_veloc_(inode,2) * h_veloc_(inode,2)
+                h_veloc(inode,0) * h_veloc(inode,0) +
+                h_veloc(inode,1) * h_veloc(inode,1) +
+                h_veloc(inode,2) * h_veloc(inode,2)
             );
         }
         else if(name == "accel_norm") {
             value = std::sqrt(
-                h_accel_(inode,0) * h_accel_(inode,0) +
-                h_accel_(inode,1) * h_accel_(inode,1) +
-                h_accel_(inode,2) * h_accel_(inode,2)
+                h_accel(inode,0) * h_accel(inode,0) +
+                h_accel(inode,1) * h_accel(inode,1) +
+                h_accel(inode,2) * h_accel(inode,2)
             );
         }
         else if(name == "strain_xx") {
-            value = h_strain_(ispec,0,igll);
+            value = h_strain(ispec,0,igll);
         }
         else if(name == "strain_yy") {
-            value = h_strain_(ispec,1,igll);
+            value = h_strain(ispec,1,igll);
         }
         else if(name == "strain_zz") {
-            value = h_strain_(ispec,2,igll);
+            value = h_strain(ispec,2,igll);
         }
         else if(name == "strain_xy" || name == "strain_yx") {
-            value = h_strain_(ispec,5,igll);
+            value = h_strain(ispec,5,igll);
         }
         else if(name == "strain_xz" || name == "strain_zx") {
-            value = h_strain_(ispec,4,igll);
+            value = h_strain(ispec,4,igll);
         }
         else if(name == "strain_yz" || name == "strain_zy") {
-            value = h_strain_(ispec,3,igll);
+            value = h_strain(ispec,3,igll);
         }
         else if(name == "pressure") {
             value = 0.0;
@@ -197,6 +199,28 @@ assemble_global_field(
         }
         glob_field[idx_glob] = value;
     }}
+}
+
+void ElasticSolver ::
+sync_snapshot()
+{
+    using namespace constants;
+
+    // sync required fields from device to host mirrors
+    for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+        if(field_name.find("displ") != std::string::npos) {
+            detail::deep_copy(h_displ, displ);
+        }
+        if(field_name.find("veloc") != std::string::npos) {
+            detail::deep_copy(h_veloc, veloc);
+        }
+        if(field_name.find("accel") != std::string::npos) {
+            detail::deep_copy(h_accel, accel);
+        }
+        if(field_name.find("strain") != std::string::npos) {
+            detail::deep_copy2D(h_strain, strain);
+        }
+    }
 }
 
 /**
@@ -217,20 +241,8 @@ write_snapshot(int it)
     std::vector<Real> buffer_vec(mesh_->nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), mesh_->nelmnts, NGLLEM);
 
-    // first check what we need to sync from device
-    bool need_sync[4] = {false,false,false,false}; // displ,veloc,accel,strain
-    for(const auto &field_name : param.SNAPSHOT_FIELDS) {
-        if(field_name.find("displ") != std::string::npos) need_sync[0] = true;
-        if(field_name.find("veloc") != std::string::npos) need_sync[1] = true;
-        if(field_name.find("accel") != std::string::npos) need_sync[2] = true;
-        if(field_name.find("strain") != std::string::npos) need_sync[3] = true;
-    }
-
     // sync required fields from device to host mirrors
-    if(need_sync[0]) detail::deep_copy(h_displ_, displ);
-    if(need_sync[1]) detail::deep_copy(h_veloc_, veloc);
-    if(need_sync[2]) detail::deep_copy(h_accel_, accel);
-    if(need_sync[3]) detail::deep_copy2D(h_strain_, strain);
+    this->sync_snapshot();
 
     // set basename 
     int num = std::pow(10,6) + it;
@@ -239,9 +251,12 @@ write_snapshot(int it)
 
     if(param.SAVE_SNAP_AS_VTK) {
         filename = basename  + ".vtkhdf";
-        VTKWriter vtkwriter(*mesh_);
+        VTKWriter vtkwriter(mesh_->nelmnts, mesh_->ndof,
+                            mesh_->conn.data_handle(),
+                            mesh_->globcoord.data_handle(),
+                            mesh_->SCALE_LENGTH);
 
-        vtkwriter.write_header(
+        vtkwriter.write_header_volume(
             filename,
             param.SNAPSHOT_HIGH_RESOLUTION
         );
@@ -253,7 +268,7 @@ write_snapshot(int it)
             );
 
             // write to hdf5
-            vtkwriter.write_elemwise_data(
+            vtkwriter.write_data_volume(
                 buffer.data_handle(),
                 field_name,
                 filename,
@@ -299,14 +314,14 @@ write_final_slice() const
     using namespace constants;
 
     // sync from device to host mirrors
-    detail::deep_copy(h_accel_, accel);
-    detail::deep_copy(h_veloc_, veloc);
-    detail::deep_copy(h_displ_, displ);
+    detail::deep_copy(h_accel, accel);
+    detail::deep_copy(h_veloc, veloc);
+    detail::deep_copy(h_displ, displ);
 
     // save elastic domain
-    fs.put_var("accel",h_accel_.data_handle(),{ndof,NDIM});
-    fs.put_var("veloc",h_veloc_.data_handle(),{ndof,NDIM});
-    fs.put_var("displ",h_displ_.data_handle(),{ndof,NDIM});
+    fs.put_var("accel",h_accel.data_handle(),{ndof,NDIM});
+    fs.put_var("veloc",h_veloc.data_handle(),{ndof,NDIM});
+    fs.put_var("displ",h_displ.data_handle(),{ndof,NDIM});
 
     // close
     fs.close();
@@ -324,17 +339,17 @@ read_final_slice()
     using namespace constants;
 
     // read into host mirrors
-    fs.get_var("accel",h_accel_.data_handle(),{ndof,NDIM});
-    fs.get_var("veloc",h_veloc_.data_handle(),{ndof,NDIM});
-    fs.get_var("displ",h_displ_.data_handle(),{ndof,NDIM});
+    fs.get_var("accel",h_accel.data_handle(),{ndof,NDIM});
+    fs.get_var("veloc",h_veloc.data_handle(),{ndof,NDIM});
+    fs.get_var("displ",h_displ.data_handle(),{ndof,NDIM});
 
     // close
     fs.close();
 
     // copy to device
-    detail::deep_copy(accel, h_accel_);
-    detail::deep_copy(veloc, h_veloc_);
-    detail::deep_copy(displ, h_displ_);
+    detail::deep_copy(accel, h_accel);
+    detail::deep_copy(veloc, h_veloc);
+    detail::deep_copy(displ, h_displ);
 }
 
 /**
@@ -345,7 +360,7 @@ void ElasticSolver::
 finalize()
 {
     // save last slice if required
-    if(param.SAVE_ABS_FIELD) {
+    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> write_final_slice();
     }
 
@@ -358,14 +373,14 @@ finalize()
 void ElasticSolver::
 sync_host()
 {
-    detail::deep_copy(h_displ_, displ);
-    detail::deep_copy(h_veloc_, veloc);
-    detail::deep_copy(h_accel_, accel);
-    detail::deep_copy2D(h_strain_, strain);
+    detail::deep_copy(h_displ, displ);
+    detail::deep_copy(h_veloc, veloc);
+    detail::deep_copy(h_accel, accel);
+    detail::deep_copy2D(h_strain, strain);
 
     // copy seismograms
     #define COPYSEISMO(flag,name) if(param.flag) { \
-        detail::deep_copy(h_##name##_, name); \
+        detail::deep_copy(h_##name, name); \
     }
     COPYSEISMO(SAVE_SEISMO_DISPL,seismo_d);
     COPYSEISMO(SAVE_SEISMO_VELOC,seismo_v);

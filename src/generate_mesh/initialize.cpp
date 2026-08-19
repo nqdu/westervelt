@@ -4,12 +4,13 @@
 #include "share/io/IO.hpp"
 #include "constants.hpp"
 #include "mesh/mesh_utils.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
-#include "yaml-cpp/yaml.h"
+#include <yaml-cpp/yaml.h>
 
 #include <fstream>
+#include <set>
 
 namespace WaveSem3D {
 
@@ -52,7 +53,7 @@ read_interfaces_and_init_()
     this->use_doubling_layer = (use_dblayer) && (nlayers > 1);
     if(myrank == 0){
         fmt::print("\nreading interfaces ...\n");
-        fmt::print("# of interfaces = {}\n",nlayers + 1);
+        fmt::print("# of interfaces = {}\n",nlayers);
         if(this->use_doubling_layer){
             fmt::print("doubling layers are enabled\n");
         }
@@ -62,12 +63,26 @@ read_interfaces_and_init_()
         const auto &layer = layers["list"][ii];
         std::string interf_path = layer["interface_file"].as<std::string>();
         nelemz_per_layer[ii] = layer["nz"].as<int>();
-        if(myrank == 0)
-        fmt::print("# of elements in z in layer {}: {}\n",ii,nelemz_per_layer[ii]);
 
         // read interface from file
         Interface intf(interf_path);
         interfaces.push_back(intf);
+
+        // print min/max of this interface
+        if(myrank == 0){
+            Real zmin = 1.0e10, zmax = -1.0e10;
+            for(int iy = 0; iy < intf.ny; iy++){
+            for(int ix = 0; ix < intf.nx; ix++){
+                Real z = intf.zctrol[iy*intf.nx + ix];
+                zmin = std::min(zmin,z);
+                zmax = std::max(zmax,z);
+            }}
+            fmt::print("\ninterface {}\n", ii );
+            fmt::print("    file = {}\n", interf_path);
+            fmt::print("    nx = {}, ny = {},\n", intf.nx,intf.ny);
+            fmt::print("    no. of elements in this layer = {}\n", nelemz_per_layer[ii]);
+            fmt::print("    min/max height zmin = {}, zmax = {}\n", zmin,zmax);
+        }
     }
 
     // get # of elements for all 
@@ -159,8 +174,11 @@ create_coordinates_()
                 int idx3 = k * NCTRL * NCTRL + idx2;
                 xmesh(idx,idx3) = x1D(ix,i);
                 ymesh(idx,idx3) = y1D(iy,j);
-                Real dz = (ztop(iy*nelemx+ix,idx2) - zbot(iy*nelemx+ix,idx2)) /nz;
+                double dz = (ztop(iy*nelemx+ix,idx2) - zbot(iy*nelemx+ix,idx2)) /nz;
                 zmesh(idx,idx3) = zbot(iy*nelemx+ix,idx2) + iz * dz + dz / (NCTRL-1) * k;
+
+                // force case k == NCTRL - 1 zmesh = ztop
+                //if(k == NCTRL - 1) zmesh(idx,idx3) = ztop(iy*nelemx+ix,idx2);
             }}}
         }}}
 
@@ -285,13 +303,13 @@ find_abs_elements_()
 
     // mask all is_abs if not enabled
     if(ABS_TYPE == 0) {
-        std::fill(is_abs.begin(), is_abs.end(), false);
-        std::fill(is_abs_xmax.begin(), is_abs_xmax.end(), false);
-        std::fill(is_abs_xmin.begin(), is_abs_xmin.end(), false);
-        std::fill(is_abs_ymax.begin(), is_abs_ymax.end(), false);
-        std::fill(is_abs_ymin.begin(), is_abs_ymin.end(), false);
-        std::fill(is_abs_zmax.begin(), is_abs_zmax.end(), false);
-        std::fill(is_abs_zmin.begin(), is_abs_zmin.end(), false);
+        std::fill(is_abs.begin(), is_abs.end(), 0);
+        std::fill(is_abs_xmax.begin(), is_abs_xmax.end(), 0);
+        std::fill(is_abs_xmin.begin(), is_abs_xmin.end(), 0);
+        std::fill(is_abs_ymax.begin(), is_abs_ymax.end(), 0);
+        std::fill(is_abs_ymin.begin(), is_abs_ymin.end(), 0);
+        std::fill(is_abs_zmax.begin(), is_abs_zmax.end(), 0);
+        std::fill(is_abs_zmin.begin(), is_abs_zmin.end(), 0);
     }
 }
 
@@ -323,17 +341,6 @@ find_free_surface_()
         for(int ix = 0; ix < nelemx; ix ++) {
             int ielem = icount + iz * nelemy * nelemx + iy * nelemx + ix;
             int iz1 = iz + izcount;
-            if(ix < NESIDE[0] || ix >= nelemx - NESIDE[1] ||
-                iy < NESIDE[2] || iy >= nelemy - NESIDE[3] || 
-                iz1 < NESIDE[4] || iz1 >= nelemz - NESIDE[5]) {
-                is_abs[ielem] = true;
-                if(ix < NESIDE[0]) is_abs_xmin[ielem] = true;
-                if(ix >= nelemx - NESIDE[1]) is_abs_xmax[ielem] = true;
-                if(iy < NESIDE[2]) is_abs_ymin[ielem] = true;
-                if(iy >= nelemy - NESIDE[3]) is_abs_ymax[ielem] = true;
-                if(iz1 < NESIDE[4]) is_abs_zmin[ielem] = true;
-                if(iz1 >= nelemz - NESIDE[5]) is_abs_zmax[ielem] = true;
-            }
 
             // add flags for free surface 
             int iside = find_face_side(iz,iy,ix,ilayer,ielem,
@@ -355,15 +362,157 @@ find_free_surface_()
     surface_map["free"] = free_surface; // add free surface to surface map
 }
 
+/**
+ * @brief build the wavefield discontinuity surface from mesh.yaml
+ *
+ * The settings live in physical_groups/discontinuity:
+ *
+ *   physical_groups:
+ *     discontinuity:
+ *       enabled: true
+ *       location:              # elements from each edge of the mesh to the box
+ *         x: [4, 4]
+ *         y: [4, 4]
+ *         z: [4, 4]
+ *       extrapolation: false
+ *
+ * `location` counts elements from the edge of the mesh inwards, so the surface is
+ * the outer boundary of the element box
+ *
+ *   ix in [x[0], nelemx - x[1]),  iy in [y[0], nelemy - y[1]),
+ *   iz in [z[0], nelemz - z[1])   (both ends inclusive in element indices below)
+ *
+ * Each face is stored as the (element, side) pair whose *element* owns it, and
+ * compute_jacobianSF() always orients a normal out of that element. Taking the
+ * faces from the elements inside the box therefore gives normals pointing out of
+ * the box; `extrapolation: true` instead names the same faces through the
+ * neighbouring elements outside the box, whose outward normals point into the
+ * box -- that is the normal reversal.
+ *
+ * Faces that the free surface already owns are dropped, so the two surfaces stay
+ * disjoint (they would otherwise be applied twice). That is why this runs after
+ * find_free_surface_().
+ */
 void MeshParams::
 find_discontinuity_surface_()
 {
-    // not implemented yet
+    using namespace constants;
     int myrank = mpi::rank();
-    if(myrank == 0) {
-        fmt::print("discontinuity surface is not implemented yet\n");
+
+    // pick the discontinuity entry of physical_groups. a missing key anywhere in
+    // the chain yields an undefined (falsy) node, so this needs no extra guard
+    auto config = YAML::LoadFile(IO::MESH_PAR_FILE);
+    const YAML::Node discon = config["physical_groups"]["discontinuity"];
+    if(!discon || !discon["enabled"] || !discon["enabled"].as<bool>()) {
+        if(myrank == 0) fmt::print("\nwavefield discontinuity is disabled, skip ...\n");
+        return;
     }
-    mpi::abort();
+
+    if(use_doubling_layer) {
+        // not implemented yet
+        if(myrank == 0) {
+            fmt::print("discontinuity surface in doubling layer is not implemented yet\n");
+        }
+        mpi::abort();
+    }
+
+    // read the box location and the normal convention
+    const auto &loc = discon["location"];
+    if(!loc) {
+        mpi::abort("discontinuity is enabled but its location is missing in " +
+                   IO::MESH_PAR_FILE + "!\n");
+    }
+    const bool extrapolation = discon["extrapolation"] &&
+                               discon["extrapolation"].as<bool>();
+
+    // the box in element indices, both ends inclusive, per direction (x,y,z)
+    const int nelemz = nelmnts / (nelemx * nelemy);
+    const int nelem[3] = {nelemx, nelemy, nelemz};
+    int lo[3], hi[3];
+    const char *dir_name[3] = {"x", "y", "z"};
+    for(int d = 0; d < 3; d ++) {
+        lo[d] = loc[dir_name[d]][0].as<int>();
+        hi[d] = nelem[d] - loc[dir_name[d]][1].as<int>() - 1;
+        if(lo[d] < 0 || hi[d] >= nelem[d] || lo[d] > hi[d]) {
+            mpi::abort(fmt::format(
+                "discontinuity: location {} = [{},{}] leaves no element in a mesh of {} "
+                "elements in that direction!\n",
+                dir_name[d], loc[dir_name[d]][0].as<int>(),
+                loc[dir_name[d]][1].as<int>(), nelem[d]));
+        }
+    }
+
+    if(myrank == 0) {
+        fmt::print("\nreading wavefield discontinuity information ...\n");
+        fmt::print("discontinuity box (element index, both ends included):\n");
+        for(int d = 0; d < 3; d ++) {
+            fmt::print("{} from {} to {}\n", dir_name[d], lo[d], hi[d]);
+        }
+        fmt::print("normal vector points {} the box\n",
+                   extrapolation ? "into" : "out of");
+    }
+
+    // faces the free surface already owns: the two surfaces must stay disjoint
+    std::set<std::tuple<int,int>> free_faces;
+    if(auto it = surface_map.find("free"); it != surface_map.end()) {
+        free_faces.insert(it->second.begin(), it->second.end());
+    }
+
+    auto elem_id = [&](const int *idx) {
+        return idx[2] * nelemy * nelemx + idx[1] * nelemx + idx[0];
+    };
+
+    // walk the box and keep the faces that sit on its shell
+    std::vector<std::tuple<int,int>> discon_surface;
+    int idx[3];
+    for(idx[2] = lo[2]; idx[2] <= hi[2]; idx[2] ++) {
+    for(idx[1] = lo[1]; idx[1] <= hi[1]; idx[1] ++) {
+    for(idx[0] = lo[0]; idx[0] <= hi[0]; idx[0] ++) {
+        // sides are ordered xmin,xmax,ymin,ymax,zmin,zmax
+        for(int iside = 0; iside < 6; iside ++) {
+            const int d = iside / 2;
+            const bool at_min = (iside % 2) == 0;
+            if(idx[d] != (at_min ? lo[d] : hi[d])) continue; // not on the shell
+
+            // the face as seen from inside the box, i.e. normal pointing outwards
+            const int ielem_in = elem_id(idx);
+            if(free_faces.count({ielem_in, iside})) continue; // the free surface owns it
+
+            if(!extrapolation) {
+                discon_surface.push_back({ielem_in, iside});
+                continue;
+            }
+
+            // extrapolation: name the same face through the element on the other
+            // side, so that its outward normal points into the box instead
+            int nbr[3] = {idx[0], idx[1], idx[2]};
+            nbr[d] += at_min ? -1 : 1;
+            if(nbr[d] < 0 || nbr[d] >= nelem[d]) continue; // box face is on the mesh edge
+            discon_surface.push_back({elem_id(nbr), at_min ? iside + 1 : iside - 1});
+        }
+    }}}
+
+    // find unique discontinuity faces and add to surface map
+    std::sort(discon_surface.begin(), discon_surface.end());
+    auto it = std::unique(discon_surface.begin(), discon_surface.end());
+    discon_surface.resize(std::distance(discon_surface.begin(), it));
+
+    // make sure the discon_surface is not in PML
+    for(auto &face : discon_surface) {
+        const int ielem = std::get<0>(face);
+        if(is_abs[ielem]) {
+            mpi::abort(fmt::format(
+                "discontinuity surface includes element {} which is in the absorbing layer!\n",
+                ielem));
+        }
+    }
+
+    if(myrank == 0) {
+        fmt::print("number of faces on the discontinuity surface = {}\n",
+                   discon_surface.size());
+    }
+
+    surface_map["discontinuity"] = discon_surface;
 }
 
 /**
@@ -378,8 +527,8 @@ initialize(int nspec_in)
     nelmnts = nspec_in;
     
     // allocate space
-    elem_phy_type.resize(nelmnts);
-    elem_mat_id.resize(nelmnts);
+    elem_mat_type.resize(nelmnts,-1);
+    elem_mat_id.resize(nelmnts,-1);
     eparts.resize(nelmnts);
     is_abs.resize(nelmnts);
     is_abs_xmax.resize(nelmnts);
@@ -411,6 +560,9 @@ initialize(int nspec_in)
     zmesh = View(zmesh_store_.data(), nelmnts, NCTRLEM);
 }
 
+/**
+ * @brief create material tables from mesh.yaml
+ */
 void MeshParams::
 create_material_tables_()
 {
@@ -420,26 +572,24 @@ create_material_tables_()
     // read material files
     const auto &materials = config["materials"];
     int nmaterial = materials.size();
-    domain_phy_type.clear();
-    if(myrank == 0) fmt::print("\nNMATERIALS = {}\n",nmaterial);
-    int matid, type;
+    material_types.resize(nmaterial);
+    if(myrank == 0) {
+        fmt::print("\nreading material IDs ...\n");
+        fmt::print("\nNMATERIALS = {}\n",nmaterial);
+    }
+    int type;
     for(int i = 0; i < nmaterial; i ++) {
         const auto &matdef = materials[i];
-        matid = matdef["tag"].as<int>();
         type = matdef["type"].as<int>();
-        if(matid < 0 || matid >= nmaterial){
-            std::string info = "material id " + std::to_string(matid) + " is invalid!\n";
-            mpi::abort(info);
-        }
 
         // check type
-        if(type < 0 || type > (int)PhysicsType::SIZE){
+        if(type < 0 || type >= (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }
-
-        domain_phy_type[matid] = type;
-        if(myrank == 0) fmt::print("material {} id type  = {}\n",matid,type);
+        material_types[i] = type;
+        std::string name = IO::PHYSICS_NAMES[type];
+        if(myrank == 0) fmt::print("material {} id type  = {} ({})\n",i,type,name);
     }
 
     // read elements/domain id for each region
@@ -450,19 +600,23 @@ create_material_tables_()
     std::vector<int> regfg_vec(nregions * 7);
     auto regfg = View(regfg_vec.data(), nregions, 7);
     for(int i = 0; i < nregions; i ++) {
-        regfg(i,0) = domain[i]["material_tag"].as<int>();
-        regfg(i,1) = domain[i]["index_range"]["x"][0].as<int>();
-        regfg(i,2) = domain[i]["index_range"]["x"][1].as<int>();
-        regfg(i,3) = domain[i]["index_range"]["y"][0].as<int>();
-        regfg(i,4) = domain[i]["index_range"]["y"][1].as<int>();
-        regfg(i,5) = domain[i]["index_range"]["z"][0].as<int>();
-        regfg(i,6) = domain[i]["index_range"]["z"][1].as<int>();
-        nelem_read += (regfg(i,2) - regfg(i,1) + 1) * 
-                      (regfg(i,4) - regfg(i,3) + 1) * 
-                      (regfg(i,6) - regfg(i,5) + 1);  
+        regfg(i,6) = domain[i]["material_tag"].as<int>();
+        if(regfg(i,6) < 0 || regfg(i,6) >= nmaterial) {
+            std::string info = "material tag " + std::to_string(regfg(i,6)) + " is invalid!\n";
+            mpi::abort(info);
+        }
+        regfg(i,0) = domain[i]["index_range"]["x"][0].as<int>();
+        regfg(i,1) = domain[i]["index_range"]["x"][1].as<int>();
+        regfg(i,2) = domain[i]["index_range"]["y"][0].as<int>();
+        regfg(i,3) = domain[i]["index_range"]["y"][1].as<int>();
+        regfg(i,4) = domain[i]["index_range"]["z"][0].as<int>();
+        regfg(i,5) = domain[i]["index_range"]["z"][1].as<int>();
+        nelem_read += (regfg(i,1) - regfg(i,0) + 1) * 
+                      (regfg(i,3) - regfg(i,2) + 1) * 
+                      (regfg(i,5) - regfg(i,4) + 1);
     }
     if(myrank == 0) {
-        fmt::print("Model Domain id by elements:\n");
+        fmt::print("\nModel Domain id by elements:\n");
         fmt::print("x_begin x_end y_begin y_end z_begin z_end domain_id \n");
         for(int i = 0; i < nregions; ++i) {
             fmt::print("{} {} {} {} {} {} {}\n",
@@ -536,7 +690,11 @@ create_material_tables_()
     }
     for(int ielem = 0; ielem < nelmnts; ielem ++) {
         int matid = elem_mat_id[ielem];
-        elem_phy_type[ielem] = domain_phy_type[matid];
+        if(matid < 0 || matid >= nmaterial) {
+            std::string info = "material id " + std::to_string(matid) + " is invalid!\n";
+            mpi::abort(info);
+        }
+        elem_mat_type[ielem] = material_types[matid];
     }
 }
 
@@ -615,8 +773,10 @@ read_mesh_file()
     // create absorbing layer flags
     this -> find_abs_elements_();
 
-    // find important surfaces
+    // find important surfaces. the discontinuity surface excludes whatever the
+    // free surface already owns, so it has to come second
     this -> find_free_surface_();
+    this -> find_discontinuity_surface_();
 
     // sync all procs
     mpi::barrier_all();

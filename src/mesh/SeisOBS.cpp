@@ -1,4 +1,5 @@
 #include "mesh/SeisOBS.hpp"
+#include "share/misc/scaling.hpp"
 #include "constants.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
@@ -6,7 +7,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/PolyTools.hpp"
 #include "share/wavelet/stf_subs.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <yaml-cpp/yaml.h>
 #include <fmt/core.h>
@@ -16,6 +17,8 @@
 #include <filesystem>
 
 namespace WaveSem3D {
+
+constexpr double SOURCE_DECAY_MIMIC_TRIANGLE = 1.628;
 
 void SeisOBS:: read()
 {
@@ -69,6 +72,9 @@ void SeisOBS:: read()
             else if(src.type == 0) {
                 fs.get_attr("pressure",&src.pressure,1,group_name);
             }
+            else if(src.type == 3) {
+                fs.get_attr("heat_rate",&src.heat_rate,1,group_name);
+            }
             else {
                 throw std::runtime_error("SeisOBS::read error: unknown source type!");
             }
@@ -111,6 +117,10 @@ void SeisOBS:: read()
             else if(src.type == 0) {
                 read_file_param(infile,src.pressure);
             }
+            else if(src.type == 3) {
+                // scalar heat injection rate Q [W]
+                read_file_param(infile,src.heat_rate);
+            }
             else {
                 throw std::runtime_error("SeisOBS::read error: unknown source type!");
             }
@@ -140,6 +150,9 @@ void SeisOBS:: read()
             src.Myy *= factor;
             src.Myz *= factor;
             src.Mzz *= factor;
+        }
+        else if(src.type == 3) {
+            src.heat_rate *= factor;
         }
         else {
             src.pressure *= factor;
@@ -181,6 +194,8 @@ void SeisOBS:: read()
                             recv_locs[ir *NDIM +0],
                             recv_locs[ir *NDIM +1],
                             recv_locs[ir *NDIM +2]);
+            // printf("receiver %d: %s %s %.17g %.17g %.17g\n", ir, network[ir].c_str(), staname[ir].c_str(),
+            //        recv_locs[ir *NDIM +0], recv_locs[ir *NDIM +1], recv_locs[ir *NDIM +2]);
         }
         infile.close();
     }
@@ -235,6 +250,9 @@ write() const
                 factor = std::max({std::abs(src.Mxx), std::abs(src.Myy), std::abs(src.Mzz),
                                        std::abs(src.Mxy), std::abs(src.Mxz), std::abs(src.Myz)});
             }
+            else if(src.type == 3) {
+                factor = std::abs(src.heat_rate);
+            }
             else {
                 factor = std::abs(src.pressure);
             }
@@ -253,6 +271,8 @@ write() const
             } else if(src.type == 2) {
                 fprintf(fp, "%.17g %.17g %.17g %.17g %.17g %.17g\n", 
                 src.Mxx / factor, src.Myy / factor, src.Mzz / factor, src.Myz / factor, src.Mxz / factor, src.Mxy / factor);
+            } else if(src.type == 3) {
+                fprintf(fp, "%.17g\n", src.heat_rate / factor);
             } else {
                 fprintf(fp, "%.17g\n", src.pressure / factor);
             }
@@ -358,6 +378,8 @@ uint64_t SeisOBS::get_hash() const
             hash_double(hash, src.Myy);
             hash_double(hash, src.Myz);
             hash_double(hash, src.Mzz);
+        } else if(src.type == 3) {
+            hash_double(hash, src.heat_rate);
         } else {
             hash_double(hash, src.pressure);
         }
@@ -567,27 +589,6 @@ add_moment_tensor(int ielem,const double* loc,double Mxx,
 }
 
 /**
- * @brief get material postfix for output files
- * @param media_type 0: acoustic, 1: elastic, 2: poroelastic
- * @return std::string postfix
- */
-static std::string 
-get_material_postfix(int media_type) {
-    using namespace constants;
-    std::string postfix;
-    switch(media_type) {
-        case 0: postfix = "ac"; break;
-        case 1: postfix = "el"; break;
-        case 2: postfix = "poro"; break;
-        default:
-            fmt::print("unknown media type {}!\n", media_type);
-            mpi::abort_rank(0);
-            break;;
-    }
-    return postfix;
-}
-
-/**
  * @brief compute source time functions for a subset of local events
  *
  * @param dt time step
@@ -624,13 +625,19 @@ get_sourcetime_functions(
     }
     else {
         // loop every events to find min time shift
+        // this should loop all events 
         Real tshift = 1.0e20;
-        for(int ieloc = 0; ieloc < nevts_loc; ieloc ++) {
-            int ie = evts_index_glob[ieloc];
-            Real tt = -1.2 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
+        int nevts_glob = seisrcs.size();
+        for(int ie = 0; ie < nevts_glob; ie ++) {
+            Real tt = -1.5 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
             tshift = std::min(tshift,tt);
         }
         mpi::allreduce(&tshift,&t0,1,MPI_MIN);
+
+        // set t0 = 0 if nevts_glob == 0, to avoid t0 = 1.0e20
+        if(nevts_glob == 0) {
+            t0 = 0.;
+        }
     }
 
     // compute source time function
@@ -649,15 +656,21 @@ get_sourcetime_functions(
         }
         else {
             Real stf = 0.;
-            Real f0 = seisrcs[ie].f0;
+            double hdur = 1. / seisrcs[ie].f0;
+            if(hdur < 5 * dt) { // very small source duration, use 5 time steps
+                hdur = 5  * dt;
+            }
+            double f0 = 1. / hdur;
+            double f0_gauss = f0 * SOURCE_DECAY_MIMIC_TRIANGLE;
+
             int type = seisrcs[ie].wavelet_type;
             for(int it = 0; it < nt; it ++) {
                 Real t = t0 + it * dt;
                 if(type == 0) {
-                    stf = detail::heaviside(t,f0);
+                    stf = detail::heaviside(t,f0_gauss);
                 }
                 else if(type == 1) {
-                    stf = detail::gaussian(t,f0);
+                    stf = detail::gaussian(t,f0_gauss);
                 }
                 else if(type == 2) {
                     stf = detail::gauss_deriv(t,f0);
@@ -700,27 +713,34 @@ locate_sources_(const Mesh &mesh,bool print_info)
     }
 
     // allocate member arrays
-    evts_ranks.assign(nevts, -1);
-    evts_map.assign(nevts, -1);
-    evts_terms.assign((size_t)nevts * NDIM * NGLLEM, 0.0);
+    evts_ranks.resize(nevts);
+    evts_map.resize(nevts);
+    evts_terms.resize((size_t)nevts * NDIM * NGLLEM);
+    std::fill(evts_ranks.begin(), evts_ranks.end(), -1);
+    std::fill(evts_map.begin(), evts_map.end(), -1);
+    std::fill(evts_terms.begin(), evts_terms.end(), 0.0);
 
     YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
     double SCALE_FORCE = config["scaling"]["force"].as<double>();
 
     // keep local coordinates/distance for printing
-    std::vector<double> evtsinfo_vec(nevts * 6, 0.0);
+    std::vector<double> coords(NDIM * nevts, 0.0);
+    for(int ie = 0; ie < nevts; ie ++) {
+        coords[0*nevts + ie] = seisrcs[ie].xs;
+        coords[1*nevts + ie] = seisrcs[ie].ys;
+        coords[2*nevts + ie] = seisrcs[ie].zs;
+    }
+    auto evtsinfo_vec = mesh.locate_points(
+        &coords[0],
+        &coords[nevts],
+        &coords[2*nevts],
+        nevts
+    );
     View<double, 2> evtinfo(evtsinfo_vec.data(), nevts, 6);
 
     for(int ie = 0; ie < nevts; ie ++) {
-        // locate
-        double srcx = seisrcs[ie].xs,srcy = seisrcs[ie].ys, srcz = seisrcs[ie].zs;
-        auto ielem_loc_vec = mesh.locate_points(&srcx,&srcy,&srcz,1);
-        View<double,2> ielem_loc(ielem_loc_vec.data(), 1, 6);
-        for (int icol = 0; icol < 6; ++icol) {
-            evtinfo(ie, icol) = ielem_loc(0, icol);
-        }
-        int ielem_src = ielem_loc(0,0);
-        int rank_src = ielem_loc(0,1);
+        int ielem_src = (int)evtinfo(ie,0);
+        int rank_src = (int)evtinfo(ie,1);
         evts_ranks[ie] = rank_src;
         evts_map[ie] = ielem_src;
 
@@ -736,15 +756,23 @@ locate_sources_(const Mesh &mesh,bool print_info)
         if(myrank != rank_src) continue;
 
         // material type of the element containing this source
-        int phy_type = mesh.elem_phy_type[ielem_src];
+        int phy_type = mesh.elem_mat_type[ielem_src];
         int type = seisrcs[ie].type;
-        if(phy_type == static_cast<int>(PhysicsType::FLUID) && type > 1) {
-            mpi::abort_rank(myrank,"acoustic source can only with pressure/force source type");
-        }
-        if(phy_type == static_cast<int>(PhysicsType::SOLID) && (type != 1) && (type != 2) ) {
-            std::string info = "elastic source can only with force/moment source type, now type = "
-                                + std::to_string(type);
-            mpi::abort_rank(myrank,info);
+
+        // A heat source (type 3) is a scalar injection into the temperature
+        // equation, which is solved over whichever mechanical regions the user
+        // selects, so it is legal in any element type and skips the mechanical
+        // checks below. The mechanical solvers reject it in turn.
+        const bool is_heat = (type == 3);
+        if(!is_heat) {
+            if(phy_type == static_cast<int>(MaterialType::FLUID) && type > 1) {
+                mpi::abort_rank(myrank,"acoustic source can only with pressure/force source type");
+            }
+            if(phy_type == static_cast<int>(MaterialType::SOLID) && (type != 1) && (type != 2) ) {
+                std::string info = "elastic source can only with force/moment source type, now type = "
+                                    + std::to_string(type);
+                mpi::abort_rank(myrank,info);
+            }
         }
 
         std::array<double,NGLLEM*NDIM> temp{};
@@ -771,6 +799,17 @@ locate_sources_(const Mesh &mesh,bool print_info)
                 mesh,temp.data()
             );
         }
+        else if(type == 3) {
+            // Scalar heat injection rate Q [W]. The weight is Q*l_q(x_s), the
+            // discrete delta -- the same shape as the pressure source but with
+            // no sign flip, since the heat solver's force_ already holds the
+            // full right-hand side -K*theta + F. SCALE_Q is derived, not
+            // configured, see share/misc/scaling.hpp.
+            const HeatScaling hs = heat_scales(read_scaling_from_config(),
+                                               mesh.SCALE_LENGTH);
+            double q = seisrcs[ie].heat_rate / hs.Q;
+            add_single_force(1,&evtinfo(ie,2),&q,temp.data());
+        }
         else {
             // pressure source
             double scale_pressure = SCALE_FORCE * mesh.SCALE_LENGTH;
@@ -786,11 +825,19 @@ locate_sources_(const Mesh &mesh,bool print_info)
     }
     mpi::barrier_all();
 
+    // merge evts_terms across ranks
+    MPI_Allreduce(MPI_IN_PLACE, evts_terms.data(), nevts * NDIM * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    // mpi::allreduce(evts_terms.data(),evts_terms.data(),nevts * NDIM * NGLLEM,MPI_SUM);
+    
     // print first 1000 sources of each material into output files
     if(print_info) {
         for(int media_type = 0; media_type < (int)mesh.elem_counts.size(); media_type ++) {
-            if(mesh.elem_counts[media_type] <= 0) continue;
-            std::string postfix = get_material_postfix(media_type);
+            // must gate on the GLOBAL has_material, not the per-rank elem_counts:
+            // the loop below contains a collective (mpi::bcast), so all ranks have
+            // to take the same branch or the collective deadlocks.
+            if(!mesh.has_material[media_type]) continue;
+
+            std::string postfix = IO::PHYSICS_SUFFIX[media_type];
             std::string outfile = IO::OUTPUT_DIR + "output_sources_" + postfix + ".dat";
 
             int ic = 0;
@@ -799,7 +846,7 @@ locate_sources_(const Mesh &mesh,bool print_info)
                     FILE *fp = fopen(outfile.c_str(), myrank == 0 ? "w" : "a");
                     for(int ie = 0; ie < nevts; ie ++) {
                         if(evts_ranks[ie] != myrank) continue;
-                        if(mesh.elem_phy_type[evts_map[ie]] != media_type) continue;
+                        if(mesh.elem_mat_type[evts_map[ie]] != media_type) continue;
                         if(ic >= 1000) { ic += 1; continue; }
 
                         fmt::print(fp, "\nsource no. = {}\n", ic);
@@ -822,6 +869,10 @@ locate_sources_(const Mesh &mesh,bool print_info)
                                        seisrcs[ie].Mxx, seisrcs[ie].Mxy, seisrcs[ie].Mxz,
                                        seisrcs[ie].Myy, seisrcs[ie].Myz, seisrcs[ie].Mzz);
                         }
+                        else if(seisrcs[ie].type == 3) {
+                            fmt::print(fp, "source is heat source\n");
+                            fmt::print(fp, "component: heat rate = {} W\n", seisrcs[ie].heat_rate);
+                        }
                         else {
                             fmt::print(fp, "source is pressure source\n");
                             fmt::print(fp, "component: pressure = {}\n", seisrcs[ie].pressure);
@@ -832,6 +883,10 @@ locate_sources_(const Mesh &mesh,bool print_info)
                     }
                     fclose(fp);
                 }
+
+                // propagate ic from the writing rank so source numbering stays
+                // globally sequential across the appended output (also acts as the
+                // per-rank write barrier). Collective: every rank must reach it.
                 mpi::bcast(&ic,1,irank);
             }
         }
@@ -860,26 +915,30 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     }
 
     // allocate member arrays
-    recv_ranks.assign(nrecvs, -1);
-    recvs_map.assign(nrecvs, -1);
-    recv_terms.assign((size_t)nrecvs * NGLLEM, 0.0);
+    recv_ranks.resize(nrecvs);
+    recvs_map.resize(nrecvs);
+    recv_terms.resize((size_t)nrecvs * NGLLEM);
+    std::fill(recv_ranks.begin(), recv_ranks.end(), -1);
+    std::fill(recvs_map.begin(), recvs_map.end(), -1);
+    std::fill(recv_terms.begin(), recv_terms.end(), 0.0);
 
     // keep local coordinates/distance for printing
-    std::vector<double> recvinfo_vec(nrecvs * 6, 0.0);
-    View<double, 2> recvinfo(recvinfo_vec.data(), nrecvs, 6);
-
+    // copy x/y/z coordinates
+    std::vector<double> coords_vec(NDIM*nrecvs, 0.0);
     for(int ir = 0; ir < nrecvs; ir ++) {
-        auto ielem_loc_vec =
-            mesh.locate_points(
-                &recv_locs[ir*NDIM +0],
-                &recv_locs[ir*NDIM +1],
-                &recv_locs[ir*NDIM +2],
-                1
-            );
-        View<double,2> ielem_loc(ielem_loc_vec.data(), 1, 6);
-        for (int icol = 0; icol < 6; ++icol) {
-            recvinfo(ir, icol) = ielem_loc(0, icol);
+        for(int idim = 0; idim < NDIM; idim ++) {
+            coords_vec[idim*nrecvs + ir] = recv_locs[ir*NDIM + idim];
         }
+    }
+
+    auto recvinfo_vec = mesh.locate_points(
+        coords_vec.data(),
+        &coords_vec[nrecvs],
+        &coords_vec[2*nrecvs],
+        nrecvs
+    );
+    View<double, 2> recvinfo(recvinfo_vec.data(), nrecvs, 6);
+    for(int ir = 0; ir < nrecvs; ir ++) {
         int ielem = recvinfo(ir,0);
         int rrank = recvinfo(ir,1);
         recv_ranks[ir] = rrank;
@@ -895,10 +954,13 @@ locate_receivers_(const Mesh &mesh,bool print_info)
 
         // check if this receiver is in PML region
         if(rrank == myrank && mesh.is_abs[ielem]){
-            std::string info = "receiver " + std::to_string(ir) + network[ir]
-                                + ": net = " + network[ir] + " name = " +
-                                staname[ir] + " is in PML region!";
-            mpi::abort(info);
+            fmt::print("receiver {}: net = {} name = {} is in PML region!\n coordinates = {} {} {}, local coordinates = {} {} {} {}\n",
+                        ir, network[ir], staname[ir], recv_locs[ir*NDIM +0], recv_locs[ir*NDIM +1], recv_locs[ir*NDIM +2],
+                    recvinfo(ir,2), recvinfo(ir,3), recvinfo(ir,4), recvinfo(ir,5));
+            // std::string info = "receiver " + std::to_string(ir) + " " + network[ir]
+            //                     + ": net = " + network[ir] + " name = " +
+            //                     staname[ir] + " is in PML region!";
+            mpi::abort();
         }
 
         // only the owning rank computes the term
@@ -913,11 +975,16 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     }
     mpi::barrier_all();
 
+    // merge recv_terms across ranks
+    MPI_Allreduce(MPI_IN_PLACE, recv_terms.data(), nrecvs * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+
     // print first 1000 receivers of each material into output files
     if(print_info) {
         for(int media_type = 0; media_type < (int)mesh.elem_counts.size(); media_type ++) {
-            if(mesh.elem_counts[media_type] <= 0) continue;
-            std::string postfix = get_material_postfix(media_type);
+            // global has_material, not per-rank elem_counts: the mpi::bcast below is
+            // collective, so all ranks must take the same branch (else deadlock).
+            if(!mesh.has_material[media_type]) continue;
+            std::string postfix = IO::PHYSICS_SUFFIX[media_type];
             std::string outfile = IO::OUTPUT_DIR + "output_receivers_" + postfix + ".dat";
 
             int ic = 0;
@@ -926,7 +993,7 @@ locate_receivers_(const Mesh &mesh,bool print_info)
                     FILE *fp = fopen(outfile.c_str(), myrank == 0 ? "w" : "a");
                     for(int ir = 0; ir < nrecvs; ir ++) {
                         if(recv_ranks[ir] != myrank) continue;
-                        if(mesh.elem_phy_type[recvs_map[ir]] != media_type) continue;
+                        if(mesh.elem_mat_type[recvs_map[ir]] != media_type) continue;
                         if(ic >= 1000) { ic += 1; continue; }
 
                         fmt::print(fp, "\nstation no. = {}\n", ic);
@@ -949,6 +1016,11 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     }
 
     mpi::barrier_all();
+
+    // print a newline
+    if(myrank == 0) {
+        fmt::print("\n");
+    }
 }
 
 /**
@@ -959,7 +1031,7 @@ locate_receivers_(const Mesh &mesh,bool print_info)
  * @return int number of local events in this material
  */
 int SeisOBS::
-get_local_evts_count(const Mesh &mesh,int media_type) const
+get_local_evts_count(const Mesh &mesh,int media_type,bool heat_sources) const
 {
     int myrank = mpi::rank();
 
@@ -971,6 +1043,7 @@ get_local_evts_count(const Mesh &mesh,int media_type) const
     int nevts_loc = 0;
     for(int ie = 0; ie < nevts; ie ++) {
         if(evts_ranks[ie] != myrank) continue;
+        if((seisrcs[ie].type == 3) != heat_sources) continue;
         int ielem = evts_map[ie];
         bool is_in_media = (ielem >= offset) && (ielem < offset + nelem_media);
         if(!is_in_media) continue;
@@ -1022,7 +1095,8 @@ locate_sources_in_material(
     View<int,1> evts_map_out,
     Real &t0,
     View<Real, 3> stf_func,
-    View<Real, 3> evts_terms_out
+    View<Real, 3> evts_terms_out,
+    bool heat_sources
 ) const
 {
     using namespace constants;
@@ -1037,6 +1111,7 @@ locate_sources_in_material(
     evts_index_glob.reserve(nevts);
     for(int ie = 0; ie < nevts; ie ++) {
         if(evts_ranks[ie] != myrank) continue;
+        if((seisrcs[ie].type == 3) != heat_sources) continue;
         int ielem = evts_map[ie];
         bool is_in_media = (ielem >= offset) && (ielem < offset + nelem_media);
         if(!is_in_media) continue;
@@ -1076,8 +1151,9 @@ locate_sources_in_material(
     int nevts_used;
     mpi::sum_all(&nevts_loc,&nevts_used,1);
     if(myrank == 0) {
-        fmt::print("{} of {} sources are used in material {}\n",
-                   nevts_used, nevts, media_type);
+        std::string name = IO::PHYSICS_NAMES[media_type];
+        fmt::print("{} of {} sources are used in material {} ({})\n",
+                   nevts_used, nevts, media_type, name);
     }
     mpi::barrier_all();
 
@@ -1085,7 +1161,7 @@ locate_sources_in_material(
     for(int irank = 0; irank < mpi::size(); irank ++) {
         if(irank == myrank) {
             if(nevts_loc > 0) {
-                fmt::print("proc {} has {} sources\n", myrank, nevts_loc);
+                fmt::print("rank {} has {} sources\n", myrank, nevts_loc);
             }
         }
         mpi::barrier_all();
@@ -1174,8 +1250,9 @@ locate_receivers_in_material(
     int nrecv_used;
     mpi::sum_all(&nrecvs_loc,&nrecv_used,1);
     if(myrank == 0) {
-        fmt::print("{} of {} receivers are used in material {}\n",
-                   nrecv_used, nrecvs, media_type);
+        std::string name = IO::PHYSICS_NAMES[media_type];
+        fmt::print("{} of {} receivers are used in material {} ({})\n",
+                   nrecv_used, nrecvs, media_type, name);
     }
     mpi::barrier_all();
 
@@ -1183,7 +1260,7 @@ locate_receivers_in_material(
     for(int irank = 0; irank < mpi::size(); irank ++) {
         if(irank == myrank) {
             if(nrecvs_loc > 0) {
-                fmt::print("proc {} has {} receivers\n", myrank, nrecvs_loc);
+                fmt::print("rank {} has {} receivers\n", myrank, nrecvs_loc);
             }
         }
         mpi::barrier_all();

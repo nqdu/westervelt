@@ -1,5 +1,7 @@
 #include "solver/elastic/ElasticSolver.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
+#include "kernels/utils.hpp"
+
 #include <fmt/core.h>
 
 namespace WaveSem3D
@@ -18,6 +20,66 @@ exchange_recv()
 }
 
 void ElasticSolver::
+newmark_update(int iphase)
+{
+    if(iphase == 0) {
+        // first stage of newmark
+        nk_ptr->update(0,param.dt);
+
+        // set acceleration to 0 for the next stage, since the force calculation will accumulate into it
+        detail::fill(accel, 0, gpu::stream_compute);
+
+        // apply dirichlet boundary conditions to displ
+        bc_ptr->apply_dirichlet(displ,conn,0);
+    } 
+    else {
+        // second stage of newmark
+        nk_ptr->update(1,param.dt);
+
+        // apply dirichlet boundary conditions to velocity
+        bc_ptr->apply_dirichlet(veloc,conn,1);
+    }
+}
+
+
+/**
+ * @brief LDDRK counterpart of newmark_update(), bracketing one stage's force evaluation
+ *
+ * iphase == 0 runs before the forces: the force scatter accumulates into accel (the
+ * a slot of y_rhs), so that slot has to start from zero. The PML/attenuation slots
+ * are assigned rather than accumulated by their kernels, so they need no clearing.
+ *
+ * iphase == 1 runs after the forces: it completes y_rhs with the one slot the kernels
+ * do not fill (d(displ)/dt = veloc), applies both phases of the 2N-storage recurrence,
+ * and re-imposes the Dirichlet data on the updated solution.
+ *
+ * @param istage current LDDRK stage index
+ * @param iphase 0 before the force evaluation, 1 after it (matching newmark_update();
+ *               note RKTimeScheme::update() numbers its own two phases 1 and 2)
+ * @param dt time step (negative for backward/adjoint stepping)
+ */
+void ElasticSolver::
+rk_update(int istage,int iphase,Real dt)
+{
+    if(iphase == 0) {
+        detail::fill(accel, 0, gpu::stream_compute);
+        return;
+    }
+
+    // d(displ)/dt = veloc: fill the v slot, the kernels filled the rest
+    auto veloc_rhs = View<Real,2>(rk_ptr->y_rhs.data_handle(),ndof,constants::NDIM);
+    detail::deep_copy(veloc_rhs, veloc, gpu::stream_compute);
+
+    // 2N-storage recurrence: residual register first, then the solution
+    rk_ptr->update(istage,1,dt);
+    rk_ptr->update(istage,2,dt);
+
+    // the solution moved, so re-impose the boundary values
+    bc_ptr->apply_dirichlet(displ,conn,0);
+    bc_ptr->apply_dirichlet(veloc,conn,1);
+}
+
+void ElasticSolver::
 iterate_time(int it,bool interp_seismograms)
 {
     // some parameters
@@ -29,138 +91,83 @@ iterate_time(int it,bool interp_seismograms)
         t = param.t0 + (param.nt - it) * dt;
     }
 
-    // read subsampled wavefield from disk for backward simulation
-    if(param.SAVE_FWD && SIMU_TYPE == 'B') {
-        if((it + 1) % param.NT_SAMP == 0) {
-            this -> read_subsample_field(it);
+    // restore the forward state for a backward simulation. if the wavefield is
+    // read back from disk as a whole, there is nothing left to solve for this step
+    if(backward && this -> read_state(it)) {
+        return;
+    }
 
-            // compute strain for backward simulation, since we don't compute forces in PML for backward simulation, we need to compute strain here to update the memory variables in PML
-            this -> compute_strain();
+    // timescheme
+    bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    int nstages = 1;
+    if(is_rk) {
+        nstages = rk_ptr->nstages;
+    }
+
+    // Time labelling: sample `it` of the seismograms is t0 + it*dt. Newmark reaches
+    // that convention by cancelling two offsets -- it samples the source at t while
+    // its predictor has already advanced the state to t + dt, then records the
+    // result as sample it. So the state entering this step is labelled t - dt, and
+    // rk, which is internally consistent, has to say so explicitly: basing its stage
+    // nodes on t instead would put its samples one whole step ahead of newmark's.
+    const Real t_rk = t - dt;
+
+    for(int istage = 0; istage < nstages; istage ++) {
+        // newmark takes the whole step at t; rk evaluates stage istage at its own node
+        Real t_stage = is_rk ? t_rk + rk_ptr->gamma[istage] * dt : t;
+
+        // read boundary conditions for this stage
+        bc_ptr->read();
+
+        // newmark: first phase advances displ. rk: clear the accumulated rhs slot
+        if(is_rk) {
+            this -> rk_update(istage,0,dt);
+        }
+        else {
+            this -> newmark_update(0);
         }
 
-        // for backward simulation, we need to read the wavefield from disk and overwrite the current wavefield, so we don't need to compute forces and update the wavefield
-        return; 
-    }
-    
-    // copy PML field back to wavefield for force computation
-    if(param.SAVE_ABS_FIELD && SIMU_TYPE == 'B') {
-        this -> trans_abs_inner_field(it,backward);
-    }
+        // compute internal forces at MPI boundaries and add source terms
+        this -> compute_forces(t_stage,true);
 
-    // load boundary conditions for this time step
-    bc_ptr->read();
-
-    // first stage of newmark
-    nk_ptr -> update(0,dt);
-
-    // apply fixed and dirichlet boundary conditions
-    bc_ptr->apply_dirichlet(it,displ,conn,0);
-    bc_ptr->apply_fixed(it,displ,conn);
-
-    // compute internal forces at MPI boundaries and add source terms
-    this -> compute_forces(t,true);
-
-    // apply neumann boundary conditions, as an surface integral 
-    bc_ptr->apply_neumann(it,accel,conn);
-
-    // apply discontinuity boundary conditions, as an surface integral
-    bc_ptr->apply_discontinuity_force(it,mat_solid_->d_xrho, accel, conn);
-
-    // send data for halo exchange
-    this -> exchange_send();
-
-    // compute internal forces at inner elements
-    this -> compute_forces(t,false);
-
-    // sync data at MPI boundaries
-    this -> exchange_recv();
-
-    // apply inverse mass matrix
-    this -> invert_mass_matrix();
-
-    // fixed and dirichlet boundary conditions for acceleration
-    bc_ptr->apply_dirichlet(it,accel,conn,2);
-    bc_ptr->apply_fixed(it,accel,conn);
-
-    // second stage of newmark
-    nk_ptr->update(1,dt);
-
-    // apply fixed and dirichlet boundary conditions
-    bc_ptr->apply_dirichlet(it,veloc,conn,1);
-    bc_ptr->apply_fixed(it,veloc,conn);
-
-    // update seismograms
-    if(interp_seismograms && SIMU_TYPE == 'F') {
-        this -> compute_seismograms(it);
-    }
-
-    // cache PML field for backward reconstruction
-    if(param.SAVE_ABS_FIELD && SIMU_TYPE == 'F') {
-        this -> trans_abs_inner_field(it,false);
-    }
-
-    // write subsampled wavefield to disk
-    if(param.SAVE_FWD && ((it + 1) % param.NT_SAMP == 0) && SIMU_TYPE == 'F') {
-        this -> write_subsample_field(it);
-    }
-
-}
-
-
-void ElasticSolver::
-iterate_time_rk(int it,bool interp_seismograms)
-{
-    // some parameters
-    Real dt = param.dt;
-    Real t0 = param.t0 + it  * dt;
-    const char SIMU_TYPE = param.SIMU_TYPE;
-    bool backward = SIMU_TYPE == 'B';
-    if(backward) {
-        dt = -dt;
-        t0 = param.t0 + (param.nt - it) * dt;
-    }
-    int nstage = rk_ptr->nstages;
-
-    // loop each stage
-    for(int istage = 0; istage < nstage; istage ++) {
-        Real t = t0 + rk_ptr->gamma[istage] * dt; 
-
-        // set zero
-        detail::memset(accel, 0,gpu::stream_compute);
-        detail::memset(rk_ptr->dy, 0, gpu::stream_compute);
-
-        // apply stiff matrix and add source terms to accel
-        // first only update accel on outer elements
-        this -> compute_forces(t,true);
-
-        // send accel on contact points to buffer
+        // send data for halo exchange
         this -> exchange_send();
-        
-        // update accel on inner elements
-        this -> compute_forces(t,false);
 
-        // update accel on contact points
+        // compute internal forces at inner elements
+        this -> compute_forces(t_stage,false);
+
+        // sync data at MPI boundaries
         this -> exchange_recv();
 
-        // apply inverse mass matrix and update rk variables for this stage, also update PML and attenuation memory variables
+        // apply inverse mass matrix
         this -> invert_mass_matrix();
 
-        // copy dy = [veloc,accel,]
-        auto veloc_dy = View<Real,2>(rk_ptr->dy.data_handle(),ndof,constants::NDIM);
-        auto accel_dy = View<Real,2>(rk_ptr->dy.data_handle() + accel.size(),ndof,constants::NDIM);
-        detail::deep_copy(veloc, veloc_dy, gpu::stream_compute);
-        detail::deep_copy(accel, accel_dy, gpu::stream_compute);
-
-        // rk scheme
-        rk_ptr -> update(istage,1,dt);
-        rk_ptr -> update(istage,2,dt);
+        // newmark: second phase advances veloc. rk: advance the whole state vector
+        if(is_rk) {
+            this -> rk_update(istage,1,dt);
+        }
+        else {
+            this -> newmark_update(1);
+        }
     }
+
+    // damp the wavefield inside the sponge layer, if there is one. this is a
+    // per-step multiplicative mask, so it belongs outside the stage loop: applying
+    // it per rk stage would compound it nstages times per step
+    this -> apply_sponge_taper();
 
     // update seismograms
     if(interp_seismograms && SIMU_TYPE == 'F') {
         this -> compute_seismograms(it);
     }
+
+    // save the forward state required by the backward/adjoint run
+    if(SIMU_TYPE == 'F') {
+        this -> write_state(it);
+    }
+
 }
+
 
 /**
  * @brief forward simulation function, including time iteration and seismogram computation
@@ -171,18 +178,17 @@ forward_simulation()
     const int nt = param.nt;
     int myrank = mpi::rank();
     auto start = std::chrono::steady_clock::now();
-    // const bool SAVE_FWD = param.SAVE_FWD;
+
+    if(myrank == 0) {
+        fmt::print("\ntime scheme: {}, nt = {}, dt = {}\n",
+                   param.time_scheme_name(), nt, param.dt);
+    }
 
     // now iterate to solve wave equation
     for(int it = 0; it < nt; it++) {        // save snapshot
 
-        // run simulation 
-        if(param.TIME_SCHEME == 1) {
-            this-> iterate_time(it,true);
-        }
-        else {
-            this -> iterate_time_rk(it,true);
-        }
+        // run simulation (iterate_time dispatches on param.TIME_SCHEME internally)
+        this -> iterate_time(it,true);
 
         // write seismograms
         if(it == nt-1 || (it + 1) % param.NT_SEISMO == 0) {
@@ -200,7 +206,7 @@ forward_simulation()
             if(myrank == 0){
                 float time_elapsed = std::chrono::duration<float>(end-start).count();
                 time_elapsed /= (it + 1);
-                fmt::print("\nfinished {} out of {}: {}%\n", it + 1, nt , it * 100. / (nt-1));
+                fmt::print("\nfinished {} out of {}: {:.2f}%\n", it + 1, nt , it * 100. / (nt-1));
                 fmt::print("average running time for each step is {} seconds\n", time_elapsed);
             }
             Real maxnorm = this -> check_stability();

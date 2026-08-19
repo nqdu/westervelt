@@ -22,15 +22,16 @@ namespace kernels
 namespace {
 __global__ void apply_dirichlet_zero_kernel(
     int ntotal, int ncomp,
-    View<int,1> fixed_bc_nodes,
-    View<Real,2> field)
+    const int * __restrict__ fixed_bc_nodes,
+    Real * __restrict__ field
+)
 {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= ntotal) return;
 
-    const int inode = fixed_bc_nodes(idx);
+    const int inode = fixed_bc_nodes[idx];
     for (int d = 0; d < ncomp; ++d) {
-        field(inode, d) = Real(0);
+        field[inode * ncomp + d] = Real(0);
     }
 }
 } // anonymous namespace
@@ -45,7 +46,49 @@ void apply_dirichlet_zero_gpu(
 
     const auto stream = (cudaStream_t) gpu::stream_compute;
     apply_dirichlet_zero_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
-        ntotal, ncomp, fixed_bc_nodes, field);
+        ntotal, ncomp, 
+        fixed_bc_nodes.data_handle(), 
+        field.data_handle()
+    );
+}
+
+// ---------------------------------------------------------------------------
+//  apply_dirichlet_identity_gpu — constrained matrix rows as identity
+// ---------------------------------------------------------------------------
+namespace {
+__global__ void apply_dirichlet_identity_kernel(
+    int ntotal, int ncomp,
+    const int * __restrict__ fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field
+)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= ntotal) return;
+
+    const int inode = fixed_bc_nodes[idx];
+    for (int d = 0; d < ncomp; ++d) {
+        field(inode, d) = source(inode, d);
+    }
+}
+} // anonymous namespace
+
+void apply_dirichlet_identity_gpu(
+    View<int,1> fixed_bc_nodes,
+    View<const Real,2> source,
+    View<Real,2> field)
+{
+    const int ntotal = static_cast<int>(fixed_bc_nodes.extent(0));
+    const int ncomp  = static_cast<int>(field.extent(1));
+    if (ntotal <= 0) return;
+
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    apply_dirichlet_identity_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
+        ntotal, ncomp,
+        fixed_bc_nodes.data_handle(),
+        source,
+        field
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -214,11 +257,9 @@ __global__ void apply_discontinuity_bc_kernel(
     View<const int,2> gll_nodes,
     View<const Real,2> jacoSF,
     View<const int,2> conn,
-    View<const Real,2> jacodet,
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
-    ViewFixed<Real, constants::NGLLEM> wgll3d,
     View<Real,2> field)
 {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -233,12 +274,13 @@ __global__ void apply_discontinuity_bc_kernel(
     const int igll3 = gll_nodes(iface, igll2);
     const int ig    = conn(ispec, igll3);
 
-    // lumped mass weight of this GLL node
-    const Real mass = xrho(ispec, igll3) * jacodet(ispec, igll3) * wgll3d(igll3);
+    // lumped mass weight of this GLL node, precomputed per interface point
+    const Real mass = mass_wd(iface0, igll2);
+    const Real jacoSF_val = jacoSF(iface, igll2);
 
     for (int d = 0; d < ncomp; ++d) {
         const Real contrib = -mass * accel_bc(iface0, igll2, d)
-                             + trac_bc(iface0, igll2, d) * jacoSF(iface, igll2);
+                             + trac_bc(iface0, igll2, d) * jacoSF_val;
         atomicAdd(&field(ig, d), contrib);
     }
 }
@@ -250,8 +292,7 @@ void apply_discontinuity_bc_gpu(
     View<const int,2> gll_nodes,
     View<const Real,2> jacoSF,
     View<const int,2> conn,
-    View<const Real,2> jacodet,
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
     View<Real,2> field)
@@ -263,8 +304,8 @@ void apply_discontinuity_bc_gpu(
     const auto stream = (cudaStream_t) gpu::stream_compute;
     apply_discontinuity_bc_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         iface_start, ntotal, NGLLSF, elem_offset, ncomp,
-        faces, gll_nodes, jacoSF, conn, jacodet, xrho,
-        accel_bc, trac_bc, libgll::d_wgll_elem, field);
+        faces, gll_nodes, jacoSF, conn, mass_wd,
+        accel_bc, trac_bc, field);
 }
 
 } // namespace kernels

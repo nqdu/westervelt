@@ -3,7 +3,7 @@
 #include "share/quadrature/PolyTools.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
 #include <fstream>
@@ -102,17 +102,17 @@ int main(int argc,char *argv[]){
             continue;
         }
         if(myrank == irank) {
-            if(mesh.is_abs[ielem]){
-                iflag[i] = 1;
-                continue;
-            }
+            // if(mesh.is_abs[ielem]){
+            //     iflag[i] = 1;
+            //     continue;
+            // }
             for(int j = 0; j < 3; j ++) jaco(i,j) = ielem_loc[i*6+2+j];
         }
     }
     mpi::barrier_all();
 
     // save element offset
-    int nmat = static_cast<int>(PhysicsType::SIZE);
+    int nmat = static_cast<int>(MaterialType::SIZE);
     std::vector<int> ielem_offset_store(nprocs*nmat*2);
     std::vector<int> ielem_offset_tmp_store(nprocs*nmat*2);
     View<int,3> ielem_offset(ielem_offset_store.data(),nprocs,nmat,2);
@@ -120,7 +120,7 @@ int main(int argc,char *argv[]){
     memset(ielem_offset.data_handle(),0,ielem_offset.size()*sizeof(int));
     memset(ielem_offset_tmp.data_handle(),0,ielem_offset_tmp.size()*sizeof(int));
     for(int imat = 0; imat < nmat; imat ++){
-        const auto &layout = mesh.physics_batches[imat];
+        const auto &layout = mesh.material_batches[imat];
         int startidx = layout.start_index;
         int counts = layout.cnt_reg_mpi + layout.cnt_pml_mpi + 
                     layout.cnt_reg_inner + layout.cnt_pml_inner;

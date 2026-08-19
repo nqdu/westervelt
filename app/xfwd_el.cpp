@@ -1,7 +1,7 @@
 #include "solver/elastic/ElasticSolver.hpp"
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <fmt/core.h>
 

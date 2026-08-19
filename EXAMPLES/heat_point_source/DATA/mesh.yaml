@@ -1,0 +1,69 @@
+# ==============================================================================
+# Heat point source benchmark: a uniform cube, no absorbing layer.
+#
+# The box is deliberately much larger than the diffusion length reached by the
+# end of the run, so the outer zero-flux (natural) boundary never influences the
+# solution and the infinite-medium Green's function applies.
+# ==============================================================================
+
+external: false
+
+grid:
+  scaling_length: 1.0
+
+  bounds:
+    x_min: -8.0
+    x_max:  8.0
+    y_min: -8.0
+    y_max:  8.0
+    z_min: -8.0         # z_max comes from the interface file below
+
+  elements:
+    nx: 16
+    ny: 16
+
+layers:
+  enable_doubling: false
+  list:
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 16
+
+# ==============================================================================
+# Material Definitions
+# ==============================================================================
+# Heat owns no elements of its own (see src/mesh/MaterialType.hpp): the elements
+# are ordinary solid ones, and config.yaml heat.physics selects them for the
+# heat operator.
+materials:
+  - type: 1         # ac=0, solid=1, poro=2
+
+domain:
+  - material_tag: 0
+    index_range:
+      x: [0, 15]
+      y: [0, 15]
+      z: [0, 15]
+
+# ==============================================================================
+# Absorbing Boundary Conditions
+# ==============================================================================
+# None: a PML is meaningless for diffusion, and a source inside an absorbing
+# element is rejected by SeisOBS::locate_sources_.
+boundaries:
+  abc_type: "None"
+
+  abs_thickness:
+    x: [0, 0]
+    y: [0, 0]
+    z: [0, 0]
+
+physical_groups:
+  discontinuity:
+    enabled: false
+    location:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: false

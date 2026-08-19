@@ -1,11 +1,14 @@
 #include "tensor.hpp"
-#include "gpu/gpu.hpp"
 #include "constants.hpp"
 
 namespace WaveSem3D
 {
 namespace kernels
 {
+// Device counterparts of the routines below; the real kernels live in gpu/sources.cu.
+// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// unconditionally. Each one mirrors its host wrapper argument for argument -- see the
+// wrapper's doc comment for shapes, physical meaning and option dependence.
 
 // gpu stubs
 void add_forward_source_gpu(View<Real,2> field,
@@ -13,6 +16,21 @@ void add_forward_source_gpu(View<Real,2> field,
                         View<const int,1> evts_elemnts,
                         View<const Real,3> evts_terms,
                         View<const Real,3> stf_func,
+                        Real t, Real t0, Real dt, int nt)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+void add_forward_source_visco_ac_gpu(View<Real,1> field,
+                        View<const int,2> conn,
+                        View<const int,1> evts_elemnts,
+                        View<const uint8_t,1> evts_is_force,
+                        View<const Real,2> evts_terms,
+                        View<const Real,3> stf_func,
+                        View<const Real,2> scale_kappa,
+                        View<const Real,3> Dfactor_k,
                         Real t, Real t0, Real dt, int nt)
 #ifndef USE_GPU
 {}
@@ -36,6 +54,17 @@ namespace {
 
 // floored index of t into the source-time-function grid [t0, t0+(nt-1)*dt];
 // returns -1 if t falls outside the interpolable range
+/**
+ * @brief floored index of t into the source-time-function grid [t0, t0+(nt-1)*dt].
+ *
+ * @param t  time to locate, in solver units
+ * @param t0 grid origin (param.t0), usually negative so the source ramps up before 0
+ * @param dt grid spacing; the stf is tabulated on the RUN's own time step, so a
+ *           different dt means a differently sampled stf, not a resampling of one table
+ * @param nt number of tabulated samples
+ * @return the left bracketing index it, such that t lies in [t_it, t_it+1); -1 when t
+ *         is outside the interpolable range, or when dt <= 0 / nt < 2
+ */
 inline int stf_index(Real t, Real t0, Real dt, int nt)
 {
     if(dt <= 0.0 || nt < 2) {
@@ -56,6 +85,22 @@ inline int stf_index(Real t, Real t0, Real dt, int nt)
 }
 
 // linearly interpolate stf(isrc,idim,:) at time t (0 outside the range)
+/**
+ * @brief linearly interpolate one source-time-function trace at time t.
+ *
+ * Linear, so O(dt^2) per evaluation. Newmark only ever asks for grid nodes, where the
+ * interpolation is exact; the RK stages fall strictly between nodes and do pay it.
+ *
+ * @param t    time to evaluate at; RK stage times are t + gamma_i*dt
+ * @param t0   grid origin (param.t0)
+ * @param dt   grid spacing (param.dt)
+ * @param nt   number of tabulated samples
+ * @param stf  source time functions, shape(nsrc,ncomp,nt)
+ * @param isrc source index
+ * @param idim component index
+ * @return the interpolated value; exactly 0 outside the tabulated range, so a source
+ *         that has not switched on yet contributes nothing rather than clamping
+ */
 inline Real interpolate_stf(Real t, Real t0, Real dt, int nt,
                      View<const Real,3> stf, int isrc, int idim)
 {
@@ -68,6 +113,10 @@ inline Real interpolate_stf(Real t, Real t0, Real dt, int nt,
     return stf(isrc,idim,it) + coef * (stf(isrc,idim,it + 1) - stf(isrc,idim,it));
 }
 
+// upper bound on the number of SLS mechanisms, so the per-event G_p buffer can live
+// on the stack (and in registers on the device). Matches AttenOpt::MAX_NSLS.
+constexpr int MAX_SLS_SRC = 16;
+
 } // namespace
 
 
@@ -79,8 +128,8 @@ using constants::NDIM;
  * @param field field to be updated with source terms; shape (ndof,ncomp), where ncomp is 1 for scalar output and NDIM for vector output
  * @param conn connectivity array of shape (nspec, NGLLEM) mapping (ispec,igll) to global dof index
  * @param evts_elemnts array of shape (nevts) mapping iev to ispec where source is applied
- * @param evts_terms array of shape (nevts,NDIM,NGLLEM) of interpolation weights for each source point and direction
- * @param stf_func array of shape (nevts,NDIM,nt) of source time functions for each source point and direction
+ * @param evts_terms array of shape (nevts,ncomp,NGLLEM) of interpolation weights for each source point and direction
+ * @param stf_func array of shape (nevts,ncomp,nt) of source time functions for each source point and direction
  * @param t current time
  * @param t0 initial time
  * @param dt time step
@@ -91,35 +140,118 @@ void add_forward_source(View<Real,2> field,
                         View<const int,1> evts_elemnts,
                         View<const Real,3> evts_terms,
                         View<const Real,3> stf_func,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::add_forward_source_gpu(field, conn, evts_elemnts, evts_terms, stf_func, t, t0, dt, nt);
         return;
     }
 
     const int nevts = static_cast<int>(evts_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
-    const bool scalar_out = (ncomp == 1); // sum over all directions into one dof
 
-    for(int work_id = 0; work_id < nevts * ncomp; ++work_id) {
-        const int iev = work_id / ncomp;
-        const int icomp = work_id % ncomp;
+    for(int iev = 0; iev < nevts; ++iev) {
         const int ispec = evts_elemnts(iev);
 
-        // vector output: only direction icomp; scalar output: all directions
-        const int lo = scalar_out ? 0 : icomp;
-        const int hi = scalar_out ? NDIM : icomp + 1;
+        // evts_terms and stf_func are shaped (nevts, ncomp, ...) to match
+        // field.extent(1), so each output component reads its own source component.
+        for(int icomp = 0; icomp < ncomp; ++icomp) {
+            const Real stf = interpolate_stf(t, t0, dt, nt, stf_func, iev, icomp);
+
+            for(int igll = 0; igll < NGLLEM; ++igll) {
+                const int inode = conn(ispec,igll);
+                field(inode,icomp) += evts_terms(iev,icomp,igll) * stf;
+            }
+        }
+    }
+}
+
+/**
+ * @brief viscoacoustic forward source, with the compliance filter applied per GLL point.
+ *
+ * Dividing the viscoacoustic equation by M carries the source with it (CPML.pdf 7.4),
+ * s -> J*s, and J varies inside the source element, so what multiplies the spatial
+ * weight w_j is a DIFFERENT time series at every GLL point,
+ *
+ *     S'_j(t) = scale_kappa(ispec,j) S(t) + sum_p Dfactor_k(ispec,p,j) G_p(t),
+ *     G_p     = exp(-w_p t) H(t) * S(t).
+ *
+ * The relaxation frequencies are global, so the G_p do not depend on j: only NSLS+1
+ * scalar time series are tabulated per event, and the j-dependence is rebuilt here
+ * from the material arrays.
+ *
+ * This is the acoustic solver's only forward-source path, attenuating or not: with
+ * Dfactor_k empty it degenerates to evts_terms * S(t), i.e. add_forward_source() for
+ * a scalar field. Keeping one path matters because the skip below must not depend on
+ * whether the fluid attenuates.
+ *
+ * @param field       ddchi accumulator, shape (ndof)
+ * @param conn        connectivity, shape (nspec,N) mapping (ispec,igll) to a dof
+ * @param evts_elemnts source element of each event, shape (nevts)
+ * @param evts_is_force shape (nevts), 1 for a force source. Those are added
+ *                    unfiltered: J*s = div(F) - J*Q, so the M and the J cancel on
+ *                    div(F) and only the pressure source Q carries the compliance
+ * @param evts_terms  spatial weights, shape (nevts,NGLLEM); ONE row per event, the
+ *                    material factors are applied below rather than folded in here
+ * @param stf_func    shape (nevts,NSLS+1,nt): row 0 is S, row 1+p is G_p. Without
+ *                    attenuation there is only row 0
+ * @param scale_kappa J_U/J_0 per point, shape (nspec,N); EMPTY without attenuation
+ * @param Dfactor_k   J_R a_p w_p / J_0 per point, shape (nspec,NSLS,N); empty too,
+ *                    and its extent(1) is what selects the unfiltered branch
+ * @param t current time; t0, dt, nt describe the stf grid
+ * @param gpu_mode dispatch to the CUDA implementation
+ */
+void add_forward_source_visco_ac(View<Real,1> field,
+                        View<const int,2> conn,
+                        View<const int,1> evts_elemnts,
+                        View<const uint8_t,1> evts_is_force,
+                        View<const Real,2> evts_terms,
+                        View<const Real,3> stf_func,
+                        View<const Real,2> scale_kappa,
+                        View<const Real,3> Dfactor_k,
+                        Real t, Real t0, Real dt, int nt,bool gpu_mode)
+{
+    if(gpu_mode) {
+        kernels::add_forward_source_visco_ac_gpu(
+            field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
+            scale_kappa, Dfactor_k, t, t0, dt, nt
+        );
+        return;
+    }
+
+    const int nevts = static_cast<int>(evts_elemnts.extent(0));
+
+    // 0 when the fluid does not attenuate: the material views are then default
+    // constructed, and stf_func carries only its row 0
+    const int nsls = static_cast<int>(Dfactor_k.extent(1));
+
+    // G_p at time t: shared by every point of the element, so interpolated once
+    Real gp[MAX_SLS_SRC];
+
+    for(int iev = 0; iev < nevts; ++iev) {
+        const int ispec = evts_elemnts(iev);
+        const Real S = interpolate_stf(t, t0, dt, nt, stf_func, iev, 0);
+
+        // Unfiltered when there is nothing to filter with (nsls == 0), or when the
+        // event is a force source: J*s = div(F) - J*Q, so the M and the J cancel
+        // on div(F).
+        if(nsls == 0 || evts_is_force(iev)) {
+            for(int igll = 0; igll < NGLLEM; ++igll) {
+                field(conn(ispec,igll)) += evts_terms(iev,igll) * S;
+            }
+            continue;
+        }
+
+        for(int p = 0; p < nsls; ++p) {
+            gp[p] = interpolate_stf(t, t0, dt, nt, stf_func, iev, 1 + p);
+        }
 
         for(int igll = 0; igll < NGLLEM; ++igll) {
-            const int inode = conn(ispec,igll);
-
-            Real weight = 0.0;
-            for(int idim = lo; idim < hi; idim++) {
-                const Real stf = interpolate_stf(t, t0, dt, nt, stf_func, iev, idim);
-                weight += evts_terms(iev,idim,igll) * stf;
+            Real acc = scale_kappa(ispec,igll) * S;
+            for(int p = 0; p < nsls; ++p) {
+                acc += Dfactor_k(ispec,p,igll) * gp[p];
             }
-            field(inode,icomp) += weight;
+            field(conn(ispec,igll)) += evts_terms(iev,igll) * acc;
         }
     }
 }
@@ -141,37 +273,30 @@ void add_adjoint_source(View<Real,2> field,
                         View<const int,1> recv_elemnts,
                         View<const Real,2> recv_terms,
                         View<const Real,3> stf_adj,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt,bool gpu_mode)
 {
 
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::add_adjoint_source_gpu(field, conn, recv_elemnts, recv_terms, stf_adj, t, t0, dt, nt);
         return;
     }
 
     const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
-    const bool scalar_out = (ncomp == 1); // sum over all directions into one dof
 
-    for(int work_id = 0; work_id < nrecvs * ncomp; ++work_id) {
-        const int ir = work_id / ncomp;
-        const int icomp = work_id % ncomp;
+    for(int ir = 0; ir < nrecvs; ++ir) {
         const int ispec = recv_elemnts(ir);
 
-        // recv_terms is a scalar interpolation weight (no direction index);
-        // vector output uses direction icomp, scalar output sums all dirs
-        const int lo = scalar_out ? 0 : icomp;
-        const int hi = scalar_out ? NDIM : icomp + 1;
+        // recv_terms is a scalar interpolation weight (no direction index); each
+        // output component reads its own adjoint STF component (stf_adj is shaped
+        // (nrecvs, ncomp, nt) to match field.extent(1)).
+        for(int icomp = 0; icomp < ncomp; ++icomp) {
+            const Real stf = interpolate_stf(t, t0, dt, nt, stf_adj, ir, icomp);
 
-        for(int igll = 0; igll < NGLLEM; ++igll) {
-            const int inode = conn(ispec,igll);
-
-            Real stf_sum = 0.0;
-            for(int idim = lo; idim < hi; idim++) {
-                stf_sum += interpolate_stf(t, t0, dt, nt, stf_adj, ir, idim);
+            for(int igll = 0; igll < NGLLEM; ++igll) {
+                const int inode = conn(ispec,igll);
+                field(inode,icomp) += recv_terms(ir,igll) * stf;
             }
-            const Real weight = recv_terms(ir,igll) * stf_sum;
-            field(inode,icomp) += weight;
         }
     }
 }

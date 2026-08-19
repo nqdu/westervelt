@@ -1,4 +1,5 @@
 #include "generate_mesh/MeshParams.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
 #include <iostream>
@@ -93,7 +94,7 @@ compute_pml_profiles(
 
     // compute profile
     abs_outer_nodes.reserve(mesh.nelmnts_abs * NGLLEM);
-    const Real thredx = 1.0e-4, thredy = thredx,thredz = thredx;
+    const double thredx = 1.0e-5, thredy = thredx,thredz = thredx;
     for (int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(!mesh.is_abs[ielem]) continue;
         int ielemg = ielem_index_global[ielem]; // global element index
@@ -102,7 +103,7 @@ compute_pml_profiles(
         if(is_abs_xmin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = -globcoord(inode,0) + pml_x0;
+            double d = -globcoord(inode,0) + pml_x0;
             prof_x1(ielem_pml,igll3) = setlim(d / Lx[0]);
             if(1 - prof_x1(ielem_pml,igll3) < thredx){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -112,7 +113,7 @@ compute_pml_profiles(
         if(is_abs_xmax[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = globcoord(inode,0) - pml_x1;
+            double d = globcoord(inode,0) - pml_x1;
             prof_x2(ielem_pml,igll3) = setlim(d / Lx[1]);
             if(1 - prof_x2(ielem_pml,igll3) < thredx){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -122,7 +123,7 @@ compute_pml_profiles(
         if(is_abs_ymin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = -globcoord(inode,1) + pml_y0;
+            double d = -globcoord(inode,1) + pml_y0;
             prof_y1(ielem_pml,igll3) = setlim(d / Ly[0]);
             if(1 - prof_y1(ielem_pml,igll3) < thredy){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -132,7 +133,7 @@ compute_pml_profiles(
         if(is_abs_ymax[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = globcoord(inode,1) - pml_y1;
+            double d = globcoord(inode,1) - pml_y1;
             prof_y2(ielem_pml,igll3) = setlim(d / Ly[1]);
             if(1 - prof_y2(ielem_pml,igll3) < thredy){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -142,7 +143,7 @@ compute_pml_profiles(
         if(is_abs_zmin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = -globcoord(inode,2) + pml_z0;
+            double d = -globcoord(inode,2) + pml_z0;
             prof_z1(ielem_pml,igll3) = setlim(d / Lz[0]);
             if(1 - prof_z1(ielem_pml,igll3) < thredz){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -152,7 +153,7 @@ compute_pml_profiles(
         if(is_abs_zmax[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
-            Real d = globcoord(inode,2) - pml_z1;
+            double d = globcoord(inode,2) - pml_z1;
             prof_z2(ielem_pml,igll3) = setlim(d / Lz[1]);
             if(1 - prof_z2(ielem_pml,igll3) < thredz){
                 abs_outer_nodes.push_back({ielem,igll3});
@@ -161,20 +162,20 @@ compute_pml_profiles(
     }
 
     // add all outer nodes (at outer edges) to the list
-    for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
-        if(!mesh.is_abs[ielem]) continue;
-        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-            int inode = h_conn(ielem,igll3);
-            double x = globcoord(inode,0);
-            double y = globcoord(inode,1);
-            double z = globcoord(inode,2);
-            if(x - XMIN < thredx || XMAX - x < thredx ||
-               y - YMIN < thredy || YMAX - y < thredy ||
-               z - ZMIN < thredz || ZMAX - z < thredz){
-                abs_outer_nodes.push_back({ielem,igll3});
-            }
-        }
-    }
+    // for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
+    //     if(!mesh.is_abs[ielem]) continue;
+    //     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+    //         int inode = h_conn(ielem,igll3);
+    //         double x = globcoord(inode,0);
+    //         double y = globcoord(inode,1);
+    //         double z = globcoord(inode,2);
+    //         if(x - XMIN < thredx || XMAX - x < thredx ||
+    //            y - YMIN < thredy || YMAX - y < thredy ||
+    //            z - ZMIN < thredz || ZMAX - z < thredz){
+    //             abs_outer_nodes.push_back({ielem,igll3});
+    //         }
+    //     }
+    // }
 
     return dist;
 }
@@ -208,6 +209,7 @@ set_abs_parameters(Mesh &mesh)
     
     // first resize all PML arrays
     using constants::NGLLEM;
+    using constants::NGLLSF;
     std::vector<std::tuple<int,int>> abs_inner_nodes,abs_outer_nodes;
     abs_inner_nodes.reserve(mesh.nelmnts_abs * NGLLEM);
 
@@ -258,27 +260,54 @@ set_abs_parameters(Mesh &mesh)
     mpi::barrier_all();
 
 
-    // # of nodes 
+    // # of nodes
     std::sort(abs_outer_nodes.begin(),abs_outer_nodes.end());
     auto it = std::unique(abs_outer_nodes.begin(),abs_outer_nodes.end());
     abs_outer_nodes.resize(std::distance(abs_outer_nodes.begin(),it));
-    mesh.npts_abs_outer = abs_outer_nodes.size();
-    mesh.abs_outer_nodes = mesh.add<int>("abs_outer_nodes",mesh.npts_abs_outer,2);
 
-    for(int ipt = 0; ipt < mesh.npts_abs_outer; ipt ++){
-        mesh.abs_outer_nodes(ipt,0) = std::get<0>(abs_outer_nodes[ipt]);
-        mesh.abs_outer_nodes(ipt,1) = std::get<1>(abs_outer_nodes[ipt]);
+    // find the overlap between myfaces and free_surface, we only keep them
+    // free surface is in boundary_faces
+    std::vector<uint8_t> mask_free_sfs_vec(mesh.nelmnts * NGLLEM, 0);
+    auto mask_free_surfaces = View<uint8_t, 2>(mask_free_sfs_vec.data(), mesh.nelmnts, NGLLEM);
+    if(mesh.boundary_surfaces.find("free") != mesh.boundary_surfaces.end()){ // we have free surface
+        auto &free_surface = mesh.boundary_surfaces["free"];
+        for(int iface = 0; iface < free_surface.nfaces; iface ++){
+            int ielem = free_surface.face_ielem[iface];
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++){
+                int igll3 = free_surface.gll_nodes(iface,igll2);
+                mask_free_surfaces(ielem,igll3) = 1;
+            }
+        }
     }
+
+    // set boundary nodes
+    int npts_outer = 0;
+    for(int ipt = 0; ipt < (int)abs_outer_nodes.size(); ipt ++){
+        int ielem = std::get<0>(abs_outer_nodes[ipt]);
+        int igll3 = std::get<1>(abs_outer_nodes[ipt]);
+        if(mask_free_surfaces(ielem,igll3)) continue; // skip free surface nodes
+        npts_outer += 1;
+    }
+    mesh.boundary_nodes["abs_outer"] = BoundaryNodes();
+    auto &bdry_outer = mesh.boundary_nodes["abs_outer"];
+    bdry_outer.initialize(npts_outer);
+    npts_outer = 0;
+    for(int ipt = 0; ipt < (int)abs_outer_nodes.size(); ipt ++){
+        int ielem = std::get<0>(abs_outer_nodes[ipt]);
+        int igll3 = std::get<1>(abs_outer_nodes[ipt]);
+        if(mask_free_surfaces(ielem,igll3)) continue; // skip free
+
+
+        bdry_outer.nodes_id(npts_outer,0) = ielem;
+        bdry_outer.nodes_id(npts_outer,1) = igll3;
+        npts_outer += 1;
+    }
+    bdry_outer.sort(mesh.elem_counts.data(),mesh.elem_offset.data(),(int)MaterialType::SIZE);
 
     // preparing boundaries
     if(myrank == 0) fmt::print("\npreparing ABS inner/outer boundaries ...\n");
     mesh.find_abs_inner_nodes();  // preprare ABS inner nodes
 
-    // compute PML/Sponge
-    // mesh.abs_damping_x = HostArray<Real, 2>("mesh/abs_damping_x", mesh.nelmnts_abs, NGLLEM);
-    // mesh.abs_damping_y = HostArray<Real, 2>("mesh/abs_damping_y", mesh.nelmnts_abs, NGLLEM);
-    // mesh.abs_damping_z = HostArray<Real, 2>("mesh/abs_damping_z", mesh.nelmnts_abs, NGLLEM);
-    
     // set damping profiles
     for(int ielem = 0; ielem < mesh.nelmnts_abs; ++ielem) {
         for(int igll3 = 0; igll3 < NGLLEM; ++igll3) {
@@ -293,57 +322,10 @@ set_abs_parameters(Mesh &mesh)
     mesh.abs_thickness_y = std::max(dist[2],dist[3]);
     mesh.abs_thickness_z = std::max(dist[4],dist[5]);
 
-    if(mesh.ENABLE_PML) {
-        // prepare pml physical boundary
-        mesh.prepare_pml_physical_bdry();
-        if(myrank == 0) fmt::print("\npreparing PML physical boundary ...\n");
-    }
-
-    // // now compute all arrays in PML/Sponge
-    // Real alpha_max = PML_MAIN_FREQ * M_PI;
     // if(mesh.ENABLE_PML) {
-    //     // pml_alpha
-    //     dx = prof_x1 + prof_x2;
-    //     dy = prof_y1 + prof_y2;
-    //     dz = prof_z1 + prof_z2;
-    //     mesh.pml_alpha_x = 1. - dx;  
-    //     mesh.pml_alpha_y = 1. - dy; 
-    //     mesh.pml_alpha_z = 1. - dz;
-    //     mesh.pml_alpha_x *= alpha_max * 0.99; // make sure alpha_x/y/z are slightly different
-    //     mesh.pml_alpha_y *= alpha_max * 1.0;
-    //     mesh.pml_alpha_z *= alpha_max * 1.01;
-
-    //     // compute pml_kappa_i
-    //     mesh.pml_kappa_x = K0 + K1 * dx; mesh.pml_kappa_y = K0 + K1 * dy;
-    //     mesh.pml_kappa_z = K0 + K1 * dz;
-
-    //     // compute d_i
-    //     Real dmax_x = std::max(dist[0],dist[1]);
-    //     Real dmax_y = std::max(dist[2],dist[3]);
-    //     Real dmax_z = std::max(dist[4],dist[5]);
-    //     const Real d0 = -(PML_ORDER + 1.) * cpmax * 0.5 * std::log(0.001);
-    //     dx = d0 / dmax_x * dx.pow((Real)PML_ORDER);
-    //     dy = d0 / dmax_y * dy.pow((Real)PML_ORDER); 
-    //     dz = d0 / dmax_z * dz.pow((Real)PML_ORDER);
-    //     mesh.pml_beta_x = mesh.pml_alpha_x + dx / mesh.pml_kappa_x;
-    //     mesh.pml_beta_y = mesh.pml_alpha_y + dy / mesh.pml_kappa_y;
-    //     mesh.pml_beta_z = mesh.pml_alpha_z + dz / mesh.pml_kappa_z;
-
-    //     // pml physical
+    //     // prepare pml physical boundary
     //     mesh.prepare_pml_physical_bdry();
-    // }
-    
-    // if(mesh.ENABLE_SPONGE) {
-    //     // taper prof_x/y/z
-    //     dx = alpha_max * (prof_x1 + prof_x2).pow((Real)PML_ORDER);
-    //     dy = alpha_max * (prof_y1 + prof_y2).pow((Real)PML_ORDER);
-    //     dz = alpha_max * (prof_z1 + prof_z2).pow((Real)PML_ORDER);
-    //     rmat2 t = dx + dy + dz;
-    //     dx *= 2.0 / (1. + t / alpha_max);
-    //     dy *= 2.0 / (1. + t / alpha_max);
-    //     dz *= 2.0 / (1. + t / alpha_max);
-    //     t = dx + dy + dz;
-    //     mesh.sponge_taper = (-0.1 * t * t).exp();
+    //     if(myrank == 0) fmt::print("\npreparing PML physical boundary ...\n");
     // }
 
     mpi::barrier_all();

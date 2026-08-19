@@ -2,7 +2,7 @@
 #include "share/io/IO.hpp"
 #include "constants.hpp"
 #include "kernels/utils.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include <cstdlib>
 
 namespace WaveSem3D {
@@ -11,69 +11,198 @@ namespace WaveSem3D {
  * @brief transfer abs inner field to/from file (collated: every step)
  *
  * Called once per step (in time order forward, reverse-time-order backward); the
- * WavefieldIO tracks the step and read direction internally, so `it` is unused.
+ * WavefieldIO tracks the step and read direction internally.
  * @param read_abs if true, read from file; else write to file
  */
 void ElasticSolver::
-trans_abs_inner_field(int /*it*/,const bool read_abs)
+trans_abs_inner_field(const bool read_abs)
 {
     using namespace constants;
+    const auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
+    int ipt_start = bdry_inner.node_ptr[static_cast<int>(MaterialType::SOLID)];
+
+    // gather/scatter directly against wfio's device exchange buffer, viewed as
+    // (npts_inner,3,NDIM) — no separate field_abs_inner staging buffer needed.
+    const int64_t npts_inner = wfio_ptr->buf.size() / (3 * NDIM);
+    View<Real,3> abs_buf(wfio_ptr->buf.data_handle(), npts_inner, 3, NDIM);
 
     if(read_abs) {
         wfio_ptr->read();
-        detail::deep_copy(
-            View(field_abs_inner.data_handle(), field_abs_inner.size()),
-            wfio_ptr->buf,
-            gpu::stream_compute
-        );
         kernels::fill_abs_buffer(
             displ,veloc,accel,
-            field_abs_inner,
-            abs_inner_nodes,
-            false
+            abs_buf,
+            ipt_start,
+            elem_offset_,
+            bdry_inner.d_nodes_id,
+            conn,
+            false,
+            gpu::GPU_MODE
         );
     }
     else {
-        // gather this step's abs-node fields, then write it (flushed every NT_SAMP)
+        // gather this step's abs-node fields into buf, then write it (flushed every NT_SAMP)
         kernels::fill_abs_buffer(
             displ,veloc,accel,
-            field_abs_inner,
-            abs_inner_nodes,
-            true
-        );
-        detail::deep_copy(
-            wfio_ptr->buf,
-            View(field_abs_inner.data_handle(), field_abs_inner.size()),
-            gpu::stream_compute
+            abs_buf,
+            ipt_start,
+            elem_offset_,
+            bdry_inner.d_nodes_id,
+            conn,
+            true,
+            gpu::GPU_MODE
         );
         wfio_ptr->write();
     }
 }
 
 /**
- * @brief write forward wavefield to a temporary file (decimated)
+ * @brief save the forward state of step `it`, as required by param.SAVE_STATE
  *
- * Called once per block (the caller gates on (it+1)%NT_SAMP == 0); the snapshot
- * index is tracked internally, so `it` is unused here.
+ * Only meaningful for a forward run. For SUBSAMPLE the whole wavefield is dumped
+ * one step out of every NT_SAMP, for BACKWARD the abs inner field is cached every
+ * step. Both indices are tracked by the WavefieldIO, `it` only drives the gating.
  */
-void ElasticSolver::
-write_subsample_field(int /*it*/)
+/**
+ * @brief the contiguous blocks that make up the restart state, in a fixed order
+ *
+ * Enumerating the arrays separately in the sizing code and in each of write_state /
+ * read_state means every new state array has to be remembered in three places; this
+ * is that list, built once and consumed by all three.
+ *
+ * Under RK this is the integrator's whole storage -- y, y_rk and y_rhs -- plus the
+ * additional arrays prepare_arrays() allocates outside it. y = [u, v, att_eps, pml_M,
+ * pml_N] is one allocation, so that entry stays correct however the layout grows.
+ *
+ * y_rk and y_rhs are saved rather than argued away, because both "it is dead" arguments
+ * are conditional and fail quietly:
+ *   - y_rk looks redundant since the standard LDDRK tables set alpha_0 = 0, discarding
+ *     it at the first stage of each step -- but alpha is read from simulation.RK.alpha
+ *     in the config (rk.cpp), so that is a property of the user's YAML, not of the code.
+ *   - y_rhs looks redundant since each stage rebuilds it, but only for the elements its
+ *     kernels actually touch. The attenuation slots (att_eps_rhs) are written by
+ *     ViscoElastic, which runs on regular elements only, and the pml_M_rhs/pml_N_rhs
+ *     slots are skipped entirely on a backward run, where keep_pml is false.
+ * Saving them is a few arrays and removes the need for that reasoning to stay true.
+ *
+ * Under Newmark none of that pooling applies: the scheme owns u/v/a as three separate
+ * allocations, and att_eps / pml_M / pml_N / pml_M_rhs / pml_grad are each allocated on
+ * their own, so all of them are listed individually. att_eps needs no companion buffer:
+ * it stores the shifted variable b, which is self-contained (constituitive.hpp).
+ *
+ * Rtrans, Rsum and pml_time_coef are deliberately absent from both: they are
+ * time-independent coefficients, rebuilt identically at setup.
+ */
+std::vector<std::pair<Real*,size_t>> ElasticSolver::
+checkpoint_blocks() const
 {
-    detail::deep_copy(wfio_ptr->buf, View(displ.data_handle(), displ.size()));
-    wfio_ptr->write();
+    std::vector<std::pair<Real*,size_t>> blocks;
+    auto add = [&](const auto &v) {
+        if(v.size() > 0) blocks.emplace_back(v.data_handle(), v.size());
+    };
+
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        add(rk_ptr->y);
+        add(rk_ptr->y_rk);
+        add(rk_ptr->y_rhs);
+        return blocks;
+    }
+
+    add(nk_ptr->u);
+    add(nk_ptr->v);
+    add(nk_ptr->a);
+    if(mat_solid_->ATTENUATION) add(att_eps);   // b is the complete attenuation state
+    if(mesh_->ENABLE_PML) {
+        add(pml_N);
+        add(pml_M);
+        add(pml_grad);
+        add(pml_M_rhs);
+    }
+
+    return blocks;
+}
+
+void ElasticSolver::
+write_state(int it)
+{
+    switch(param.SAVE_STATE) {
+        case CheckpointOption::SUBSAMPLE:
+            if((it + 1) % param.NT_SAMP == 0) {
+                detail::deep_copy(wfio_ptr->buf, View(displ.data_handle(), displ.size()));
+                wfio_ptr->write();
+            }
+            break;
+
+        case CheckpointOption::BACKWARD:
+            this -> trans_abs_inner_field(false);
+            break;
+
+        case CheckpointOption::CKPOINTING:
+            if((it + 1) % param.NT_SAMP == 0) {
+                size_t offset = 0;
+                Real *buf_ptr = wfio_ptr->buf.data_handle();
+
+                for(const auto &[ptr, len] : this->checkpoint_blocks()) {
+                    detail::deep_copy(View(buf_ptr + offset, len), View(ptr, len));
+                    offset += len;
+                }
+
+                wfio_ptr->write();
+            }
+            break;
+        default:
+            break;
+    }
 }
 
 /**
- * @brief read forward wavefield from a temporary file (decimated)
+ * @brief restore the forward state of step `it`, as required by param.SAVE_STATE
  *
- * Called once per block (the caller gates on (it+1)%NT_SAMP == 0); get() returns
- * snapshots back to front, so `it` is unused here.
+ * Only meaningful for a backward run, and called before the step is solved.
+ * @return true if the wavefield has been fully restored from disk, so that this
+ *         time step does not need to be solved at all.
  */
-void ElasticSolver::
-read_subsample_field(int /*it*/)
+bool ElasticSolver::
+read_state(int it)
 {
-    wfio_ptr->read();
-    detail::deep_copy(View(displ.data_handle(), displ.size()), wfio_ptr->buf);
+    switch(param.SAVE_STATE) {
+        case CheckpointOption::SUBSAMPLE:
+            // get() returns the snapshots back to front, one every NT_SAMP steps
+            if((it + 1) % param.NT_SAMP == 0) {
+                wfio_ptr->read();
+                detail::deep_copy(View(displ.data_handle(), displ.size()), wfio_ptr->buf);
+
+                // we don't compute forces in the PML for a backward simulation, so
+                // compute the strain here to update the PML memory variables
+                this -> compute_strain();
+            }
+            return true;
+
+        case CheckpointOption::BACKWARD:
+            // copy the cached PML field back into the wavefield, the step is still solved
+            this -> trans_abs_inner_field(true);
+            return false;
+        
+        case CheckpointOption::CKPOINTING:
+            if((it) % param.NT_SAMP == 0) {
+
+                // read from disk into the staging buffer, then copy it back into the wavefield
+                wfio_ptr->read();
+
+                // init
+                size_t offset = 0;
+                Real *buf_ptr = wfio_ptr->buf.data_handle();
+
+                // same block list, same order, opposite direction
+                for(const auto &[ptr, len] : this->checkpoint_blocks()) {
+                    detail::deep_copy(View(ptr, len), View(buf_ptr + offset, len));
+                    offset += len;
+                }
+            }
+            return false;
+
+        default:
+            return false;
+    }
 }
 
 } // WaveSem3D

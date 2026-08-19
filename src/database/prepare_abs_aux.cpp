@@ -60,7 +60,7 @@ compute_abs_aux_profiles(const Mesh &mesh)
     Real alpha_max = M_PI * main_freq; 
     if(mesh.ENABLE_SPONGE) {
 
-        sponge_taper = dm_.add<Real>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
+        sponge_taper = pool_.addHost<Real>("MaterialDatabase/sponge_taper", mesh.nelmnts_abs,NGLLEM);
 
         // taper profiles
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
@@ -84,7 +84,7 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // assemble global properties
     std::vector<Real> vp_mesh(mesh.nelmnts * NGLLEM);
     auto vp = View(vp_mesh.data(),mesh.nelmnts,NGLLEM);
-    this -> assemble_global_property("vp",mesh,vp.data_handle());
+    // this -> assemble_global_property("vp",mesh,vp.data_handle());
 
     // read PML parameters
     const auto &pml_node = config["materials"]["pml"];
@@ -93,7 +93,37 @@ compute_abs_aux_profiles(const Mesh &mesh)
     Real k0 = pml_node["k0"].as<Real>();
     Real k1 = pml_node["k1"].as<Real>();
 
-    // find vpmax in PML region
+    // find vpmax *per material* in the PML region. The CPML damping d0 ~ vp must
+    // use the local medium speed: a single global vpmax over-damps slow domains
+    // (e.g. a water layer sitting next to a fast solid), which can destabilize the
+    // PML. Assemble each material's vp separately and take a per-material max.
+    const int NMAT = static_cast<int>(mesh.elem_offset.size());
+    std::vector<Real> vpmax_mat(NMAT, 0.0), vpmax_mat_glob(NMAT, 0.0);
+    for(int id = 0; id < NMAT_MAX; id ++) {
+        auto &mat = map_[id];
+        if(mat == nullptr) continue;
+
+        // assemble this material's vp into its element range
+        mat->assemble_global_properties(mesh.elem_offset[id], "vp", vp.data_handle());
+        Real vmax = 0.0;
+        for(int e = mesh.elem_offset[id]; e < mesh.elem_offset[id] + mesh.elem_counts[id]; e++) {
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                Real vptmp = vp(e, igll3);
+                if(vptmp > vmax) vmax = vptmp;
+            }
+        }
+        vpmax_mat[id] = vmax;
+    }
+    mpi::allreduce(vpmax_mat.data(), vpmax_mat_glob.data(), NMAT, MPI_MAX);
+
+    // per-element vpmax = the element's own material max vp
+    std::vector<Real> vpmax_elem(mesh.nelmnts, 0.0);
+    for(int id = 0; id < NMAT; id ++) {
+        for(int e = mesh.elem_offset[id]; e < mesh.elem_offset[id] + mesh.elem_counts[id]; e++) {
+            vpmax_elem[e] = vpmax_mat_glob[id];
+        }
+    }
+
     Real vpmax = 0.0;
     for(int idx = 0; idx < mesh.nelmnts_abs; idx ++) {
         int ielem = mesh.abs_map[idx];
@@ -111,14 +141,16 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // compute profiles 
     if(mesh.ENABLE_PML) {
         // allocate space
-        pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", mesh.nelmnts_abs, NDIM, NGLLEM);
-        pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", mesh.nelmnts_abs, NDIM, NGLLEM);
-        pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
+        std::vector<Real> h_pml_alpha_vec(mesh.nelmnts_abs * NDIM * NGLLEM, (Real)0.0);
+        std::vector<Real> h_pml_kappa_vec(mesh.nelmnts_abs * NDIM * NGLLEM, (Real)0.0);
+        auto pml_alpha = View(h_pml_alpha_vec.data(), mesh.nelmnts_abs, NDIM, NGLLEM);
+        auto pml_kappa = View(h_pml_kappa_vec.data(), mesh.nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = pool_.addHost<Real>("MaterialDatabase/pml_beta", mesh.nelmnts_abs, NDIM, NGLLEM);
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 pml_alpha(ielem,0,igll3) = (1. - mesh.abs_damping_x(ielem,igll3)) * alpha_max;
-                pml_alpha(ielem,1,igll3) = (1. - mesh.abs_damping_y(ielem,igll3)) * alpha_max * 0.99;
-                pml_alpha(ielem,2,igll3) = (1. - mesh.abs_damping_z(ielem,igll3)) * alpha_max * 1.01;
+                pml_alpha(ielem,1,igll3) = (1. - mesh.abs_damping_y(ielem,igll3)) * alpha_max * 1.;
+                pml_alpha(ielem,2,igll3) = (1. - mesh.abs_damping_z(ielem,igll3)) * alpha_max * 1.;
 
                 pml_kappa(ielem,0,igll3) = k0 + k1 * mesh.abs_damping_x(ielem,igll3);
                 pml_kappa(ielem,1,igll3) = k0 + k1 * mesh.abs_damping_y(ielem,igll3);
@@ -126,26 +158,52 @@ compute_abs_aux_profiles(const Mesh &mesh)
             }
         }
 
-        // compute beta 
+        // compute beta (per-element d0 from the element's own material vp)
         const double R_PML = 1e-3;
-        Real d0 = -(order + 1) * vpmax * std::log(R_PML) / (2.0);
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
+            double d0 = -(order + 1) * vpmax_elem[mesh.abs_map[ielem]] * std::log(R_PML) / (2.0);
+            //double d0 = -(order + 1) * vpmax * std::log(R_PML) / (2.0);
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
-                Real dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
-                Real dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);
-                Real dz = d0 / abs_thick_z * std::pow(mesh.abs_damping_z(ielem,igll3), order);
+                double dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
+                double dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);
+                double dz = d0 / abs_thick_z * std::pow(mesh.abs_damping_z(ielem,igll3), order);
                 pml_beta(ielem,0,igll3) = pml_alpha(ielem,0,igll3) + dx / pml_kappa(ielem,0,igll3);
                 pml_beta(ielem,1,igll3) = pml_alpha(ielem,1,igll3) + dy / pml_kappa(ielem,1,igll3);
                 pml_beta(ielem,2,igll3) = pml_alpha(ielem,2,igll3) + dz / pml_kappa(ielem,2,igll3);
             }
         }
 
+        int dim1 = NDIM, dim2 = NDIM;
 #ifdef USE_CURVSYS
-        // initialize transform matrices
-        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM);
-        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,NDIM,NDIM,NGLLEM);
+        dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
+        Rtrans = pool_.addHost<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,dim2,NGLLEM);
+        Rsum = pool_.addHost<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,dim1,NGLLEM);
+        
+        for(int ielem_abs = 0; ielem_abs < mesh.nelmnts_abs; ielem_abs ++) {
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+            double kappa[NDIM] = {
+                pml_kappa(ielem_abs,0,igll3),
+                pml_kappa(ielem_abs,1,igll3),
+                pml_kappa(ielem_abs,2,igll3)
+            };
+            double alpha[NDIM] = {
+                pml_alpha(ielem_abs,0,igll3),
+                pml_alpha(ielem_abs,1,igll3),
+                pml_alpha(ielem_abs,2,igll3)
+            };
+            double beta[NDIM] = {
+                pml_beta(ielem_abs,0,igll3),
+                pml_beta(ielem_abs,1,igll3),
+                pml_beta(ielem_abs,2,igll3)
+            };
 
+            // compute Rtrans and Rsum
+            for(int i = 0; i < NDIM; i ++) {
+                Rtrans(ielem_abs,i,igll3) = (alpha[i] - beta[i]) / kappa[i];
+                Rsum(ielem_abs,i,igll3) = 1.0 / kappa[i];
+            }
+        }}
     }
 }
 

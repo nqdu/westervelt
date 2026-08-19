@@ -58,8 +58,47 @@ assemble_global_properties(
             value = std::numeric_limits<Real>::quiet_NaN();
         }
 
-        // set value 
+        // set value
         glob_data[idx_glob] = value;
+    }}
+}
+
+/**
+ * @brief Assemble global properties for heat material.
+ *
+ * Heat spans every element, so it is always called with elem_offset = 0 and runs
+ * after the mechanical materials. It claims only the heat-specific names and
+ * returns without touching glob_data for anything else, so a mechanical property
+ * already written there survives.
+ *
+ * @param elem_offset offset of element index in global array (always 0 for heat)
+ * @param name name of the property to assemble
+ * @param glob_data pointer to global data array
+ */
+void MaterialHeat ::
+assemble_global_properties(
+    int elem_offset,
+    const std::string &name,
+    Real *__restrict glob_data)
+{
+    using namespace constants;
+
+    if(valid_properties_.find(name) == valid_properties_.end()) {
+        throw std::runtime_error("MaterialHeat::assemble_global_properties error: invalid property name!");
+    }
+
+    // conductivity component this name selects, -1 for the scalar Cv*rho
+    int idim = -1;
+    if     (name == "kx") idim = 0;
+    else if(name == "ky") idim = 1;
+    else if(name == "kz") idim = 2;
+    else if(name != "rhocv") return; // a mechanical property, not ours
+
+    for(int ispec = 0; ispec < nelmnts; ispec ++) {
+    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+        size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
+        glob_data[idx_glob] = (idim < 0) ? Cvxrho(ispec,igll3)
+                                         : xkappa_T(ispec,idim,igll3);
     }}
 }
 
@@ -173,13 +212,19 @@ assemble_global_property(
     }
 
     // finally
-    for(auto &item : map_) {
-        const auto mat_ptr = item.second.get();
-        int id = static_cast<int>(item.first);
+    for(int id = 0; id < NMAT_MAX; id ++) {
+        const auto mat_ptr = map_[id].get();
+        if(mat_ptr == nullptr) continue;
         mat_ptr->assemble_global_properties(
             mesh.elem_offset[id],
             name,
             glob_data);
+    }
+
+    // heat spans every element, so it writes at offset 0. It runs last and only
+    // claims the heat-specific names, leaving the mechanical ones untouched.
+    if(heat_ != nullptr) {
+        heat_->assemble_global_properties(0, name, glob_data);
     }
 }
 

@@ -5,7 +5,7 @@
 
 #include "tensor.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <tuple>
 
@@ -127,13 +127,13 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     for(idx_t ielem = 0; ielem < nelems; ielem++){
         switch (imaterial_type[ielem])
         {
-        case (int) PhysicsType::FLUID :
+        case (int) MaterialType::FLUID :
             vwgt[ielem] = 10;
-        
-        case (int) PhysicsType::SOLID :
+            break;
+        case (int) MaterialType::SOLID :
             vwgt[ielem] = 40;
             break;
-        case (int) PhysicsType::POROUS :
+        case (int) MaterialType::POROUS :
             vwgt[ielem] = 60;
             break;
         default:
@@ -183,33 +183,44 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     idx_t metisOptions[METIS_NOPTIONS];
     METIS_SetDefaultOptions(metisOptions);
     metisOptions[METIS_OPTION_NUMBERING] = 0;
-    metisOptions[METIS_OPTION_PTYPE] = METIS_PTYPE_KWAY; // Recursive
-    metisOptions[METIS_OPTION_CTYPE] = METIS_CTYPE_SHEM; // Sorted heavy-edge matching
-    // metisOptions[METIS_OPTION_RTYPE] = METIS_RTYPE_GREEDY; // greedy algorithm
+    metisOptions[METIS_OPTION_PTYPE]   = METIS_PTYPE_KWAY;   // k-way (see PartGraphKway below)
+    metisOptions[METIS_OPTION_OBJTYPE] = METIS_OBJTYPE_CUT;  // minimise edge-cut (communication)
+    metisOptions[METIS_OPTION_CTYPE]   = METIS_CTYPE_SHEM;   // sorted heavy-edge matching
+    metisOptions[METIS_OPTION_SEED]    = 42;                 // fixed => reproducible partition
 
-    // partition graph
+    // partition graph. Use the k-way partitioner (matches PTYPE_KWAY above):
+    // METIS_PartGraphRecursive ignores PTYPE and is only preferable for nparts <= 8,
+    // whereas Kway gives lower edge-cut and scales better for many ranks.
     idx_t ncon = 1,edgecut = 0,npart_temp = npart;
     idx_t *eparts_temp = new idx_t [nelems];
-    Real *ubvec = new Real[ncon];
-    ubvec[0] = 1.10;
-    status = METIS_PartGraphRecursive(&nelems,&ncon,xadj,adjncy,vwgt,NULL,adjwgt,
-                                &npart_temp,NULL,ubvec,metisOptions,&edgecut,eparts_temp);
-    if (status != METIS_OK) {
-        fmt::print("\n***METIS returned with an error.\n");
-        exit(1);
+    // load-imbalance tolerance: 1.05 = allow at most 5% weight imbalance between
+    // ranks. Tighter than METIS' loose defaults because straggler ranks cost wall
+    // time directly here; raise it if edge-cut (communication) grows too much.
+    real_t ubvec[1];
+    ubvec[0] = 1.05;
+    // METIS_PartGraphKway (like PartGraphRecursive) requires nparts >= 2 and errors
+    // for a single partition, so short-circuit that case: everything goes to rank 0.
+    if(npart >= 2) {
+        status = METIS_PartGraphKway(&nelems,&ncon,xadj,adjncy,vwgt,NULL,adjwgt,
+                                    &npart_temp,NULL,ubvec,metisOptions,&edgecut,eparts_temp);
+        if (status != METIS_OK) {
+            fmt::print("\n***METIS returned with an error.\n");
+            exit(1);
+        }
+        else{
+            fmt::print("\nMETIS partitioning successed!\n");
+        }
     }
-    else{
-        fmt::print("\nMETIS partitioning successed!\n");
+    else {
+        fmt::print("\nnpart <= 1: assigning all elements to partition 0 (METIS skipped).\n");
     }
 
     // fill eparts to 0 if not partitioned
     for(idx_t ielem = 0; ielem < nelems; ielem++) {
         if(npart <=1){
-            eparts[ielem] = 0;
+            eparts_temp[ielem] = 0;
         }
-        else{
-            eparts[ielem] = eparts_temp[ielem];
-        }
+        eparts[ielem] = eparts_temp[ielem];
     }
 
     // make sure the boundary elements are in the same partition
@@ -226,6 +237,10 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
         fmt::print("\n[ALERT] Manually forced {} elements to align ranks.\n", ncuts_found);
         fmt::print("        Load balance may be degraded.\n");
     }
+
+    // sync eparts_temp with the final (aligned) partition so contact_info below
+    // derives contacts from the same partition the fill loop uses
+    for(idx_t ielem = 0; ielem < nelems; ielem++) eparts_temp[ielem] = eparts[ielem];
 
     // check load balance
     double *part_weights = new double [npart]();
@@ -333,24 +348,18 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     delete[] adjwgt;
     delete[] part_weights;
     delete[] part_counts;
-    delete[] ubvec;
     METIS_Free(xadj); METIS_Free(adjncy);
 }
 
-/**
- * @brief find discontinuities in a media
- * @param ibool mesh connectivity, shape (nelmnts,8)
- * @param medium_index medium index for each element, shape(nelments)
- * @param ntype # of media types
- * @param discon_elem arrays to cache  elements on each discon
- */
-void find_media_discon(View<const int,2> ibool,const int *medium_index,
-                       int ntype,std::vector<std::vector<std::tuple<int,int>>> &discon_elem)
+void create_mesh_csr(View<const int, 2> ibool, 
+                     std::vector<int> &xadj_ptr, 
+                     std::vector<int> &adj_indices,
+                     int minsharedPoints)
 {
     // load control points 
     using constants::NCTRL;
     const idx_t nctrlcube = NCTRL * NCTRL * NCTRL;
-    const idx_t nctrlsq = NCTRL * NCTRL;
+    // const idx_t nctrlsq = NCTRL * NCTRL;
 
     // get # of elements and # of nodes
     idx_t nelems = static_cast<idx_t>(ibool.extent(0));
@@ -369,7 +378,7 @@ void find_media_discon(View<const int,2> ibool,const int *medium_index,
 
     // convert mesh to dual graph
     idx_t *xadj,*adjncy;
-    idx_t ncomm = nctrlsq; // two neighbor elements must share a surface
+    idx_t ncomm = minsharedPoints; // two neighbor elements must share a surface
     idx_t numflags = 0;
     int status = METIS_MeshToDual(&nelems,&npointot,eptr,eind,&ncomm,
                                    &numflags,&xadj,&adjncy);
@@ -377,32 +386,16 @@ void find_media_discon(View<const int,2> ibool,const int *medium_index,
         fmt::print("\n***METIS returned with an error.\n");
         exit(1);
     }
-                
-    // loop around all elements to find discon elements, and how many types around it
-    discon_elem.resize(ntype * (ntype-1) / 2);
-    for(int it1 = 0; it1 < ntype; it1 ++ ){
-    for(int ielem = 0; ielem < nelems; ielem ++){
-        if(it1 != medium_index[ielem]) continue;
-        for(int it2 = it1 + 1; it2 < ntype; it2 ++) {
-            int idx = ((2 * ntype - it1 - 1) * it1 / 2) + (it2 - it1 - 1);
-            int istart =  xadj[ielem];
-            int iend = xadj[ielem + 1];
-            auto &d = discon_elem[idx];
-            for(int ii = istart; ii < iend; ii ++){ // loop neighbour element
-                int ielem_n = adjncy[ii];
-                if(medium_index[ielem_n] != it2) continue;
 
-                // cache the two element index 
-                d.push_back(std::make_tuple(ielem,ielem_n));
-            }
-        }
-    }}
-
+    // copy to vector
+    xadj_ptr.resize(nelems + 1);
+    adj_indices.resize(xadj[nelems]);
+    for(int i = 0; i < nelems + 1; i ++) xadj_ptr[i] = xadj[i];
+    for(int i = 0; i < xadj[nelems]; i ++) adj_indices[i] = adjncy[i];
 
     // free space
     delete[] eptr; delete[] eind;
     METIS_Free(xadj); METIS_Free(adjncy);
-                            
 }
 
-} //WaveSem3D
+} // namespace WaveSem3D

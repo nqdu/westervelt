@@ -1,7 +1,8 @@
 #include "mesh/Mesh.hpp"
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
+#include "share/io/IO.hpp"
 
 #include <tuple>
 
@@ -18,52 +19,85 @@ find_abs_inner_nodes()
     // load modules
     using namespace constants; 
 
-    // mask pml nodes
-    std::vector<uint8_t> mask_pml(this->ndof, 0);
+    // tag regular nodes
+    std::vector<uint8_t> reg_tag(this->ndof, 0);
     for(int ielem = 0; ielem < this->nelmnts; ielem ++){
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-        if(this-> is_abs[ielem]){
-            mask_pml[conn(ielem,igll3)] = true;
-        }
-    }}
-
-    // find elements in the inner side of PML
-    std::vector<uint8_t> is_abs_inner_elem(this->nelmnts, 0);
-    std::vector<uint8_t> is_abs_inner_node(this->ndof, 0);
-    for(int ielem = 0; ielem < this->nelmnts; ielem ++){
-    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-        if(this->is_abs[ielem]){
+        if(!this->is_abs[ielem]){
             int inode = conn(ielem,igll3);
-            if(mask_pml[inode]) {
-                is_abs_inner_elem[ielem] = true;
-                is_abs_inner_node[inode] = true;
-            }
+            reg_tag[inode] = 1;
         }
     }}
 
-    // ******* step2 get abs_inner_nodes *******
-    const int num_elements = this->nelmnts;
-    int nelmnts_in = 0;
-    for(int ielem = 0; ielem < num_elements; ielem ++){
-        if(is_abs_inner_elem[ielem]) nelmnts_in += 1;
-    }
-    std::vector<std::tuple<int,int>> pml_temp;
-    pml_temp.reserve(nelmnts_in * NGLLSF * 6);
-    for(int ielem = 0; ielem < nelmnts; ielem ++){
-        if(!is_abs_inner_elem[ielem]) continue;
+    // loop pml elements to find if it's at the inner side of PML
+    std::vector<std::tuple<int,int>> temp;
+    temp.reserve(nelmnts_abs*NGLLEM);
+    for(int ielem = 0; ielem < this->nelmnts; ielem ++){
+        if(!this->is_abs[ielem]) continue;
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = conn(ielem,igll3);
-            if(is_abs_inner_node[inode])  pml_temp.push_back({ielem,igll3});
+            if(reg_tag[inode]) {
+                temp.push_back({ielem,igll3});
+                reg_tag[inode] = 0; // mark as found
+            }
         }
     }
-    std::sort(pml_temp.begin(),pml_temp.end());
-    auto it = std::unique(pml_temp.begin(),pml_temp.end());
-    pml_temp.resize(std::distance(pml_temp.begin(),it));
-    this -> npts_abs_inner = pml_temp.size();
-    this->abs_inner_nodes = this->add<int>("abs_inner_nodes", this->npts_abs_inner, 2);
-    for(int ipt = 0; ipt < this -> npts_abs_inner; ipt ++){
-        this -> abs_inner_nodes(ipt, 0) = std::get<0>(pml_temp[ipt]);
-        this -> abs_inner_nodes(ipt, 1) = std::get<1>(pml_temp[ipt]);
+
+    // save into boundary_nodes["abs_inner"]
+    std::sort(temp.begin(),temp.end());
+    auto it = std::unique(temp.begin(),temp.end());
+    temp.resize(std::distance(temp.begin(),it));
+    int npts_abs_inner = temp.size();
+    boundary_nodes["abs_inner"] = BoundaryNodes();
+    auto &bdry_inner = boundary_nodes["abs_inner"];
+    bdry_inner.initialize(npts_abs_inner);
+    for(int ipt = 0; ipt < npts_abs_inner; ipt ++){
+        bdry_inner.nodes_id(ipt, 0) = std::get<0>(temp[ipt]);
+        bdry_inner.nodes_id(ipt, 1) = std::get<1>(temp[ipt]);
+    }
+    bdry_inner.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
+}
+
+/**
+ * @brief split boundary surface into sub-surfaces for each physics type, e.g. free => free_ac/el/poro/heat
+ * @param name name of the boundary surface
+ * @param bdry 
+ */
+void Mesh::
+split_bdry_surface(const std::string &name, BoundaryFaces &bdry)
+{
+    // load module
+    using namespace constants;
+
+    // sort the faces by element index
+    bdry.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
+
+    // now split the faces into sub-surfaces for each physics type
+    auto &face_ptr = bdry.face_ptr;
+    for(int iphy = 0; iphy < (int)MaterialType::SIZE; iphy ++){
+        int istart = face_ptr[iphy];
+        int iend = face_ptr[iphy+1];
+        if(iend == istart) continue; // no faces for this physics type
+
+        // new name
+        std::string key = name + "_" + IO::PHYSICS_SUFFIX[iphy];
+        boundary_surfaces[key] = BoundaryFaces();
+        auto &bdry_phy = boundary_surfaces[key];
+        int nfaces_phy = iend - istart;
+        bdry_phy.initialize(nfaces_phy);
+
+        // copy data
+        for(int iface = 0; iface < nfaces_phy; iface ++){
+            int ic = istart + iface;
+            bdry_phy.face_ielem[iface] = bdry.face_ielem[ic];
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++){
+                bdry_phy.gll_nodes(iface,igll2) = bdry.gll_nodes(ic,igll2);
+                bdry_phy.jacoSFw(iface,igll2) = bdry.jacoSFw(ic,igll2);
+                for(int idim = 0; idim < NDIM; idim ++){
+                    bdry_phy.norm(iface,igll2,idim) = bdry.norm(ic,igll2,idim);
+                }
+            }
+        }
     }
 }
 
@@ -76,11 +110,12 @@ void Mesh::prepare_pml_physical_bdry()
 {
     using namespace constants;
 
-    // mask pml boundary points 
+    // mask pml boundary points
+    auto &bdry_outer = boundary_nodes.at("abs_outer");
     std::vector<uint8_t> mask_pml_bd(this->ndof, 0);
-    for(int ipt = 0; ipt < npts_abs_outer; ipt ++){
-        int ielem = abs_outer_nodes(ipt,0);
-        int igll3 = abs_outer_nodes(ipt,1);
+    for(int ipt = 0; ipt < bdry_outer.npts; ipt ++){
+        int ielem = bdry_outer.nodes_id(ipt,0);
+        int igll3 = bdry_outer.nodes_id(ipt,1);
         mask_pml_bd[conn(ielem,igll3)] = true;
     }
 
@@ -152,7 +187,6 @@ void Mesh::prepare_pml_physical_bdry()
     auto mask_free_surfaces = View<uint8_t, 2>(mask_free_sfs_vec.data(), nelmnts, NGLLEM);
     if(boundary_surfaces.find("free") != boundary_surfaces.end()){ // we have free surface
         auto &free_surface = boundary_surfaces["free"];
-        printf("number of free surface faces: %d\n", free_surface.nfaces);
         for(int iface = 0; iface < free_surface.nfaces; iface ++){
             int ielem = free_surface.face_ielem[iface];
             for(int igll2 = 0; igll2 < NGLLSF; igll2 ++){
@@ -179,6 +213,8 @@ void Mesh::prepare_pml_physical_bdry()
             int igll3 = myfaces.gll_nodes(ic,igll2);
             is_free = is_free && mask_free_surfaces(ielem,igll3);
         }
+        // debug
+        is_free = true; // we don't care about free surface, we keep all pml physical boundary
 
         if(mask_face(ielem_pml,i) && is_free){ // this face is in pml physical boundary and also in free surface
             bdry_pml.face_ielem[n] = ielem;
@@ -194,11 +230,11 @@ void Mesh::prepare_pml_physical_bdry()
             n += 1;
         }
     }}
-    printf("number of pml physical boundary faces: %d\n", n);
+
     bdry_pml.nfaces = n;
 
     // sort
-    bdry_pml.sort(elem_counts.data(),elem_offset.data(),(int)PhysicsType::SIZE);
+    bdry_pml.sort(elem_counts.data(),elem_offset.data(),(int)MaterialType::SIZE);
 }
 
 } // namespace WaveSem3D

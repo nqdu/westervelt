@@ -2,8 +2,8 @@
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 
-#include "solver/spmat/spmat_blas.hpp"   // real kernels (USE_GPU) or no-op stubs (CPU build)
-#include "gpu/gpu.hpp"          // kernels::GPU_MODE
+#include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / CUDA dispatch)
+#include "share/gpu/gpu.hpp"          // gpu::GPU_MODE
 
 #include <algorithm>
 #include <cmath>
@@ -13,46 +13,6 @@
 namespace WaveSem3D
 {
 
-namespace {
-
-// ---- BLAS-1 helpers ---------------------------------------------------------
-// Each helper works on either host or device memory depending on gpu::GPU_MODE.
-// The host path is a plain loop; the device path forwards to the CUDA kernels in
-// src/gpu/spmat_blas.cu (no-op stubs in a CPU build, but gpu::GPU_MODE is always
-// false there so they are never reached).
-
-// y += a * x
-inline void vec_axpy(Real a, View<const Real,1> x, View<Real,1> y) {
-    if(gpu::GPU_MODE) { kernels::spmat_axpy(a, x, y); return; }
-    const int64_t n = x.extent(0);
-    for(int64_t i = 0; i < n; ++i) y(i) += a * x(i);
-}
-// x *= a
-inline void vec_scal(Real a, View<Real,1> x) {
-    if(gpu::GPU_MODE) { kernels::spmat_scal(a, x); return; }
-    const int64_t n = x.extent(0);
-    for(int64_t i = 0; i < n; ++i) x(i) *= a;
-}
-// dst = a * src
-inline void vec_copy_scaled(Real a, View<const Real,1> src, View<Real,1> dst) {
-    if(gpu::GPU_MODE) { kernels::spmat_copy_scaled(a, src, dst); return; }
-    const int64_t n = src.extent(0);
-    for(int64_t i = 0; i < n; ++i) dst(i) = a * src(i);
-}
-// dst = src
-inline void vec_copy(View<const Real,1> src, View<Real,1> dst) {
-    vec_copy_scaled(Real(1), src, dst);
-}
-// y = x + b * y
-inline void vec_xpby(View<const Real,1> x, Real b, View<Real,1> y) {
-    if(gpu::GPU_MODE) { kernels::spmat_xpby(x, b, y); return; }
-    const int64_t n = x.extent(0);
-    for(int64_t i = 0; i < n; ++i) y(i) = x(i) + b * y(i);
-}
-
-} // namespace
-
-
 // ============================================================================
 //  Krylov solvers built on SpMatOpBase::Adotx and SpMatOpBase::parallel_dot
 // ============================================================================
@@ -60,8 +20,14 @@ inline void vec_xpby(View<const Real,1> x, Real b, View<Real,1> y) {
 void SpMatOpBase::init_workspace_()
 {
     gpu_mode_ = gpu::GPU_MODE;
-    dm_ = DataManager(gpu_mode_ ? detail::MemorySpace::Device
-                                : detail::MemorySpace::Host);
+
+    // Drop any Krylov workspace left over from a previous solve so the fresh
+    // add<>() below cannot collide (and so a differently-sized solve reallocates).
+    // Only the workspace keys are dropped; persistent fields (e.g. inv_count_)
+    // stay in the pool.
+    for (const char* key : {"cg/r", "cg/p", "cg/Ap", "gmres/V", "gmres/w"}) {
+        if (pool_.containsDevice(key)) pool_.eraseDevice(key);
+    }
 }
 
 Real SpMatOpBase::parallel_dot(View<const Real,1> x, View<const Real,1> y) const
@@ -69,18 +35,12 @@ Real SpMatOpBase::parallel_dot(View<const Real,1> x, View<const Real,1> y) const
     const int64_t n = x.extent(0);
     const bool has_w = (inv_count_.extent(0) == (size_t)n);
 
-    double local = 0.0;
-    if(gpu_mode_) {
-        View<const Real,1> w = has_w
-            ? View<const Real,1>(inv_count_.data_handle(), n)
-            : View<const Real,1>(static_cast<const Real*>(nullptr), 0);
-        local = kernels::spmat_wdot(x, y, w);
-    } else {
-        for(int64_t i = 0; i < n; ++i) {
-            const double w = has_w ? (double)inv_count_(i) : 1.0;
-            local += (double)x(i) * (double)y(i) * w;
-        }
-    }
+    // weighted local dot (host loop or CUDA kernel per gpu_mode_); an empty w
+    // means unit weights.
+    View<const Real,1> w = has_w
+        ? View<const Real,1>(inv_count_.data_handle(), n)
+        : View<const Real,1>(static_cast<const Real*>(nullptr), 0);
+    const double local = kernels::spmat_wdot(x, y, w, gpu_mode_);
 
     Real local_real = static_cast<Real>(local);
     Real global = 0;
@@ -97,9 +57,9 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
     init_workspace_();
 
     // work vectors (host or device, depending on gpu::GPU_MODE)
-    View<Real,1> r  = dm_.add<Real>("cg/r",  n);
-    View<Real,1> p  = dm_.add<Real>("cg/p",  n);
-    View<Real,1> Ap = dm_.add<Real>("cg/Ap", n);
+    View<Real,1> r  = pool_.addDevice<Real>("cg/r",  n);
+    View<Real,1> p  = pool_.addDevice<Real>("cg/p",  n);
+    View<Real,1> Ap = pool_.addDevice<Real>("cg/Ap", n);
 
     View<const Real,1> rc(r.data_handle(), n);
     View<const Real,1> pc(p.data_handle(), n);
@@ -108,8 +68,8 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
 
     // r = b - A x
     this->Adotx(xc, r);
-    vec_scal(Real(-1), r);       // r = -A x
-    vec_axpy(Real(1), b, r);     // r += b
+    kernels::spmat_scal(Real(-1), r, gpu::GPU_MODE);       // r = -A x
+    kernels::spmat_axpy(Real(1), b, r, gpu::GPU_MODE);     // r += b
 
     const Real bnorm = std::sqrt(this->parallel_dot(b, b));
     const Real tol = rtol * (bnorm > 0 ? bnorm : Real(1));
@@ -120,7 +80,7 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
     if(rnorm <= tol) return 0;
 
     // p = r
-    vec_copy(rc, p);
+    kernels::spmat_copy_scaled(Real(1), rc, p, gpu::GPU_MODE);
 
     int iter = 0;
     for(iter = 1; iter <= maxiter; ++iter) {
@@ -128,8 +88,8 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
         const Real pAp = this->parallel_dot(pc, Apc);
         const Real alpha = rs_old / pAp;
 
-        vec_axpy(alpha, pc, x);                // x += alpha p
-        vec_axpy(-alpha, Apc, r);              // r -= alpha Ap
+        kernels::spmat_axpy(alpha, pc, x, gpu::GPU_MODE);                // x += alpha p
+        kernels::spmat_axpy(-alpha, Apc, r, gpu::GPU_MODE);              // r -= alpha Ap
 
         const Real rs_new = this->parallel_dot(rc, rc);
         rnorm = std::sqrt(rs_new);
@@ -137,7 +97,7 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
         if(rnorm <= tol) break;
 
         const Real beta = rs_new / rs_old;
-        vec_xpby(rc, beta, p);                 // p = r + beta p
+        kernels::spmat_xpby(rc, beta, p, gpu::GPU_MODE);                 // p = r + beta p
         rs_old = rs_new;
     }
 
@@ -157,8 +117,8 @@ int SpMatOpBase::gmres(View<const Real,1> b, View<Real,1> x,
     // large vectors live in dm_ (host or device); the small dense arrays below
     // stay on the host and are identical on every rank (their entries come from
     // parallel_dot, which is already reduced across ranks).
-    View<Real,1> Vflat = dm_.add<Real>("gmres/V", (int64_t)(m + 1) * n);
-    View<Real,1> w     = dm_.add<Real>("gmres/w", n);
+    View<Real,1> Vflat = pool_.addDevice<Real>("gmres/V", (int64_t)(m + 1) * n);
+    View<Real,1> w     = pool_.addDevice<Real>("gmres/w", n);
     auto Vcol  = [&](int j) { return View<Real,1>(Vflat.data_handle() + (int64_t)j * n, n); };
     auto Vcolc = [&](int j) { return View<const Real,1>(Vflat.data_handle() + (int64_t)j * n, n); };
     View<const Real,1> wc(w.data_handle(), n);
@@ -177,15 +137,15 @@ int SpMatOpBase::gmres(View<const Real,1> b, View<Real,1> x,
     while(iter < maxiter) {
         // r = b - A x, store in V[0]
         this->Adotx(xc, Vcol(0));
-        vec_scal(Real(-1), Vcol(0));           // V[0] = -A x
-        vec_axpy(Real(1), b, Vcol(0));         // V[0] += b
+        kernels::spmat_scal(Real(-1), Vcol(0), gpu::GPU_MODE);           // V[0] = -A x
+        kernels::spmat_axpy(Real(1), b, Vcol(0), gpu::GPU_MODE);         // V[0] += b
 
         Real beta = std::sqrt(this->parallel_dot(Vcolc(0), Vcolc(0)));
         rnorm = beta;
         if(verbose && root) std::printf("GMRES iter %4d  residual %.6e\n", iter, rnorm);
         if(beta <= tol) break;
 
-        vec_scal(Real(1) / beta, Vcol(0));     // V[0] = r / beta
+        kernels::spmat_scal(Real(1) / beta, Vcol(0), gpu::GPU_MODE);     // V[0] = r / beta
         std::fill(g.begin(), g.end(), Real(0));
         g[0] = beta;
 
@@ -197,14 +157,14 @@ int SpMatOpBase::gmres(View<const Real,1> b, View<Real,1> x,
             for(int i = 0; i <= j; ++i) {
                 const Real hij = this->parallel_dot(wc, Vcolc(i));
                 Href(i, j) = hij;
-                vec_axpy(-hij, Vcolc(i), w);
+                kernels::spmat_axpy(-hij, Vcolc(i), w, gpu::GPU_MODE);
             }
             const Real hnext = std::sqrt(this->parallel_dot(wc, wc));
             Href(j + 1, j) = hnext;
 
             bool happy = false;
             if(hnext > 0) {
-                vec_copy_scaled(Real(1) / hnext, wc, Vcol(j + 1)); // V[j+1] = w / hnext
+                kernels::spmat_copy_scaled(Real(1) / hnext, wc, Vcol(j + 1), gpu::GPU_MODE); // V[j+1] = w / hnext
             } else {
                 happy = true; // exact solution lies in current subspace
             }
@@ -245,7 +205,7 @@ int SpMatOpBase::gmres(View<const Real,1> b, View<Real,1> x,
             y[i] = (Href(i, i) != 0) ? sum / Href(i, i) : Real(0);
         }
         // x += sum_i y[i] V[i]
-        for(int i = 0; i < k; ++i) vec_axpy(y[i], Vcolc(i), x);
+        for(int i = 0; i < k; ++i) kernels::spmat_axpy(y[i], Vcolc(i), x, gpu::GPU_MODE);
 
         if(rnorm <= tol) break;
     }

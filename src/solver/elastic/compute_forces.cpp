@@ -1,4 +1,5 @@
 #include "solver/elastic/ElasticSolver.hpp"
+#include "share/gpu/gpu.hpp"
 #include "kernels/elastic.hpp"
 #include "kernels/sources.hpp"
 #include "share/quadrature/libgll.hpp"
@@ -14,6 +15,9 @@ namespace WaveSem3D
 void ElasticSolver::
 compute_strain()
 {
+    bool keep_pml = true;
+    const bool is_rk = (param.TIME_SCHEME ==  TimeSchemeOption::RK);
+    if(param.SIMU_TYPE == 'B') keep_pml = false;
     for(int istage = 0; istage < 2; ++istage) {
         int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
         int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -26,14 +30,19 @@ compute_strain()
             nspec_used_pml = cnt_pml_inner_;
         }
         const auto &wd_bc = bc_ptr->discontinuity_bc;
-        kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
-                                    wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                                    strain, pml_grad,
-                                   ispec_start, nspec_used, elem_offset_, 0, false);
-        kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
-                                    wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                                    strain, pml_grad,
-                                   ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true);
+        kernels::compute_strain_el(
+            displ, mesh_->d_jacomat, conn, 
+            wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+            strain,
+            ispec_start, nspec_used, elem_offset_, gpu::GPU_MODE
+        );
+        if(keep_pml) kernels::compute_pml_strain_el(
+            displ, mesh_->d_jacomat, conn,
+            pml_time_coef, Rsum, Rtrans,
+            strain, pml_grad,pml_N,pml_N_rhs,
+            ispec_start_pml, nspec_used_pml, elem_offset_, 
+            offset_pml, is_rk, gpu::GPU_MODE
+        );
     }
 }
 
@@ -41,6 +50,7 @@ void ElasticSolver::
 compute_forces(Real t,bool send_stage)
 {
     bool keep_pml = true;
+    const bool is_rk = (param.TIME_SCHEME ==  TimeSchemeOption::RK);
     if(param.SIMU_TYPE == 'B') keep_pml = false; // for backward simulation, we don't need to compute forces in PML, which can save some computation
 
     int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
@@ -54,57 +64,103 @@ compute_forces(Real t,bool send_stage)
         offset_pml = cnt_reg_mpi_ + cnt_reg_inner_;
     }
 
-    auto &bdry = mesh_->boundary_surfaces.at("pml_phy");
     const auto &wd_bc = bc_ptr->discontinuity_bc;
-    const auto &phy_bc = bc_ptr->pml_phy_bc;
 
     // compute strains at regular and pml elements
-    kernels::compute_strain_el(displ, mesh_->d_jacomat, conn,
-                               wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                               strain, pml_grad,
-                               ispec_start,nspec_used, elem_offset_, 0, false);
-    kernels::compute_strain_el(displ, mesh_->d_jacomat, conn, 
-                                wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-                               strain, pml_grad,
-                               ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, true);
+    kernels::compute_strain_el(
+        displ, mesh_->d_jacomat, conn, 
+        wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
+        strain,
+        ispec_start, nspec_used, elem_offset_, 
+        gpu::GPU_MODE
+    );
+    kernels::compute_pml_strain_el(
+        displ, mesh_->d_jacomat, conn,
+        pml_time_coef, Rsum, Rtrans,
+        strain, pml_grad,pml_N,pml_N_rhs,
+        ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, 
+        is_rk, gpu::GPU_MODE
+    );
 
-    #define run_me(model) \
+    #define RUN_REGULAR(model) \
         kernels::compute_internal_force_el( \
             model, strain, mesh_->d_jacodet,  \
             mesh_->d_jacomat, conn, accel, \
-        ispec_start, nspec_used, elem_offset_); \
+        ispec_start, nspec_used, elem_offset_, gpu::GPU_MODE);
+    #define RUN_PML(model) \
         if(keep_pml) kernels::compute_pml_force_el( \
-            model, pml_grad, nk_ptr->pml_grad_prev, pml_mem_N, \
-            pml_mem_M, nk_ptr->pml_time_coef, Rsum, Rtrans,  \
-            nk_ptr->pml_M_rhs, nk_ptr->pml_M_rhs_prev, \
-            phy_bc.elem_lookup, phy_bc.conn,bdry.gll_nodes,bdry.d_jacoSFw, \
-            bdry.d_norm, mesh_->d_jacodet,pml_BT, conn, accel, \
-            ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml);
-    // compute internal forces at regular elements
-    if(mat_solid_->ANISOTROPY && !mat_solid_->ATTENUATION) {
-        auto model = kernels::AnisoLinearElastic(mat_solid_->d_xcij);
-        run_me(model);
-    }
-    else if(mat_solid_->ATTENUATION && !mat_solid_->ANISOTROPY) {
-        auto model = kernels::ViscoElastic(
-            mat_solid_->d_scale_kappa, mat_solid_->d_scale_mu,
-            mat_solid_->d_xkappa, mat_solid_->d_xmu,
-            mat_solid_->d_Dfactor_k, mat_solid_->d_Dfactor_m,
-            att_mem_eps
-        );
-        run_me(model);
+            model, strain, \
+            pml_M, pml_time_coef, Rsum, Rtrans,  \
+            pml_M_rhs, \
+            mesh_->d_jacodet, mesh_->d_jacomat, conn, accel, \
+            ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,  \
+            is_rk, gpu::GPU_MODE);
+    
+    // based on constitutive model, compute internal forces at regular and pml elements.
+    // exactly one law contributes to `accel` per call: LinearElastic covers both the
+    // isotropic and the anisotropic elastic cases, ViscoElastic replaces it (rather than
+    // adding to it) whenever attenuation is on.
+    if(!mat_solid_->ATTENUATION) {
+        auto model = mat_solid_->ANISOTROPY
+                   ? kernels::LinearElastic(mat_solid_->d_xcij)
+                   : kernels::LinearElastic(mat_solid_->d_xkappa, mat_solid_->d_xmu);
+        RUN_REGULAR(model);
+        RUN_PML(model);
     }
     else {
-        auto model = kernels::IsoLinearElastic(mat_solid_->d_xkappa, mat_solid_->d_xmu);
-        run_me(model);
+        // Regular elements carry the full viscoelastic law, which also advances the
+        // memory variables as it forms the stress (kernels/constituitive.hpp).
+        // The anisotropic form applies the same two complex moduli M1/M2 to the Voigt
+        // averages Kbar/mubar extracted from cij, eq. (6.21); it cannot go through
+        // xkappa/xmu, which for an anisotropic model hold only the Voigt average
+        // create_voigt_average() writes for reporting.
+        auto model = mat_solid_->ANISOTROPY
+                   ? kernels::ViscoElastic(
+                         mat_solid_->d_scale_kappa, mat_solid_->d_scale_mu,
+                         mat_solid_->d_xcij,
+                         mat_solid_->d_Dfactor_k, mat_solid_->d_Dfactor_m,
+                         att_eps, att_eps_rhs, mem_coef, is_rk)
+                   : kernels::ViscoElastic(
+                         mat_solid_->d_scale_kappa, mat_solid_->d_scale_mu,
+                         mat_solid_->d_xkappa, mat_solid_->d_xmu,
+                         mat_solid_->d_Dfactor_k, mat_solid_->d_Dfactor_m,
+                         att_eps, att_eps_rhs, mem_coef, is_rk);
+        RUN_REGULAR(model);
+
+        // The PML runs the ELASTIC law even when attenuation is on. The C-PML here is
+        // derived for an elastic medium -- compute_pml_strain_el hands the force routine
+        // the coordinate-STRETCHED strain, so driving memory variables off it would not
+        // be the viscoelastic C-PML (Martin & Komatitsch 2009) but an underived mixture.
+        // This is exact provided the model tapers Q up to 9999 -- the value interp_model
+        // itself writes for "no attenuation" -- before the layer, which drives
+        // scale_kappa/scale_mu -> 1 and Dfactor -> 0 there; the raw xkappa/xmu
+        // are then the right moduli, since they are the ones the dispersion correction
+        // makes the effective moduli equal at f_ref. Residual reflection ~1/(4Q) ~ 1e-4,
+        // an order of magnitude under the PML's own floor. Revisit for Q < ~50 models.
+        // The elastic law still has to match the medium's own symmetry, hence the same
+        // cij/kappa-mu choice as above -- for an anisotropic model xkappa/xmu are not
+        // the moduli the layer must be continuous with.
+        auto pml_model = mat_solid_->ANISOTROPY
+                       ? kernels::LinearElastic(mat_solid_->d_xcij)
+                       : kernels::LinearElastic(mat_solid_->d_xkappa, mat_solid_->d_xmu);
+        RUN_PML(pml_model);
     }
+
 
     // add source terms
     if(send_stage) {
         this -> add_source_terms(t);
+
+        // add boundary conditions to forces
+        // apply neumann boundary conditions, as an surface integral 
+        bc_ptr->apply_neumann(accel,conn);
+
+        // apply discontinuity boundary conditions, as an surface integral
+        bc_ptr->apply_discontinuity_force(mass_wd, accel, conn);
     }
 
-    #undef run_me
+    #undef RUN_REGULAR
+    #undef RUN_PML
 }
 
 /**
@@ -116,22 +172,45 @@ add_source_terms(Real t)
 {
     if(param.SIMU_TYPE != 'A') {
         kernels::add_forward_source(accel, conn, evts_elemnts, evts_terms,
-                                    stf_func, t, param.t0, param.dt, param.nt);
+                                    stf_func, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
     else {
         kernels::add_adjoint_source(accel, conn, recv_elemnts, recv_terms,
-                                    stf_adj, t, param.t0, param.dt, param.nt);
+                                    stf_adj, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
 }
 
+
+/**
+ * @brief damp the wavefield inside the sponge layer, a no-op without one
+ *
+ * mask_taper is a per-dof multiplicative factor (1 outside the layer, decaying
+ * inwards), so this reuses apply_massinv, which is the same element-wise product.
+ */
+void ElasticSolver::
+apply_sponge_taper()
+{
+    if(!mesh_->ENABLE_SPONGE) return;
+
+    auto taper = View(mask_taper.data_handle(),mask_taper.size());
+    kernels::apply_massinv(View(displ.data_handle(),displ.size()), taper, gpu::GPU_MODE);
+    kernels::apply_massinv(View(veloc.data_handle(),veloc.size()), taper, gpu::GPU_MODE);
+    kernels::apply_massinv(View(accel.data_handle(),accel.size()), taper, gpu::GPU_MODE);
+}
 
 void ElasticSolver::
 invert_mass_matrix()
 {
     kernels::apply_massinv(
         View(accel.data_handle(),accel.size()),
-        View(rmassinv.data_handle(),rmassinv.size())
+        View(rmassinv.data_handle(),rmassinv.size()),
+        gpu::GPU_MODE
     );
+
+    // apply boundary conditions for acceleration
+    // fixed and dirichlet boundary conditions for acceleration
+    bc_ptr->apply_dirichlet(accel,conn,2);
+    bc_ptr->apply_fixed(accel,conn);
 }
 
 } // namespace WaveSem3D

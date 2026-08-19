@@ -63,7 +63,7 @@ endif()
 ################# cmake setup #################
 
 # compiler 
-set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g -DUSE_MPI")
+set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g  -DUSE_MPI")
 set(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/bin)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   set(CMAKE_CXX_FLAGS_RELEASE  "${CMAKE_CXX_FLAGS_RELEASE} -march=native") 
@@ -91,6 +91,7 @@ endif ()
 # use curvilinear system
 if (USE_CURVSYS) 
   add_definitions(-DUSE_CURVSYS)
+  set(USE_LINEAR_ELEMENT OFF)
   message(STATUS "USE curvilinear system -DUSE_CURVSYS")
 endif ()
 
@@ -284,14 +285,9 @@ include_directories(${PROJECT_SOURCE_DIR}/src  ${PROJECT_SOURCE_DIR}/include )
 message(STATUS "CXX COMPILE FLAGS = ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}")
 
 # directories
-add_subdirectory(${PROJECT_SOURCE_DIR}/src/gpu)
+# gpu sources (resource.cpp, utils.cuh) now live under src/share/gpu and are
+# compiled into the `shared` library directly, so no separate gpu target.
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/share)
-
-# gpu and shared reference each other's symbols (gpu uses mpi:: from shared;
-# shared's DataManager uses gpu::GPU_MODE/copy2D). Declare the static-library
-# cycle so CMake emits them correctly (repeated) on every link line.
-target_link_libraries(gpu    shared)
-target_link_libraries(shared gpu)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/generate_mesh)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/database)

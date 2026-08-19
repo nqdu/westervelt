@@ -2,7 +2,7 @@
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
 
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include "generate_mesh/MeshParams.hpp"
 #include "generate_mesh/metis_interface.hpp"
@@ -13,6 +13,49 @@
 #include <iostream>
 
 namespace WaveSem3D {
+
+/**
+ * @brief find discontinuous elements, if the two elements share a surface, and they have different material id, then they are discontinuous
+ * @param ibool_skel mesh connectivity, shape(nelmnts,NCTRLEM)
+ * @param elem_mat_id material id for each element, shape(nelmnts)
+ * @param nmat_ids # of material ids
+ * @param discon_elem arrays to cache  elements on each discon, shape(nmat_ids*(nmat_ids-1)/2), each element is a vector of (ielem1,ielem2)
+ */
+static void find_discon(
+    View<const int,2> ibool_skel,
+    const int *elem_mat_id,
+    int nmat_ids,
+    std::vector<std::vector<std::tuple<int,int>>> &discon_elem
+)
+{
+    using namespace constants;
+
+    // create csr matrix for mesh, contacting points are surfaces
+    std::vector<int> xadj, adjncy;
+    create_mesh_csr(ibool_skel,xadj,adjncy,NCTRLSF);
+
+    // loop around all elements to find discon elements, and how many types around it
+    int nelems = static_cast<int>(ibool_skel.extent(0));
+    discon_elem.resize(nmat_ids * (nmat_ids-1) / 2);
+    for(int it1 = 0; it1 < nmat_ids; it1 ++ ){
+    for(int ielem = 0; ielem < nelems; ielem ++){
+        if(it1 != elem_mat_id[ielem]) continue;
+        for(int it2 = it1 + 1; it2 < nmat_ids; it2 ++) {
+            int idx = ((2 * nmat_ids - it1 - 1) * it1 / 2) + (it2 - it1 - 1);
+            int istart =  xadj[ielem];
+            int iend = xadj[ielem + 1];
+            auto &d = discon_elem[idx];
+            for(int ii = istart; ii < iend; ii ++){ // loop neighbour element
+                int ielem_n = adjncy[ii];
+                if(elem_mat_id[ielem_n] != it2) continue;
+
+                // cache the two element index 
+                d.push_back(std::make_tuple(ielem,ielem_n));
+            }
+        }
+    }}
+
+}
 
 /**
  * @brief partitioning by metis
@@ -27,18 +70,19 @@ partition(){
 
     // partition
     if(myrank == 0) {
+
         // get discons 
-        int ntypes = domain_phy_type.size();
+        int nmat_ids = material_types.size();
         std::vector<std::vector<std::tuple<int,int>>> dis_elm;
-        find_media_discon(ibool_skel,elem_mat_id.data(),ntypes,dis_elm);
+        find_discon(ibool_skel,elem_mat_id.data(),nmat_ids,dis_elm);
         int ns = 0;
-        for(int it = 0; it < ntypes * (ntypes-1)/2; it ++){
+        for(int it = 0; it < nmat_ids * (nmat_ids-1)/2; it ++){
             ns += dis_elm[it].size();
         }
         discon_elems_store_.resize(ns * 2);
         discon_elems = View(discon_elems_store_.data(), ns, 2);
         ns = 0;
-        for(int it = 0; it < ntypes * (ntypes-1)/2; it ++){
+        for(int it = 0; it < nmat_ids * (nmat_ids-1)/2; it ++){
         for(auto &p : dis_elm[it]) {
             std::tie(discon_elems(ns,0),discon_elems(ns,1)) = p;
             ns += 1;
@@ -52,7 +96,7 @@ partition(){
         }
 
         partition_metis(ibool_skel,is_pml.data(),
-                        elem_phy_type.data(),
+                        elem_mat_type.data(),
                         nprocs,discon_elems,
                         eparts.data(),contact_points_2d);
 
@@ -68,14 +112,18 @@ partition(){
 
     // bcast to other procs if required
     int ncount = static_cast<int>(contact_points_2d.size() / 8);
+    int ns = (int) discon_elems.extent(0);
     mpi::bcast_from_root(mpi::GLOB_COMM,ncount);
+    mpi::bcast_from_root(mpi::GLOB_COMM,ns);
     if(myrank !=0){
         contact_points_2d.resize(ncount * 8);
+        discon_elems_store_.resize(ns * 2);
+        discon_elems = View(discon_elems_store_.data(), ns, 2);
     }
     mpi::bcast(eparts.data(),eparts.size(),0); 
     mpi::bcast(contact_points_2d.data(),static_cast<int>(contact_points_2d.size()),0);
     mpi::bcast(is_inner_elemnts.data(),static_cast<int>(is_inner_elemnts.size()),0);
-
+    mpi::bcast(discon_elems.data_handle(),static_cast<int>(discon_elems.size()),0);
     mpi::barrier_all();
 }
 /**
@@ -98,7 +146,7 @@ int create_mesh_coloring(View<const int, 2> ibool, int *colors);
  * @param ielem_index_global global element index to be sorted
  * @return std::vector<std::array<int,5>> layout info for each material, = (start_index, cnt_reg_mpi, cnt_reg_inner, cnt_pml_mpi, cnt_pml_inner)
  */
-static std::vector<PhysicsBatch>
+static std::vector<MaterialBatch>
 sort_global_index(
     const uint8_t *is_abs,
     bool ENABLE_PML,
@@ -109,7 +157,7 @@ sort_global_index(
 )
 {   
     // layout info
-    std::vector<PhysicsBatch>  layouts(nmaterials);
+    std::vector<MaterialBatch>  layouts(nmaterials);
     for(auto &lt : layouts){
         lt = {0,0,0,0,0};
     } 
@@ -155,7 +203,7 @@ sort_global_index(
     for(int i = 0; i < nelmnts; i ++) {
         int iel_g = ielem_index_global[i];
         int id = mat_type[iel_g];
-        PhysicsBatch &lt = layouts[id];
+        MaterialBatch &lt = layouts[id];
 
         // increatement
         int score = get_type_score(iel_g);
@@ -216,8 +264,8 @@ get_mesh_structrue(Mesh &mesh)
         is_abs.data(),
         ABS_TYPE == 2,
         is_inner_elemnts.data(),
-        elem_phy_type.data(),
-        (int) PhysicsType::SIZE,
+        elem_mat_type.data(),
+        (int) MaterialType::SIZE,
         ielem_index_global
     );
 
@@ -229,19 +277,16 @@ get_mesh_structrue(Mesh &mesh)
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         int ielemg = ielem_index_global[ielem];
         mesh.is_abs[ielem] = is_abs[ielemg];
-        mesh.elem_phy_type[ielem] = elem_phy_type[ielemg];
+        mesh.elem_mat_type[ielem] = elem_mat_type[ielemg];
         mesh.elem_mat_id[ielem] = elem_mat_id[ielemg];
         if(mesh.is_abs[ielem]) nelmnts_abs_loc += 1;
     }
 
     // set material id list
-    int idx = 0;
-    int nmat_ids = domain_phy_type.size();
+    int nmat_ids = material_types.size();
     mesh.mat_id_list.resize(nmat_ids);
-    for(auto &item: domain_phy_type){
-        int mat_id = item.first;
-        mesh.mat_id_list[idx] = mat_id;
-        idx += 1;
+    for(int imat = 0; imat < nmat_ids; imat ++) {
+        mesh.mat_id_list[imat] = imat;
     }
     
     // sort material id list

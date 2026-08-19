@@ -3,7 +3,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 
 
@@ -55,16 +55,17 @@ int main(int argc,char *argv[]){
                 );
             }
             else {
-                // only rotate location
-                double R[NDIM*NDIM];
-                double theta,phi;
-                T.rotate_point(
-                    lon,lat,depth,
-                    theta,phi,
-                    src.xs,src.ys,src.zs,
-                    R
-                );
-            } 
+                // for acoustic source, we don't need to rotate the force/moment
+            }
+            // only rotate location
+            double R[NDIM*NDIM];
+            double theta,phi;
+            T.rotate_point(
+                lon,lat,depth,
+                theta,phi,
+                src.xs,src.ys,src.zs,
+                R
+            );
         }
 
         // open file to save rotation matrix
@@ -78,6 +79,8 @@ int main(int argc,char *argv[]){
             double lon = recv_locs[ir * NDIM + 0];
             double lat = recv_locs[ir * NDIM + 1];
             double depth = recv_locs[ir * NDIM + 2];
+            // printf("receiver %d: net = %s name = %s original coordinates = %f %f %f\n",
+            //             ir, seisobs.network[ir].c_str(), seisobs.staname[ir].c_str(), lon, lat, depth);
 
             double R[NDIM*NDIM];
             double theta,phi;

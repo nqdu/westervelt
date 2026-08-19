@@ -28,9 +28,9 @@ double heaviside(double t,double f0)
  */
 double gaussian(double t,double f0)
 {
-    double a = std::pow(M_PI * f0,2);
-    double out = - std::exp(-a * t * t) / (2.0 * a);
-
+    double hdur_decay = 1.0 / f0;
+    double a = 1. / (hdur_decay * hdur_decay);
+    double out = std::exp(-a * t * t) / (std::sqrt(M_PI) * hdur_decay);
     return out;
 }
 

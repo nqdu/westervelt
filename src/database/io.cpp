@@ -68,13 +68,19 @@ write_gll() const
     fs.put_var(NAME(nelmnts), &nelmnts, {1});
 
     // write reference sls model
+    fs.put_attr("nsls_att", &nsls_att, 1, group_name);
     if(ATTENUATION) {
+        fs.put_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.put_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.put_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.put_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.put_attr("w_sls", w_sls.data(), nsls_att, group_name);
         fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(Qminv), xQminv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_mu), scale_mu.data_handle(), {nelmnts, NGLLEM});
-        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
-        fs.put_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
+        fs.put_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     // write elastic model
@@ -138,11 +144,18 @@ void MaterialFluid::write_gll() const
     fs.put_var(NAME(nelmnts), &nelmnts, {1});
 
     // write reference sls model
+    fs.put_attr("nsls_att", &nsls_att, 1, group_name);
     if(ATTENUATION) {
+        fs.put_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.put_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.put_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.put_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.put_attr("w_sls", w_sls.data(), nsls_att, group_name);
+
         // arrays
         fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
-        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     // write fluid model
@@ -154,10 +167,99 @@ void MaterialFluid::write_gll() const
 }
 
 /**
+ * @brief Write GLL-type heat material to the HDF5 database (default IO::DATABASE_FILE).
+ *        Heat covers the whole domain, so nelmnts here is nelmnts_all.
+ */
+void MaterialHeat::write_gll() const
+{
+    using namespace constants;
+
+    // check if file exists and open it
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"rw");
+    }
+    else {
+        fs.open(filename,"w");
+    }
+
+    // (re)create the group
+    const std::string group_name = "./heat/";
+    std::vector<std::string> obj_names;
+    fs.inquire_grp(group_name, obj_names);
+    if(obj_names.size() > 0) {
+        fs.delete_group(group_name);
+    }
+    fs.create_group(group_name.c_str());
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // scalars
+    fs.put_attr("T0", &T0, 1, group_name);
+    fs.put_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);
+    fs.put_attr("phys_mask", phys_mask.data(), (int)phys_mask.size(), group_name);
+    fs.put_var(NAME(nelmnts), &nelmnts, {1});
+
+    // heat capacity * density, shape(nelmnts,NGLLEM)
+    WRITE_EL(Cvxrho, 1., "Cvxrho");
+
+    // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
+    fs.put_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
+
+    // close file
+    fs.close();
+}
+
+/**
+ * @brief Read GLL-type heat material from the HDF5 database.
+ */
+void MaterialHeat::read_gll()
+{
+    using namespace constants;
+
+    // open file
+    const std::string filename = IO::DATABASE_FILE;
+    HDF5File fs;
+    if(IO::sys_inquire(filename)) {
+        fs.open(filename,"r");
+    }
+    else {
+        throw std::runtime_error("File not found: " + filename);
+    }
+
+    const std::string group_name = "./heat/";
+
+    // scalars
+    fs.get_attr("T0", &T0, 1, group_name);
+    fs.get_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);
+    fs.get_attr("phys_mask", phys_mask.data(), (int)phys_mask.size(), group_name);
+    fs.get_var(NAME(nelmnts), &nelmnts, {1});
+
+    // allocate arrays
+    this -> initialize(nelmnts);
+
+    std::vector<Real> buffer_vec(nelmnts * NGLLEM);
+    View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
+
+    // heat capacity * density
+    READ_EL(Cvxrho, 1., "Cvxrho");
+
+    // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
+    fs.get_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
+
+    fs.close();
+
+    // get material info
+    this -> get_info(true);
+}
+
+/**
  * @brief Read GLL type material from a HDF5 file
  * @param filename The name of the file to read from
  */
-void MaterialSolid::read_gll() 
+void MaterialSolid::read_gll()
 {
     using IO::OUTPUT_DIR;
     using namespace constants;
@@ -179,10 +281,11 @@ void MaterialSolid::read_gll()
     fs.get_attr("ANISOTROPY", &ANISOTROPY, 1, group_name);
     fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);
     fs.get_attr("SPHERICAL", &SPHERICAL, 1, group_name);
+    fs.get_attr("nsls_att", &nsls_att, 1, group_name);
     fs.get_var(group_name + "nelmnts", &nelmnts, {1});
 
     // initialize arrays
-    this -> initialize(nelmnts,ANISOTROPY,ATTENUATION,SPHERICAL);
+    this -> initialize(nelmnts,ANISOTROPY,ATTENUATION,SPHERICAL,nsls_att);
 
     std::vector<Real> buffer_vec(nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM);
@@ -199,7 +302,7 @@ void MaterialSolid::read_gll()
             View<Real,3> cij(cij_vec.data(), nelmnts, 21, NGLLEM);
             std::copy(xcij.data_handle(), xcij.data_handle() + xcij.size(), cij.data_handle());
             this -> rotate_cijkl(cij, true);
-            xcij = cij;
+            std::copy(cij.data_handle(), cij.data_handle() + cij.size(), xcij.data_handle());
         }
     }
     else {
@@ -210,10 +313,17 @@ void MaterialSolid::read_gll()
 
     // attenuation
     if(ATTENUATION) {
+        fs.get_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.get_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.get_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.get_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.get_attr("w_sls", w_sls.data(), nsls_att, group_name);
         fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(Qminv), xQminv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
-        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
+        fs.get_var(NAME(scale_mu), scale_mu.data_handle(), {nelmnts, NGLLEM});
+        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
+        fs.get_var(NAME(Dfactor_m), Dfactor_m.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     fs.close();
@@ -245,10 +355,11 @@ void MaterialFluid::read_gll()
 
     // read flags
     fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);
+    fs.get_attr("nsls_att", &nsls_att, 1, group_name);
     fs.get_var(NAME(nelmnts), &nelmnts, {1});
 
     // initialize arrays
-    this -> initialize(nelmnts,ATTENUATION);
+    this -> initialize(nelmnts,ATTENUATION,nsls_att);
 
     std::vector<Real> buffer_vec(nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM); 
@@ -259,10 +370,14 @@ void MaterialFluid::read_gll()
 
     // attenuation
     if(ATTENUATION) {
+        fs.get_attr("f_ref_att", &f_ref_att, 1, group_name);
+        fs.get_attr("fmin_att", &fmin_att, 1, group_name);
+        fs.get_attr("fmax_att", &fmax_att, 1, group_name);
+        fs.get_attr("tau_ref_sls", tau_ref_sls.data(), nsls_att, group_name);
+        fs.get_attr("w_sls", w_sls.data(), nsls_att, group_name);
         fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
-        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, NSLS, NGLLEM});
-        
+        fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
     }
 
     fs.close();
@@ -293,24 +408,35 @@ write()
     mpi::barrier_all();
 
     // write materials that exists in the database
-    int max_size_mat = static_cast<int>(PhysicsType::SIZE);
+    int max_size_mat = static_cast<int>(MaterialType::SIZE);
     bool *has_mat = new bool[max_size_mat]();
     for(int i = 0; i < max_size_mat; i ++) {
         has_mat[i] = false;
     }
 
     // write databases
-    for(auto &item : map_){
+    for(int mat_id = 0; mat_id < NMAT_MAX; mat_id ++){
+        auto &mat = map_[mat_id];
+        if(mat == nullptr) continue;
+
         // rescale to physical units before writing
-        item.second->rescale(SCALE_RHO,SCALE_MODULUS,false);
-        item.second->write_gll();
+        mat->rescale(false);
+        mat->write_gll();
 
         // rescale back to non-dimensional units
-        item.second->rescale(SCALE_RHO,SCALE_MODULUS,true);
+        mat->rescale(true);
 
         // check material type
-        int mat_id = item.first;
         has_mat[mat_id] = true;
+    }
+
+    // heat is not one of the exclusive per-element types, so it is written
+    // separately and flagged separately
+    const bool has_heat = (heat_ != nullptr);
+    if(has_heat) {
+        heat_->rescale(false);
+        heat_->write_gll();
+        heat_->rescale(true);
     }
     mpi::barrier_all();
 
@@ -320,39 +446,34 @@ write()
     fs.open(DATABASE_FILE,"rw");
 
     // write material existence flags
-    fs.put_attr("has_physics", has_mat, max_size_mat);
+    fs.put_attr("has_material", has_mat, max_size_mat);
+    fs.put_attr("has_heat", &has_heat, 1);
     delete [] has_mat;
 
     // write scale factors
     fs.put_attr("SCALE_RHO", &SCALE_RHO, 1);
     fs.put_attr("SCALE_MODULUS", &SCALE_MODULUS, 1);
 
-    // write reference SLS model
+    // the reference SLS model itself is written per material, in write_gll()
     fs.put_attr("HAS_ATT", &HAS_ATT, 1);
-    if(HAS_ATT){
-        fs.put_attr("./tau_ref_sls", tau_ref_sls.data(), NSLS);
-        fs.put_attr("./w_sls", w_sls.data(), NSLS);
-    }
 
     // write PML profiles
     fs.put_attr("ABS_TYPE", &ABS_TYPE, 1);
     int nelmnts_abs = 0;
-    if(ABS_TYPE == 2 && pml_alpha.size() > 0) {
-        nelmnts_abs = pml_alpha.extent(0);
+    if(ABS_TYPE == 2 && pml_beta.size() > 0) {
+        nelmnts_abs = pml_beta.extent(0);
     }
     else if(ABS_TYPE == 1 && sponge_taper.size() > 0) {
         nelmnts_abs = sponge_taper.extent(0);
     }
     fs.put_var("nelmnts_abs", &nelmnts_abs, {1});
     if(ABS_TYPE == 2) { // PML
-        fs.put_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
-        fs.put_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.put_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.put_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
         fs.put_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
     
-#ifdef USE_CURVSYS
-        fs.put_var("Rtrans",Rtrans.data(),{nelmnts_abs,NDIM,NDIM*NDIM,NGLLEM});
-        fs.put_var("Rsum",Rsum.data(),{nelmnts_abs,NDIM,NDIM,NGLLEM});
-#endif
+        fs.put_var("Rtrans",Rtrans.data_handle(),{nelmnts_abs,(int)Rtrans.extent(1),NGLLEM});
+        fs.put_var("Rsum",Rsum.data_handle(),{nelmnts_abs,(int)Rsum.extent(1),NGLLEM});
     }
     else if (ABS_TYPE == 1) { // sponge
         int nelmnts_abs = sponge_taper.extent(0);
@@ -390,12 +511,8 @@ read()
         throw std::runtime_error("MaterialDatabase::read error: file not found " + DATABASE_FILE);
     }
 
-    // read reference SLS model
+    // the reference SLS model itself is read per material, in read_gll()
     fs.get_attr("HAS_ATT", &HAS_ATT, 1);
-    if(HAS_ATT){
-        fs.get_attr("./tau_ref_sls", tau_ref_sls.data(), NSLS);
-        fs.get_attr("./w_sls", w_sls.data(), NSLS);
-    }
 
     using namespace constants;
 
@@ -405,24 +522,26 @@ read()
     int nelmnts_abs;
     fs.get_var("nelmnts_abs", &nelmnts_abs, {1});
     if(ABS_TYPE == 2) { // PML  
-        pml_alpha = dm_.add<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
-        pml_kappa = dm_.add<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
-        pml_beta = dm_.add<Real>("MaterialDatabase/pml_beta", nelmnts_abs, NDIM, NGLLEM);
-        fs.get_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
-        fs.get_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // pml_alpha = pool_.addHost<Real>("MaterialDatabase/pml_alpha", nelmnts_abs, NDIM, NGLLEM);
+        // pml_kappa = pool_.addHost<Real>("MaterialDatabase/pml_kappa", nelmnts_abs, NDIM, NGLLEM);
+        pml_beta = pool_.addHost<Real>("MaterialDatabase/pml_beta", nelmnts_abs, NDIM, NGLLEM);
+        // fs.get_var("./pml_alpha", pml_alpha.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
+        // fs.get_var("./pml_kappa", pml_kappa.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
         fs.get_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
-    
+
+        int dim1 = NDIM, dim2 = NDIM;
 #ifdef USE_CURVSYS
-        // read transform matrix
-        Rtrans = dm_.add<Real>("MaterialDatabase/Rtrans", nelmnts_abs, NDIM, NDIM*NDIM, NGLLEM);
-        Rsum = dm_.add<Real>("MaterialDatabase/Rsum", nelmnts_abs, NDIM, NDIM, NGLLEM);
-        fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, NDIM,NDIM*NDIM,NGLLEM});
-        fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,
+        dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
+        // read transform matrix
+        Rtrans = pool_.addHost<Real>("MaterialDatabase/Rtrans", nelmnts_abs, dim2, NGLLEM);
+        Rsum = pool_.addHost<Real>("MaterialDatabase/Rsum", nelmnts_abs, dim1, NGLLEM);
+        fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, dim2,NGLLEM});
+        fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,dim1,NGLLEM});
 
     }
     else if (ABS_TYPE == 1) { // sponge
-        sponge_taper = dm_.add<Real>("MaterialDatabase/sponge_taper", nelmnts_abs, NGLLEM);
+        sponge_taper = pool_.addHost<Real>("MaterialDatabase/sponge_taper", nelmnts_abs, NGLLEM);
         fs.get_var("./sponge_taper", sponge_taper.data_handle(), {nelmnts_abs, NGLLEM});
     }
     else {
@@ -430,9 +549,11 @@ read()
     }
 
     // read material existence flags
-    const int max_size_mat = static_cast<int>(PhysicsType::SIZE);
+    const int max_size_mat = static_cast<int>(MaterialType::SIZE);
     bool *has_mat = new bool[max_size_mat]();
-    fs.get_attr("has_physics", has_mat, max_size_mat);
+    fs.get_attr("has_material", has_mat, max_size_mat);
+    bool has_heat = false;
+    fs.get_attr("has_heat", &has_heat, 1);
 
     // read scale factors
     fs.get_attr("SCALE_RHO", &SCALE_RHO, 1);
@@ -445,20 +566,20 @@ read()
         if(has_mat[i]) {
             switch (i)
             {
-            case static_cast<int>(PhysicsType::FLUID):
+            case static_cast<int>(MaterialType::FLUID):
                 {
                     auto mat = std::make_unique<MaterialFluid>();
                     this -> add_material(std::move(mat));
                     break;
                 }
 
-            case static_cast<int>(PhysicsType::SOLID):
+            case static_cast<int>(MaterialType::SOLID):
                 {
                     auto mat = std::make_unique<MaterialSolid>();
                     this -> add_material(std::move(mat));
                 }
                 break;
-            case static_cast<int>(PhysicsType::POROUS):
+            case static_cast<int>(MaterialType::POROUS):
                 {
                     // porous material not implemented yet
                 }
@@ -469,12 +590,22 @@ read()
         }
     }
 
+    // heat lives outside map_, read_gll() reads nelmnts from the file and allocates
+    if(has_heat) {
+        this -> set_heat_material(std::make_unique<MaterialHeat>());
+    }
+
     // read gll model
-    for(auto &item : map_){
-        item.second->read_gll();
+    for(auto &mat : map_){
+        if(mat == nullptr) continue;
+        mat->read_gll();
 
         // what we've read is in physical units, rescale to non-dimensional units
-        item.second->rescale(SCALE_RHO,SCALE_MODULUS,true);
+        mat->rescale(true);
+    }
+    if(heat_ != nullptr) {
+        heat_->read_gll();
+        heat_->rescale(true);
     }
     
     // clean up
@@ -497,8 +628,11 @@ write_vtk(
     const std::vector<std::string> &mat_names,
     bool high_resolution) const
 {
-    VTKWriter vtkwriter(mesh);
-    vtkwriter.write_header(
+    VTKWriter vtkwriter(mesh.nelmnts, mesh.ndof,
+                        mesh.conn.data_handle(),
+                        mesh.globcoord.data_handle(),
+                        mesh.SCALE_LENGTH);
+    vtkwriter.write_header_volume(
         vtkfile,
         high_resolution
     );
@@ -510,7 +644,7 @@ write_vtk(
             mesh,
             buffer.data()
         );
-        vtkwriter.write_elemwise_data(
+        vtkwriter.write_data_volume(
             buffer.data(),
             name,
             vtkfile,

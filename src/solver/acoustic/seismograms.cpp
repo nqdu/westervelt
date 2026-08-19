@@ -1,4 +1,5 @@
 #include "solver/acoustic/AcousticSolver.hpp"
+#include "share/gpu/gpu.hpp"
 #include "solver/acoustic/seismogram_internal.hpp"
 
 #include "kernels/seismograms.hpp"
@@ -59,25 +60,30 @@ void write_seismogram_bin(std::fstream &fs, long &pos,
 
 void AcousticSolver::compute_seismograms(int it)
 {
-    if(param.NT_SEISMO <= 0 || nrecvs <= 0) {
+    if(param.NT_SEISMO <= 0 || nrecvs == 0) {
         return;
     }
 
     const int it1 = it % param.NT_SEISMO;
 
     if(param.SAVE_SEISMO_DISPL) {
-        kernels::compute_seismogram_elemwise(it1, displ, recv_elemnts, recv_terms, seismo_d);
+        kernels::compute_seismogram_elemwise(it1, displ, recv_elemnts, recv_terms, seismo_d, gpu::GPU_MODE);
     }
     if(param.SAVE_SEISMO_PRESSURE) {
         View<Real,2> ddchi_2d(ddchi.data_handle(), ndof, 1);
         View<Real,3> seismo_p_3d(seismo_p.data_handle(), seismo_p.extent(0), seismo_p.extent(1), 1);
-        kernels::compute_seismogram_dof(it1, ddchi_2d, conn, recv_elemnts, recv_terms, seismo_p_3d);
+        kernels::compute_seismogram_dof(it1, ddchi_2d, conn, recv_elemnts, recv_terms, seismo_p_3d, gpu::GPU_MODE);
     }
 }
 
 void AcousticSolver::write_seismograms(int it) const
 {
-    if(param.NT_SEISMO <= 0 || nrecvs <= 0) {
+    // NOTE: do NOT early-return on a per-rank nrecvs <= 0 here. nrecvs is local,
+    // and the code below runs collectives (mpi::sum, the collective HDF5File
+    // open/close in the serial fallback, and rank 0's per-rank mpi::recv loop),
+    // so a receiver-less rank returning early deadlocks the others. Ranks with
+    // no receivers must fall through and participate (they send nrecvs=0).
+    if(param.NT_SEISMO <= 0) {
         return;
     }
     if(!acoustic::detail::should_write_seismogram_chunk(it, param.nt, param.NT_SEISMO)) {
@@ -109,27 +115,30 @@ void AcousticSolver::write_seismograms(int it) const
     HDF5File fs;
     std::fstream fbin;
     long pos = 2 * static_cast<long>(sizeof(Real)) + 2 * static_cast<long>(sizeof(int));
-
+    int phyid = static_cast<int>(MaterialType::FLUID);
+    std::string h5name = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+    std::string binname = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".bin";
     if(use_h5) {
+        
         if(first_chunk) {
-            fs.open(IO::SEISMO_H5_FILE, "w");
+            fs.open(h5name, "w");
             fs.create_group("header");
             fs.put_attr("header/delta", &param.dt, 1);
             fs.put_attr("header/t0", &param.t0, 1);
             fs.put_attr("header/npts", &param.nt, 1);
             fs.put_attr("header/nrecvs", &nrecvs_glob, 1);
         } else {
-            fs.open(IO::SEISMO_H5_FILE, "rw");
+            fs.open(h5name, "rw");
         }
     } else if(myrank == 0) {
         if(first_chunk) {
-            fbin.open(IO::SEISMO_BIN_FILE, std::ios::out | std::ios::binary | std::ios::trunc);
+            fbin.open(binname, std::ios::out | std::ios::binary | std::ios::trunc);
             fbin.write(reinterpret_cast<const char*>(&param.dt), sizeof(Real));
             fbin.write(reinterpret_cast<const char*>(&param.t0), sizeof(Real));
             fbin.write(reinterpret_cast<const char*>(&param.nt), sizeof(int));
             fbin.write(reinterpret_cast<const char*>(&nrecvs_glob), sizeof(int));
         } else {
-            fbin.open(IO::SEISMO_BIN_FILE, std::ios::in | std::ios::out | std::ios::binary);
+            fbin.open(binname, std::ios::in | std::ios::out | std::ios::binary);
         }
     }
 
@@ -164,19 +173,19 @@ void AcousticSolver::write_seismograms(int it) const
         Real *p = payload.data();
 
         if(save_d) {
-            detail::deep_copy(h_seismo_d_, seismo_d);
+            detail::deep_copy(h_seismo_d, seismo_d);
             for(int idim = 0; idim < constants::NDIM; ++idim) {
                 for(int t = 0; t < nt_save; ++t) {
-                    p[t] = h_seismo_d_(t, ir, idim) * scale_displ;
+                    p[t] = h_seismo_d(t, ir, idim) * scale_displ;
                 }
                 p += nt_save;
             }
         }
 
         if(save_p) {
-            detail::deep_copy(h_seismo_p_, seismo_p);
+            detail::deep_copy(h_seismo_p, seismo_p);
             for(int t = 0; t < nt_save; ++t) {
-                p[t] = h_seismo_p_(t, ir) * scale_pressure;
+                p[t] = h_seismo_p(t, ir) * scale_pressure;
             }
         }
     };

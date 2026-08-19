@@ -1,8 +1,9 @@
 #include "mesh/Mesh.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
+#include "share/io/VTKWriter.hpp"
 #include "constants.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <cinttypes>
 #include <iostream>
@@ -73,20 +74,20 @@ write() const
     fs.put_attr("SCALE_LENGTH",&SCALE_LENGTH,1);
 
     // write physics batches
-    int nphysics = (int) PhysicsType::SIZE;
-    std::vector<int> batches_vec(nphysics * 5);
-    auto batches = View(&batches_vec[0], nphysics, 5);
-    for(int i = 0; i < nphysics; i ++) {
-        batches(i,0) = physics_batches[i].start_index;
-        batches(i,1) = physics_batches[i].cnt_reg_mpi;
-        batches(i,2) = physics_batches[i].cnt_pml_mpi;
-        batches(i,3) = physics_batches[i].cnt_reg_inner;
-        batches(i,4) = physics_batches[i].cnt_pml_inner;
+    int nphys = (int) MaterialType::SIZE;
+    std::vector<int> batches_vec(nphys * 5);
+    auto batches = View(&batches_vec[0], nphys, 5);
+    for(int i = 0; i < nphys; i ++) {
+        batches(i,0) = material_batches[i].start_index;
+        batches(i,1) = material_batches[i].cnt_reg_mpi;
+        batches(i,2) = material_batches[i].cnt_pml_mpi;
+        batches(i,3) = material_batches[i].cnt_reg_inner;
+        batches(i,4) = material_batches[i].cnt_pml_inner;
     }
-    fs.put_var("physics_batches", batches.data_handle(), {nphysics, 5});
+    fs.put_var("material_batches", batches.data_handle(), {nphys, 5});
     
     // flag if we have each material
-    fs.put_attr("has_physics", has_physics.data(), nphysics);
+    fs.put_attr("has_material", has_material.data(), nphys);
 
     // write constants for each proc
     fs.put_var("nelmnts", &nelmnts, {1});
@@ -95,7 +96,7 @@ write() const
 
     // write material flag
     fs.put_var("is_abs", is_abs.data(), {nelmnts});
-    fs.put_var("elem_phy_type", elem_phy_type.data(), {nelmnts});
+    fs.put_var("elem_mat_type", elem_mat_type.data(), {nelmnts});
     fs.put_var("elem_mat_id", elem_mat_id.data(), {nelmnts});
     int nmat_ids = mat_id_list.size();
     fs.put_attr("nmat_ids",&nmat_ids,1);
@@ -123,12 +124,12 @@ write() const
     fs.put_var("jacomat", jacomat.data_handle(), {nelmnts, NDIM, NDIM, NGLLEM});
 
     // write coupling surfaces
-    for(int icoup = 0; icoup < (int) CouplingSurfaceType::COUNT; icoup ++) {
-        const auto &bdry = coupling_surfaces[icoup];
+    fs.create_group("coupling_surfaces");
+    for(const auto &[surface_name, bdry]: coupling_surfaces) {
         int nf_all = bdry.nfaces, nfaces = bdry.nfaces;
         mpi::sum_all(&nfaces,&nf_all,1);
         if(nf_all > 0){
-            std::string name = "coupling_" + coupling_surface_names[icoup];
+            std::string name = "coupling_surfaces/" + surface_name;
             fs.create_group(name);
             name = name + "/";
             fs.put_var(name + "nfaces", &nfaces, {1});
@@ -154,9 +155,10 @@ write() const
     }
 
     // save all boundary surfaces, including pml boundary if pml is enabled
+    fs.create_group("boundary_surfaces");
     for(const auto &[surface_name, bdry]: boundary_surfaces) {
         int nfaces = bdry.nfaces;
-        std::string name = "bdry_" + surface_name;
+        std::string name = "boundary_surfaces/" + surface_name;
         fs.create_group(name);
         name += "/";
         fs.put_var(name + "nfaces", &nfaces, {1});
@@ -166,14 +168,22 @@ write() const
         fs.put_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
         // save face_ptr for each physics type
-        fs.put_var(name + "face_ptr", bdry.face_ptr.data(), {nphysics + 1});
+        fs.put_var(name + "face_ptr", bdry.face_ptr.data(), {nphys + 1});
     }
 
-    // abc inner/ outer points
-    fs.put_var("npts_abs_inner", &npts_abs_inner, {1});
-    fs.put_var("npts_abs_outer", &npts_abs_outer, {1});
-    fs.put_var("abs_inner_nodes", abs_inner_nodes.data_handle(), {npts_abs_inner, 2});
-    fs.put_var("abs_outer_nodes", abs_outer_nodes.data_handle(), {npts_abs_outer, 2});
+    // save all boundary nodes
+    fs.create_group("boundary_nodes");
+    for(const auto &[node_name, bdry]: boundary_nodes) {
+        int npts = bdry.npts;
+        std::string name = "boundary_nodes/" + node_name;
+        fs.create_group(name);
+        name += "/";
+        fs.put_var(name + "npts", &npts, {1});
+        fs.put_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
+
+        // save node_ptr for each physics type
+        fs.put_var(name + "node_ptr", bdry.node_ptr.data(), {nphys + 1});
+    }
 
     // write communication boundaries
     int comm_size = nbr_indices.size();
@@ -223,12 +233,12 @@ read()
     fs.get_attr("SCALE_LENGTH",&SCALE_LENGTH,1);
 
     // read physics batches
-    int nphysics = (int) PhysicsType::SIZE;
-    std::vector<int> batches_vec(nphysics * 5);
-    auto batches = View(&batches_vec[0], nphysics, 5);
-    fs.get_var("physics_batches", batches_vec.data(), {nphysics, 5});
-    std::vector<PhysicsBatch> layout(nphysics);
-    for(int i = 0; i < nphysics; i ++) {
+    int nmats = (int) MaterialType::SIZE;
+    std::vector<int> batches_vec(nmats * 5);
+    auto batches = View(&batches_vec[0], nmats, 5);
+    fs.get_var("material_batches", batches_vec.data(), {nmats, 5});
+    std::vector<MaterialBatch> layout(nmats);
+    for(int i = 0; i < nmats; i ++) {
         layout[i].start_index    = batches(i,0);
         layout[i].cnt_reg_mpi    = batches(i,1);
         layout[i].cnt_pml_mpi    = batches(i,2);
@@ -236,9 +246,9 @@ read()
         layout[i].cnt_pml_inner  = batches(i,4);
     }
 
-    // read has_physics
-    has_physics.resize(nphysics);
-    fs.get_attr("has_physics", has_physics.data(), nphysics);
+    // read has_material
+    has_material.resize(nmats);
+    fs.get_attr("has_material", has_material.data(), nmats);
     
     // read constants for each proc
     fs.get_var("nelmnts", &nelmnts, {1});
@@ -259,40 +269,38 @@ read()
     // print info
     int64_t nelmnts_glob = psum_glob(nelmnts);
     int64_t ndof_glob = psum_glob(ndof);
-    std::vector<std::string> physics_names = {
-        "fluid","solid","porous"
-    };
-    std::vector<int64_t> physics_nelmnts(nphysics);
-    for(int iphy = 0; iphy < nphysics; iphy ++) {
-        int nelem_phy = elem_counts[iphy];
-        physics_nelmnts[iphy] = psum_glob(nelem_phy);
+    const std::vector<std::string> &physics_names = IO::PHYSICS_NAMES;
+    std::vector<int64_t> physics_nelmnts(nmats);
+    for(int im = 0; im < nmats; im ++) {
+        int nelem_phy = elem_counts[im];
+        physics_nelmnts[im] = psum_glob(nelem_phy);
     }
 
     if(myrank == 0){
-        fmt::print("\nnelmnts = {} ndof = {} in proc 0\n", nelmnts, ndof);
+        fmt::print("\nnelmnts = {} ndof = {} in rank 0\n", nelmnts, ndof);
         fmt::print("no. elemnts in total: {}\n", nelmnts_glob);
         fmt::print("total dof: NDof = {}\n", ndof_glob);
 
         fmt::print("\n");
-        for(int iphy = 0; iphy < nphysics; iphy ++) {
-            fmt::print("no. of elements for physics {} in proc 0 = {}\n",
-                physics_names[iphy],
-                elem_counts[iphy]);
+        for(int im = 0; im < nmats; im ++) {
+            fmt::print("no. of elements for physics {} in rank 0 = {}\n",
+                physics_names[im],
+                elem_counts[im]);
         }
         fmt::print("\n");
-        for(int iphy = 0; iphy < nphysics; iphy ++) {
+        for(int im = 0; im < nmats; im ++) {
             fmt::print("no. of elements for physics {} in total = {}\n",
-                physics_names[iphy],
-                physics_nelmnts[iphy]);
+                physics_names[im],
+                physics_nelmnts[im]);
         }
     }
 
     // allocate space for coordinates
-    globcoord = this->add<Real>("globcoord", ndof, NDIM);
+    globcoord = pool_.addHost<Real>("globcoord", ndof, NDIM);
 
     // read material flag
     fs.get_var("is_abs", is_abs.data(), {nelmnts});
-    fs.get_var("elem_phy_type", elem_phy_type.data(), {nelmnts});
+    fs.get_var("elem_mat_type", elem_mat_type.data(), {nelmnts});
     fs.get_var("elem_mat_id", elem_mat_id.data(), {nelmnts});
     int nmat_ids;
     fs.get_attr("nmat_ids",&nmat_ids,1);
@@ -311,7 +319,7 @@ read()
     fs.get_var("globcoord", globcoord.data_handle(), {ndof, NDIM});
     for(int inode = 0; inode < ndof; inode++) {
         for(int idim = 0; idim < NDIM; idim++) {
-            globcoord.data_handle()[inode*NDIM + idim] /= SCALE_LENGTH;
+            globcoord(inode,idim) /= SCALE_LENGTH;
         }
     }
     Real coord[NDIM*2];
@@ -332,11 +340,12 @@ read()
         coord[idim + NDIM] = coord_glob[idim + NDIM] * SCALE_LENGTH;
     }
     if(myrank == 0){
-        fmt::print("xmin xmax = {} {}\n",coord[0],coord[NDIM]);
-        fmt::print("ymin ymax = {} {}\n",coord[1],coord[NDIM+1]);
+        fmt::print("xmin xmax = {:g} {:g}\n",coord[0],coord[NDIM]);
+        fmt::print("ymin ymax = {:g} {:g}\n",coord[1],coord[NDIM+1]);
         if(NDIM == 3){
-            fmt::print("zmin zmax = {} {}\n",coord[2],coord[NDIM+2]);
+            fmt::print("zmin zmax = {:g} {:g}\n",coord[2],coord[NDIM+2]);
         }
+        fmt::print("Scale length = {:g}\n",SCALE_LENGTH);
     }
 
     // control points
@@ -355,40 +364,31 @@ read()
 
     // read coupling surfaces
     std::vector<std::string> obj_names;
-    for(int icoup = 0; icoup < (int) CouplingSurfaceType::COUNT; icoup ++) {  
-        obj_names.clear();
-        fs.inquire_grp("coupling_" + coupling_surface_names[icoup], obj_names);  
-
-        if(obj_names.size() > 0){
-            if(myrank == 0) fmt::print("\nreading coupling surface {} ...\n", coupling_surface_names[icoup]);
-            int nfaces;
-            auto &discon = coupling_surfaces[icoup];
-            std::string name = "coupling_" + coupling_surface_names[icoup] + "/";
-            fs.get_var(name + "nfaces", &nfaces, {1});
-            discon.initialize(nfaces);
-            fs.get_var(name + "gll_nodes1", discon.gll_nodes1.data_handle(), {nfaces, NGLLSF});
-            fs.get_var(name + "face_ielem1", discon.face_ielem1.data_handle(), {nfaces});
-            fs.get_var(name + "gll_nodes2", discon.gll_nodes2.data_handle(), {nfaces, NGLLSF});
-            fs.get_var(name + "face_ielem2", discon.face_ielem2.data_handle(), {nfaces});
-            fs.get_var(name + "jacoSFw", discon.jacoSFw.data_handle(), {nfaces, NGLLSF});
-            fs.get_var(name + "norm", discon.norm.data_handle(), {nfaces, NGLLSF, NDIM});
-        }
+    fs.inquire_grp("/coupling_surfaces", obj_names);
+    for(const auto &surface_name: obj_names) {  
+        int nfaces;
+        coupling_surfaces.insert({surface_name, CouplingFaces()});
+        if(myrank == 0) fmt::print("\nreading coupling surface {} ...\n",surface_name);
+        auto &discon = coupling_surfaces[surface_name];
+        std::string name = "coupling_surfaces/" + surface_name + "/";
+        fs.get_var(name + "nfaces", &nfaces, {1});
+        discon.initialize(nfaces);
+        fs.get_var(name + "gll_nodes1", discon.gll_nodes1.data_handle(), {nfaces, NGLLSF});
+        fs.get_var(name + "face_ielem1", discon.face_ielem1.data_handle(), {nfaces});
+        fs.get_var(name + "gll_nodes2", discon.gll_nodes2.data_handle(), {nfaces, NGLLSF});
+        fs.get_var(name + "face_ielem2", discon.face_ielem2.data_handle(), {nfaces});
+        fs.get_var(name + "jacoSFw", discon.jacoSFw.data_handle(), {nfaces, NGLLSF});
+        fs.get_var(name + "norm", discon.norm.data_handle(), {nfaces, NGLLSF, NDIM});
     }
 
     // read boundary surfaces
-    fs.inquire_grp("/", obj_names);
-    std::vector<std::string> surface_names;
-    for(const auto &obj_name: obj_names) {
-        if(obj_name.rfind("bdry_", 0) == 0) {
-            surface_names.push_back(obj_name.substr(5));
-        }
-    }
-    for(const auto &surface_name: surface_names) {
+    fs.inquire_grp("/boundary_surfaces", obj_names);
+    for(const auto &surface_name: obj_names) {
         int nfaces;
         boundary_surfaces.insert({surface_name, BoundaryFaces()});
         if(myrank == 0) fmt::print("\nreading boundary surface {} ...\n",surface_name);
         auto &bdry = boundary_surfaces[surface_name];
-        std::string name = "bdry_" + surface_name + "/";
+        std::string name = "boundary_surfaces/" + surface_name + "/";
         fs.get_var(name + "nfaces", &nfaces, {1});
         bdry.initialize(nfaces);
         fs.get_var(name + "gll_nodes", bdry.gll_nodes.data_handle(), {nfaces, NGLLSF});
@@ -396,14 +396,30 @@ read()
         fs.get_var(name + "jacoSFw", bdry.jacoSFw.data_handle(), {nfaces, NGLLSF}); 
         fs.get_var(name + "norm", bdry.norm.data_handle(), {nfaces, NGLLSF, NDIM});
 
-        // sort the boundary faces 
-        bdry.sort(elem_counts.data(),elem_offset.data(),nphysics);
+        // sort the boundary faces
+        bdry.sort(elem_counts.data(),elem_offset.data(),nmats);
     }
 
-    int nelmnts_abs_glob = (int)psum_glob(nelmnts_abs); 
+    // read boundary nodes
+    fs.inquire_grp("/boundary_nodes", obj_names);
+    for(const auto &node_name: obj_names) {
+        int npts;
+        boundary_nodes.insert({node_name, BoundaryNodes()});
+        if(myrank == 0) fmt::print("\nreading boundary nodes {} ...\n",node_name);
+        auto &bdry = boundary_nodes[node_name];
+        std::string name = "boundary_nodes/" + node_name + "/";
+        fs.get_var(name + "npts", &npts, {1});
+        bdry.initialize(npts);
+        fs.get_var(name + "nodes_id", bdry.nodes_id.data_handle(), {npts, 2});
+
+        // sort the boundary nodes
+        bdry.sort(elem_counts.data(),elem_offset.data(),nmats);
+    }
+
+    int nelmnts_abs_glob = (int)psum_glob(nelmnts_abs);
     if(myrank == 0){
         if(nelmnts_abs_glob > 0)
-        fmt::print("detecting CPML/Sponge regions: nelmnts_abs = {}\n",nelmnts_abs_glob); 
+        fmt::print("\ndetecting CPML/Sponge regions: nelmnts_abs = {}\n",nelmnts_abs_glob); 
     }
     fs.get_attr("ENABLE_PML",&ENABLE_PML,1);
     fs.get_attr("ENABLE_SPONGE",&ENABLE_SPONGE,1);
@@ -420,14 +436,6 @@ read()
 
     if(ENABLE_SPONGE) {
     }
-
-    // abc inner/ outer points
-    fs.get_var("npts_abs_inner", &npts_abs_inner, {1});
-    fs.get_var("npts_abs_outer", &npts_abs_outer, {1});
-    abs_inner_nodes = this->add<int>("abs_inner_nodes", npts_abs_inner, 2);
-    abs_outer_nodes = this->add<int>("abs_outer_nodes", npts_abs_outer, 2);
-    fs.get_var("abs_inner_nodes", abs_inner_nodes.data_handle(), {npts_abs_inner, 2});
-    fs.get_var("abs_outer_nodes", abs_outer_nodes.data_handle(), {npts_abs_outer, 2});
 
     // read communication boundaries
     if(myrank == 0) fmt::print("\nreading Communication layers ...\n");
@@ -451,6 +459,50 @@ read()
     if(myrank == 0) {
         fmt::print("\nfinish reading mesh\n");
         fmt::print("====================================\n");
+    }
+}
+
+/**
+ * @brief Write every boundary surface and coupling surface of this mesh into a
+ *        single VTKHDF PartitionedDataSetCollection file. Each surface becomes a
+ *        named block (boundary surfaces by their map key, coupling surfaces by
+ *        their coupling-type name). For coupling surfaces only the media-a side is
+ *        written; the media-b side is geometrically coincident with it.
+ * @param vtkfile output filename
+ */
+void Mesh::
+write_surfaces_vtk(const std::string &vtkfile) const
+{
+    VTKWriter writer(nelmnts, ndof, conn.data_handle(),
+                     globcoord.data_handle(), SCALE_LENGTH);
+
+    // PartitionedDataSetCollection header (Type + Version only)
+    writer.write_header_surface(vtkfile);
+
+    // write_data_surface issues collective HDF5 calls (put_var gathers to rank 0),
+    // so every rank must call it for the same surfaces in the same order. Ranks
+    // whose partition has no faces for a surface simply contribute nothing. This
+    // mirrors the discipline in Mesh::write(): iterate boundary_surfaces without
+    // skipping on the local count, and gate coupling surfaces on the global count.
+
+    // boundary surfaces, keyed by surface name (all ranks share the same keys)
+    for(const auto &[name, bdry] : boundary_surfaces) {
+        writer.write_data_surface(
+            bdry.nfaces,
+            bdry.face_ielem.data_handle(),
+            bdry.gll_nodes.data_handle(),
+            name, vtkfile
+        );
+    }
+
+    // coupling surfaces, keyed by coupling-type name (media-a side)
+    for(const auto &[surface_name, coup] : coupling_surfaces) {
+        writer.write_data_surface(
+            coup.nfaces,
+            coup.face_ielem1.data_handle(),
+            coup.gll_nodes1.data_handle(),
+            surface_name, vtkfile
+        );
     }
 }
 

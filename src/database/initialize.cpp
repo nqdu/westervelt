@@ -1,8 +1,10 @@
 #include "database/material.hpp"
 #include "share/mpi/mpi.hpp"
+#include "share/io/IO.hpp"
 #include "constants.hpp"
 #include "database/aniso_model.hpp"
 
+#include <yaml-cpp/yaml.h>
 #include <set>
 #include <fmt/core.h>
 
@@ -16,33 +18,30 @@ namespace WaveSem3D
  * @param aniso is anisotropic
  * @param att has attenuation
  * @param spherical is spherical coordinates
- * @param scale_rho scale factor for density
- * @param scale_modulus scale factor for modulus
+ * @param nsls number of standard linear solids, ignored unless att
  */
 void MaterialSolid::
 initialize(int nelmnts_in,bool aniso,bool att,
-            bool spherical)
+            bool spherical,int nsls)
 {
     using namespace constants;
     nelmnts = nelmnts_in;
     ANISOTROPY = aniso;
     ATTENUATION = att;
     SPHERICAL = spherical;
+    nsls_att = att ? nsls : 0;
 
     // allocate arrays
-    xrho = dm_host_.add<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
-    xkappa = dm_host_.add<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
-    xmu = dm_host_.add<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
+    xrho = pool_.addHost<Real>("MaterialSolid/xrho", nelmnts,NGLLEM);
+    xkappa = pool_.addHost<Real>("MaterialSolid/xkappa", nelmnts,NGLLEM);
+    xmu = pool_.addHost<Real>("MaterialSolid/xmu", nelmnts,NGLLEM);
     if(ANISOTROPY) {
-        xcij = dm_host_.add<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
-        int nrot = 0;
-        if(spherical) nrot = 9;
-        rot_matrix = dm_host_.add<Real>("MaterialSolid/rot_matrix", nelmnts,nrot,NGLLEM);
+        xcij = pool_.addHost<Real>("MaterialSolid/xcij", nelmnts,21,NGLLEM);
+        rot_matrix = pool_.addHost<Real>("MaterialSolid/rot_matrix", nelmnts,NDIM*NDIM,NGLLEM);
         // set value
-        int ndim = nrot / NDIM;
         for(int ispec = 0; ispec < nelmnts; ispec ++){
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-                for(int i = 0; i < ndim; i++){
+                for(int i = 0; i < NDIM; i++){
                     for(int j = 0; j < NDIM; j++){
                         if(i == j) 
                             rot_matrix(ispec,i*NDIM+j,igll3) = 1.0;
@@ -57,12 +56,14 @@ initialize(int nelmnts_in,bool aniso,bool att,
     // attenuation
     ATTENUATION = att;
     if(ATTENUATION) {
-        xQkinv = dm_host_.add<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
-        xQminv = dm_host_.add<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
-        scale_kappa = dm_host_.add<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
-        scale_mu = dm_host_.add<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
-        Dfactor_k = dm_host_.add<Real>("MaterialSolid/Dfactor_k", nelmnts,NSLS,NGLLEM);
-        Dfactor_m = dm_host_.add<Real>("MaterialSolid/Dfactor_m", nelmnts,NSLS,NGLLEM);
+        xQkinv = pool_.addHost<Real>("MaterialSolid/xQkinv", nelmnts,NGLLEM);
+        xQminv = pool_.addHost<Real>("MaterialSolid/xQminv", nelmnts,NGLLEM);
+        scale_kappa = pool_.addHost<Real>("MaterialSolid/scale_kappa", nelmnts,NGLLEM);
+        scale_mu = pool_.addHost<Real>("MaterialSolid/scale_mu", nelmnts,NGLLEM);
+        Dfactor_k = pool_.addHost<Real>("MaterialSolid/Dfactor_k", nelmnts,nsls_att,NGLLEM);
+        Dfactor_m = pool_.addHost<Real>("MaterialSolid/Dfactor_m", nelmnts,nsls_att,NGLLEM);
+        tau_ref_sls.assign(nsls_att, 0);
+        w_sls.assign(nsls_att, 0);
     }
 }
 
@@ -105,20 +106,37 @@ rotate_cijkl(View<Real,3> c21, bool to_global) const
 }
 
 void MaterialFluid::
-initialize(int nelmnts_in,bool att)
+initialize(int nelmnts_in,bool att,int nsls)
 {
     using namespace constants;
     nelmnts = nelmnts_in;
     ATTENUATION = att;
+    nsls_att = att ? nsls : 0;
 
     // resize arrays
-    xrho = dm_host_.add<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
-    xkappa = dm_host_.add<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
+    xrho = pool_.addHost<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
+    xkappa = pool_.addHost<Real>("MaterialFluid/xkappa", nelmnts,NGLLEM);
     if(ATTENUATION) {
-        xQkinv = dm_host_.add<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
-        scale_kappa = dm_host_.add<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
-        Dfactor_k = dm_host_.add<Real>("MaterialFluid/Dfactor_k", nelmnts,NSLS,NGLLEM);
+        xQkinv = pool_.addHost<Real>("MaterialFluid/xQkinv", nelmnts,NGLLEM);
+        scale_kappa = pool_.addHost<Real>("MaterialFluid/scale_kappa", nelmnts,NGLLEM);
+        Dfactor_k = pool_.addHost<Real>("MaterialFluid/Dfactor_k", nelmnts,nsls_att,NGLLEM);
+        tau_ref_sls.assign(nsls_att, 0);
+        w_sls.assign(nsls_att, 0);
     }
+}
+
+/**
+ * @brief allocate heat material arrays. Heat covers the whole domain, so
+ *        nelmnts_in is nelmnts_all.
+ */
+void MaterialHeat::
+initialize(int nelmnts_in)
+{
+    using namespace constants;
+    nelmnts = nelmnts_in;
+
+    Cvxrho   = pool_.addHost<Real>("MaterialHeat/Cvxrho",   nelmnts, NGLLEM);
+    xkappa_T = pool_.addHost<Real>("MaterialHeat/xkappa_T", nelmnts, NDIM, NGLLEM);
 }
 
 static double
@@ -184,7 +202,6 @@ get_info(bool disp) const
     info["max_qk"] = -std::numeric_limits<double> ::infinity();
     info["min_qm"] = std::numeric_limits<double> ::infinity();;
     info["max_qm"] = -std::numeric_limits<double> ::infinity();
-
     // loop over all elements
     for(int ispec = 0; ispec < nelmnts; ispec ++){
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
@@ -202,6 +219,17 @@ get_info(bool disp) const
                 info["max_qk"] = std::max(info["max_qk"] ? info["max_qk"] : qk, (double)qk);
                 info["min_qm"] = std::min(info["min_qm"] ? info["min_qm"] : qm, (double)qm);
                 info["max_qm"] = std::max(info["max_qm"] ? info["max_qm"] : qm, (double)qm);
+
+                // Report the UNRELAXED moduli, so vp/vs below are vp_U/vs_U.
+                // Those are the speeds that matter: the analytic memory-variable
+                // scheme is unconditionally stable in dt/tau, so the time step is
+                // limited only by the CFL condition evaluated with c_U
+                // (CPML.pdf sec. 7.6). The stored moduli are M(omega_0) at f_ref,
+                // and set_sls_model(is_modulus = true) tabulates
+                // scale = M_U / M(omega_0), so the solid MULTIPLIES by it.
+                vp_modulus = scale_kappa(ispec,igll3) * xkappa(ispec,igll3)
+                           + 4.0 / 3.0 * scale_mu(ispec,igll3) * xmu(ispec,igll3);
+                vs_modulus = scale_mu(ispec,igll3) * xmu(ispec,igll3);
             }
             vs = std::sqrt(vs_modulus / rho);
             vp = std::sqrt(vp_modulus / rho);
@@ -234,12 +262,16 @@ get_info(bool disp) const
     // display
     if(disp && myrank == 0) {
         fmt::print("\nSolid Material:\n");
-        fmt::print("min and max density = {} {}\n",info["min_rho"],info["max_rho"]);
-        fmt::print("min and max vp = {} {}\n",info["min_vp"],info["max_vp"]);
-        fmt::print("min and max vs = {} {}\n",info["min_vs"],info["max_vs"]);
+        fmt::print("min and max density = {:g} {:g}\n",info["min_rho"],info["max_rho"]);
+        // the names say which modulus the speeds came from, since with
+        // attenuation on min_vp/min_vs hold the UNRELAXED speeds
+        fmt::print("min and max {} = {:g} {:g}\n",
+                   ATTENUATION ? "vp_U" : "vp", info["min_vp"], info["max_vp"]);
+        fmt::print("min and max {} = {:g} {:g}\n",
+                   ATTENUATION ? "vs_U" : "vs", info["min_vs"], info["max_vs"]);
         if(ATTENUATION) {
-            fmt::print("min and max Qkappa = {} {}\n",info["min_qk"],info["max_qk"]);
-            fmt::print("min and max Qmu = {} {}\n",info["min_qm"],info["max_qm"]);
+            fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
+            fmt::print("min and max Qmu = {:g} {:g}\n",info["min_qm"],info["max_qm"]);
         }
         fmt::print("\n");
     }
@@ -272,13 +304,21 @@ get_info(bool disp) const
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             Real rho = xrho(ispec,igll3);
             Real kappa = xkappa(ispec,igll3);
-            Real vp = std::sqrt(kappa / rho);
             Real qk = 9999.;
             if(ATTENUATION) {
                 qk = 1. / xQkinv(ispec,igll3);
                 info["min_qk"] = std::min(info["min_qk"] ? info["min_qk"] : qk, (double)qk);
                 info["max_qk"] = std::max(info["max_qk"] ? info["max_qk"] : qk, (double)qk);
+
+                // Report the UNRELAXED modulus, so vp below is vp_U -- the speed
+                // the CFL limit sees (CPML.pdf sec. 7.6). The fluid fits the
+                // COMPLIANCE, so set_sls_model(is_modulus = false) tabulates
+                // scale_kappa = J_U / J_0 with J_0 = 1/kappa; the unrelaxed
+                // modulus is kappa / scale_kappa. The fluid DIVIDES by the stored
+                // modulus where the solid multiplies (attenuation_model.cpp).
+                kappa = kappa / scale_kappa(ispec,igll3);
             }
+            Real vp = std::sqrt(kappa / rho);
 
             // update info
             info["min_vp"] = std::min(info["min_vp"] ? info["min_vp"] : vp, (double)vp);
@@ -299,10 +339,12 @@ get_info(bool disp) const
     // display
     if(disp && myrank == 0) {
         fmt::print("\nFluid Material:\n");
-        fmt::print("min and max density = {} {}\n",info["min_rho"],info["max_rho"]);
-        fmt::print("min and max vp = {} {}\n",info["min_vp"],info["max_vp"]);
+        fmt::print("min and max density = {:g} {:g}\n",info["min_rho"],info["max_rho"]);
+        // with attenuation on min_vp/max_vp hold the UNRELAXED speed
+        fmt::print("min and max {} = {:g} {:g}\n",
+                   ATTENUATION ? "vp_U" : "vp", info["min_vp"], info["max_vp"]);
         if(ATTENUATION) {
-            fmt::print("min and max Qkappa = {} {}\n",info["min_qk"],info["max_qk"]);
+            fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
         }
     }
 
@@ -316,14 +358,17 @@ apply_scale(Real *value,size_t n, Real scale) {
     }
 };
 
-/**
- * @brief rescale material properties to dimension/less database values
 
- * @param to_nodim if true, rescale to dimensionless, else rescale to physical
+/**
+ * @brief rescale solid material properties using config.yaml [scaling].
+ * @param to_nodim if true, physical -> nondimensional, else nondimensional -> physical
  */
 void MaterialSolid::
-rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
+rescale(bool to_nodim)
 {
+    const MaterialScaling s = read_scaling_from_config();
+    Real scale_rho     = s.density;
+    Real scale_modulus = s.modulus;
     if(to_nodim){
         scale_rho = 1. / scale_rho;
         scale_modulus = 1. / scale_modulus;
@@ -348,8 +393,11 @@ rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
  * @param to_nodim if true, rescale to dimensionless, else rescale to physical
  */
 void MaterialFluid::
-rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
+rescale(bool to_nodim)
 {
+    const MaterialScaling s = read_scaling_from_config();
+    Real scale_rho     = s.density;
+    Real scale_modulus = s.modulus;
     if(to_nodim){
         scale_rho = 1. / scale_rho;
         scale_modulus = 1. / scale_modulus;
@@ -357,6 +405,78 @@ rescale(Real scale_rho, Real scale_modulus, bool to_nodim)
 
     apply_scale(xrho.data_handle(), xrho.size(), scale_rho);
     apply_scale(xkappa.data_handle(), xkappa.size(), scale_modulus);
+}
+
+/**
+ * @brief min/max summary of the heat material properties (Cv*rho, thermal
+ *        conductivity), reduced across MPI ranks.
+ */
+std::map<std::string, double> MaterialHeat::
+get_info(bool disp) const
+{
+    using namespace constants;
+    std::map<std::string, double> info;
+    int myrank = mpi::rank();
+
+    info["min_Cvrho"]   =  std::numeric_limits<double>::infinity();
+    info["max_Cvrho"]   = -std::numeric_limits<double>::infinity();
+    info["min_kappa_T"] =  std::numeric_limits<double>::infinity();
+    info["max_kappa_T"] = -std::numeric_limits<double>::infinity();
+
+    // loop over all elements
+    for(int ispec = 0; ispec < nelmnts; ispec ++){
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+            double cv = Cvxrho(ispec,igll3);
+            info["min_Cvrho"] = std::min(info["min_Cvrho"], cv);
+            info["max_Cvrho"] = std::max(info["max_Cvrho"], cv);
+            for(int k = 0; k < 3; k ++){
+                double kap = xkappa_T(ispec,k,igll3);
+                info["min_kappa_T"] = std::min(info["min_kappa_T"], kap);
+                info["max_kappa_T"] = std::max(info["max_kappa_T"], kap);
+            }
+        }
+    }
+
+    // gather info from all ranks
+    info["min_Cvrho"]   = get_global_minmax(info["min_Cvrho"],   true);
+    info["max_Cvrho"]   = get_global_minmax(info["max_Cvrho"],   false);
+    info["min_kappa_T"] = get_global_minmax(info["min_kappa_T"], true);
+    info["max_kappa_T"] = get_global_minmax(info["max_kappa_T"], false);
+
+    // display
+    if(disp && myrank == 0) {
+        fmt::print("\nHeat Material:\n");
+        fmt::print("reference temperature T0 = {:g}\n", T0);
+        fmt::print("min and max Cv*rho = {:g} {:g}\n", info["min_Cvrho"], info["max_Cvrho"]);
+        fmt::print("min and max thermal conductivity = {:g} {:g}\n",
+                   info["min_kappa_T"], info["max_kappa_T"]);
+    }
+
+    return info;
+}
+
+/**
+ * @brief rescale heat material properties.
+ *
+ * The conductivity factor is derived, not configured: it is fixed by the
+ * requirement that the heat equation keep its form under the same time scale
+ * the wave solvers use. See heat_scales() and HeatScaling in material.hpp.
+ *
+ * @param to_nodim if true, physical -> nondimensional, else nondimensional -> physical
+ */
+void MaterialHeat::
+rescale(bool to_nodim)
+{
+    const HeatScaling h = heat_scales(read_scaling_from_config(), SCALE_LENGTH);
+    Real scale_Cvrho = h.rhocv;
+    Real scale_kappa = h.k;
+    if(to_nodim){
+        scale_Cvrho = 1. / scale_Cvrho;
+        scale_kappa = 1. / scale_kappa;
+    }
+
+    apply_scale(Cvxrho.data_handle(),   Cvxrho.size(),   scale_Cvrho);
+    apply_scale(xkappa_T.data_handle(), xkappa_T.size(), scale_kappa);
 }
 
 static Real 

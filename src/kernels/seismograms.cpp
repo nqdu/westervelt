@@ -1,11 +1,14 @@
 #include "kernels/seismograms.hpp"
-#include "gpu/gpu.hpp"
 #include "constants.hpp"
 
 namespace WaveSem3D
 {
 namespace kernels
 {
+// Device counterparts of the routines below; the real kernels live in gpu/seismograms.cu.
+// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// unconditionally. Each one mirrors its host wrapper argument for argument -- see the
+// wrapper's doc comment for shapes, physical meaning and option dependence.
 
 // gpu stubs 
 
@@ -44,9 +47,9 @@ void compute_seismogram_dof(int it, View<Real,2> field,
                             View<int,2> conn,
                             View<int,1> recv_elemnts,
                             View<Real,2> recv_terms,
-                            View<Real,3> seismo)
+                            View<Real,3> seismo,bool gpu_mode)
 {
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::compute_seismogram_dof_gpu(it, field, conn, recv_elemnts, recv_terms, seismo);
         return;
     }
@@ -80,10 +83,10 @@ void compute_seismogram_dof(int it, View<Real,2> field,
 void compute_seismogram_elemwise(int it, View<Real,3> field,
                                  View<int,1> recv_elemnts,
                                  View<Real,2> recv_terms,
-                                 View<Real,3> seismo)
+                                 View<Real,3> seismo,bool gpu_mode)
 {
     // run on GPU if available
-    if(gpu::GPU_MODE) {
+    if(gpu_mode) {
         kernels::compute_seismogram_elemwise_gpu(it, field, recv_elemnts, recv_terms, seismo);
         return;
     }

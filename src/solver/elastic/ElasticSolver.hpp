@@ -15,43 +15,6 @@
 namespace WaveSem3D
 {
 
-struct NewmarkSolid: public NewmarkTimeScheme {
-    using NewmarkTimeScheme::NewmarkTimeScheme; // inherit constructors
-
-    // memory variables in PML
-    View<Real,4> pml_grad_prev; // gradient in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_M_rhs; // right hand side for M memory variable in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_M_rhs_prev; // right hand side for M memory variable in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_time_coef; // time coefficients for PML update, shape(nspec_abs,3,NDIM,NGLLEM)
-    
-    // attenuation memory variables
-    View<Real,2> mem_coef; // shape(NSLS,3)
-    View<Real,3> strain_prev; // shape(nspec,6,NGLLEM)  voigt notation
-
-    void init_pml(int nspec_abs);
-    void init_att(int nspec);
-};
-
-struct RKSolid: public RKTimeScheme {
-    using RKTimeScheme::RKTimeScheme; // inherit constructors
-    size_t n_pml, n_att;
-    View<Real,4> pml_mem_dN; // dN variable shape(nspec_abs,NDIM,NDIM^2,NGLLEM) or shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_mem_dM; // dM variable  shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_mem_N_rk, pml_mem_M_rk; // shape as above
-    View<Real,4> pml_time_coef; // rk beta coefs shape(nspec_abs,1,NDIM,NGLLEM)
-
-    // rk variables for displ and veloc
-    View<Real,2> displ_rk,veloc_rk;
-
-    // memory variables for attenuation
-    View<Real,4> att_mem_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-    View<Real,4> att_mem_deps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-
-    RKSolid() = default;
-    void init_pml(int nspec_abs);
-    void init_att(int nspec);
-};
-
 class ElasticSolver
 {
 public:
@@ -89,15 +52,21 @@ public:
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
     View<Real,3> stf_adj; // adjoint source time function, shape(nrecvs,NDIM,nt)
 
-    // attenuation memory variables
-    View<Real,4> att_mem_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-
     // seismograms
     View<Real,3> seismo_d,seismo_a,seismo_v; // shape(nt_seismo,nrecvs_loc,NDIM)
     View<Real,3> seismo_st; // strain,  shape(nt_seismo,nrecvs_loc,6)
 
     // communication halos
     std::unique_ptr<PhysicsHalo> halo_ptr;
+
+    // Newmkark Arrays
+    std::unique_ptr<NewmarkTimeScheme> nk_ptr;
+
+    // Runge-Kutta arrays
+    std::unique_ptr<RKTimeScheme> rk_ptr;
+
+    // boundary conditions
+    std::unique_ptr<BCManager> bc_ptr;
 
 private: 
     const Mesh *mesh_;
@@ -106,57 +75,72 @@ private:
     int elem_offset_; // element offset in this slice
     int cnt_reg_mpi_, cnt_pml_mpi_, cnt_reg_inner_, cnt_pml_inner_; // counts for mpi and inner elements
 
-    // host buffers for io
-    View<Real,2> h_displ_,h_veloc_,h_accel_;
-
-    // host buffer for strains
-    View<Real,3> h_strain_;
-
-    // host buffer for seismograms
-    View<Real,3> h_seismo_d_,h_seismo_a_,h_seismo_v_,h_seismo_st_;
-
     // scale factors, backup
     Real SCALE_RHO,SCALE_MODULUS;
 
     // mass matrix inverse, shape(ndof,NDIM)
     View<Real,2> rmassinv; // shape(ndof,NDIM)
 
+    // Lumped mass at the injection interface, rho * jacodet * wgll3d, keyed on the
+    // FACE like discontinuity_bc.u/a/traction. This is the diagonal of M^- in the
+    // DT_Gamma - M^- Dw..Gamma load of CPML.pdf (8.14); built by compute_mass_matrix()
+    // so it cannot drift from the mass the solution is divided by.
+    View<Real,2> mass_wd; // shape(nfaces,NGLLSF)
+
     // taper matrix
     View<Real,2> mask_taper; // shape(ndof,NDIM)
+
+    // for checkpointing, we must have a buffer to stage the wavefield for writing/reading, and a buffer to hold the on-disk block. The former is a device buffer, the latter is a pinned host buffer. The on-disk record for a step may be assembled from several caller arrays, so the caller stages them into buf instead of passing a single view. The class stages buf into / out of buf_cpu; it is exposed mainly for callers that prefer to assemble a block on the host.
+    View<Real,2> buf_ckpt; // device buffer for staging nt_SAMP steps, shape(nt_dump,size)
 
     // PML arrays
     View<Real,4> pml_grad; // shape(nspec_abs,NDIM,NDIM,NGLLEM) gradient of shape function in PML
     View<Real,3> Rtrans; // shape(nspec_abs,NDIM/NDIM^3,NGLLEM) transformation matrix for strain/stress in PML
     View<Real,3> Rsum; // shape(nspec_abs,NDIM/NDIM^2,NGLLEM) sum of Rtrans for each component
-    View<Real,4> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM,NDIM/NDIM^2,NGLLEM)
-    View<Real,4> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
-    View<Real,4> pml_BT; // B.T matrix for PML, shape(nspec_abs,NDIM,NDIM,NGLLEM) B[a,b] = jacomat[b,a] * jacodet * wgll3d
-    
-    // Newmkark Arrays
-    std::unique_ptr<NewmarkSolid> nk_ptr;
+    View<Real,4> pml_N; // N memory variables for PML, shape(nspec_abs,NDIM,NDIM/NDIM^2,NGLLEM)
+    View<Real,4> pml_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
+    View<Real,4> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
+    View<Real,4> pml_N_rhs; // rk residual slot for the N memory variable, empty under Newmark
 
-    // Runge-Kutta arrays
-    std::unique_ptr<RKSolid> rk_ptr;
+    // attenuation memory variables, advanced inside ViscoElastic::compute_stress
+    // (kernels/constituitive.hpp) rather than by a pass of their own. Under Newmark
+    // att_eps stores the SHIFTED variable b = att + (c1/c0)*strain, which makes it the
+    // complete attenuation state; under RK it is a slice of the rk state vector.
+    View<Real,4> att_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
+    // rk d(att)/dt slot of y_rhs, shape(nspec,NSLS,6,NGLLEM); empty under Newmark,
+    // where the shifted variable b needs no previous-strain buffer
+    View<Real,4> att_eps_rhs;
+    View<Real,2> mem_coef; // shape(NSLS,3) = (c0,c1,c2) Newmark; (NSLS,1) = w_sls RK
 
-    // pointers for checkpointing
-    int npts_abs_inner_;
-    View<int,1> abs_inner_nodes; // shape(npts_abs_inner)
-    View<Real,3> field_abs_inner; // shape(npts_abs_inner,3,3): one step's displ,veloc,accel
+    // convolutional memory variables, shared by Newmark and RK time schemes
+    View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
+
+    // The contiguous blocks that make up this solver's restart state, in a fixed
+    // order shared by the buffer sizing and both CKPOINTING paths so the three can
+    // never drift apart. See checkpoint.cpp.
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
+
+    // checkpointing for forward wavefield
     std::unique_ptr<WavefieldIO> wfio_ptr;
-
-    // boundary conditions
-    std::unique_ptr<BCManager> bc_ptr;
 
     // gpu mode
     bool gpu_mode_ = false;
 
     // data manager for host/device transfer
-    DataManager dm_;
-    DataManager dm_host_;  // for pinned memory allocation
+    MemoryPool pool_;
 
 
 
 public:
+    // host buffers for io
+    View<Real,2> h_displ,h_veloc,h_accel;
+
+    // host buffer for strains
+    View<Real,3> h_strain;
+
+    // host buffer for seismograms
+    View<Real,3> h_seismo_d,h_seismo_a,h_seismo_v,h_seismo_st;
+
     // constructor
     ElasticSolver() = default;
 
@@ -186,29 +170,32 @@ public:
     void compute_forces(Real t,bool send_stage);
     void invert_mass_matrix();
 
-    // iteration 
-    void newmark(int iphase);
-    void runge_kutta(int istage,int iphase);
+    // iteration
+    void newmark_update(int iphase);
+    void rk_update(int istage,int iphase,Real dt);
+
+    // damp the wavefield inside the sponge layer, no-op without one
+    void apply_sponge_taper();
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false); 
-    void iterate_time_rk(int it,bool interp_seismograms = false); 
 
     // synchronize
     void exchange_send();
     void exchange_recv();
 
-    //IO 
+    //IO
     void write_snapshot(int it);
+    void sync_snapshot();
     void write_seismograms(int it) const;
     void read_adj_source();
 
     // field operations
     void assemble_global_field(const std::string &name, Real *glob_field) const;
-    
+
     // for save forward option
-    void read_subsample_field(int it);
-    void write_subsample_field(int it);
+    bool read_state(int it);
+    void write_state(int it);
     void write_final_slice() const;
     void read_final_slice();
 
@@ -217,6 +204,9 @@ public:
 
     // compute seismograms on stations
     void compute_seismograms(int it);
+
+     // strain computation
+    void compute_strain();
 
     void finalize();
 
@@ -227,42 +217,22 @@ private:
     void prepare_arrays();
     void prepare_seismograms();
     void prepare_pml_arrays();
-    void prepare_pml_coefs();
     void prepare_att_arrays();
     void prepare_boundary_conditions();
 
-    // prepare files for dumping/fetching forward wavefield
-    void prepare_checkpoint_files();
+    // sizes of the attenuation / PML blocks inside the rk state vector
+    // y = [u,v,att_eps,pml_M,pml_N]; each is 0 when that feature is off
+    size_t rk_natt_() const;
+    size_t rk_npml_() const;
 
-    // transfer abs_inner data to global data
-    void trans_abs_inner_field(int it,const bool backward = false);
+    // prepare files for dumping/fetching forward wavefield
+    void prepare_checkpointing();
+
+    // transfer abs_inner data to/from global data
+    void trans_abs_inner_field(const bool read_abs);
 
     // add source
     void add_source_terms(Real t);
-
-    // taper
-    void apply_taper();
-
-     // strain computation
-    void compute_strain();
-    template<bool PML>
-    void compute_strain_impl(int startid,int count,int offset, int offset_pml);
-
-    // wrap functions for compute_forces
-    void compute_assemble_noatt(bool send_stage);
-    void compute_assemble_att(bool send_stage);
-
-    // template functions for compute_forces for newmark time scheme
-    template<bool PML,bool ANISO,bool RK>
-    void compute_forces_impl(int startid,int count,int offset, int offset_pml);
-    
-    template<bool ANISO,bool RK>
-    void compute_forces_att_impl(
-        int startid,int count,int offset);
-
-    // newmark
-    void compute_forces_att_impl(int ispec);
-    void compute_forces_impl(int ispec);
 
     // host-device transfer for gpu solver
     void sync_host();

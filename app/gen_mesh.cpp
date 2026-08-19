@@ -7,7 +7,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/io/IO.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 
 int main(int argc, char **argv){
@@ -58,6 +58,9 @@ int main(int argc, char **argv){
 
     // save mesh to hdf5 file
     mesh.write();
+
+    // write surfaces to vtk file
+    mesh.write_surfaces_vtk(IO::OUTPUT_DIR + "/boundaries.vtkhdf");
 
     mpi::finalize();
 

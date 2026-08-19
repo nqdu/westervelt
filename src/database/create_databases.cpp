@@ -50,7 +50,26 @@ check_file(
         throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
     }
 
-    // check now 
+    // A heat file (tag 3) reuses the same header shape but its second slot is an
+    // anisotropy flag for the conductivity, not attenuation, and it says nothing
+    // about the mechanical model. Reject it here so it can never be handed to
+    // materials.domain and silently flip the global aniso/att flags: heat files
+    // are found from the mechanical ones by the ".heat" suffix instead.
+    if(tag_mat == 3) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_file error: " + filename + " is a heat model "
+            "(tag 3). Heat files are not listed in materials.domain; they are read "
+            "as <mechanical file>.heat for the regions selected by heat.physics."
+        );
+    }
+    if(tag_mat < 0 || tag_mat > 2) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_file error: " + filename +
+            " has unknown material tag " + std::to_string(tag_mat)
+        );
+    }
+
+    // check now
     if(tag_mat == 0 || tag_mat == 1) {
         aniso = false;
     }
@@ -59,8 +78,144 @@ check_file(
     }
     intp_flag = tag_mat;
 
-    // att 
+    // att
     att = (tag_att == 1);
+}
+
+/**
+ * @brief which mechanical regions the heat operator acts on, from config.yaml
+ *
+ *     heat:
+ *       physics: ["fluid", "solid"]   # absent or empty => heat disabled
+ *
+ * The selection is a run-time property, not a mesh one: a plain heat run or a
+ * TASI coupling takes every region, while using heat as a smoothing operator
+ * often takes just one. See mesh/MaterialType.hpp.
+ *
+ * @param config parsed config.yaml
+ * @param enable_heat output, true if any region is selected
+ * @return mask over MaterialType, shape(MaterialType::SIZE)
+ */
+static std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)>
+read_heat_physics(const YAML::Node &config, bool &enable_heat)
+{
+    std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> mask{};
+    enable_heat = false;
+
+    const auto node = config["heat"];
+    if(!node || !node["physics"]) return mask;
+
+    // accept either the MaterialType spelling or the IO physics naming, since
+    // both appear in the config files and the two vocabularies differ
+    // (MaterialType::FLUID vs IO::PHYSICS_NAMES "acoustic")
+    static const std::map<std::string,MaterialType> aliases = {
+        {"fluid",       MaterialType::FLUID},
+        {"acoustic",    MaterialType::FLUID},
+        {"ac",          MaterialType::FLUID},
+        {"solid",       MaterialType::SOLID},
+        {"elastic",     MaterialType::SOLID},
+        {"el",          MaterialType::SOLID},
+        {"porous",      MaterialType::POROUS},
+        {"poroelastic", MaterialType::POROUS},
+        {"poro",        MaterialType::POROUS},
+    };
+
+    const auto names = node["physics"].as<std::vector<std::string>>();
+    for(const auto &name : names) {
+        const auto it = aliases.find(name);
+        if(it == aliases.end()) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: heat.physics has unknown region '" +
+                name + "', expected one of fluid/solid/porous"
+            );
+        }
+        mask[static_cast<int>(it->second)] = 1;
+        enable_heat = true;
+    }
+
+    return mask;
+}
+
+/**
+ * @brief number of SLS mechanisms configured for one material
+ *
+ * Read from the material's own sub-block of materials.attenuation, e.g.
+ *
+ *     attenuation:
+ *       user_att: true
+ *       freq_ref: 1.
+ *       solid:
+ *         w_sls:   [...]   # user_att, nsls follows the list length
+ *         tau_sls: [...]
+ *       fluid:
+ *         nsls: 3          # otherwise, mechanisms for the automatic fit
+ *
+ * @param key "solid" or "fluid"
+ */
+static int
+read_att_nsls(const YAML::Node &node_att,const std::string &key,bool user_att)
+{
+    const int nsls_default = 5;
+    const auto node = node_att[key];
+    if(!node) {
+        if(user_att) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: materials.attenuation." + key +
+                " is required when user_att is set"
+            );
+        }
+        return nsls_default;
+    }
+
+    if(user_att) {
+        if(!node["w_sls"]) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: materials.attenuation." + key +
+                ".w_sls is required when user_att is set"
+            );
+        }
+        return static_cast<int>(node["w_sls"].size());
+    }
+
+    return node["nsls"] ? node["nsls"].as<int>() : nsls_default;
+}
+
+/**
+ * @brief absorption band for one material, from freq_range: [fmin, fmax] in Hz
+ *
+ * Only meaningful for a user-provided model: the automatic fit derives its band
+ * from the mesh instead, in compute_global_att_ref(). Taken from the material's
+ * own sub-block if it has one, otherwise from the shared
+ * materials.attenuation.freq_range, and left at zero when neither is given.
+ *
+ * @param key "solid" or "fluid"
+ */
+static void
+read_att_band(const YAML::Node &node_att,const std::string &key,
+              Real &fmin,Real &fmax)
+{
+    // note assigning to a YAML::Node writes through to the document rather than
+    // rebinding the handle, so the node has to be picked before it is bound
+    const auto node_mat = node_att[key];
+    const bool has_override = node_mat && node_mat["freq_range"];
+    const YAML::Node node_range = has_override ? node_mat["freq_range"]
+                                               : node_att["freq_range"];
+    if(!node_range) return;
+
+    const auto range = node_range.as<std::vector<double>>();
+    if(range.size() != 2) {
+        throw std::runtime_error(
+            "MaterialDatabase::build error: freq_range must be [fmin, fmax]"
+        );
+    }
+    if(!(range[0] > 0.) || !(range[1] > range[0])) {
+        throw std::runtime_error(
+            "MaterialDatabase::build error: freq_range must satisfy 0 < fmin < fmax"
+        );
+    }
+
+    fmin = static_cast<Real>(range[0]);
+    fmax = static_cast<Real>(range[1]);
 }
 
 /**
@@ -78,7 +233,7 @@ build(
     int myrank = mpi::rank();
     if (myrank == 0) {
 
-        fmt::print("build material database...\n");
+        fmt::print("\nbuilding material database...\n");
         fmt::print("====================================\n\n");
     }
 
@@ -89,6 +244,10 @@ build(
     // read scaling factors
     SCALE_RHO = config["scaling"]["density"].as<Real>();
     SCALE_MODULUS = config["scaling"]["modulus"].as<Real>();
+
+    // which regions, if any, the heat operator runs over
+    bool enable_heat = false;
+    const auto heat_phys = read_heat_physics(config, enable_heat);
 
     // first check all material file, let me know if it contains att/aniso
     int nmat_ids = mesh.mat_id_list.size();
@@ -125,33 +284,50 @@ build(
     }
     HAS_ATT = att;
 
+    // number of SLS mechanisms, needed before the materials are allocated.
+    // Solid and fluid are configured independently, in their own sub-blocks of
+    // materials.attenuation, and need not use the same number of mechanisms.
+    const auto node_att = config["materials"]["attenuation"];
+    const bool user_att = att && node_att && node_att["user_att"] &&
+                          node_att["user_att"].as<bool>();
+
+    int nsls_solid = 5, nsls_fluid = 5;
+    if(att && node_att) {
+        nsls_solid = read_att_nsls(node_att, "solid", user_att);
+        nsls_fluid = read_att_nsls(node_att, "fluid", user_att);
+    }
+    if(att && (nsls_solid < 1 || nsls_fluid < 1)) {
+        throw std::runtime_error("MaterialDatabase::build error: nsls must be >= 1");
+    }
+
     // create material objects and add to database
-    for(int imat = 0; imat < static_cast<int>(PhysicsType::SIZE); imat ++) {
-        if(mesh.has_physics[imat]) {
+    for(int imat = 0; imat < static_cast<int>(MaterialType::SIZE); imat ++) {
+        if(mesh.has_material[imat]) {
             if(myrank == 0) {
-                fmt::print("MaterialDatabase::build info: material type {} will be created.\n",imat);
+                std::string mat_name = IO::PHYSICS_NAMES[imat];
+                fmt::print("MaterialDatabase::build info: material type {} ({}) will be created.\n",imat, mat_name);
             }
 
             switch (imat)
             {
-            case static_cast<int>(PhysicsType::FLUID):
+            case static_cast<int>(MaterialType::FLUID):
                 {
                     int nelmnts_ac = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialFluid>();
-                    mat->initialize(nelmnts_ac,att);
+                    mat->initialize(nelmnts_ac,att,nsls_fluid);
                     this -> add_material(std::move(mat));
                 }
                 break;
-            case static_cast<int>(PhysicsType::SOLID):
+            case static_cast<int>(MaterialType::SOLID):
                 {
                     int nelmnts_el = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialSolid>();
-                    mat->initialize(nelmnts_el,aniso,att,mesh.is_spherical);
+                    mat->initialize(nelmnts_el,aniso,att,mesh.is_spherical,nsls_solid);
                     this -> add_material(std::move(mat));
                 }
                 break;
-            
-            case static_cast<int>(PhysicsType::POROUS):
+
+            case static_cast<int>(MaterialType::POROUS):
                 throw std::runtime_error("MaterialDatabase::build error: POROUS material not implemented yet.");
                 break;
             
@@ -198,46 +374,141 @@ build(
     }
     mpi::barrier_all();
 
+    // ------------------------------------------------------------------
+    // heat. Runs after the mechanical loop above: heat owns no elements of
+    // its own, so it is built over whichever regions heat.physics selects,
+    // reading one "<mechanical file>.heat" sibling per selected region.
+    // ------------------------------------------------------------------
+    if(enable_heat) {
+        if(myrank == 0) {
+            fmt::print("\nMaterialDatabase::build info: heat enabled over region(s)");
+            for(int iph = 0; iph < static_cast<int>(MaterialType::SIZE); iph ++) {
+                if(heat_phys[iph]) fmt::print(" {}", IO::PHYSICS_NAMES[iph]);
+            }
+            fmt::print("\n");
+        }
+
+        auto mat_heat = std::make_unique<MaterialHeat>();
+        mat_heat->initialize(mesh.nelmnts);
+        mat_heat->SCALE_LENGTH = mesh.SCALE_LENGTH;
+        mat_heat->phys_mask = heat_phys;
+        const auto node_heat = config["materials"]["heat"];
+        if(node_heat && node_heat["T0"]) {
+            mat_heat->T0 = node_heat["T0"].as<Real>();
+        }
+        this -> set_heat_material(std::move(mat_heat));
+
+        // The material type of each tag, reduced across ranks: a rank owning no
+        // element of a tag cannot see its type locally, but the loop below reads
+        // files collectively and so must agree on which tags are selected.
+        std::vector<int> tag_type(nmat_ids, -1), tag_type_all(nmat_ids, -1);
+        for(int i = 0; i < nmat_ids; i ++) {
+            const int mat_id = mesh.mat_id_list[i];
+            for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+                if(mesh.elem_mat_id[ielem] == mat_id) {
+                    tag_type[i] = mesh.elem_mat_type[ielem];
+                    break;
+                }
+            }
+        }
+        mpi::allreduce(tag_type.data(), tag_type_all.data(), nmat_ids, MPI_MAX);
+
+        for(int i = 0; i < nmat_ids; i ++) {
+            const int mat_id = mesh.mat_id_list[i];
+            const int itype = tag_type_all[i];
+            if(itype < 0 || heat_phys[itype] == 0) continue;
+
+            const std::string heat_file = tomo_files[mat_id] + ".heat";
+            if(!IO::sys_inquire(heat_file)) {
+                throw std::runtime_error(
+                    "MaterialDatabase::build error: heat.physics selects " +
+                    IO::PHYSICS_NAMES[itype] + ", but its heat model " + heat_file +
+                    " does not exist."
+                );
+            }
+
+            bool *interp_me = new bool[mesh.nelmnts];
+            for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+                interp_me[ielem] = (mesh.elem_mat_id[ielem] == mat_id);
+            }
+            this -> interp_heat_from_external_file(mesh, heat_file, interp_me);
+            delete[] interp_me;
+        }
+    }
+    mpi::barrier_all();
+
     // rescale materials
     if (myrank == 0) {
         fmt::print("\nMaterialDatabase::build info: rescaling material parameters with SCALE_RHO = {}, SCALE_MODULUS = {}\n",
             SCALE_RHO, SCALE_MODULUS);
     }
-    for(auto &item : map_){
-        item.second->rescale(
-            SCALE_RHO,
-            SCALE_MODULUS
-        );;
+    for(auto &mat : map_){
+        if(mat == nullptr) continue;
+        mat->rescale(); // physical -> nondimensional, factors from config.yaml
+    }
+    if(heat_ != nullptr) {
+        heat_->rescale();
     }
 
     // read attenutaion model if exists
     if(att) {
-        auto node_att = config["materials"]["attenuation"];
-        bool user_att = node_att["user_att"] ? node_att["user_att"].as<bool>() : false;
-        if(user_att) {
-            if(myrank == 0) {
-                fmt::print("\nMaterialDatabase::build info: using user-provided attenuation model...\n");
-            }
-            // read w_sls and tau_sls
-            std::vector<double> w_sls_vec, tau_sls_vec;
-            w_sls_vec = node_att["w_sls"].as<std::vector<double>>();
-            tau_sls_vec = node_att["tau_sls"].as<std::vector<double>>();
-            if(w_sls_vec.size() != NSLS || tau_sls_vec.size() != NSLS) {
-                throw std::runtime_error("MaterialDatabase::build error: size of w_sls and tau_sls do not match");
-            }
-
-            // copy to tau_ref_sls and w_sls
-            for(int i = 0; i < NSLS; i ++) {
-                tau_ref_sls[i] = tau_sls_vec[i];
-                w_sls[i] = w_sls_vec[i];
-            }
+        // omega_0 of eq. (6.37): the frequency the tomography moduli refer to.
+        // 1 Hz is the usual convention for seismic velocity models.
+        Real freq_ref = 1.;
+        if(node_att && node_att["freq_ref"]) {
+            freq_ref = node_att["freq_ref"].as<Real>();
         }
-        else {
-            if(myrank == 0) {
-                fmt::print("\nMaterialDatabase::build info: using automatic attenuation model...\n");
-            }
+        if(freq_ref <= 0) {
+            throw std::runtime_error("MaterialDatabase::build error: freq_ref must be > 0");
+        }
+
+        if(myrank == 0) {
+            fmt::print("\nMaterialDatabase::build info: using {} attenuation model...\n",
+                       user_att ? "user-provided" : "automatic");
+        }
+
+        this -> for_each_att_material([&](auto &mat) { mat.f_ref_att = freq_ref; });
+
+        if(!user_att) {
+            // the automatic model fits over the band the mesh actually
+            // resolves, so freq_range does not apply here
             this -> compute_global_att_ref(mesh);
         }
+
+        // solid and fluid each carry their own reference model, read from their
+        // own sub-block of materials.attenuation
+        this -> for_each_att_material([&](auto &mat) {
+            if(!user_att) return;
+
+            const std::string key =
+                (mat.type == MaterialType::SOLID) ? "solid" : "fluid";
+            const auto node = node_att[key];
+
+            // omega_c of eq. (6.37) is the centre of this band
+            read_att_band(node_att, key, mat.fmin_att, mat.fmax_att);
+
+            const auto w_sls_vec = node["w_sls"].as<std::vector<double>>();
+            const auto tau_sls_vec = node["tau_sls"].as<std::vector<double>>();
+            if((int)w_sls_vec.size() != mat.nsls_att ||
+               (int)tau_sls_vec.size() != mat.nsls_att) {
+                throw std::runtime_error(
+                    "MaterialDatabase::build error: size of materials.attenuation." +
+                    key + ".w_sls and .tau_sls do not match"
+                );
+            }
+
+            for(int i = 0; i < mat.nsls_att; i ++) {
+                mat.w_sls[i] = w_sls_vec[i];
+                mat.tau_ref_sls[i] = tau_sls_vec[i];
+            }
+
+            // with no freq_range given, take the band the mechanisms span
+            if(!(mat.fmin_att > 0)) {
+                const Real two_pi = 2. * M_PI;
+                mat.fmin_att = mat.w_sls[0] / two_pi;
+                mat.fmax_att = mat.w_sls[mat.nsls_att - 1] / two_pi;
+            }
+        });
 
         // set sls model to materials
         this -> create_attenuation_arrays();
@@ -247,6 +518,152 @@ build(
     this -> compute_abs_aux_profiles(mesh);
 
     // scale the materials
+}
+
+void MaterialDatabase::
+check(const Mesh &mesh) const
+{
+    int myrank = mpi::rank();
+
+    if(myrank == 0) {
+        fmt::print("\nMaterialDatabase::check info: checking material database...\n");
+    }
+
+    // first get mesh resolution
+    Real dmax,dmin;
+    Real elsize_min,elsize_max;
+    mesh.check_distance(dmin,dmax);
+    mesh.check_elemsize(elsize_min,elsize_max);
+
+    // get min velocity in the mesh, for fluid
+    Real vmin,vmax;
+    Real vmin_fl, vmax_fl;
+    bool HAS_FLUID = this->check_material_exists(MaterialType::FLUID);
+    bool HAS_SOLID = this->check_material_exists(MaterialType::SOLID);
+    if(HAS_FLUID == false){
+        vmin_fl = std::numeric_limits<Real>::max();
+        vmax_fl = 0.0;
+    }
+    else {
+        const auto mat_fluid_ = dynamic_cast<const MaterialFluid*>(this->get(MaterialType::FLUID));
+        auto info = mat_fluid_->get_info(false);
+        vmin_fl = info["min_vp"];
+        vmax_fl = info["max_vp"];
+    }
+
+    // get min velocity in the mesh, for solid
+    Real vmin_so, vmax_so;
+    if(HAS_SOLID == false){
+        vmin_so = std::numeric_limits<Real>::max();
+        vmax_so = 0.0;
+    }
+    else {
+        const auto mat_solid_ = dynamic_cast<const MaterialSolid*>(this->get(MaterialType::SOLID));
+        auto info_so = mat_solid_->get_info(false);
+        vmin_so = info_so["min_vs"];
+        vmax_so = info_so["max_vp"];
+    }
+
+    // get overall min/max velocity
+    vmin = std::min(vmin_fl, vmin_so);
+    vmax = std::max(vmax_fl, vmax_so);
+
+    // The PML runs the ELASTIC law even when attenuation is on, because the C-PML here
+    // is derived for an elastic medium: the force routine is handed the coordinate-
+    // STRETCHED strain, so driving memory variables off it would not be the viscoelastic
+    // C-PML but an underived mixture. That approximation is only accurate where the model
+    // has tapered Q up before the layer. Check that it did, at database-build time so the
+    // problem surfaces before anyone runs a simulation. Warn rather than abort: accepting
+    // the reflection is a legitimate choice, it just should not be a silent one.
+    if(mesh.ENABLE_PML) {
+        // assemble Qk/Qm over the whole domain, the same way vp is assembled for the
+        // CPML damping profile. Materials without attenuation report Q = inf, so they
+        // simply never lower the minimum.
+        using constants::NGLLEM;
+        std::vector<Real> qbuf((size_t)mesh.nelmnts * NGLLEM,
+                               std::numeric_limits<Real>::infinity());
+        auto qview = View<Real,2>(qbuf.data(), mesh.nelmnts, NGLLEM);
+
+        Real qmin_loc = std::numeric_limits<Real>::infinity();
+        for(const auto &name : {"Qk", "Qm"}) {
+            for(int id = 0; id < NMAT_MAX; id ++) {
+                auto &mat = map_[id];
+                if(mat == nullptr) continue;
+                mat->assemble_global_properties(mesh.elem_offset[id], name, qbuf.data());
+            }
+
+            // smallest Q anywhere in the absorbing layer -- the worst case for the
+            // elastic-PML approximation
+            for(int e = 0; e < mesh.nelmnts; e ++) {
+                if(!mesh.is_abs[e]) continue;
+                for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+                    const Real qv = qview(e, igll3);
+                    if(qv > 0 && qv < qmin_loc) qmin_loc = qv;
+                }
+            }
+        }
+
+        Real qmin = 0;
+        mpi::min_all(&qmin_loc, &qmin, 1);
+
+        // |R| ~ 1/(4Q) off the interface, against a well-tuned C-PML floor of ~1e-3
+        const Real Q_TOL = (Real)250.;
+        if(myrank == 0 && qmin < Q_TOL) {
+            fmt::print(
+                "\nWARNING: attenuation is not tapered out before the PML.\n"
+                "  min(Q) over absorbing elements = {:.4g} (Q^-1 = {:.3e})\n"
+                "  The PML uses the elastic law there, so this leaves a spurious\n"
+                "  interface reflection of order 1/(4Q) = {:.1e}, comparable to or\n"
+                "  larger than the PML's own floor (~1e-3). Taper Q up to 9999 (the\n"
+                "  database's own no-attenuation value) over a couple of elements before\n"
+                "  the layer to remove it.\n\n",
+                qmin, 1.0 / qmin, 0.25 / qmin
+            );
+        }
+    }
+
+    // get scale factors
+    const auto SCALE_MODULUS = this->SCALE_MODULUS;
+    const auto SCALE_RHO = this->SCALE_RHO;
+
+    if(myrank == 0){
+        std::string info = "";
+        for(int i = 0; i < static_cast<int>(MaterialType::SIZE); i ++) {
+            if(map_[i] != nullptr) {
+                info += IO::PHYSICS_NAMES[i] + " + ";
+            }
+        }
+        if(heat_ != nullptr) {
+            info += IO::HEAT_NAME + " + ";
+        }
+        // remove last " + "
+        if(info.size() > 3) {
+            info = info.substr(0, info.size() - 3);
+        }
+        else {
+            info = "no physics";
+        }
+
+        // print simulation informations (CFL, max frequency)
+        fmt::print("{} Simulation\n", info);
+
+        // print dt/nt/t0 in physical unit
+        double scale_t = mesh.SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+
+        // get recommended dt
+        double dt_recommend = dmin / vmax * 0.5 * scale_t;
+
+        // compute the minimum period resolved
+        using constants::NGLLX;
+        double avg_size = elsize_max / (NGLLX - 1);
+        double pmax = avg_size / vmin * 5;
+        double maxf = 1. / pmax;
+        maxf /= scale_t;
+        fmt::print("Maximum Frequency Resolved {:g}\n", maxf);
+        fmt::print("Recommended Time Step {:g} with CFL = 0.5\n", dt_recommend);
+    }
+
+    mpi::barrier_all();
 }
 
 } // namespace WaveSem3D

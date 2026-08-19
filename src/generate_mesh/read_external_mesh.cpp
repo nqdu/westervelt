@@ -2,7 +2,7 @@
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include "yaml-cpp/yaml.h"
 
@@ -33,6 +33,163 @@ static const int HEX_GMSH_TABLE[] = {
 };
 #endif
 
+
+/**
+ * @brief Load every boundary surface listed in external_boundary_groups.dat
+ *
+ * The mesher does not guess surface file names: the group file lists them, one
+ * per line (a leading count line, as in the other external files, is optional;
+ * blank lines and '#' comments are ignored):
+ *
+ *   external_dirichlet_surface.dat
+ *   external_dirichlet_top_surface.dat
+ *   external_neumann_side_surface.dat
+ *
+ * Each entry must be named external_<kind>_surface.dat or
+ * external_<kind>_<tag>_surface.dat, where <kind> is one of IO::VALID_BC_NAMES.
+ * The surface is registered under the name between those two fixed parts, e.g.
+ * external_dirichlet_top_surface.dat becomes the surface "dirichlet_top". That
+ * is what lets one mesh carry several surfaces of the same kind: the solver
+ * (BCManager) picks up "<kind>" and every "<kind>_*" as separate boundary
+ * conditions of that kind.
+ *
+ * Without a group file nothing is loaded, and the mesh simply has no boundary
+ * surface.
+ *
+ * The surfaces must be disjoint, and nothing here enforces it: a face
+ * (ielem,iside) listed on two surfaces is applied twice. The accumulating
+ * kinds (neumann, discontinuity) then add their surface integral twice, i.e.
+ * they double the load with no error; the assigning kinds (dirichlet, fixed)
+ * instead let whichever surface the solver applies last win. Surfaces that
+ * only touch along an edge are fine -- shared GLL points there are ordinary
+ * assembly, it is a duplicated face that is the bug.
+ */
+void MeshParams::
+read_boundary_surfaces_()
+{
+    const int myrank = mpi::rank();
+    const std::string group_file = "external_boundary_groups.dat";
+
+    if(!IO::sys_inquire(group_file)) {
+        if(myrank == 0) {
+            fmt::print("No external boundary group file: {}\n", group_file);
+            fmt::print("Assuming no boundary surface.\n");
+        }
+        return;
+    }
+
+    // read the list of surface files
+    std::vector<std::string> surface_files;
+    {
+        std::ifstream fio(group_file);
+        if(!fio.is_open()) {
+            mpi::abort("Cannot open boundary group file: " + group_file + "\n");
+        }
+        std::string line;
+        while(std::getline(fio, line)) {
+            // drop a trailing comment, then the surrounding blanks
+            const size_t icomment = line.find('#');
+            if(icomment != std::string::npos) line.erase(icomment);
+            const size_t ibeg = line.find_first_not_of(" \t\r\n");
+            if(ibeg == std::string::npos) continue; // blank line
+            const size_t iend = line.find_last_not_of(" \t\r\n");
+            std::string name = line.substr(ibeg, iend - ibeg + 1);
+
+            // tolerate a leading count line, as used by the other external files
+            if(surface_files.empty() &&
+               name.find_first_not_of("0123456789") == std::string::npos) {
+                continue;
+            }
+            surface_files.push_back(name);
+        }
+        fio.close();
+    }
+
+    // load each surface, deriving its name from the file name
+    const std::string prefix = "external_", postfix = "_surface.dat";
+    for(const auto &sf_file : surface_files) {
+        // strip external_ ... _surface.dat to get the surface name
+        if(sf_file.size() <= prefix.size() + postfix.size() ||
+           sf_file.compare(0, prefix.size(), prefix) != 0 ||
+           sf_file.compare(sf_file.size() - postfix.size(), postfix.size(), postfix) != 0) {
+            mpi::abort("boundary surface file " + sf_file + " listed in " + group_file +
+                       " must be named " + prefix + "<name>" + postfix + "!\n");
+        }
+        std::string surface_name = sf_file.substr(
+            prefix.size(), sf_file.size() - prefix.size() - postfix.size());
+
+        // the name must be one of the supported kinds, either alone
+        // ("dirichlet") or tagged ("dirichlet_top")
+        bool is_valid = false;
+        for(const auto &kind : IO::VALID_BC_NAMES) {
+            if(surface_name == kind ||
+               surface_name.compare(0, kind.size() + 1, kind + "_") == 0) {
+                is_valid = true;
+                break;
+            }
+        }
+        if(!is_valid) {
+            std::string info = "boundary surface " + surface_name + " (from " + sf_file +
+                               ") is not a valid boundary condition, it should be one of:\n";
+            for(const auto &kind : IO::VALID_BC_NAMES) {
+                info += "  " + kind + " or " + kind + "_<tag>\n";
+            }
+            mpi::abort(info);
+        }
+
+        // two files cannot claim the same surface name
+        if(surface_map.find(surface_name) != surface_map.end()) {
+            mpi::abort("boundary surface " + surface_name + " is listed twice in " +
+                       group_file + "!\n");
+        }
+
+        // the group file asked for this surface, so it must be there
+        if(!IO::sys_inquire(sf_file)) {
+            mpi::abort("Cannot find boundary surface file " + sf_file +
+                       " listed in " + group_file + "!\n");
+        }
+
+        // read the (ielem,iside) pairs
+        std::vector<std::tuple<int, int>> surface;
+        std::ifstream fio(sf_file);
+        if(!fio.is_open()) {
+            mpi::abort("Cannot open boundary surface file: " + sf_file + "\n");
+        }
+        int nsurface;
+        fio >> nsurface;
+        if(nsurface < 0) {
+            mpi::abort("boundary surface file " + sf_file + " has a negative face count!\n");
+        }
+        surface.reserve(nsurface);
+        for(int i = 0; i < nsurface; i ++) {
+            int ielem, iside;
+            fio >> ielem >> iside;
+            if(fio.fail()) {
+                mpi::abort("boundary surface file " + sf_file + " ends after " +
+                           std::to_string(i) + " of " + std::to_string(nsurface) + " faces!\n");
+            }
+            if(ielem < 0 || ielem >= nelmnts) {
+                mpi::abort("boundary surface file " + sf_file + ": element " +
+                           std::to_string(ielem) + " is out of range!\n");
+            }
+            if(iside < 0 || iside >= 6) {
+                mpi::abort("boundary surface file " + sf_file + ": side " +
+                           std::to_string(iside) + " is not in [0,6)!\n");
+            }
+            surface.push_back({ielem,iside});
+        }
+        fio.close();
+
+        if(myrank == 0) {
+            fmt::print("find external surface file: {}\n", sf_file);
+            fmt::print("surface name = {}, number of faces on this surface = {}\n",
+                       surface_name, surface.size());
+        }
+
+        // add this surface to mesh
+        surface_map[surface_name] = surface;
+    }
+}
 
 // the external mesh should include :
 /**
@@ -133,23 +290,18 @@ read_external_mesh()
         mpi::abort();
     }
     int nmaterial;
-    domain_phy_type.clear();
     fio >> nmaterial;
+    material_types.resize(nmaterial);
     for(int i = 0; i < nmaterial; i ++) {
-        int matid, type;
-        fio >> matid >> type;
-
-        if(matid < 0 || matid >= nmaterial){
-            std::string info = "material id " + std::to_string(matid) + " is invalid!\n";
-            mpi::abort(info);
-        }
+        int type;
+        fio >> type;
 
         // check type
-        if(type < 0 || type > (int)PhysicsType::SIZE){
+        if(type < 0 || type >= (int)MaterialType::SIZE){
             std::string info = "material type " + std::to_string(type) + " is invalid!\n";
             mpi::abort(info);
         }
-        domain_phy_type[matid] = type;
+        material_types[i] = type;
     }
 
     // read element material index
@@ -167,37 +319,12 @@ read_external_mesh()
             mpi::abort(info);
         }
         elem_mat_id[ielem] = matid;
-        elem_phy_type[ielem] = domain_phy_type[matid];
+        elem_mat_type[ielem] = material_types[matid];
     }
     fio.close();
 
-    // read important boundary surfaces
-    for(const auto &surface_name: IO::VALID_BC_NAMES) {
-        filename = "external_" + surface_name + "_surface.dat";
-        if(IO::sys_inquire(filename)) {
-            std::vector<std::tuple<int, int>> surface;
-            surface.clear();
-            fio.open(filename);
-            if(fio.is_open()) {
-                int nsurface;
-                fio >> nsurface;
-                for(int i = 0; i < nsurface; i ++) {
-                    int ielem, iside;
-                    fio >> ielem >> iside;
-                    surface.push_back({ielem,iside});
-                }
-                fio.close();
-            }
-
-            if(myrank == 0) {
-                fmt::print("find external surface file: {}\n",filename);
-                fmt::print("number of faces on this surface = {}\n",surface.size());
-            }
-
-            // add this surface to mesh
-            surface_map[surface_name] = surface;
-        }
-    }
+    // read important boundary surfaces, see read_boundary_surfaces_()
+    this -> read_boundary_surfaces_();
     mpi::barrier_all();
 
     // read PML flags

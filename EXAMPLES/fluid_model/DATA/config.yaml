@@ -5,10 +5,10 @@
 materials:
   # domain must include all material ids used in the mesh
   domain:
-    - tag: 0    # Item 0
+    - tag: 0
       filename: "./tomo_files/tomo_1layer_bench.xyz"
   pml:
-    f0: 0.4
+    f0: 0.3
     order: 2
     k0: 1.0
     k1: 0.0 
@@ -16,9 +16,16 @@ materials:
     f0: 0.4
     order: 2
   attenuation:
+    freq_ref: 1.  # reference frequency for background model
+
     user_att: true  # if true read w_sls and tau_sls below
-    w_sls: [1.,2.,3.,4.,5.]
-    tau_sls: [0.1,0.05,0.02,0.01,0.005]
+    freq_range: [0.001,1.] # frequency range for attenuation (Hz)1.
+    solid:
+      w_sls: [1.,2.,3.,4.,5.]
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
+    fluid:
+      w_sls: [1.,2.,3.,4.,5.]
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
 
 cube2sph:
   enabled: false
@@ -37,7 +44,7 @@ scaling:
   modulus: 1.     # SCALE_MODULUS
   force: 1.0       # SCALE_FORCE
   cv: 650       # specific heat capacity (J/kg/K) for temperature scaling
-  kappa_T: 4.5e-6 # thermal diffusivity (m^2/s) for temperature scaling
+  k: 3.0        # thermal conductivity (W/m/K) for temperature scaling
   alpha_T: 3.0e-5 # thermal expansion coefficient (1/K) for temperature scaling
   G: 6.67430e-11  # gravitational constant (m^3/kg/s^2) for gravity scaling
 
@@ -55,11 +62,12 @@ receivers:
 # General Simulation Control
 # ==============================================================================
 simulation:
-  dt: 0.07                  # Time step size
-  nstep: 400              # Total number of time steps
+  dt: 0.14                  # Time step size
+  nstep: 1500              # Total number of time steps
   
   # Time Integration Scheme
-  # Options: "Newmark" (Legacy 1), "RK" (Legacy 2, >100 wavelength)
+  # Options: "Newmark", "RK" (>100 wavelength)
+  #          "NewmarkImplicit", "CrankNicolson" (not wired into the solvers yet)
   time_scheme: "Newmark"
 
   RK: # runge kutta parameters for RK (optimized 6-stage 4th-order LDDRK, see docs/CPML.pdf Table 1)
@@ -69,31 +77,34 @@ simulation:
     gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]   # Legacy: LDDRK_GAMMA (= c_i time nodes)
   
   # Diagnostics
-  stability_check_interval: 50  # Legacy: NT_CHECK
+  stability_check_interval: 100  # Legacy: NT_CHECK
   print_source_time_func: true   # Legacy: PRINT_STF
 
-  # boundary fields read option
-  boundary_fields:
+  # boundary conditions
+  boundary_conditions:
     nt_dump: 5                  # buffer size (nt_dump, ...)
+
+    # surfaces skipped entirely, whatever the mesh carries.
+    # names are the mesh boundary surface names, e.g. ["dirichlet_top", "neumann"]
+    disabled_bcs: []
 
 # ==============================================================================
 # Adjoint / Inversion Settings
 # ==============================================================================
 adjoint:
-  save_forward:
-    enabled: false               # Legacy: SAVE_FWD > 0
-    points_per_period: 8         # Legacy: FWD_SAMP_SPP
-    polynomial_order: 5          # Legacy: FWD_NSSAMP
-    kernel_f0: 5.0          # Legacy: FWD_DUMP_F0
-  
-  backward_reconstruction:
-    enabled: false               # Legacy: BACK_RECON > 0
-    nt_dump: 10                  # buffer size (nt_dump, ...)
-    
-  checkpointing:
-    enabled: false
-    interval: 100
-  
+  # How the forward state is saved, for adjoint kernels
+  #   "none"          : nothing is saved
+  #   "subsample"     : dump the whole wavefield every nt_dump steps,
+  #                     nt_dump is derived from points_per_period / kernel_f0
+  #   "backward"      : cache the abs field at the inner edge and replay the
+  #                     forward run backward
+  #   "checkpointing" : periodic checkpoints, not implemented yet
+  save_state:
+    type: "none"                 # Legacy: SAVE_FWD / BACK_RECON
+    points_per_period: 8         # type = subsample only, Legacy: FWD_SAMP_SPP
+    kernel_f0: 5.0               # type = subsample only, Legacy: FWD_DUMP_F0
+    nt_dump: 10                  # type = backward/checkpointing only, buffer size (nt_dump, ...)
+
   adj_sources:
     filename: "adj_sources.h5" 
 
@@ -119,11 +130,11 @@ seismograms:
 snapshots:
   enabled: true       # Legacy: SAVE_SNAPSHOT > 0
   save_type: "h5"  # Options: "vtk", "h5"
-  interval: 400       # Legacy: NT_SNAP
+  interval: 50       # Legacy: NT_SNAP
   high_resolution: false  # Legacy: SNAP_HIGH_RESOLUTION
   
   # snapshot field to save  
-  fields: ["displ_x","displ_y","displ_z","displ_norm"]
+  fields: ["displ_z"]
 
 # ==============================================================================
 # Output: Green's Tensor/Functions Database

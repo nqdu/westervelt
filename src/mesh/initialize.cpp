@@ -17,7 +17,7 @@ initialize(int nfaces_in)
 {
     using constants ::NGLLSF;
 
-    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+    dm_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Host);
 
     nfaces = nfaces_in;
     gll_nodes = dm_ptr->add<int>("gll_nodes", nfaces,NGLLSF);
@@ -57,8 +57,12 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
         keys[i] = FaceKey{material_of(ielem), ielem, i};
     }
 
-    // sort by physics 1, physics 2, ..., physics n, and then by element index
-    std::sort(keys.begin(), keys.end(), [](const FaceKey &a, const FaceKey &b) {
+    // sort by physics 1, physics 2, ..., physics n, and then by element index.
+    // stable, because one element may carry several faces of the same surface (a
+    // corner of a discontinuity box, say) and the key does not separate them: the
+    // solver re-sorts what the mesher wrote, so ties must keep the incoming order
+    // or the two would disagree on the face order the boundary field files use.
+    std::stable_sort(keys.begin(), keys.end(), [](const FaceKey &a, const FaceKey &b) {
         if(a.imat != b.imat) return a.imat < b.imat;
         return a.ielem < b.ielem;
     });
@@ -113,8 +117,90 @@ void BoundaryFaces::sort(const int *elem_counts, const int *elem_offset, int nph
 
 
 /**
+ * @brief allocate space for boundary nodes only on host
+ *
+ * @param npts_in # of nodes
+ */
+void BoundaryNodes::
+initialize(int npts_in)
+{
+    dm_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Host);
+
+    npts = npts_in;
+    nodes_id = dm_ptr->add<int>("nodes_id", npts, 2);
+}
+
+/**
+ * @brief sort by physics-based order: physics 1, physics 2, ..., physics n, and then by element index
+ * @param elem_counts elem counts for each material type
+ * @param elem_offset elem offset for each material type
+ * @param nphysics # of physics types
+ */
+void BoundaryNodes::sort(const int *elem_counts, const int *elem_offset, int nphysics)
+{
+    // classify an element into its physics/material batch: material m owns the
+    // contiguous range [elem_offset[m], elem_offset[m] + elem_counts[m]).
+    // Elements that match no batch (shouldn't happen for valid mesh data) sort
+    // last, after all real materials.
+    auto material_of = [&](int ielem) {
+        for(int m = 0; m < nphysics; ++m) {
+            if(ielem >= elem_offset[m] && ielem < elem_offset[m] + elem_counts[m]) {
+                return m;
+            }
+        }
+        std::string info = "Element " + std::to_string(ielem) + " does not belong to any material batch";
+        mpi::abort(info);
+        return nphysics; // unreachable: mpi::abort terminates; keeps the lambda well-defined
+    };
+
+    // sort key per node: (physics order, element index, original node index)
+    struct NodeKey { int imat, ielem, ipt; };
+    std::vector<NodeKey> keys(npts);
+    for(int i = 0; i < npts; ++i) {
+        const int ielem = nodes_id(i,0);
+        keys[i] = NodeKey{material_of(ielem), ielem, i};
+    }
+
+    // sort by physics 1, physics 2, ..., physics n, and then by element index
+    std::sort(keys.begin(), keys.end(), [](const NodeKey &a, const NodeKey &b) {
+        if(a.imat != b.imat) return a.imat < b.imat;
+        return a.ielem < b.ielem;
+    });
+
+    // create new array to hold sorted data
+    std::vector<int> sorted_nodes_id(npts * 2);
+    for(int i = 0; i < npts; ++i) {
+        const int original_index = keys[i].ipt;
+        sorted_nodes_id[i * 2 + 0] = nodes_id(original_index,0);
+        sorted_nodes_id[i * 2 + 1] = nodes_id(original_index,1);
+    }
+
+    // save node_ptr for each physics/material type, shape(nmaterials + 1), CSR
+    // index: material m's nodes are keys[node_ptr[m] .. node_ptr[m+1]). keys is
+    // sorted by (imat, ielem), so each material occupies one contiguous block;
+    // materials with zero nodes get a zero-width range (node_ptr[m] == node_ptr[m+1]).
+    node_ptr.assign(nphysics + 1, npts);
+    node_ptr[0] = 0;
+    int next_mat = 0;
+    for(int i = 0; i < npts; ++i) {
+        while(next_mat < keys[i].imat) {
+            node_ptr[next_mat + 1] = i;
+            ++next_mat;
+        }
+    }
+    while(next_mat < nphysics) {
+        node_ptr[next_mat + 1] = npts;
+        ++next_mat;
+    }
+
+    // copy to the original array
+    memcpy(nodes_id.data_handle(), sorted_nodes_id.data(), sizeof(int) * npts * 2);
+}
+
+
+/**
  * @brief allocate space for Coupling faces only on host
- * 
+ *
  * @param nfaces_in # of faces
  */
 void CouplingFaces::
@@ -123,7 +209,7 @@ initialize(int nfaces_in)
     using constants ::NGLLSF;
     nfaces = nfaces_in;
 
-    dm_ptr = std::make_unique<DataManager>(detail::MemorySpace::Host);
+    dm_ptr = std::make_unique<detail::DataManager>(detail::MemorySpace::Host);
 
     gll_nodes1 = dm_ptr->add<int>("gll_nodes1", nfaces,NGLLSF);
     face_ielem1 = dm_ptr->add<int>("face_ielem1", nfaces);
@@ -141,13 +227,13 @@ initialize(int nfaces_in)
  * @param nelmnts_in # of elements 
  */
 void Mesh:: 
-initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
+initialize(int nelmnts_in, const std::vector<MaterialBatch> &layout)
 {
     using namespace constants;
 
     // copy input variables
     nelmnts = nelmnts_in; 
-    physics_batches = layout;
+    material_batches = layout;
 
     // resize connectivity matrix and jacobian
     conn = this->add<int>("conn", nelmnts, NGLLEM);
@@ -155,7 +241,7 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
     jacodet = this->add<Real>("jacodet", nelmnts, NGLLEM);
 
     // element material type
-    elem_phy_type.resize(nelmnts);
+    elem_mat_type.resize(nelmnts);
     elem_mat_id.resize(nelmnts);
 
     // resize flags
@@ -169,21 +255,21 @@ initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout)
     skelcoord = this->add<double>("skelcoord", nelmnts, NCTRLEM, NDIM);
 
     // check if has material
-    int nmaterials = layout.size();
-    elem_offset.resize(nmaterials);
-    has_physics.resize(nmaterials);
-    elem_counts.resize(nmaterials);
-    for(int imat = 0; imat < nmaterials; imat ++) {
+    int nmats = layout.size();
+    elem_offset.resize(nmats);
+    has_material.resize(nmats);
+    elem_counts.resize(nmats);
+    for(int imat = 0; imat < nmats; imat ++) {
         elem_offset[imat] = layout[imat].start_index;
 
-        // get locally no of special elements
+        // get locally no. of special elements
         int nspec_mat = layout[imat].cnt_reg_mpi + layout[imat].cnt_reg_inner +
                            layout[imat].cnt_pml_mpi + layout[imat].cnt_pml_inner;
         
         // check globally if has this material
         int nspec_mat_glob = 0;
         mpi::allreduce(&nspec_mat,&nspec_mat_glob,1,MPI_SUM);
-        has_physics[imat] = (nspec_mat_glob > 0);
+        has_material[imat] = (nspec_mat_glob > 0);
 
         // store element counts
         elem_counts[imat] = nspec_mat;
@@ -310,7 +396,7 @@ build_global_connectivity(
     std::vector<int> global_id_lookup(ndof);
 
     // loop each material and fill in the global connectivity
-    const int nmaterials = physics_batches.size();
+    const int nmaterials = material_batches.size();
     std::vector<int> dof_per_mat(nmaterials + 1, 0);
     for(int im = 0; im < nmaterials; im ++) {
         int ndof_mat = this -> build_material_dof_table(im, global_id_lookup.data()); 
@@ -351,7 +437,7 @@ void Mesh::create_global_neighbor_info(
     g_nbr_ptr[0] = 0;
 
     // loop each material and fill in the global connectivity
-    const int nmaterials = physics_batches.size();
+    const int nmaterials = material_batches.size();
     std::vector<int> dof_per_mat(nmaterials + 1, 0);
     std::vector<int> global_id_lookup(ndof);
 

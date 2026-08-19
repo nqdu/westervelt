@@ -59,24 +59,35 @@ hid_t HDF5File::create_or_open_dataset(
  */
 void HDF5File::create_group(const std::string &group_name)
 {
+    // Track (and index) link creation order on every group. The VTKHDF
+    // PartitionedDataSetCollection reader iterates the Assembly group's links in
+    // HDF5 creation order (H5_INDEX_CRT_ORDER); without these flags the group has
+    // no creation-order index and H5Literate fails ("no creation order index to
+    // query"), which is what ParaView reports. Harmless for all other groups.
+    hid_t gcpl = H5Pcreate(H5P_GROUP_CREATE);
+    CHECK_HDF5_STATUS(H5Pset_link_creation_order(
+        gcpl, H5P_CRT_ORDER_TRACKED | H5P_CRT_ORDER_INDEXED));
+
 #ifdef H5_HAVE_PARALLEL
     // Parallel HDF5: all ranks can create groups
-    hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, gcpl, H5P_DEFAULT);
     CHECK_HDF5_STATUS(group);
     CHECK_HDF5_STATUS(H5Gclose(group));
 #else
     // Serial HDF5: only rank 0 creates groups
     int myrank;
     MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
-    
+
     if(myrank == 0) {
-        hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        hid_t group = H5Gcreate2(file_id, group_name.c_str(), H5P_DEFAULT, gcpl, H5P_DEFAULT);
         CHECK_HDF5_STATUS(group);
         CHECK_HDF5_STATUS(H5Gclose(group));
     }
-    
+
     MPI_Barrier(MPI_COMM_WORLD);
 #endif
+
+    CHECK_HDF5_STATUS(H5Pclose(gcpl));
 }
 
 void HDF5File::delete_group(const std::string &group_name)
@@ -433,7 +444,7 @@ get_slab_loc(
     MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
 
     // allocae space for shape at all procs
-    std::vector<size_t> shape_all(nprocs*ndims); // shape(nprocs,ndims)
+    std::vector<hsize_t> shape_all(nprocs*ndims); // shape(nprocs,ndims)
 
     // get shape of all procs
     const MPI_Datatype mysize_t = MPI_UINT64_T;
@@ -542,51 +553,80 @@ put_var_impl(const std::string &dataname,const void *data,
     CHECK_HDF5_STATUS(H5Dclose(dset));
     
 #else
-    // Serial HDF5 fallback: gather all data to rank 0, then write at once
-    
-    // Element size and number of elements per "row" (product of trailing dims)
+    // Serial HDF5 fallback: rank 0 writes everything, but without gathering the
+    // whole array into rank 0's memory. Instead loop over each rank, receive its
+    // slab, and write it directly to its hyperslab in the file.
+
     size_t elem_size = H5Tget_size(hdtype);
-    hsize_t row_elems = 1;
-    for(int i = 1; i < ndims; i++) {
-        row_elems *= glob_dims[i];
+
+    // number of bytes this rank contributes (0 for ranks excluded by writer_rank)
+    hsize_t local_nelems = 1;
+    for(int i = 0; i < ndims; i++) {
+        local_nelems *= count[i];
     }
+    size_t local_bytes = local_nelems * elem_size;
 
-    // count[0] is the number of rows this rank contributes
-    // (get_slab_loc already zeroes count[0] for non-writer ranks when writer_rank >= 0)
-    int local_nelems = (int)(count[0] * row_elems);
-    int local_bytes  = local_nelems * (int)elem_size;
-
-    // Gather the per-rank byte counts on rank 0
-    std::vector<int> recv_counts(nprocs, 0);
-    MPI_Gather(&local_bytes, 1, MPI_INT, recv_counts.data(), 1, MPI_INT, 0, MPI_COMM_WORLD);
-
-    // Compute displacements on rank 0
-    std::vector<int> displs(nprocs, 0);
-    int total_bytes = 0;
+    // rank 0 creates/opens the dataset
+    hid_t dset = H5I_INVALID_HID;
     if(myrank == 0) {
-        for(int i = 0; i < nprocs; i++) {
-            displs[i] = total_bytes;
-            total_bytes += recv_counts[i];
-        }
-    }
-
-    // Gather all data to rank 0
-    std::vector<char> recv_buffer;
-    if(myrank == 0) {
-        recv_buffer.resize(total_bytes);
-    }
-    MPI_Gatherv(data, local_bytes, MPI_BYTE,
-                recv_buffer.data(), recv_counts.data(), displs.data(), MPI_BYTE,
-                0, MPI_COMM_WORLD);
-
-    // Rank 0 creates/opens the dataset and writes
-    if(myrank == 0) {
-        hid_t dset = this->create_or_open_dataset(dataname, ndims, hdtype, glob_dims.data());
+        dset = this->create_or_open_dataset(dataname, ndims, hdtype, glob_dims.data());
         CHECK_HDF5_STATUS(dset);
+    }
 
-        herr_t st = H5Dwrite(dset, hdtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, recv_buffer.data());
-        CHECK_HDF5_STATUS(st);
+    // process each rank sequentially
+    for(int irank = 0; irank < nprocs; irank++) {
+        // skip ranks excluded by writer_rank
+        if(writer_rank >= 0 && irank != writer_rank) continue;
 
+        // rank irank (!=0) sends its slab (start/count from get_slab_loc, then data)
+        if(myrank == irank && irank != 0) {
+            MPI_Send(start, ndims, MPI_UINT64_T, 0, 2, MPI_COMM_WORLD);
+            MPI_Send(count, ndims, MPI_UINT64_T, 0, 3, MPI_COMM_WORLD);
+            MPI_Send(data, (int)local_bytes, MPI_BYTE, 0, 4, MPI_COMM_WORLD);
+        }
+
+        // rank 0 obtains this rank's slab and writes it
+        if(myrank == 0) {
+            hsize_t rank_start[H5S_MAX_RANK], rank_count[H5S_MAX_RANK];
+            const void *src;
+            std::vector<char> recv_buffer;
+
+            if(irank == 0) {
+                std::memcpy(rank_start, start, ndims * sizeof(hsize_t));
+                std::memcpy(rank_count, count, ndims * sizeof(hsize_t));
+                src = data;
+            } else {
+                MPI_Recv(rank_start, ndims, MPI_UINT64_T, irank, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                MPI_Recv(rank_count, ndims, MPI_UINT64_T, irank, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+
+                hsize_t rank_nelems = 1;
+                for(int i = 0; i < ndims; i++) {
+                    rank_nelems *= rank_count[i];
+                }
+                recv_buffer.resize(rank_nelems * elem_size);
+                MPI_Recv(recv_buffer.data(), (int)(rank_nelems * elem_size), MPI_BYTE,
+                         irank, 4, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                src = recv_buffer.data();
+            }
+
+            // select this rank's hyperslab and write it directly
+            hid_t fspace = H5Dget_space(dset);
+            H5Sselect_hyperslab(fspace, H5S_SELECT_SET, rank_start, NULL, rank_count, NULL);
+            hid_t mspace = H5Screate_simple(ndims, rank_count, NULL);
+
+            herr_t st = H5Dwrite(dset, hdtype, mspace, fspace, H5P_DEFAULT, src);
+            CHECK_HDF5_STATUS(st);
+
+            H5Sclose(mspace);
+            H5Sclose(fspace);
+        }
+
+        // synchronize before processing next rank
+        MPI_Barrier(MPI_COMM_WORLD);
+    }
+
+    // rank 0 closes the dataset
+    if(myrank == 0) {
         CHECK_HDF5_STATUS(H5Dclose(dset));
     }
 

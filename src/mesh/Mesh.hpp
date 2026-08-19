@@ -6,7 +6,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/misc/KDTree.hpp"
 
-#include "DataManager.hpp"
+#include "MemoryPool.hpp"
 #include <unordered_map>
 
 #include <vector>
@@ -43,15 +43,28 @@ struct BoundaryFaces {
     void sort(const int *elem_counts, const int *elem_offset, int nphysics);
 
 private:
-    std::unique_ptr<DataManager> dm_ptr;
-    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
+    std::unique_ptr<detail::DataManager> dm_ptr;
+    std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
+struct BoundaryNodes {
+    int npts = 0; // no. of nodes in this boundary
+    View<int,2> nodes_id; // node id for each physics type, shape(nnodes), ielem,igll3 = node_id(ipt,:) is the local gll index in the element
 
-enum class CouplingSurfaceType {
-    AC_EL = 0, // air/fluid-solid coupling
-    EL_EL = 1, // solid-solid coupling
-    COUNT=2
+    std::vector<int> node_ptr; // node id range: for physics i, [node_ptr[i],node_ptr[i+1])
+
+    // device mirrors
+    View<int,2> d_nodes_id; // node id for each physics type, shape(elemid,igll3), igll3 is the local gll index in the element
+
+    BoundaryNodes() : npts(0) {};
+    void initialize(int npts_in);
+    void to_device();
+
+    void sort(const int *elem_counts, const int *elem_offset, int nphysics);
+
+private:
+    std::unique_ptr<detail::DataManager> dm_ptr;
+    std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
 /**
@@ -86,11 +99,11 @@ struct CouplingFaces {
     void to_device();
 
 private:
-    std::unique_ptr<DataManager> dm_ptr; // DataManager for coupling face data
-    std::unique_ptr<DataManager> dm_dev_ptr; // DataManager for device data
+    std::unique_ptr<detail::DataManager> dm_ptr; // DataManager for coupling face data
+    std::unique_ptr<detail::DataManager> dm_dev_ptr; // DataManager for device data
 };
 
-struct PhysicsBatch {
+struct MaterialBatch {
     int start_index = 0; // Index in x_loc
     
     // The 4 Split Counts
@@ -115,13 +128,13 @@ public:
     Real EARTH_RADIUS;
 
     // element offset for each physics type
-    std::vector<PhysicsBatch> physics_batches; 
-    std::vector<int> elem_offset; // shape(nphysics), element offset for each physics type
-    std::vector<uint8_t> has_physics; // shape(nphysics)
-    std::vector<int> elem_counts;     // element counts for each physics type, shape(nphysics)
+    std::vector<MaterialBatch> material_batches; 
+    std::vector<int> elem_offset; // shape(MaterialType::SIZE), element offset for each material type
+    std::vector<uint8_t> has_material; // shape(MaterialType::SIZE), has_material[mat_type] = 1 if this material type is used in this mesh
+    std::vector<int> elem_counts;     // element counts for each material type, shape(MaterialType::SIZE)
 
     // Material flag
-    std::vector<int> elem_phy_type; // shape(nelmnts), physics type for each element
+    std::vector<int> elem_mat_type; // shape(nelmnts), material type for each element
     std::vector<int> elem_mat_id; // shape(nelmnts), material tag for each element
     std::vector<int> mat_id_list; // list of material ids used in this mesh
 
@@ -151,10 +164,6 @@ public:
     // sponge variables
     bool ENABLE_SPONGE;
 
-    // absorbing layer inner and outer boundary 
-    int npts_abs_inner,npts_abs_outer; // no. of pml nodes
-    View<int,2> abs_inner_nodes,abs_outer_nodes; // shape(npts,2)
-
     // skeleton coordiantes
     View<double,3> skelcoord; // control points, shape(nelemts,NCTRLEM,NDIM)
     // std::vector<double> skelcoord;// control points, shape(nelemts,NCTRLEM,NDIM)
@@ -164,11 +173,13 @@ public:
 
     // Boundary surfaces
     std::unordered_map<std::string,BoundaryFaces> boundary_surfaces; // boundary surfaces, key is surface name, value is boundary face info for this surface
-    
+
+    // Boundary nodes. Also holds the PML "abs_inner"/"abs_outer" node sets (ielem,igll3 pairs).
+    std::unordered_map<std::string,BoundaryNodes> boundary_nodes; // boundary nodes, key is boundary name, value is boundary node info for this boundary
+
     // coupling surfaces
-    std::array<CouplingFaces, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surfaces; // coupling surfaces for different coupling types, index by CouplingSurfaceType
-    const std::array<std::string, static_cast<size_t>(CouplingSurfaceType::COUNT)> coupling_surface_names = {"ac_el","el_el"};
-    
+    std::unordered_map<std::string,CouplingFaces> coupling_surfaces; // coupling surfaces, key is surface name, value is coupling face info for this surface
+
     // processor communication boundaries, csr matrix 
     int num_nbrs; // number of neighbor processors
     std::vector<int> nbr_ptr; // shape(num_nbrs+1), neighbor_ptr[i] is the starting index of neighbor i in neighbor_indices
@@ -183,11 +194,11 @@ public:
     // external code allocates through here
     template<typename T, typename... Extents>
     auto add(const std::string& name, Extents... exts) {
-        return dm_.add<T>(name, exts...);
+        return pool_.addHost<T>(name, exts...);
     }
 
     // functions
-    void initialize(int nelmnts_in, const std::vector<PhysicsBatch> &layout);
+    void initialize(int nelmnts_in, const std::vector<MaterialBatch> &layout);
     void initialize_abs(int nelmnts_abs_in,bool enable_pml,bool enable_taper);
 
     // functions to detect elemnts
@@ -221,6 +232,8 @@ public:
 
     // PML inner nodes
     void find_abs_inner_nodes();
+
+    void split_bdry_surface(const std::string &name, BoundaryFaces &bdry);
 
     // PML physical exterior boundary surface
     void prepare_pml_physical_bdry();
@@ -259,6 +272,9 @@ public:
     void write() const;
     void read();
 
+    // vtk writer
+    void write_surfaces_vtk(const std::string &vtkfile) const;
+
     void synchronize(Real* __restrict matrixin,int cols) const;
     void to_device();
 
@@ -267,8 +283,7 @@ private:
     void create_KDTree_();
 
     // DataManager for mesh data, to manage the memory on host and device
-    DataManager dm_ = DataManager(detail::MemorySpace::Host);
-    DataManager dm_dev_;
+    MemoryPool pool_;
 };
 
 } // end namespace WaveSem3D

@@ -2,7 +2,7 @@
 #define _WAVESEM_KERNELS_MXM_CUH
 
 #include "constants.hpp"
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 namespace WaveSem3D
 {

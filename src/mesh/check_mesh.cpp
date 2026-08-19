@@ -143,14 +143,34 @@ get_sknewness(const double *skel_elem)
 void Mesh:: 
 check_quality() const 
 {
+    using namespace constants;
     int myrank = mpi::rank();
     std::vector<double> aspect(nelmnts),skew(nelmnts);
 
     // now loop to find the aspect ratio
+    double cords[8][NDIM];
     double max_len,min_len;
     for(int ielem = 0; ielem < nelmnts; ielem ++){
-        aspect[ielem] = get_aspect_ratio(&skelcoord(ielem,0,0),max_len,min_len);
-        skew[ielem] = get_sknewness(&skelcoord(ielem,0,0));
+        // copy skeleton coordinates for this element
+        if(NCTRLEM == 8) {
+            std::memcpy(&cords[0][0], &skelcoord(ielem,0,0), sizeof(double) * 8 * NDIM);
+        }
+        else{
+            // now we're using 27 control points, we need to get the 8 corner points
+            for(int iz = 0; iz < NCTRL; iz+= NCTRL-1){
+            for(int iy = 0; iy < NCTRL; iy+= NCTRL-1){
+            for(int ix = 0; ix < NCTRL; ix+= NCTRL-1){
+                int ictr = iz * NCTRLSF + iy * NCTRL + ix;
+                int icor = (iz/(NCTRL-1)) * 4 + (iy/(NCTRL-1)) * 2 + (ix/(NCTRL-1));
+                for(int idim = 0; idim < NDIM; idim++){
+                    cords[icor][idim] = skelcoord(ielem,ictr,idim);
+                }
+            }}}
+        }
+
+
+        aspect[ielem] = get_aspect_ratio(&cords[0][0],max_len,min_len);
+        skew[ielem] = get_sknewness(&cords[0][0]);
     }
 
     // get max aspec ratio
@@ -188,8 +208,8 @@ check_quality() const
 
     if(myrank == 0){
         fmt::print("\nMesh Quality:\n");
-        fmt::print("Min/Max side Length: {} {}\n", min_len, max_len);
-        fmt::print("maximum aspect ratio : {}\n", max_asp);
+        fmt::print("Min/Max side Length: {:g} {:g}\n", min_len, max_len);
+        fmt::print("maximum aspect ratio : {:g}\n", max_asp);
         fmt::print("\nskewness histogram (0 good, 1 bad):\n");
         fmt::print("lower\t upper\t count\t percent\n");
         for(int i = 0;i< 20;i++){

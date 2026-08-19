@@ -15,23 +15,6 @@
 namespace WaveSem3D
 {
 
-struct NewmarkFluid: public NewmarkTimeScheme {
-    using NewmarkTimeScheme::NewmarkTimeScheme;
-
-    // memory variables in PML
-    View<Real,3> pml_grad_prev; // strain in PML, shape(nspec_abs,3,NGLLEM), Voigt notation
-    View<Real,4> pml_time_coef; // time coefficients for PML update, shape(nspec_abs,3,NDIM,NGLLEM)
-    View<Real,3> pml_M_rhs; // right hand side for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
-    View<Real,3> pml_M_rhs_prev; // right hand side for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
-
-    // attenuation memory variables
-    View<Real,2> mem_coef; // shape(NSLS,3)
-    View<Real,2> att_div_prev; // shape(nspec,NGLLEM)
-
-    void init_pml(int nspec_abs);
-    void init_att(int nspec);
-};
-
 class AcousticSolver
 {
 public:
@@ -53,16 +36,30 @@ public:
 
     // wavefield
     View<Real,1> chi,dchi,ddchi; // shape(ndof)
-    View<Real,3> displ; // shape(nspec,3,NGLLEM)
+    View<Real,3> displ; // shape(nspec,NDIM,NGLLEM)
     View<Real,1> rmassinv; // shape(ndof)
 
+    // taper matrix, empty without a sponge layer
+    View<Real,1> mask_taper; // shape(ndof)
+
     // events
-    int nevts = 0; // local number of events
-    View<int,1> evts_elemnts; // shape nevts
-    View<int,1> evts_displ_elemnts; // shape(nevts), if single force used, u = u_0 + F
-    View<Real,2> stf_func; // shape(nevts,nt)
+    int nevts = 0; // local number of physical events
+    // Time series per event: 1 without attenuation, NSLS+1 with, where row 0 is the
+    // raw stf S and row 1+p is G_p = exp(-w_p t)H*S. The compliance filter J varies
+    // over the source element, so its per-GLL-point form is rebuilt in the kernel
+    // from these NSLS+1 series and the material arrays rather than being tabulated
+    // per point. See setup_sources_receivers() and add_forward_source_visco_ac().
+    int nstf_src = 1;
+    View<int,1> evts_elemnts; // shape(nevts)
+    // shape(nevts), 1 for a force source, 0 for a pressure source. Only the
+    // pressure source is filtered by the compliance, so this selects the branch in
+    // add_forward_source_visco_ac(). A predicate, not an index -- hence one byte.
+    View<uint8_t,1> evts_is_force;
+    View<Real,3> stf_func; // shape(nevts,nstf_src,nt)
     View<Real,2> evts_terms; // shape(nevts,NGLLEM)
-    View<Real,3> evts_displ_terms; // adjoint source time function, shape(nevts,NDIM,nt)
+    // displacement source F, already divided by w_q*jacodet so that adding it to
+    // displ reproduces the point force exactly, shape(nevts,NDIM,N)
+    View<Real,3> evts_displ_terms;
 
     // recievers
     std::vector<std::string> recv_names; // receiver names, shape(nrecvs)
@@ -71,19 +68,53 @@ public:
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
     View<Real,3> stf_adj; // adjoint source time function, shape(nrecvs,NDIM,nt)
 
-    // attenuation memory variables
-    View<Real,4> att_mem_eps; // shape(nspec,NSLS,1,NGLLEM) divergence memory
+    // Attenuation memory variables g^p of CPML.pdf (7.11), ELEMENT-WISE. (7.12) alone
+    // would make them nodal -- it drives them with ddchi at unit coefficient, so g^p
+    // would be a C^0 field on the same dofs as chi -- but (8.17) drives the negative
+    // side of a wavefield discontinuity with chi..^- = chi..^+ + Dchi..Gamma, so g^p
+    // jumps across Gamma and cannot be stored per dof. Shape (nspec,NSLS,N), N padded
+    // on the device: this matches Dfactor_k(ispec,p,q) index for index, so
+    // compute_att_force_ac reads both with one triple, and one block per element with
+    // one thread per GLL point keeps every write private (no atomics).
+    View<Real,3> att_ddchi;   // shape(nspec,NSLS,N)
+    View<Real,3> att_ddchi_rhs; // rk only: d(g^p)/dt slot of y_rhs, same shape
+    View<Real,2> mem_coef; // shape(NSLS,3)
+    View<Real,2> h_mem_coef; // host mirror of mem_coef, read by compute_mass_matrix
+
+    // Wavefield injection, CPML.pdf (8.17). Both are keyed on the FACE, exactly like
+    // discontinuity_bc.u/a/traction, so the face loop reads them directly and conn_wd
+    // decodes them the same way the strain kernels do.
+    //
+    // mass_wd is the lumped mass weight at the interface points -- the diagonal of M^-
+    // in the -M^- Dchi..Gamma term of (8.17): kappa^-1 * jacodet * wgll3d for the fluid
+    // (rho * jacodet * wgll3d for the solid). With attenuation under Newmark the
+    // eliminated system (7.18) replaces M_U by M_U + Gamma M_R, so this carries the
+    // same weight compute_mass_matrix() assembles -- otherwise the injected
+    // acceleration and the mass it is later divided by would disagree.
+    View<Real,2> mass_wd;       // shape(nfaces,NGLLSF)
+    View<Real,3> ddchi_wd_prev; // shape(nfaces,NGLLSF,1), Dchi..Gamma at step n
+
+    // Previous step's acceleration, the chi..n that the g^p recurrence of CPML.pdf
+    // (7.15) needs. ddchi is the force accumulator during compute_forces and is
+    // overwritten by the mass inverse, so chi..n has to be parked here first.
+    // EMPTY unless the fluid attenuates -- nothing else reads it.
+    View<Real,1> ddchi_prev; // shape(ndof)
 
     // PML arrays
     View<Real,3> Rtrans; // shape(nspec_abs,NDIM/NDIM^3,NGLLEM) transformation matrix for strain/stress in PML
     View<Real,3> Rsum; // shape(nspec_abs,NDIM/NDIM^2,NGLLEM) sum of Rtrans for each component
     View<Real,3> pml_grad; // shape(nspec_abs,NDIM,NGLLEM) gradient of shape function in PML
-    View<Real,3> pml_mem_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
-    View<Real,3> pml_mem_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
-    View<Real,4> pml_BT; // B.T matrix for PML, shape(nspec_abs,NDIM,NDIM,NGLLEM) B[a,b] = jacomat[b,a] * jacodet * wgll3d
+    View<Real,3> pml_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
+    View<Real,3> pml_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
+    View<Real,3> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
+    View<Real,3> pml_N_rhs; // rk residual slot for the N memory variable, empty under Newmark
+    View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
 
     // Newmark arrays
-    std::unique_ptr<NewmarkFluid> nk_ptr;
+    std::unique_ptr<NewmarkTimeScheme> nk_ptr;
+
+    // RK arrays
+    std::unique_ptr<RKTimeScheme> rk_ptr;
 
     // seismograms
     View<Real,2> seismo_p; // shape(nt_seismo,nrecvs_loc)
@@ -92,6 +123,10 @@ public:
     // communication halos
     std::unique_ptr<PhysicsHalo> halo_ptr;
 
+
+    // boundary conditions
+    std::unique_ptr<BCManager> bc_ptr;
+
 private:
     const Mesh *mesh_ = nullptr;
     const MaterialFluid *mat_fluid_ = nullptr;
@@ -99,36 +134,27 @@ private:
     int elem_offset_ = 0; // element offset in this slice
     int cnt_reg_mpi_ = 0, cnt_pml_mpi_ = 0, cnt_reg_inner_ = 0, cnt_pml_inner_ = 0; // counts for mpi and inner elements
 
-    // host buffers for io
-    View<Real,1> h_chi_,h_dchi_,h_ddchi_;
-
-    // host buffer for strains
-    View<Real,3> h_displ_;
-
-    // host buffer for seismograms
-    View<Real,3> h_seismo_d_;
-    View<Real,2> h_seismo_p_;
-
     // scale factors, backup
     Real SCALE_RHO = 0.0, SCALE_MODULUS = 0.0;
 
     // pointers for checkpointing
-    int npts_abs_inner_ = 0;
-    View<int,1> abs_inner_nodes; // shape(npts_abs_inner)
-    View<Real,2> field_abs_inner; // shape(npts_abs_inner,3): one step's chi,dchi,ddchi
     std::unique_ptr<WavefieldIO> wfio_ptr;
 
-    // boundary conditions
-    std::unique_ptr<BCManager> bc_ptr;
-
-    // gpu mode
-    bool gpu_mode_ = false;
 
     // data manager for host/device transfer
-    DataManager dm_;
-    DataManager dm_host_;  // for pinned memory allocation
+    MemoryPool pool_;
 
 public:
+    // host buffers for io
+    View<Real,1> h_chi,h_dchi,h_ddchi;
+
+    // host buffer for strains
+    View<Real,3> h_displ;
+
+    // host buffer for seismograms
+    View<Real,3> h_seismo_d;
+    View<Real,2> h_seismo_p;
+
     // constructor
     AcousticSolver() = default;
 
@@ -159,7 +185,11 @@ public:
     void invert_mass_matrix();
 
     // iteration
-    void newmark(int iphase);
+    void newmark_update(int iphase);
+    void rk_update(int istage,int iphase,Real dt);
+
+    // damp the wavefield inside the sponge layer, no-op without one
+    void apply_sponge_taper();
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false);
@@ -170,6 +200,7 @@ public:
 
     //IO
     void write_snapshot(int it);
+    void sync_snapshot();
     void write_seismograms(int it) const;
     void read_adj_source();
 
@@ -177,10 +208,14 @@ public:
     void assemble_global_field(const std::string &name, Real *glob_field) const;
 
     // for save forward option
-    void read_subsample_field(int it);
-    void write_subsample_field(int it);
+    bool read_state(int it);
+    void write_state(int it);
     void write_final_slice() const;
     void read_final_slice();
+
+
+    // displ/
+    void compute_displ();
 
     // stability function
     Real check_stability() const;
@@ -197,19 +232,26 @@ private:
     void prepare_arrays();
     void prepare_seismograms();
     void prepare_pml_coefs();
+    void prepare_att_arrays();
     void prepare_boundary_conditions();
 
-    // prepare files for dumping/fetching forward wavefield
-    void prepare_checkpoint_files();
+    // lumped mass + previous-step jump at the injection interface, CPML.pdf (8.17);
+    // called from compute_mass_matrix() so the two weights cannot disagree
+    void prepare_discontinuity_mass_();
 
-    // transfer abs_inner data to global data
-    void trans_abs_inner_field(int it,const bool backward = false);
+    // sizes of the attenuation / PML blocks inside the rk state vector
+    // y = [chi,dchi,att_ddchi,pml_M,pml_N]; each is 0 when that feature is off
+    size_t rk_natt_() const;
+    size_t rk_npml_() const;
+
+    // prepare files for dumping/fetching forward wavefield
+    void prepare_checkpointing();
+
+    // transfer abs_inner data to/from global data
+    void trans_abs_inner_field(const bool read_abs);
 
     // add source
     void add_source_terms(Real t);
-
-    // displ/
-    void compute_displ();
 
     // host-device transfer for gpu solver
     void sync_host();

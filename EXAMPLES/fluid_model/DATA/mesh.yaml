@@ -34,8 +34,7 @@ layers:
 # ==============================================================================
 # Maps a Material Tag to a Physical Type
 materials:
-  - tag: 0
-    type: 1         # Mapped from legacy "1" (ac=0, solid=1, poro=2)
+  - type: 0         # Mapped from legacy "1" (ac=0, solid=1, poro=2)
 
 # ==============================================================================
 # Domain Partitioning
@@ -58,17 +57,15 @@ boundaries:
   abs_thickness:
     x: [2, 2]             # [min, max]
     y: [2, 2]
-    z: [2, 2]
+    z: [2, 0]
 
-# ==============================================================================
-# Wavefield Discontinuity (Optional)
-# ==============================================================================
-discontinuity:
-  enabled: false          # Was commented out in legacy
-  settings:
-    thickness:
+physical_groups:
+  discontinuity:
+    enabled: false
+    location: # distance from the edge to the discontinuity box, in number of elements
       x: [4, 4]
       y: [4, 4]
       z: [4, 4]
-    include_top: true
     extrapolation: false
+  prescribed_free_surface:
+    enabled: false

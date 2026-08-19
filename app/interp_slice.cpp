@@ -2,7 +2,7 @@
 #include "share/quadrature/PolyTools.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "tensor.hpp"
-#include "mesh/PhysicsType.hpp"
+#include "mesh/MaterialType.hpp"
 
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -42,7 +42,7 @@ int main(int argc,char *argv[]){
         exit(1);
     }
     int nprocs = 0, n = 0;
-    int nmat = static_cast<int>(PhysicsType::SIZE);
+    int nmat = static_cast<int>(MaterialType::SIZE);
     fio.read((char*)&nprocs,sizeof(int));
     fio.read((char*)&n,sizeof(int));
     std::vector<int> ielem_offset_store(nprocs*nmat*2);
@@ -74,21 +74,21 @@ int main(int argc,char *argv[]){
     std::vector<int> nspec_all(nprocs);
     if(name.find("Solid/") != std::string::npos){
         for(int iproc = 0; iproc < nprocs; iproc ++){
-            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(PhysicsType::SOLID),1);
+            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(MaterialType::SOLID),1);
         }
-        matid = static_cast<int>(PhysicsType::SOLID);
+        matid = static_cast<int>(MaterialType::SOLID);
     }
     else if(name.find("Fluid/") != std::string::npos){
         for(int iproc = 0; iproc < nprocs; iproc ++){
-            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(PhysicsType::FLUID),1);
+            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(MaterialType::FLUID),1);
         }
-        matid = static_cast<int>(PhysicsType::FLUID);
+        matid = static_cast<int>(MaterialType::FLUID);
     }
     else if (name.find("Porous/") != std::string::npos){
         for(int iproc = 0; iproc < nprocs; iproc ++){
-            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(PhysicsType::POROUS),1);
+            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(MaterialType::POROUS),1);
         }
-        matid = static_cast<int>(PhysicsType::POROUS);
+        matid = static_cast<int>(MaterialType::POROUS);
     }
     else {
         // sum everything

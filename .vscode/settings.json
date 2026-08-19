@@ -143,7 +143,17 @@
         "-Wall",
         "-DWAVESEM_DIM=3",
         "-DUSE_GPU",
+        "-DUSE_CURVSYS"
     ],
     "C_Cpp.doxygen.generateOnType":true,
-    "C_Cpp.doxygen.generatedStyle":"/**"
+    "C_Cpp.doxygen.generatedStyle": "/**",
+    "python-envs.defaultEnvManager": "ms-python.python:conda",
+    "python-envs.defaultPackageManager": "ms-python.python:conda",
+
+    // "terminal.integrated.profiles.linux": {
+    //     "bash": {
+    //         "path": "bash",
+    //         "args": ["-ic","source ${workspaceFolder}/.vscode/module_env && exec bash"]
+    //     },
+    // }
 }

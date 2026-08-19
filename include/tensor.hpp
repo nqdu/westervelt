@@ -89,10 +89,10 @@ View(T*, Indices...) -> View<T, sizeof...(Indices)>;
  * Extents are template arguments, not constructor arguments, so unlike View
  * they cannot be deduced via CTAD — always specify them explicitly.
  */
-template<typename T, std::size_t... Extents>
-class ViewFixed : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::size_t, Extents...>>>
+template<typename T, int... Extents>
+class ViewFixed : public detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<int, Extents...>>>
 {
-    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<std::size_t, Extents...>>>;
+    using Base = detail::ViewBase<mdspan_ns::mdspan<T, mdspan_ns::extents<int, Extents...>>>;
 
 public:
     using Base::Base;
@@ -185,19 +185,35 @@ void deep_copy2D(View<Dst, rank> dst, View<Src, rank> src, int64_t stream_id = -
     );
 }
 
-void memset_impl_(View<char,1> dst, int value,int64_t stream_id = -1);
+// Fill a contiguous 1-D view with `value`. The host path uses std::fill and the
+// device path thrust::fill; both live in DataManager.cpp, which is explicitly
+// instantiated there for the element types in use (float / double / int). Backs
+// the typed fill() below.
+template<typename T>
+void fill_impl_(View<T,1> dst, T value, int64_t stream_id = -1);
 
+// Prevent the value type from being deduced from the second argument, so T is
+// fixed by the destination view alone (e.g. fill(view_of_float, 0) works: the 0
+// converts to float instead of forcing T=int).
+template<typename T> struct no_deduce { using type = T; };
+template<typename T> using no_deduce_t = typename no_deduce<T>::type;
+
+/**
+ * @brief Set every element of `dst` to `value` (host or device memory).
+ *
+ * The host path uses std::fill and the device path thrust::fill. `value` is not
+ * a deduced argument, so its type follows the view's element type T.
+ */
 template<typename T, std::size_t rank>
-void memset(View<T, rank> dst, int value, int64_t stream_id = -1)
+void fill(View<T, rank> dst, no_deduce_t<T> value, int64_t stream_id = -1)
 {
     static_assert(!std::is_const_v<T>,
-                  "memset: destination view must be writable (non-const element type)");
+                  "fill: destination view must be writable (non-const element type)");
 
-    memset_impl_(
-        View<char,1>(reinterpret_cast<char*>(dst.data_handle()), dst.size() * sizeof(T)),
-        value,
-        stream_id
-    );
+    if (dst.size() == 0) return;
+
+    // flatten to a contiguous 1-D view and dispatch to the instantiated impl
+    fill_impl_<T>(View<T,1>(dst.data_handle(), dst.size()), value, stream_id);
 }
 
 } // namespace detail

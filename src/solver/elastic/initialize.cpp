@@ -4,8 +4,8 @@
 #include "share/io/hdf5io.hpp"
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
-
-#include "gpu/gpu.hpp"
+#include "mesh/MaterialType.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include "solver/utils/memory_variables.hpp"
 
@@ -26,29 +26,20 @@ void ElasticSolver::build(
 )
 {
     // assign pointers
-    int mat_type = static_cast<int>(PhysicsType::SOLID);
+    int mat_type = static_cast<int>(MaterialType::SOLID);
     mesh_ = mesh_in;
     mat_db_ = matdb_in;
-    mat_solid_ = dynamic_cast<const MaterialSolid*>(matdb_in->get(PhysicsType::SOLID));
+    mat_solid_ = dynamic_cast<const MaterialSolid*>(matdb_in->get(MaterialType::SOLID));
     param = param_in;
 
     // get gpu mode
     gpu_mode_ = gpu::GPU_MODE;
-    // set data manager to use GPU
-    if(gpu_mode_) {
-        dm_ = DataManager(detail::MemorySpace::Device);
-        dm_host_ = DataManager(detail::MemorySpace::Pinned);
-    }
-    else{
-        dm_ = DataManager(detail::MemorySpace::Host);
-        // no need to allocate pinned memory if not using GPU
-    }
 
     // check if gpu_mode
 
     // copy mesh info to this class
     nspec = mesh_->elem_counts[mat_type]; // elastic elements
-    auto layout = mesh_->physics_batches[mat_type];
+    auto layout = mesh_->material_batches[mat_type];
     elem_offset_ = layout.start_index;
     cnt_reg_mpi_ = layout.cnt_reg_mpi;
     cnt_pml_mpi_ = layout.cnt_pml_mpi;
@@ -61,12 +52,12 @@ void ElasticSolver::build(
     if(gpu_mode_) {
         N = gpu::NGLL3PAD;
     }
-    dof_lookup = dm_.add<int>("ElasticSolver/dof_lookup", mesh_->ndof);
-    conn = dm_.add<int>("ElasticSolver/conn", nspec, N);
-    detail::memset(conn,0);
+    dof_lookup = pool_.addDevice<int>("ElasticSolver/dof_lookup", mesh_->ndof);
+    conn = pool_.addDevice<int>("ElasticSolver/conn", nspec, N);
+    detail::fill(conn,0);
     if(gpu_mode_) {
-        h_dof_lookup = dm_host_.add<int>("ElasticSolver/h_dof_lookup", mesh_->ndof);
-        h_conn = dm_host_.add<int>("ElasticSolver/h_conn", nspec, constants::NGLLEM);
+        h_dof_lookup = pool_.addHost<int>("ElasticSolver/h_dof_lookup", mesh_->ndof);
+        h_conn = pool_.addHost<int>("ElasticSolver/h_conn", nspec, constants::NGLLEM);
     }
     else {
         // do not allocate host mirror if not using GPU
@@ -170,7 +161,7 @@ setup_sources_receivers(const SeisOBS &system)
     // get dt in physical unit
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
     Real dt = param.dt * scale_t;
-    const int mat_type = static_cast<int>(PhysicsType::SOLID);
+    const int mat_type = static_cast<int>(MaterialType::SOLID);
 
     // get local source count for the solid material
     nevts = system.get_local_evts_count(*mesh_, mat_type);
@@ -193,6 +184,9 @@ setup_sources_receivers(const SeisOBS &system)
     );
     param.t0 /= scale_t;
 
+    // sync
+    mpi::barrier_all();
+
     // check if (nevts_bak != nevts) {
     if(nevts_bak != nevts) {
         throw std::runtime_error("Error: nevts_bak != nevts");
@@ -205,10 +199,10 @@ setup_sources_receivers(const SeisOBS &system)
     }
 
     // copy to device
-    stf_func = dm_.add<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param.nt);
-    evts_terms = dm_.add<Real>("ElasticSolver/evts_terms", nevts, constants::NDIM, N);
-    evts_elemnts = dm_.add<int>("ElasticSolver/evts_elemnts", nevts);
-    detail::memset(evts_terms, 0);
+    stf_func = pool_.addDevice<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param.nt);
+    evts_terms = pool_.addDevice<Real>("ElasticSolver/evts_terms", nevts, constants::NDIM, N);
+    evts_elemnts = pool_.addDevice<int>("ElasticSolver/evts_elemnts", nevts);
+    detail::fill(evts_terms, 0);
     detail::deep_copy(stf_func, h_stf_func);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
@@ -222,14 +216,6 @@ setup_sources_receivers(const SeisOBS &system)
     auto recv_locs = View(h_recv_locs_vec.data(), nrecvs, constants::NDIM);
     auto h_recv_elemnts = View(h_recv_elemnts_vec.data(), nrecvs);
     auto h_recv_terms = View(h_recv_terms_vec.data(), nrecvs, constants::NGLLEM);
-    nrecvs = system.locate_receivers_in_material(
-        *mesh_,
-        mat_type,
-        h_recv_elemnts,
-        recv_names,
-        recv_locs,
-        h_recv_terms
-    );
     int nrecvs_bak = system.locate_receivers_in_material(
         *mesh_,
         mat_type,
@@ -244,21 +230,28 @@ setup_sources_receivers(const SeisOBS &system)
     }
     
     // copy to device
-    recv_terms = dm_.add<Real>("ElasticSolver/recv_terms", nrecvs, N);
-    detail::memset(recv_terms, 0);
+    recv_terms = pool_.addDevice<Real>("ElasticSolver/recv_terms", nrecvs, N);
+    detail::fill(recv_terms, 0);
     // recv_terms uses the padded row length N (NGLL3PAD) on device; copy as a
     // padded 2-D transfer like evts_terms above (plain deep_copy would demand
     // matching extents and fail against the packed host NGLLEM rows).
     detail::deep_copy2D(recv_terms, h_recv_terms);
-    recv_elemnts = dm_.add<int>("ElasticSolver/recv_elemnts", nrecvs);
+    recv_elemnts = pool_.addDevice<int>("ElasticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
+
+
+    // sync
+    mpi::barrier_all();
 }
 
+/**
+ * @brief Prepare checkpoint for forward/backward simulation, including creating the directory and opening the files
+ */
 void ElasticSolver::
-prepare_checkpoint_files()
+prepare_checkpointing()
 {
-    // do nothing if neither SAVE_FWD nor SAVE_ABS_FIELD is on
-    if(param.SAVE_FWD == false && param.SAVE_ABS_FIELD == false) {
+    // do nothing if no forward state is saved
+    if(param.SAVE_STATE == CheckpointOption::NONE) {
         return;
     }
 
@@ -282,60 +275,84 @@ prepare_checkpoint_files()
     }
     char order = (mode == 'w') ? 'F' : 'B';
 
+    // get no. of time steps to save
+    int nstage = 1;
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
+        nstage = rk_ptr->nstages;
+    }
+
     // when caching ABS field, we need to create the files
-    if(param.SAVE_ABS_FIELD) {
+    int phys_id = static_cast<int>(MaterialType::SOLID);
+    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
 
         // create interfaces
-        std::vector<int> h_abs_inner_nodes(mesh_->npts_abs_inner);
+        auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
         int npts_abs_inner = 0;
-        npts_abs_inner = 0;
-        for(int ipt = 0; ipt < mesh_->npts_abs_inner; ipt ++) {
-            int ielem = mesh_->abs_inner_nodes(ipt,0);
-            int igll3 = mesh_->abs_inner_nodes(ipt,1);
+        for(int ipt = 0; ipt < bdry_inner.npts; ipt ++) {
+            int ielem = bdry_inner.nodes_id(ipt,0);
             int ispec = ielem - elem_offset_;
             if(ispec < 0 || ispec >= nspec) {
                 continue; // not in this slice
             }
-            int inode = h_conn(ispec,igll3);
-            h_abs_inner_nodes[npts_abs_inner] = inode;
             npts_abs_inner += 1;
         }
-
-        // copy to device
-        npts_abs_inner_ = npts_abs_inner;
-        abs_inner_nodes = dm_.add<int>("ElasticSolver/abs_inner_nodes", npts_abs_inner);
-        detail::deep_copy(abs_inner_nodes, View(h_abs_inner_nodes.data(), npts_abs_inner));
-
-        field_abs_inner = dm_.add<Real>("ElasticSolver/field_abs_inner", npts_abs_inner, 3, NDIM); // one step: displ,veloc,accel
+        
+        // check if npts_abs_inner is correct
+        int npts_I_should = bdry_inner.node_ptr[phys_id+1] - bdry_inner.node_ptr[phys_id];
+        if(npts_abs_inner != npts_I_should) {
+            throw std::runtime_error(fmt::format(
+                "Error: npts_abs_inner = {}, but should be {}",
+                npts_abs_inner, npts_I_should
+            ));
+        }
 
         // filename. Collated layout: every step saved, read back to front.
-        std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_EL + ".bin";
+        std::string file = param.FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         int64_t item = npts_abs_inner * 3 * constants::NDIM; // per step: displ,veloc,accel
         // forward run writes it in time order; backward run reads it back to front
         
         wfio_ptr -> open(
             item,
             file.data(),
-            param.nt,
-            param.NT_SAMP,
+            param.nt * nstage,
+            param.NT_SAMP * nstage, // steps per block
             mode,
             0,   // collated
             order
         );
     }
-
-    // check SAVE_FWD case (decimated: one snapshot per NT_SAMP steps)
-    if(param.SAVE_FWD) {
+    else if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
         // initialize
+        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         wfio_ptr-> open(
             ndof * NDIM,
-            (param.FWD_TMP_DIR + IO::FWD_FIELD_EL).data(),
+            file.data(),
             param.nt,
             param.NT_SAMP,
             mode,
             1,   // decimated
             order
         );
+    }
+    else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
+        // write the whole state every NT_SAMP steps, not implemented yet. The buffer
+        // has to hold exactly what write_state/read_state move, so take the size from
+        // the same block list they walk rather than re-deriving it here.
+        size_t item = 0;
+        for(const auto &[ptr, len] : this->checkpoint_blocks()) item += len;
+        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
+        wfio_ptr-> open(
+            (int64_t)item,
+            file.data(),
+            param.nt,
+            param.NT_SAMP,
+            mode,
+            1,   // decimated
+            order
+        );
+    }
+    else {
+        throw std::runtime_error("Error: Unknown SAVE_STATE option");
     }
 }
 
@@ -359,19 +376,19 @@ initialize()
     // initialize params 
     param.initialize();
 
-    // create checkpoint files if required
-    this -> prepare_checkpoint_files();
-
     // prepare simulation arrays
     this -> prepare_arrays();
+
+    // create checkpoint files if required
+    this -> prepare_checkpointing();
 
     // read adjoint sources if adjoint simulation
     if(param.SIMU_TYPE == 'A') {
         this -> read_adj_source();
     }
 
-    // read final slice if backward simulation with SAVE_ABS_FIELD
-    if(param.SIMU_TYPE == 'B' && param.SAVE_ABS_FIELD) {
+    // read final slice if backward simulation reconstructs from the abs field
+    if(param.SIMU_TYPE == 'B' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> read_final_slice();
     }
 

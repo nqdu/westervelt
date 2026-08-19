@@ -1,5 +1,6 @@
 #ifndef _WAVESEM_IO_H
 #define _WAVESEM_IO_H
+
 #include <iostream>
 #include <fstream>
 #include <regex.h>
@@ -7,6 +8,8 @@
 #include <sstream>
 
 #include <unordered_set>
+#include <string>
+#include <vector>
 
 namespace WaveSem3D {
 
@@ -27,24 +30,8 @@ inline const std::string EXTERNAL_MESH_DIR = DATA_DIR + "/MESH/";
 inline const std::string DATABASE_FILE = OUTPUT_DIR + "/database.h5";
 inline const std::string MESH_FILE = OUTPUT_DIR + "/mesh.h5";
 
-// sensitivity kernel filenames
-inline const std::string FRECHET_FILE_EL = OUTPUT_DIR + "/frechet_el.h5";
-inline const std::string FRECHET_FILE_FL = OUTPUT_DIR + "/frechet_fl.h5";
-
-// seismogram h5 files
-inline const std::string SEISMO_H5_FILE = OUTPUT_DIR + "/seismograms.h5";
-inline const std::string SEISMO_ADJ_H5_FILE = OUTPUT_DIR + "/seismograms_adj.h5";
-
-// seismogram binary files
-inline const std::string SEISMO_BIN_FILE = OUTPUT_DIR + "/seismograms.bin";
-
-// forward wavefield files
-inline const std::string FWD_FIELD_EL = "forward_el.bin";
-inline const std::string FWD_FIELD_FL = "forward_fl.bin";
-
-// ABS cache file
-inline const std::string ABS_INNER_PREFIX_EL = "abs_el.";
-inline const std::string ABS_INNER_PREFIX_FL = "abs_fl.";
+// boundary condition filenames
+inline const std::string BCFIELD_DIR = "BC_FIELD/";
 
 const inline std::unordered_set<std::string> VALID_FIELD_NAMES = {
     "displ_x","displ_y","displ_z",
@@ -69,7 +56,10 @@ const inline std::unordered_set<std::string> VALID_MATERIAL_NAMES = {
         "c55", "c56",
         "c66",
         "Qk",
-        "Qm"
+        "Qm",
+        // heat, written by MaterialHeat only
+        "rhocv",
+        "kx", "ky", "kz"
     };
 
 // supported boundary condition types
@@ -81,6 +71,25 @@ const inline std::unordered_set<std::string> VALID_BC_NAMES = {
     "neumann",
     "robin",
 };
+
+// supported physics types, indexed by MaterialType
+const inline std::vector<std::string> PHYSICS_SUFFIX = {
+    "ac",
+    "el",
+    "poro"
+};
+
+const inline std::vector<std::string> PHYSICS_NAMES = {
+    "acoustic",
+    "elastic",
+    "poroelastic"
+};
+
+// Heat is not a MaterialType (it owns no elements, see mesh/MaterialType.hpp),
+// so it cannot be indexed out of the tables above. Its output filenames use
+// these standalone names instead.
+const inline std::string HEAT_SUFFIX = "heat";
+const inline std::string HEAT_NAME = "heat";
 
 
 // useful functions
@@ -211,6 +220,6 @@ bool sys_inquire(const std::string &filename);
 
 } // end IO
 
-} // end WaveSEM2D
+} // end WaveSEM3D
 
 #endif

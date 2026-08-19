@@ -10,6 +10,64 @@ namespace WaveSem3D
 {
 
 /**
+ * @brief convert the adjoint.save_state.type string to a CheckpointOption
+ *
+ * @param name       type string used in the parameter file
+ * @param ok         set to false if name is not a known type
+ * @return           corresponding CheckpointOption, NONE if unknown
+ */
+static CheckpointOption
+checkpoint_option_from_string(const std::string &name,bool &ok)
+{
+    ok = true;
+    if(name == "none") return CheckpointOption::NONE;
+    if(name == "subsample") return CheckpointOption::SUBSAMPLE;
+    if(name == "backward") return CheckpointOption::BACKWARD;
+    if(name == "checkpointing") return CheckpointOption::CKPOINTING;
+
+    ok = false;
+    return CheckpointOption::NONE;
+}
+
+/**
+ * @brief convert the simulation.time_scheme string to a TimeSchemeOption
+ *
+ * @param name       time scheme string used in the parameter file
+ * @param ok         set to false if name is not a known scheme
+ * @return           corresponding TimeSchemeOption, NEWMARK if unknown
+ */
+static TimeSchemeOption
+time_scheme_from_string(const std::string &name,bool &ok)
+{
+    ok = true;
+    if(name == "Newmark") return TimeSchemeOption::NEWMARK;
+    if(name == "RK") return TimeSchemeOption::RK;
+    if(name == "NewmarkImplicit") return TimeSchemeOption::NEWMARK_IMPLICIT;
+    if(name == "CrankNicolson") return TimeSchemeOption::CRANK_NICOLSON;
+
+    ok = false;
+    return TimeSchemeOption::NEWMARK;
+}
+
+/**
+ * @brief name of TIME_SCHEME, the inverse of time_scheme_from_string()
+ *
+ * Defined next to the parser so the two lists cannot drift. The strings are the
+ * ones the parameter file uses, so what a run prints can be pasted straight
+ * back into simulation.time_scheme.
+ */
+std::string SolverConfig::time_scheme_name() const
+{
+    switch(TIME_SCHEME) {
+        case TimeSchemeOption::NEWMARK:          return "Newmark";
+        case TimeSchemeOption::RK:               return "RK";
+        case TimeSchemeOption::NEWMARK_IMPLICIT: return "NewmarkImplicit";
+        case TimeSchemeOption::CRANK_NICOLSON:   return "CrankNicolson";
+        default:                                 return "unknown";
+    }
+}
+
+/**
  * @brief read paramters from parameter file, regex based
  * 
  * @param par_file parameter file
@@ -28,14 +86,11 @@ read()
         dt = simu_node["dt"].as<Real>();
         nt = simu_node["nstep"].as<int>();
         std::string time_scheme = simu_node["time_scheme"].as<std::string>();
-        if (time_scheme == "Newmark") {
-            TIME_SCHEME = 1;
-        }
-        else if (time_scheme == "RK") {
-            TIME_SCHEME = 2;
-        }
-        else {
-            fmt::print("Unknown time scheme {}, should be one of [Newmark, RK]!\n", time_scheme);
+        bool scheme_ok = true;
+        TIME_SCHEME = time_scheme_from_string(time_scheme,scheme_ok);
+        if(!scheme_ok) {
+            fmt::print("Unknown time scheme {}, should be one of "
+                       "[Newmark, RK, NewmarkImplicit, CrankNicolson]!\n", time_scheme);
             mpi::abort_rank(0);
         }
         NT_CHECK = simu_node["stability_check_interval"].as<int>();
@@ -93,20 +148,28 @@ read()
 
         // read adjoint parameters
         const auto &adj_node = config["adjoint"];
-        SAVE_FWD = adj_node["save_forward"]["enabled"].as<bool>();
-        if(SAVE_FWD) {
-            SAMP_SPP = adj_node["save_forward"]["points_per_period"].as<int>();
-            DUMP_F0 = adj_node["save_forward"]["kernel_f0"].as<Real>();
+        const auto &state_node = adj_node["save_state"];
+        std::string state_type = state_node["type"].as<std::string>();
+        bool type_ok = true;
+        SAVE_STATE = checkpoint_option_from_string(state_type,type_ok);
+        if(!type_ok) {
+            fmt::print("adjoint.save_state.type {} not recognized, should be one of "
+                       "[none,subsample,backward,checkpointing]!\n", state_type);
+            mpi::abort_rank(0);
         }
-        SAVE_ABS_FIELD = adj_node["backward_reconstruction"]["enabled"].as<bool>();
-        if(SAVE_FWD && SAVE_ABS_FIELD) {
-            fmt::print("You should NOT turn on both SAVE_FWD and SAVE_ABS_FIELD flag!\n");
-            exit(1);
+
+        // the remaining entries are only used by some of the types
+        if(SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+            SAMP_SPP = state_node["points_per_period"].as<int>();
+            DUMP_F0 = state_node["kernel_f0"].as<Real>();
+        }
+        else if(SAVE_STATE == CheckpointOption::BACKWARD ||
+                SAVE_STATE == CheckpointOption::CKPOINTING) {
+            NT_SAMP = state_node["nt_dump"].as<int>();
         }
         FWD_TMP_DIR = IO::OUTPUT_DIR + "/TMP/";
-
-        if(SAVE_ABS_FIELD) {
-            NT_SAMP = adj_node["backward_reconstruction"]["nt_dump"].as<int>();
+        if(state_node["tmp_dir"].IsDefined()) {
+            FWD_TMP_DIR = state_node["tmp_dir"].as<std::string>();
         }
 
         // get units 
@@ -114,20 +177,24 @@ read()
         SCALE_FORCE = scale_node["force"].as<Real>();
     }
 
-    // broadcast
+    // broadcast, the enums go through an int since MPI has no enum type
+    int save_state_id = static_cast<int>(SAVE_STATE);
+    int time_scheme_id = static_cast<int>(TIME_SCHEME);
     mpi::bcast_from_root(
         mpi::GLOB_COMM,dt,nt,
         SAVE_SEISMO_DISPL,SAVE_SEISMO_ACCEL,
         SAVE_SEISMO_VELOC,SAVE_SEISMO_PRESSURE,
         SAVE_SEISMO_STRAIN,
-        NT_CHECK,PRINT_STF,SAVE_FWD,
-        NT_SAMP, SAVE_ABS_FIELD,
+        NT_CHECK,PRINT_STF,save_state_id,
+        NT_SAMP,
         SAMP_SPP,SAVE_SNAPSHOT,NT_SNAP,
         NT_SEISMO,SEISMO_FORMAT_AS_H5,
-        TIME_SCHEME,DUMP_F0,
+        time_scheme_id,DUMP_F0,
         SNAPSHOT_HIGH_RESOLUTION,
         SAVE_SNAP_AS_VTK
     );
+    SAVE_STATE = static_cast<CheckpointOption>(save_state_id);
+    TIME_SCHEME = static_cast<TimeSchemeOption>(time_scheme_id);
 
     mpi::bcast(FWD_TMP_DIR);
 
@@ -191,15 +258,22 @@ check()  const
         mpi::abort(info);
     }
 
-    // make sure SAVE_FWD and SAVE_ABS_FIELD are not both true
-    if(SAVE_FWD && SAVE_ABS_FIELD) {
-        std::string info = "Both adjoint.save_forward.enabled and adjoint.backward_reconstruction.enabled are true, only one of them should be true!\n";
+    // the solvers only dispatch on NEWMARK/RK, anything else would be silently
+    // treated as RK
+    if(TIME_SCHEME != TimeSchemeOption::NEWMARK && TIME_SCHEME != TimeSchemeOption::RK) {
+        std::string info = "simulation.time_scheme should be one of [Newmark, RK], "
+                           "the implicit schemes are not wired into the solvers yet!\n";
         mpi::abort(info);
     }
 
-    if(SAVE_ABS_FIELD) {
+    if(SAVE_STATE == CheckpointOption::CKPOINTING) {
+        std::string info = "adjoint.save_state.type = checkpointing is not implemented yet!\n";
+        mpi::abort(info);
+    }
+
+    if(SAVE_STATE == CheckpointOption::BACKWARD) {
         if(NT_SAMP <= 0) {
-            std::string info = "adjoint.backward_reconstruction.nt_dump = " + std::to_string(NT_SAMP) + " should be positive when adjoint.backward_reconstruction.enabled is true!\n";
+            std::string info = "adjoint.save_state.nt_dump = " + std::to_string(NT_SAMP) + " should be positive when adjoint.save_state.type = backward!\n";
             mpi::abort(info);
         }
     }
@@ -234,7 +308,7 @@ initialize()
     int myrank = mpi::rank();
 
     // recompute NT_SAMP if required
-    if(SAVE_FWD){
+    if(SAVE_STATE == CheckpointOption::SUBSAMPLE){
         // determine NT_SAMP if required
         if(NT_SAMP == 0){
             this -> compute_ntsamp();

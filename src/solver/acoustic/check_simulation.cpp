@@ -1,4 +1,5 @@
 #include "solver/acoustic/AcousticSolver.hpp"
+#include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
 
@@ -16,7 +17,8 @@ check_stability() const
 {
     // find max norm of ddchi (second derivative of pressure potential)
     Real maxnorm = kernels::get_field_abs_max(
-        View(ddchi.data_handle(), ddchi.size())
+        View(ddchi.data_handle(), ddchi.size()),
+        gpu::GPU_MODE
     );
 
     Real maxnorm_global;

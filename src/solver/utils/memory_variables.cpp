@@ -100,14 +100,14 @@ compute_pml_spatial_coefs(int iel_abs,const MaterialDatabase &db,Real *pml_cfs)
     // compute coefs
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
         std::array<double,NDIM> cf1 = {
-            1. / db.pml_kappa(iel_abs,0,igll3),
-            1. / db.pml_kappa(iel_abs,1,igll3),
-            1. / db.pml_kappa(iel_abs,2,igll3)
+            db.Rsum(iel_abs,0,igll3),
+            db.Rsum(iel_abs,1,igll3),
+            db.Rsum(iel_abs,2,igll3)
         };
         std::array<double,NDIM> cf2 = {
-            (db.pml_alpha(iel_abs,0,igll3) - db.pml_beta(iel_abs,0,igll3)) / db.pml_kappa(iel_abs,0,igll3),
-            (db.pml_alpha(iel_abs,1,igll3) - db.pml_beta(iel_abs,1,igll3)) / db.pml_kappa(iel_abs,1,igll3),
-            (db.pml_alpha(iel_abs,2,igll3) - db.pml_beta(iel_abs,2,igll3)) / db.pml_kappa(iel_abs,2,igll3)
+            (db.Rtrans(iel_abs,0,igll3)),
+            (db.Rtrans(iel_abs,1,igll3)),
+            (db.Rtrans(iel_abs,2,igll3))
         };
 
         // coef(i,0) = 1 / kappa_i  coef(i,1) = (alpha_i - beta_i) / kappa_i

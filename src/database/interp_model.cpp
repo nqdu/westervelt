@@ -114,6 +114,12 @@ read_tomo_header(
 
         // close file
         infile.close();
+
+        // print info
+        fmt::print("file header info:\n");
+        fmt::print("    nx = {}, ny = {}, nz = {}, has_q = {}\n",nx,ny,nz,has_q);
+        fmt::print("    xmin = {}, xmax = {}, ymin = {}, ymax = {}, zmin = {}, zmax = {}\n",xmin,xmax,ymin,ymax,zmin,zmax);
+        fmt::print("");
     }
 
     mpi::bcast_from_root(mpi::GLOB_COMM,xmin,xmax,ymin,
@@ -217,11 +223,14 @@ interp_acoustic_model(const std::string &tomo_file,
     row_minmax(0, rho_min, rho_max);
     double Qk_min= 9999.,Qk_max = 9999.;
     if(has_q && mat.ATTENUATION){
-        row_minmax(3, Qk_min, Qk_max);
+        // row 2, not 3: the fluid file is (rho, vp, Qk) so npars = 2 + has_q.
+        // Row 3 is the SOLID layout (rho, vp, vs, Qk, Qm) and reads one row past
+        // the end of model, whose garbage then clamps Qk through set_params below.
+        row_minmax(2, Qk_min, Qk_max);
     }
 
     // now loop each element 
-    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::FLUID)];
+    const int offset = mesh.elem_offset[static_cast<int>(MaterialType::FLUID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_ac = ielem - offset;
@@ -264,13 +273,112 @@ interp_acoustic_model(const std::string &tomo_file,
 }
 
 /**
+ * @brief read a heat tomography model and interpolate over specific elements
+ *
+ * File layout, one ".heat" sibling per mechanical tomography file:
+ *
+ *     xmin xmax ymin ymax zmin zmax
+ *     nx ny nz
+ *     3  aniso_k                     <- tag 3 = heat, aniso_k = 0/1
+ *     x y z  rhocv  k                (aniso_k = 0)
+ *     x y z  rhocv  kx ky kz         (aniso_k = 1)
+ *
+ * rhocv is the volumetric heat capacity rho*cv (J/m^3/K) given directly rather
+ * than as rho and cv separately: when heat is used as a smoothing operator it is
+ * a fictitious weight (rhocv = 1, k = sigma^2/2 gives a Gaussian of width sigma),
+ * not a physical density, so inheriting the mechanical rho would be wrong.
+ *
+ * Heat arrays span every element, so they are indexed by the global local
+ * element id with no material offset.
+ *
+ * @param tomo_file path to the heat tomography model
+ * @param mesh Mesh class
+ * @param mat heat material to fill
+ * @param interp_this_elem if true, interpolate on this element
+ */
+static void
+interp_heat_model(const std::string &tomo_file,
+                  const Mesh &mesh,
+                  MaterialHeat &mat,
+                  const bool * interp_this_elem)
+{
+    double xmin,xmax,ymin,ymax,zmin,zmax;
+    int nx,ny,nz,aniso_k;
+
+    // read meta data and compute coordinate system
+    read_tomo_header(tomo_file,mesh.SCALE_LENGTH,xmin,xmax,ymin,ymax,zmin,zmax,nx,ny,nz,aniso_k);
+
+    // compute coordinates
+    std::vector<double> cordx(nx),cordy(ny),cordz(nz);
+    for(int ix = 0; ix < nx; ix++) cordx[ix] = xmin + (xmax - xmin) /(nx-1) * ix;
+    for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
+    for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
+
+    // allocate space for tomo model: rhocv + (1 or 3) conductivity components
+    const int nk = aniso_k ? 3 : 1;
+    int size = nz * ny * nx;
+    int npars = 1 + nk;
+    std::vector<double> model(npars*size);
+    read_model_tomo(tomo_file,npars,size,model.data());
+
+    // get min and max params, to clamp the interpolant the same way the
+    // mechanical models do
+    auto row_minmax = [&](int row, double &vmin, double &vmax) {
+        vmin = std::numeric_limits<double>::infinity();
+        vmax = -std::numeric_limits<double>::infinity();
+        for(int idx = 0; idx < size; idx ++) {
+            double v = model[row * size + idx];
+            vmin = std::min(vmin, v);
+            vmax = std::max(vmax, v);
+        }
+    };
+
+    double rhocv_min, rhocv_max;
+    row_minmax(0, rhocv_min, rhocv_max);
+    double k_min[3], k_max[3];
+    for(int d = 0; d < nk; d ++) {
+        row_minmax(1 + d, k_min[d], k_max[d]);
+    }
+
+    // now loop each element
+    for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
+        if(interp_this_elem[ielem] == false) continue;
+        for(int igll3 = 0; igll3 < constants::NGLLEM; igll3 ++){
+            int inode = mesh.conn(ielem,igll3);
+            Real x = mesh.globcoord(inode,0), y = mesh.globcoord(inode,1);
+            Real z = mesh.globcoord(inode,2);
+
+            double rhocv = trilinear_interp(
+                model.data() + 0 * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,
+                x,y,z
+            );
+            mat.Cvxrho(ielem,igll3) = set_params(rhocv,rhocv_min,rhocv_max);
+
+            for(int d = 0; d < constants::NDIM; d ++) {
+                // isotropic files carry one column, reused on all three axes
+                const int row = aniso_k ? d : 0;
+                double kd = trilinear_interp(
+                    model.data() + (1 + row) * size,
+                    cordx.data(),cordy.data(),cordz.data(),
+                    nx,ny,nz,
+                    x,y,z
+                );
+                mat.xkappa_T(ielem,d,igll3) = set_params(kd,k_min[row],k_max[row]);
+            }
+        }
+    }
+}
+
+/**
  * @brief read elastic isotropic tomography model and interpolate over specific elements
- * 
+ *
  * @param tomo_file path to tomography model
  * @param mesh Mesh class
- * @param interp_this_elem if true, interpolate on this element 
+ * @param interp_this_elem if true, interpolate on this element
  */
-static void 
+static void
 interp_iso_model(
     const std::string &tomo_file,
     const Mesh &mesh,
@@ -322,7 +430,7 @@ interp_iso_model(
     }
     
     // now loop each element 
-    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::SOLID)];
+    const int offset = mesh.elem_offset[static_cast<int>(MaterialType::SOLID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_el =  ielem - offset;
@@ -430,14 +538,17 @@ interp_aniso_model(
     std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
-    // model limit
+    // model limit. read_model_tomo stores parameter-major, model[ipar*size + idx],
+    // the same layout interp_iso_model's row_minmax walks -- NOT interleaved per
+    // grid point, which would mix distinct parameters into one min/max pair and
+    // hand set_params clamp bounds spanning e.g. rho together with c11 and c22.
     std::vector<double> limit_vec(npars*2);
     auto limit = View(limit_vec.data(),npars,2);
     for(int i = 0; i < npars; i ++) {
         double vmin = std::numeric_limits<double>::infinity();
         double vmax = -std::numeric_limits<double>::infinity();
         for(int idx = 0; idx < size; idx ++) {
-            double v = model[i + idx * npars];
+            double v = model[i * size + idx];
             vmin = std::min(vmin, v);
             vmax = std::max(vmax, v);
         }
@@ -447,7 +558,7 @@ interp_aniso_model(
     
     // now loop each element
     Real c21[21]; 
-    const int offset = mesh.elem_offset[static_cast<int>(PhysicsType::SOLID)];
+    const int offset = mesh.elem_offset[static_cast<int>(MaterialType::SOLID)];
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         if(interp_this_elem[ielem] == false) continue;
         int ispec_el = ielem - offset;
@@ -505,7 +616,30 @@ interp_aniso_model(
 }
 
 /**
- * @brief compute global attenuation reference model based on mesh properties
+ * @brief absorption band to fall back on when the config gives no freq_range
+ *
+ * Anchored at the shortest period the mesh resolves and widened downwards by as
+ * many decades as nsls mechanisms can cover at a useful accuracy.
+ */
+static void
+default_att_band(double min_period,int nsls,Real &fmin,Real &fmax)
+{
+    const double theta[5] = {0.0, 0.75, 1.75, 2.25, 2.85};
+    const double decades = (nsls <= 5) ? theta[nsls - 1]
+                                       : theta[4] + 0.7 * (nsls - 5);
+
+    min_period *= 0.99;
+    fmax = static_cast<Real>(1.0 / min_period);
+    fmin = static_cast<Real>(fmax / std::pow(10.0, decades));
+}
+
+/**
+ * @brief fit the reference SLS model of every attenuating material
+ *
+ * Each material is fitted over its own band (fmin_att, fmax_att) with its own
+ * number of mechanisms, so solid and fluid may end up with different models.
+ * Materials left without a band fall back to one derived from the mesh.
+ *
  * @param mesh Mesh class
  */
 void MaterialDatabase::
@@ -543,39 +677,36 @@ compute_global_att_ref(const Mesh &mesh)
     dmax = dmax / percent / NGLL * mesh.SCALE_LENGTH;
     Real min_period = dmax / vpmin * 5;
 
-    // get sls ref model
-    get_sls_ref_model(
-        min_period,
-        NSLS,
-        tau_ref_sls.data(),
-        w_sls.data()
+    this -> for_each_att_material(
+        [&](auto &mat) {
+            if(!(mat.fmin_att > 0) || !(mat.fmax_att >= mat.fmin_att)) {
+                default_att_band(min_period, mat.nsls_att,
+                                 mat.fmin_att, mat.fmax_att);
+            }
+            get_sls_ref_model(mat.fmin_att, mat.fmax_att, mat.nsls_att,
+                              mat.tau_ref_sls.data(), mat.w_sls.data());
+        }
     );
 }
 
 /**
- * @brief create attenuation arrays for all materials in the database, based on the global reference SLS model
+ * @brief create attenuation arrays for all materials in the database, based on the reference SLS model each one holds
  */
 void MaterialDatabase::
 create_attenuation_arrays()
 {
-    for(auto &item : map_){
-        int mat_id = item.first;
-        if(mat_id == static_cast<int>(PhysicsType::SOLID) ){
-            auto mat_elastic = dynamic_cast<MaterialSolid*>(item.second.get());
+    for(int mat_id = 0; mat_id < NMAT_MAX; mat_id ++){
+        if(map_[mat_id] == nullptr) continue;
+        if(mat_id == static_cast<int>(MaterialType::SOLID) ){
+            auto mat_elastic = dynamic_cast<MaterialSolid*>(map_[mat_id].get());
             if(mat_elastic -> ATTENUATION){
-                mat_elastic -> compute_att_model(
-                    tau_ref_sls.data(),
-                    w_sls.data()
-                );
+                mat_elastic -> compute_att_model();
             }
         }
-        else if(mat_id == static_cast<int>(PhysicsType::FLUID) ){
-            auto mat_fluid = dynamic_cast<MaterialFluid*>(item.second.get());
+        else if(mat_id == static_cast<int>(MaterialType::FLUID) ){
+            auto mat_fluid = dynamic_cast<MaterialFluid*>(map_[mat_id].get());
             if(mat_fluid -> ATTENUATION){
-                mat_fluid -> compute_att_model(
-                    tau_ref_sls.data(),
-                    w_sls.data()
-                );
+                mat_fluid -> compute_att_model();
             }
         }
         else {
@@ -609,7 +740,7 @@ interp_from_external_file(
         interp_acoustic_model(
             filename,
             mesh,
-            *static_cast<MaterialFluid*>(get(PhysicsType::FLUID)),
+            *static_cast<MaterialFluid*>(get(MaterialType::FLUID)),
             interp_me
         );
     }
@@ -617,12 +748,12 @@ interp_from_external_file(
         interp_iso_model(
             filename,
             mesh,
-            *static_cast<MaterialSolid*>(get(PhysicsType::SOLID)),
+            *static_cast<MaterialSolid*>(get(MaterialType::SOLID)),
             interp_me
         );
     }
     else if(intp_flag == 2) { // anisotropic elastic
-        auto mat = static_cast<MaterialSolid*>(get(PhysicsType::SOLID));
+        auto mat = static_cast<MaterialSolid*>(get(MaterialType::SOLID));
         interp_aniso_model(
             filename,
             mesh,
@@ -636,6 +767,32 @@ interp_from_external_file(
     else {
         throw std::runtime_error("MaterialDatabase::interp_from_external_file error: unsupported intp_flag " + std::to_string(intp_flag));
     }
+}
+
+/**
+ * @brief interpolate heat properties from one ".heat" tomography file
+ * @param mesh Mesh class
+ * @param filename heat tomography file
+ * @param interp_me shape(nelmnts), if true, interpolate on this element
+ */
+void MaterialDatabase::
+interp_heat_from_external_file(
+    const Mesh &mesh,
+    const std::string &filename,
+    const bool* interp_me
+)
+{
+    if(heat_ == nullptr) {
+        throw std::runtime_error(
+            "MaterialDatabase::interp_heat_from_external_file error: no heat material"
+        );
+    }
+
+    if(mpi::rank() == 0){
+        fmt::print("\ninterpolating heat properties from file: {} ...\n",filename);
+    }
+
+    interp_heat_model(filename, mesh, *heat_, interp_me);
 }
 
 } // namespace WaveSem3D

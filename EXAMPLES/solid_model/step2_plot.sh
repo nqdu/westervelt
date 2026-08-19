@@ -62,6 +62,12 @@ gmt grdimage out_pml.grd  $bounds $proj -Cout1.cpt -E200
 cat DATA/source.in | grep 'xs' | awk '{print $1,$3}' | gmt plot -Sa0.5c -Gyellow
 cat DATA/receivers.in | grep -v '#' | awk '{print $3,$5}' | gmt plot -St0.5c -Gred
 #gmt grdcontour out_veloc.grd  $bounds $proj -W0.5p,black -C0.05 -A0.05
+gmt plot -W1p,black  << EOF
+-43.75 0 
+-43.75 -93.75
+43.75 -93.75
+43.75 0
+EOF
 gmt colorbar -Cout1.cpt $bounds $proj -Bxaf
 
 #gmt plot OUTPUT_FILES/sources.dat -Sa0.5c -Gyellow

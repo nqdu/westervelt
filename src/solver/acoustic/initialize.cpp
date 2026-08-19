@@ -5,7 +5,7 @@
 #include "share/io/IO.hpp"
 #include "mesh/SeisOBS.hpp"
 
-#include "gpu/gpu.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include "solver/utils/memory_variables.hpp"
 
@@ -16,24 +16,6 @@
 #include <vector>
 
 namespace WaveSem3D {
-
-namespace {
-
-void ensure_newmark_only(const SolverConfig &param, const char *where)
-{
-    if(param.TIME_SCHEME == 1) {
-        return;
-    }
-
-    throw std::runtime_error(
-        std::string("AcousticSolver supports Newmark only (TIME_SCHEME==1). ")
-        + where
-        + " received TIME_SCHEME="
-        + std::to_string(param.TIME_SCHEME)
-    );
-}
-
-} // namespace
 
 /**
  * @brief  build AcousticSolver class, assign pointers and copy mesh info
@@ -47,8 +29,6 @@ void AcousticSolver::build(
     const SolverConfig &param_in
 )
 {
-    ensure_newmark_only(param_in, "AcousticSolver::build");
-
     if(mesh_in == nullptr) {
         throw std::invalid_argument("AcousticSolver::build received null mesh");
     }
@@ -57,30 +37,18 @@ void AcousticSolver::build(
     }
 
     // assign pointers
-    int mat_type = static_cast<int>(PhysicsType::FLUID);
+    int mat_type = static_cast<int>(MaterialType::FLUID);
     mesh_ = mesh_in;
     mat_db_ = matdb_in;
-    mat_fluid_ = dynamic_cast<const MaterialFluid*>(matdb_in->get(PhysicsType::FLUID));
+    mat_fluid_ = dynamic_cast<const MaterialFluid*>(matdb_in->get(MaterialType::FLUID));
     if(mat_fluid_ == nullptr) {
         throw std::runtime_error("AcousticSolver::build could not access fluid material properties");
     }
     param = param_in;
 
-    // get gpu mode
-    gpu_mode_ = gpu::GPU_MODE;
-    // set data manager to use GPU
-    if(gpu_mode_) {
-        dm_ = DataManager(detail::MemorySpace::Device);
-        dm_host_ = DataManager(detail::MemorySpace::Pinned);
-    }
-    else{
-        dm_ = DataManager(detail::MemorySpace::Host);
-        // no need to allocate pinned memory if not using GPU
-    }
-
     // copy mesh info to this class
     nspec = mesh_->elem_counts[mat_type]; // fluid elements
-    auto layout = mesh_->physics_batches[mat_type];
+    auto layout = mesh_->material_batches[mat_type];
     elem_offset_ = layout.start_index;
     cnt_reg_mpi_ = layout.cnt_reg_mpi;
     cnt_pml_mpi_ = layout.cnt_pml_mpi;
@@ -90,15 +58,15 @@ void AcousticSolver::build(
 
     // allocate space for dof_lookup and conn
     int N = constants::NGLLEM;
-    if(gpu_mode_) {
+    if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
-    dof_lookup = dm_.add<int>("AcousticSolver/dof_lookup", mesh_->ndof);
-    conn = dm_.add<int>("AcousticSolver/conn", nspec, N);
-    detail::memset(conn,0);
-    if(gpu_mode_) {
-        h_dof_lookup = dm_host_.add<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
-        h_conn = dm_host_.add<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
+    dof_lookup = pool_.addDevice<int>("AcousticSolver/dof_lookup", mesh_->ndof);
+    conn = pool_.addDevice<int>("AcousticSolver/conn", nspec, N);
+    detail::fill(conn,0);
+    if(gpu::GPU_MODE) {
+        h_dof_lookup = pool_.addHost<int>("AcousticSolver/h_dof_lookup", mesh_->ndof);
+        h_conn = pool_.addHost<int>("AcousticSolver/h_conn", nspec, constants::NGLLEM);
     }
     else {
         // do not allocate host mirror if not using GPU
@@ -190,6 +158,31 @@ check_simu_parameters() const
 
 namespace {
 
+/**
+ * @brief load vector of a single force in the fluid, the weak form of div(f delta).
+ *
+ * NOT a point delta -- that is the pressure source, which scatters the interpolant
+ * itself. A force enters the potential formulation inside the divergence, as the F of
+ * CPML.pdf (7.4): div(rho^-1 grad chi + F) with F = f delta(x - x_s). So what is
+ * assembled here is
+ *
+ *     (div(f delta), phi_i) = -(f delta, grad phi_i) = -f . grad(phi_i)(x_s),
+ *
+ * one integration by parts, with the surface term dropped because the source is
+ * interior. The routine evaluates that as sum_q w_q grad(l_i)(x_q) . delta(q) with
+ * delta(q) = -f l_q(x_s)/w_q: the quadrature weights cancel exactly (a delta
+ * integrates in physical space, so no jacobian appears either), and the GLL sum
+ * reproduces -f . grad(l_i)(x_s) EXACTLY, since grad(l_i) is degree N-1 and therefore
+ * lives in the interpolation space.
+ *
+ * The amplitude is already inside evts_terms_all: SeisOBS::add_single_force stores
+ * f_idim * l_igll(x_s), so fx/fy/fz must NOT be applied again here.
+ *
+ * @param ispec source element (material-local), offset to convert it to a global one
+ * @param ie local event index
+ * @param evts_terms_all f_idim * l_igll(x_s), shape (nevts,NDIM,NGLLEM)
+ * @param evts_terms output load vector, row ie written (not accumulated)
+ */
 void add_single_force_ac(
     int ispec, int offset, int ie,
     View<const Real,3> evts_terms_all,
@@ -269,11 +262,11 @@ setup_sources_receivers(const SeisOBS &system)
     // get dt in physical unit
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
     Real dt = param.dt * scale_t;
-    const int mat_type = static_cast<int>(PhysicsType::FLUID);
+    const int mat_type = static_cast<int>(MaterialType::FLUID);
 
     // get padded row length for device event/receiver terms
     int N = NGLLEM;
-    if(gpu_mode_) {
+    if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
 
@@ -298,6 +291,9 @@ setup_sources_receivers(const SeisOBS &system)
     );
     param.t0 /= scale_t;
 
+    // sync
+    mpi::barrier_all();
+
     // keep only the pressure/force component of the source time function
     std::vector<Real> h_stf_temp_vec(nevts * param.nt);
     auto h_stf_temp = View(h_stf_temp_vec.data(), nevts, param.nt);
@@ -321,46 +317,142 @@ setup_sources_receivers(const SeisOBS &system)
 
     // build per-source terms (pressure/force + optional displacement source)
     std::vector<Real> h_evts_terms_vec(nevts * NGLLEM, (Real)0.0);
-    std::vector<int> h_evts_displ_elemnts_vec(nevts, -1);
-    std::vector<Real> h_evts_displ_terms_vec(nevts * NDIM * param.nt, (Real)0.0);
+    std::vector<uint8_t> h_evts_is_force_vec(nevts, 0);
+    // The displacement source is a SPATIAL term, one value per (component,GLL point),
+    // so its last extent is NGLLEM -- not nt, which would both stride it wrongly and
+    // overflow the buffer whenever nt < NGLLEM.
+    std::vector<Real> h_evts_displ_terms_vec((size_t)nevts * NDIM * NGLLEM, (Real)0.0);
     auto h_evts_terms = View(h_evts_terms_vec.data(), nevts, NGLLEM);
-    auto h_evts_displ_elemnts = View(h_evts_displ_elemnts_vec.data(), nevts);
-    auto h_evts_displ_terms = View(h_evts_displ_terms_vec.data(), nevts, NDIM, param.nt);
+    auto h_evts_is_force = View(h_evts_is_force_vec.data(), nevts);
+    auto h_evts_displ_terms = View(h_evts_displ_terms_vec.data(), nevts, NDIM, NGLLEM);
     for(int ie = 0; ie < nevts; ie ++) {
         int ispec = h_evts_elemnts(ie);
-        for(int igll = 0; igll < NGLLEM; igll ++) {
-            int ie_glob = evts_index_glob[ie];
-            if(system.seisrcs[ie_glob].type == 0) { // pressure/force source
-                auto xkappa = mat_fluid_->xkappa;
+        int ie_glob = evts_index_glob[ie];
+        if(system.seisrcs[ie_glob].type == 0) { // pressure
+            auto xkappa = mat_fluid_->xkappa;
+            for(int igll = 0; igll < NGLLEM; igll ++) {
                 h_evts_terms(ie,igll) = -h_evts_terms_all(ie,0,igll) / xkappa(ispec,igll);
-                h_evts_displ_elemnts(ie) = -1; // no displacement source
             }
-            else { // single force or moment source
-                // back up the element index for the displacement source
-                h_evts_displ_elemnts(ie) = h_evts_elemnts(ie);
-                for(int idim = 0; idim < NDIM; idim ++) {
-                    h_evts_displ_terms(ie,idim,igll) = h_evts_terms_all(ie,idim,igll);
-                }
+            h_evts_is_force(ie) = 0; // pressure source, gets the compliance filter
+        }
+        else { // single force
+            // back up the element index for the displacement source
+            h_evts_is_force(ie) = 1;
 
-                add_single_force_ac(
-                    ispec, elem_offset_, ie,
-                    h_evts_terms_all, *mesh_, h_evts_terms
-                );
+            // F enters inside the divergence, u = u_0 + F, so what is stored has to
+            // be a DISPLACEMENT field sampled at the GLL points. For the point source
+            // F = f delta(x - x_s) the collocated field is f l_q(x_s)/(w_q J_q): the
+            // weight and jacobian then cancel against the w_q J_q that
+            // compute_internal_force_ac applies, leaving exactly f . grad(phi_i)(x_s)
+            // by polynomial exactness -- the same value add_single_force_ac scatters
+            // straight into the load vector.
+            const int ielem = ispec + elem_offset_;
+            for(int igll = 0; igll < NGLLEM; igll ++) {
+                const double wj = libgll::wgll_elem[igll] * mesh_->jacodet(ielem,igll);
+                for(int idim = 0; idim < NDIM; idim ++) {
+                    h_evts_displ_terms(ie,idim,igll) =
+                        (Real)(h_evts_terms_all(ie,idim,igll) / wj);
+                }
             }
+
+            add_single_force_ac(
+                ispec, elem_offset_, ie,
+                h_evts_terms_all, *mesh_, h_evts_terms
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Filter the pressure source with the compliance, CPML.pdf sec. 7.4:
+    // dividing (7.2) by M carries the source with it, s -> J*s.
+    //
+    // WHICH sources. Writing (3.17) as
+    //     chi_tt = M div(rho^-1 grad chi) + M div(F) - Q,
+    // the source of (7.2) is s = M div(F) - Q, so J*s = div(F) - J*Q. The M and
+    // the J cancel on the FORCE source; only the pressure/airgun source Q is
+    // filtered. That mirrors how the two spatial terms are built above -- type 0
+    // carries the 1/kappa factor, the force type does not.
+    //
+    // WHAT is applied. The spatial term already carries 1/kappa, and
+    // J_U = scale_kappa/kappa, J_R a_p w_p = Dfactor_k(p)/kappa, so at GLL
+    // point j what multiplies the weight w_j is
+    //     S'_j(t) = scale_kappa(j) S(t) + sum_p Dfactor_k(p,j) G_p(t),
+    //     G_p     = exp(-w_p t) H * S,
+    // which collapses to S(t) in the elastic limit. J varies within the source
+    // element, so S'_j genuinely depends on j and a single series per event
+    // would force J to be constant over the source's support.
+    //
+    // WHAT IS STORED. Only the NSLS+1 scalar time series S and G_p, one set per
+    // event: the relaxation frequencies are global, so the G_p do not depend on
+    // j and the j-dependence of S'_j is rebuilt at every call by
+    // add_forward_source_visco_ac() from scale_kappa/Dfactor_k. The spatial array
+    // therefore keeps ONE row per event, holding the bare weight w_j.
+    //
+    // WHY NOT the g^p recurrence itself on the fly. Advancing g^p inside
+    // add_source_terms would need a stateful, causal, once-per-step update, and
+    // this loop is none of those: rk calls it nstages times per step at fractional
+    // and even repeated stage nodes, and a backward run (dt < 0) would have to run
+    // the recurrence in reverse, where the e^{-w_p dt} factor becomes e^{+w_p dt}
+    // and diverges. Tabulating G_p keeps the source a pure function of t, which is
+    // also what lets read_state() jump to an arbitrary step.
+    //
+    // Coefficients are recomputed here rather than taken from h_mem_coef because
+    // setup_sources_receivers() runs BEFORE initialize() -> prepare_arrays() ->
+    // prepare_att_arrays(). w_sls is paired with the non-dimensional param.dt
+    // exactly as it is there, NOT with the physical dt used to sample the source.
+    //
+    // Without attenuation nstf_src is 1 and the layout is exactly as it was.
+    // ------------------------------------------------------------------
+    const bool filter_src = mat_fluid_->ATTENUATION && mat_db_ != nullptr
+                         && mat_db_->HAS_ATT;
+
+    const int NSLS = filter_src ? mat_fluid_->nsls_att : 0;
+    nstf_src = NSLS + 1;
+
+    std::vector<Real> h_src_stf_vec((size_t)nevts * nstf_src * param.nt, (Real)0.0);
+    auto h_src_stf = View(h_src_stf_vec.data(), nevts, nstf_src, param.nt);
+
+    std::vector<Real> coef_vec((size_t)std::max(NSLS,1) * 3, (Real)0.0);
+    if(filter_src) {
+        compute_visco_conv_coefs(NSLS, mat_fluid_->w_sls.data(), param.dt,
+                                 coef_vec.data());
+    }
+    auto coef = View(coef_vec.data(), std::max(NSLS,1), 3);
+
+    std::vector<double> g(std::max(NSLS,1), 0.);
+    for(int ie = 0; ie < nevts; ie ++) {
+        const bool is_pressure = h_evts_is_force(ie) == 0;
+
+        // row 0 always carries the raw stf; a force source stops there
+        for(int it = 0; it < param.nt; it ++) {
+            h_src_stf(ie,0,it) = h_stf_temp(ie,it);
+        }
+        if(!(filter_src && is_pressure)) continue;
+
+        // rows 1..NSLS carry G_p = exp(-w_p t) H * S, one recurrence per event
+        for(int p = 0; p < NSLS; p ++) g[p] = 0.;
+        double s_prev = 0.;
+        for(int it = 0; it < param.nt; it ++) {
+            const double s_cur = h_stf_temp(ie,it);
+            for(int p = 0; p < NSLS; p ++) {
+                g[p] = coef(p,0) * g[p] + coef(p,1) * s_prev + coef(p,2) * s_cur;
+                h_src_stf(ie,1 + p,it) = (Real)g[p];
+            }
+            s_prev = s_cur;
         }
     }
 
     // copy to device
-    stf_func = dm_.add<Real>("AcousticSolver/stf_func", nevts, param.nt);
-    evts_terms = dm_.add<Real>("AcousticSolver/evts_terms", nevts, N);
-    evts_elemnts = dm_.add<int>("AcousticSolver/evts_elemnts", nevts);
-    evts_displ_elemnts = dm_.add<int>("AcousticSolver/evts_displ_elemnts", nevts);
-    evts_displ_terms = dm_.add<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
-    detail::memset(evts_terms, 0);
-    detail::deep_copy(stf_func, h_stf_temp);
+    stf_func = pool_.addDevice<Real>("AcousticSolver/stf_func", nevts, nstf_src, param.nt);
+    evts_terms = pool_.addDevice<Real>("AcousticSolver/evts_terms", nevts, N);
+    evts_elemnts = pool_.addDevice<int>("AcousticSolver/evts_elemnts", nevts);
+    evts_is_force = pool_.addDevice<uint8_t>("AcousticSolver/evts_is_force", nevts);
+    evts_displ_terms = pool_.addDevice<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
+    detail::fill(evts_terms, 0);
+    detail::deep_copy(stf_func, h_src_stf);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
-    detail::deep_copy(evts_displ_elemnts, h_evts_displ_elemnts);
+    detail::deep_copy(evts_is_force, h_evts_is_force);
     detail::deep_copy(evts_displ_terms, h_evts_displ_terms);
 
     // subslice receiver terms for the fluid material
@@ -382,18 +474,21 @@ setup_sources_receivers(const SeisOBS &system)
     );
 
     // copy to device
-    recv_terms = dm_.add<Real>("AcousticSolver/recv_terms", nrecvs, N);
-    detail::memset(recv_terms, 0);
+    recv_terms = pool_.addDevice<Real>("AcousticSolver/recv_terms", nrecvs, N);
+    detail::fill(recv_terms, 0);
     detail::deep_copy2D(recv_terms, h_recv_terms);
-    recv_elemnts = dm_.add<int>("AcousticSolver/recv_elemnts", nrecvs);
+    recv_elemnts = pool_.addDevice<int>("AcousticSolver/recv_elemnts", nrecvs);
     detail::deep_copy(recv_elemnts, h_recv_elemnts);
+
+    // sync
+    mpi::barrier_all();
 }
 
 void AcousticSolver::
-prepare_checkpoint_files()
+prepare_checkpointing()
 {
-    // do nothing if neither SAVE_FWD nor SAVE_ABS_FIELD is on
-    if(param.SAVE_FWD == false && param.SAVE_ABS_FIELD == false) {
+    // do nothing if no forward state is saved
+    if(param.SAVE_STATE == CheckpointOption::NONE) {
         return;
     }
 
@@ -415,62 +510,90 @@ prepare_checkpoint_files()
     if(param.SIMU_TYPE == 'F') { // write for forward, read for backward
         mode = 'w';
     }
+    char order = (mode == 'w') ? 'F' : 'B';
+
+    // get no. of time steps to save
+    int nstage = 1;
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
+        nstage = rk_ptr->nstages;
+    }
 
     // when caching ABS field, we need to create the files
-    if(param.SAVE_ABS_FIELD) {
-
+    int phyid = static_cast<int>(MaterialType::FLUID);
+    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
         // create interfaces
-        std::vector<int> h_abs_inner_nodes(mesh_->npts_abs_inner);
+        auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
         int npts_abs_inner = 0;
-        for(int ipt = 0; ipt < mesh_->npts_abs_inner; ipt ++) {
-            int ielem = mesh_->abs_inner_nodes(ipt,0);
-            int igll3 = mesh_->abs_inner_nodes(ipt,1);
+        for(int ipt = 0; ipt < bdry_inner.npts; ipt ++) {
+            int ielem = bdry_inner.nodes_id(ipt,0);
             int ispec = ielem - elem_offset_;
             if(ispec < 0 || ispec >= nspec) {
                 continue; // not in this slice
             }
-            int inode = h_conn(ispec,igll3);
-            h_abs_inner_nodes[npts_abs_inner] = inode;
             npts_abs_inner += 1;
         }
 
-        // copy to device
-        npts_abs_inner_ = npts_abs_inner;
-        abs_inner_nodes = dm_.add<int>("AcousticSolver/abs_inner_nodes", npts_abs_inner);
-        detail::deep_copy(abs_inner_nodes, View(h_abs_inner_nodes.data(), npts_abs_inner));
-        field_abs_inner = dm_.add<Real>("AcousticSolver/field_abs_inner", npts_abs_inner, 3); // one step: chi,dchi,ddchi
+        // check if npts_abs_inner is correct
+        int npts_I_should = bdry_inner.node_ptr[phyid+1] - bdry_inner.node_ptr[phyid];
+        if(npts_abs_inner != npts_I_should) {
+            throw std::runtime_error(fmt::format(
+                "Error: npts_abs_inner = {}, but should be {}",
+                npts_abs_inner, npts_I_should
+            ));
+        }
 
         // filename (rank-free: open() opens one file per node collectively).
         // Collated layout: every step saved, read back to front.
-        std::string file = param.FWD_TMP_DIR + IO::ABS_INNER_PREFIX_FL + ".bin";
+        std::string file = param.FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phyid] + ".bin";
         int64_t item = npts_abs_inner * 3; // per step: chi,dchi,ddchi
         // forward run writes it in time order; backward run reads it back to front
-        char order = (mode == 'w') ? 'F' : 'B';
-        if(npts_abs_inner > 0) {
-            this -> wfio_ptr -> open(
-                item,
-                file.data(),
-                param.nt,
-                param.NT_SAMP,
-                mode,
-                0,   // collated
-                order
-            );
-        }
-    }
 
-    // check SAVE_FWD case (decimated: one snapshot per NT_SAMP steps)
-    if(param.SAVE_FWD) {
-        // initialize
+        wfio_ptr -> open(
+            item,
+            file.data(),
+            param.nt * nstage,
+            param.NT_SAMP * nstage, // steps per block
+            mode,
+            0,   // collated
+            order
+        );
+    }
+    else if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+        // decimated: one snapshot per NT_SAMP steps
+        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
         wfio_ptr->open(
             ndof,
-            (param.FWD_TMP_DIR + IO::FWD_FIELD_FL).data(),
+            file.data(),
             param.nt,
             param.NT_SAMP,
             mode,
             1,   // decimated
-            'B'
+            order
         );
+    }
+    else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
+        // write the whole state every NT_SAMP steps, not implemented yet
+        size_t item = ndof * 3; // chi,dchi,ddchi
+        if(mat_fluid_->ATTENUATION) {
+            item += att_ddchi.size(); // add attenuation memory variables
+        }
+        if(mesh_->ENABLE_PML) {
+            item += pml_N.size() + pml_M.size() +
+                    pml_grad.size() + pml_M_rhs.size(); // add PML memory variables
+        }
+        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
+        wfio_ptr->open(
+            (int64_t)item,
+            file.data(),
+            param.nt,
+            param.NT_SAMP,
+            mode,
+            1,   // decimated
+            order
+        );
+    }
+    else {
+        throw std::runtime_error("Error: Unknown SAVE_STATE option");
     }
 }
 
@@ -481,8 +604,6 @@ prepare_checkpoint_files()
 void AcousticSolver::
 initialize()
 {
-    ensure_newmark_only(param, "AcousticSolver::initialize");
-
     // init constants
     using namespace constants;
 
@@ -494,19 +615,19 @@ initialize()
     // initialize params
     param.initialize();
 
-    // create checkpoint files if required
-    this -> prepare_checkpoint_files();
-
     // prepare simulation arrays
     this -> prepare_arrays();
+
+    // create checkpoint files if required
+    this -> prepare_checkpointing();
 
     // read adjoint sources if adjoint simulation
     if(param.SIMU_TYPE == 'A') {
         this -> read_adj_source();
     }
 
-    // read final slice if backward simulation with SAVE_ABS_FIELD
-    if(param.SIMU_TYPE == 'B' && param.SAVE_ABS_FIELD) {
+    // read final slice if backward simulation reconstructs from the abs field
+    if(param.SIMU_TYPE == 'B' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> read_final_slice();
     }
 

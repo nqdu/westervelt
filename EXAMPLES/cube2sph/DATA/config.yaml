@@ -1,0 +1,142 @@
+# ==============================================================================
+# Material Properties and Tomography Files
+# ==============================================================================
+
+materials:
+  # domain must include all material ids used in the mesh
+  domain:
+    - tag: 0
+      filename: "./tomo_files/tomo_1layer_outer_core.xyz"
+    - tag: 1
+      filename: "./tomo_files/tomo_1layer_bench.xyz"
+  pml:
+    f0: 0.08
+    order: 2
+    k0: 1.0
+    k1: 0.0 
+  sponge:
+    f0: 0.4
+    order: 2
+  attenuation:
+    freq_ref: 1.  # reference frequency for background model
+
+    user_att: true  # if true read w_sls and tau_sls below
+    freq_range: [0.001,1.] # frequency range for attenuation (Hz)1.
+    solid:
+      w_sls: [1.,2.,3.,4.,5.]
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
+    fluid:
+      w_sls: [1.,2.,3.,4.,5.]
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
+
+cube2sph:
+  central_lat: 0.0
+  central_lon: 0.0
+  radius: 3271
+  rot_angle: 0.0
+  i_am_earth: true
+  enable_ellipticity: false
+
+# ==============================================================================
+# Unit Scaling (Nondimensionalization)
+# ==============================================================================
+scaling:
+  density: 1.     # SCALE_RHO
+  modulus: 1.     # SCALE_MODULUS
+  force: 1.0       # SCALE_FORCE
+
+source:
+  format: "ascii"   # Options: "h5" (1), "ascii" (2)
+  filename: "source.in"
+  use_external_stf: false   # Legacy: EXTERNAL_STF
+  stf_file: "stf.h5"    # Legacy: STF_FILENAME
+
+receivers:
+  format: "ascii"    # Options: "h5" (1), "ascii" (2)
+  filename: "receivers.in"
+
+# ==============================================================================
+# General Simulation Control
+# ==============================================================================
+simulation:
+  dt: 0.14                  # Time step size
+  nstep: 1500              # Total number of time steps
+  
+  # Time Integration Scheme
+  # Options: "Newmark", "RK" (>100 wavelength)
+  #          "NewmarkImplicit", "CrankNicolson" (not wired into the solvers yet)
+  time_scheme: "Newmark"
+
+  RK: # runge kutta parameters for RK
+    stages: 6                # Legacy: LDDRK_STAGES
+    alpha: [0.0, -0.4178904745, -0.6201018518, -0.7552176865, -0.8999999999, -1.0]  # Legacy: LDDRK_ALPHA
+    beta: [0.149659021999, 0.379210312999, 0.822955029386, 0.699450455949, 0.153057247968, 0.0]    # Legacy: LDDRK_BETA
+    gamma: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # Legacy: LDDRK_GAMMA
+  
+  # Diagnostics
+  stability_check_interval: 50  # Legacy: NT_CHECK
+  print_source_time_func: true   # Legacy: PRINT_STF
+
+  # boundary conditions
+  boundary_conditions:
+    nt_dump: 5                  # buffer size (nt_dump, ...)
+
+    # surfaces skipped entirely, whatever the mesh carries.
+    # names are the mesh boundary surface names, e.g. ["dirichlet_top", "neumann"]
+    disabled_bcs: []
+
+
+# ==============================================================================
+# Adjoint / Inversion Settings
+# ==============================================================================
+adjoint:
+  # How the forward state is saved, for adjoint kernels
+  #   "none"          : nothing is saved
+  #   "subsample"     : dump the whole wavefield every nt_dump steps,
+  #                     nt_dump is derived from points_per_period / kernel_f0
+  #   "backward"      : cache the abs field at the inner edge and replay the
+  #                     forward run backward
+  #   "checkpointing" : periodic checkpoints, not implemented yet
+  save_state:
+    type: "none"                 # Legacy: SAVE_FWD / BACK_RECON
+    points_per_period: 8         # type = subsample only, Legacy: FWD_SAMP_SPP
+    kernel_f0: 5.0               # type = subsample only, Legacy: FWD_DUMP_F0
+    nt_dump: 10                  # type = backward/checkpointing only, buffer size (nt_dump, ...)
+
+  enable_preconditioner: false  # Legacy: USE_PRECOND > 0
+  
+  adj_sources:
+    filename: "adj_sources.h5" 
+
+# ==============================================================================
+# Output: Point Receivers (Seismograms)
+# ==============================================================================
+seismograms:
+  format: "h5"    # Options: "bin" (binary), "h5" (HDF5)
+  
+  # Which fields to record?
+  fields:
+    displacement: true
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: false
+
+# ==============================================================================
+# Output: Full Field (Snapshots)
+# ==============================================================================
+snapshots:
+  enabled: true       # Legacy: SAVE_SNAPSHOT > 0
+  save_type: "h5"  # Options: "vtk", "h5"
+  interval: 50       # Legacy: NT_SNAP
+  high_resolution: false  # Legacy: SNAP_HIGH_RESOLUTION
+  
+  # snapshot field to save  
+  fields: ["displ_x","displ_y","displ_z","displ_norm"]
+
+# ==============================================================================
+# Output: Green's Tensor/Functions Database
+# ==============================================================================
+green_db:
+  enabled: false            # Legacy: SAVE_GREENDB > 0
+  type: "strain"      # Options: "displacement", "velocity", "acceleration", "strain"

@@ -34,12 +34,15 @@ __pycache__/
 
 # Build directories
 /build/
+/build_gpu/
 /bin/
 /lib/
 /CMakeFiles/
 /cmake-build-*/
+tools/**/build/
 
 /EXAMPLES/*/OUTPUT_FILES/
+/EXAMPLES/*/BC_FIELD
 
 # CMake generated files
 CMakeCache.txt

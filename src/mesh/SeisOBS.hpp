@@ -14,10 +14,11 @@ struct SeismicSource {
     double xs,ys,zs; // source location
 
     // source type
-    int type; // =0  acoustic source, = 1 for single source, =2 for moment
+    int type; // =0 acoustic (pressure), =1 single force, =2 moment, =3 heat
     double fx,fy,fz; // single source
     double Mxx,Myy,Mzz,Myz,Mxz,Mxy; // moment source, voigt notation
     double pressure; // pressure source
+    double heat_rate; // heat injection rate Q [W], type 3 only
 
     // stf
     int wavelet_type; // = -1 user defined =0 heaviside =1 gaussian =2 dgaussian =3 ricker
@@ -55,7 +56,14 @@ struct SeisOBS {
     void locate(const Mesh &mesh,bool print_info=false);
 
     // functions to get nrecv_loc for a material type
-    int get_local_evts_count(const Mesh &mesh,int media_type) const;
+    // Sources are partitioned by kind as well as by material: a heat source
+    // (type 3) is a scalar injection into the temperature equation and is legal
+    // in any element, so it must not be handed to the mechanical solvers, and
+    // they must not hand their force/moment sources to the heat solver.
+    // heat_sources selects which half is counted/returned, and must match
+    // between get_local_evts_count() and locate_sources_in_material().
+    int get_local_evts_count(const Mesh &mesh,int media_type,
+                             bool heat_sources = false) const;
     int get_local_recvs_count(const Mesh &mesh,int media_type) const;
 
 
@@ -66,7 +74,8 @@ struct SeisOBS {
         View<int,1> evts_map_out,
         Real &t0,
         View<Real, 3> stf_func,
-        View<Real, 3> evts_terms_out) const;
+        View<Real, 3> evts_terms_out,
+        bool heat_sources = false) const;
 
     int locate_receivers_in_material(
         const Mesh &mesh,int media_type,

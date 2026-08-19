@@ -24,7 +24,7 @@ struct DenseOp : SpMatOpBase {
         is_symmetric_ = sym;
         // inv_count_ left empty -> parallel_dot uses unit weights (single rank).
     }
-    void Adotx(View<const Real,1> x, View<Real,1> y) const override {
+    virtual void Adotx(View<const Real,1> x, View<Real,1> y) const override {
         const int64_t n = nrows;
         for(int64_t i = 0; i < n; ++i) {
             double s = 0.0;
