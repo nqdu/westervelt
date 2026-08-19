@@ -220,7 +220,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
 
         // get filename and check if the file exists
         if(need_open_file) {
-            std::string filename = IO::DATA_DIR + bc_name + suffix + ".bin";
+            std::string filename = IO::BCFIELD_DIR + bc_name + suffix + ".bin";
             int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_ *  3; // 3 for u,v,a
             check_file_(filename, n, bc.io_ptr);
 
@@ -250,7 +250,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         if(!bc.is_enabled) continue;
 
         if(need_open_file) {
-            std::string filename = IO::DATA_DIR + bc_name + suffix + ".bin";
+            std::string filename = IO::BCFIELD_DIR + bc_name + suffix + ".bin";
             int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for traction
             check_file_(filename, n, bc.io_ptr);
 
@@ -286,7 +286,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         }
 
         if(need_open_file) {
-            std::string filename = IO::DATA_DIR + bc_name + suffix + ".bin";
+            std::string filename = IO::BCFIELD_DIR + bc_name + suffix + ".bin";
             int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_ * 3; // 3 for u,a,traction
             check_file_(filename, n, bc.io_ptr);
 
@@ -427,10 +427,6 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
         return; // if we don't need to read from external file, we don't need to prepare discontinuity bc
     }
 
-
-    // initialize a temporary array to mark discontinuity nodes, 1 for discontinuity, 0 for free
-    std::vector<uint8_t> temp(mesh_->ndof, 0);
-
     // create index map for adding displ to field
     int offset = mesh_->elem_offset[physics_id_];
     int nspec = mesh_->elem_counts[physics_id_];
@@ -444,11 +440,6 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
         View<int,1> h_elem_lookup(h_elem_lookup_vec.data(), nspec);
         for(int ispec = 0; ispec < nspec; ispec ++) {
             h_elem_lookup[ispec] = -1; // initialize to -1
-        }
-
-        // zero out temp
-        for(int i = 0; i < mesh_->ndof; i ++) {
-            temp[i] = 0;
         }
 
         // loop all faces
@@ -482,11 +473,7 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
             int ispec_wd = h_elem_lookup[ispec];
             for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
                 int igll3 = bdry.gll_nodes(iface,igll2);
-                int ig = mesh_->conn(ielem,igll3);
-                if(temp[ig] == 0) {
-                    temp[ig] = 1; // mark this node as on the weak discontinuity
-                    h_conn_wd(ispec_wd,igll3) = iface0 * NGLLSF + igll2; // map to weak discontinuity node index
-                }
+                h_conn_wd(ispec_wd,igll3) = iface0 * NGLLSF + igll2; // map to weak discontinuity node index
             }
         }
 
@@ -657,7 +644,7 @@ apply_identity(View<const Real,2> source, View<Real,2> field)
 
 void BCManager::
 apply_discontinuity_force(
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<Real,2> field, View<const int,2> conn)
 {
     // get offset
@@ -672,7 +659,7 @@ apply_discontinuity_force(
             bc.face_start, bc.nfaces, offset,
             ncomp_, bdry.d_face_ielem,
             bdry.d_gll_nodes, bdry.d_jacoSFw, conn,
-            mesh_->d_jacodet, xrho,
+            mass_wd,
             bc.a, bc.traction,
             field,
             gpu::GPU_MODE

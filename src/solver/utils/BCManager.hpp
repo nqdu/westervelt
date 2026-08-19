@@ -94,7 +94,7 @@ struct BCManager {
     void apply_neumann(View<Real,2> field, View<const int,2> conn);
     void apply_fixed(View<Real,2> field, View<const int,2> conn);
     void apply_identity(View<const Real,2> source, View<Real,2> field);
-    void apply_discontinuity_force(View<const Real,2> xrho,View<Real,2> field, View<const int,2> conn);
+    void apply_discontinuity_force(View<const Real,2> mass_wd,View<Real,2> field, View<const int,2> conn);
 
 private:
     // save a copy of Mesh pointer 
