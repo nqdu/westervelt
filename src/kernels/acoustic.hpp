@@ -79,36 +79,49 @@ void compute_internal_force_ac(
  *        Element-wise, so M_R is never assembled. See acoustic.cpp for the details.
  */
 void compute_att_force_ac(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,2> mem_coef,
     View<const Real,3> Dfactor_k,
     View<const Real,2> xkappa,
     View<const Real,2> jacodet,
     View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset,bool is_rk,bool gpu_mode = false);
 
 /**
- * @brief RK right-hand side of the memory-variable ODE, CPML.pdf (7.12).
+ * @brief RK right-hand side of the memory-variable ODE, CPML.pdf (7.12), with the
+ *        interface jump of (8.17) added on the negative side.
  *        See acoustic.cpp for the details.
  */
 void compute_att_ddchi_rhs_ac(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
-    View<Real,2>       att_ddchi_rhs,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd,
+    View<Real,3>       att_ddchi_rhs,
     bool gpu_mode = false);
 
 /**
- * @brief advance the nodal memory variables g^p one Newmark step, CPML.pdf (7.15)
- *        line 4. See acoustic.cpp for the details.
+ * @brief advance the memory variables g^p one Newmark step, CPML.pdf (7.15) line 4,
+ *        with the interface jump of (8.17). See acoustic.cpp for the details.
  */
 void update_att_ddchi_ac(
-    View<Real,2>       att_ddchi,
+    View<Real,3>       att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
+    View<const Real,3> ddchi_wd,
     bool gpu_mode = false);
 
 /**

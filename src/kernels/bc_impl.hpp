@@ -72,8 +72,7 @@ void apply_discontinuity_bc(
     View<const int,2> gll_nodes,
     View<const Real,2> jacoSF,
     View<const int,2> conn,
-    View<const Real,2> jacodet,
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
     View<Real,2> field,bool gpu_mode = false);

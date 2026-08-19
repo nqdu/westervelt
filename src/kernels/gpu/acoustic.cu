@@ -400,21 +400,60 @@ __global__ void compute_internal_force_ac_kernel(
     }
 }
 
+// interface jump of CPML.pdf (8.17) at element-local node q, or 0. Mirrors wd_jump_()
+// in acoustic.cpp: conn_wd holds iface0*NGLLSF + igll2 and the wd fields are keyed on
+// the FACE. ncomp is 1 for the fluid, so component 0 is the only one.
+__device__ __forceinline__ Real wd_jump_dev(
+    int ispec_wd, int q,
+    const View<const int,2> &conn_wd,
+    const View<const Real,3> &field_wd)
+{
+    if(ispec_wd < 0) return (Real)0;
+    const int idx = conn_wd(ispec_wd, q);
+    if(idx < 0) return (Real)0;
+    const int iface0 = idx / NGLL2;
+    const int igll2  = idx - iface0 * NGLL2;
+    return field_wd(iface0, igll2, 0);
+}
+
+// both interface jumps in a single conn_wd decode; mirrors wd_jump2_() in acoustic.cpp.
+// The Newmark recurrence wants Delta chi..Gamma at step n and n+1 at the same point, so
+// the element, node and decode are shared and only the field differs.
+__device__ __forceinline__ void wd_jump2_dev(
+    int ispec_wd, int q,
+    const View<const int,2> &conn_wd,
+    const View<const Real,3> &field_a,
+    const View<const Real,3> &field_b,
+    Real &ja, Real &jb)
+{
+    ja = (Real)0; jb = (Real)0;
+    if(ispec_wd < 0) return;
+    const int idx = conn_wd(ispec_wd, q);
+    if(idx < 0) return;
+    const int iface0 = idx / NGLL2;
+    const int igll2  = idx - iface0 * NGLL2;
+    ja = field_a(iface0, igll2, 0);
+    jb = field_b(iface0, igll2, 0);
+}
+
 // attenuation memory force of CPML.pdf (7.18); see compute_att_force_ac() in
 // acoustic.cpp. Pointwise in the element -- no derivatives, so no shared memory and no
 // halo -- one block per element, one thread per GLL point. Interior points belong to a
 // single element and can use a plain accumulate; only the element faces need an atomic.
 __global__ void compute_att_force_ac_kernel(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,2> mem_coef,
     View<const Real,3> Dfactor_k,
     View<const Real,2> xkappa,
     View<const Real,2> jacodet,
     View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
     const Real* __restrict__ wgll3d,
     View<Real,1>       force,
-    int ispec_start, int offset, int nsls, int is_rk)
+    int ispec_start, int offset, int nsls, int is_rk, int has_wd)
 {
     const int ispec = blockIdx.x + ispec_start;
     const int ielem = ispec + offset;
@@ -422,6 +461,7 @@ __global__ void compute_att_force_ac_kernel(
     if(q >= NGLLEM) return;
 
     const int inode = conn(ispec, q);
+    const int ispec_wd = has_wd ? elem_look_up_wd(ispec) : -1;
 
     // rk uses the stage value g^p straight, (7.14); newmark its explicit predictor
     // alpha_p g^p_n + beta~_p chi..n, (7.18). is_rk is uniform across the grid, so
@@ -429,13 +469,15 @@ __global__ void compute_att_force_ac_kernel(
     Real acc = 0.;
     if(is_rk) {
         for(int p = 0; p < nsls; ++p) {
-            acc += Dfactor_k(ispec,p,q) * att_ddchi(p,inode);
+            acc += Dfactor_k(ispec,p,q) * att_ddchi(ispec,p,q);
         }
     }
     else {
-        const Real gprev = ddchi_prev(inode);
+        // chi..n as the negative side sees it, (8.17)
+        const Real gprev = ddchi_prev(inode) +
+                           wd_jump_dev(ispec_wd, q, conn_wd, ddchi_wd_prev);
         for(int p = 0; p < nsls; ++p) {
-            const Real v = mem_coef(p,0) * att_ddchi(p,inode) + mem_coef(p,1) * gprev;
+            const Real v = mem_coef(p,0) * att_ddchi(ispec,p,q) + mem_coef(p,1) * gprev;
             acc += Dfactor_k(ispec,p,q) * v;
         }
     }
@@ -456,44 +498,66 @@ __global__ void compute_att_force_ac_kernel(
     }
 }
 
-// nodal memory-variable update of CPML.pdf (7.15) line 4; see update_att_ddchi_ac() in
-// acoustic.cpp. One thread per (mechanism, dof), dof innermost so each mechanism is a
-// fully coalesced stream -- the reason att_ddchi is shaped (NSLS,ndof) and not the
-// transpose. Every dof is touched by exactly one thread, so no atomics.
+// memory-variable update of CPML.pdf (7.15) line 4; see update_att_ddchi_ac() in
+// acoustic.cpp. One block per element, one thread per GLL point -- the same mapping
+// as compute_att_force_ac_kernel, now that g^p is element-wise. Each (ispec,q) slot
+// belongs to exactly one thread, so no atomics; the shared dofs are read, not written.
 __global__ void update_att_ddchi_ac_kernel(
-    View<Real,2>       att_ddchi,
+    View<Real,3>       att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
-    int nsls, int ndof)
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
+    View<const Real,3> ddchi_wd,
+    int nsls, int has_wd)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if(i >= ndof) return;
+    const int ispec = blockIdx.x;
+    const int q = threadIdx.x;
+    if(q >= NGLLEM) return;
 
-    const Real a_prev = ddchi_prev(i);
-    const Real a_cur  = ddchi(i);
+    const int inode = conn(ispec, q);
+    const int ispec_wd = has_wd ? elem_look_up_wd(ispec) : -1;
+
+    // both accelerations are the negative-side ones on the interface, (8.17);
+    // one conn_wd decode serves both, the point being the same
+    Real jp, jc;
+    wd_jump2_dev(ispec_wd, q, conn_wd, ddchi_wd_prev, ddchi_wd, jp, jc);
+    const Real a_prev = ddchi_prev(inode) + jp;
+    const Real a_cur  = ddchi(inode)      + jc;
+
     for(int p = 0; p < nsls; ++p) {
-        att_ddchi(p,i) = mem_coef(p,0) * att_ddchi(p,i)
-                       + mem_coef(p,1) * a_prev
-                       + mem_coef(p,2) * a_cur;
+        att_ddchi(ispec,p,q) = mem_coef(p,0) * att_ddchi(ispec,p,q)
+                             + mem_coef(p,1) * a_prev
+                             + mem_coef(p,2) * a_cur;
     }
 }
 
 // rk right-hand side of the memory ODE (7.12); see compute_att_ddchi_rhs_ac() in
 // acoustic.cpp. Same thread mapping as the newmark update above.
 __global__ void compute_att_ddchi_rhs_ac_kernel(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
-    View<Real,2>       att_ddchi_rhs,
-    int nsls, int ndof)
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd,
+    View<Real,3>       att_ddchi_rhs,
+    int nsls, int has_wd)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if(i >= ndof) return;
+    const int ispec = blockIdx.x;
+    const int q = threadIdx.x;
+    if(q >= NGLLEM) return;
 
-    const Real a = ddchi(i);
+    const int ispec_wd = has_wd ? elem_look_up_wd(ispec) : -1;
+    const Real a = ddchi(conn(ispec,q)) +
+                   wd_jump_dev(ispec_wd, q, conn_wd, ddchi_wd);
+
     for(int p = 0; p < nsls; ++p) {
-        att_ddchi_rhs(p,i) = -mem_coef(p,0) * att_ddchi(p,i) + a;
+        att_ddchi_rhs(ispec,p,q) = -mem_coef(p,0) * att_ddchi(ispec,p,q) + a;
     }
 }
 
@@ -504,21 +568,25 @@ __global__ void compute_att_ddchi_rhs_ac_kernel(
  *        Parameters mirror kernels::compute_att_ddchi_rhs_ac exactly; see acoustic.cpp.
  */
 void compute_att_ddchi_rhs_ac_gpu(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
-    View<Real,2>       att_ddchi_rhs)
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd,
+    View<Real,3>       att_ddchi_rhs)
 {
-    const int nsls = static_cast<int>(att_ddchi.extent(0));
-    const int ndof = static_cast<int>(att_ddchi.extent(1));
-    if(nsls <= 0 || ndof <= 0) return;
+    const int nspec = static_cast<int>(att_ddchi.extent(0));
+    const int nsls  = static_cast<int>(att_ddchi.extent(1));
+    if(nsls <= 0 || nspec <= 0) return;
 
     auto stream = (cudaStream_t)(gpu::stream_compute);
+    const int has_wd = (elem_look_up_wd.size() > 0 && ddchi_wd.size() > 0) ? 1 : 0;
 
-    const int block = 256;
-    const int grid = (ndof + block - 1) / block;
-    compute_att_ddchi_rhs_ac_kernel<<<grid, block, 0, stream>>>(
-        att_ddchi, ddchi, mem_coef, att_ddchi_rhs, nsls, ndof
+    compute_att_ddchi_rhs_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
+        att_ddchi, ddchi, mem_coef, conn, elem_look_up_wd, conn_wd, ddchi_wd,
+        att_ddchi_rhs, nsls, has_wd
     );
 }
 
@@ -527,21 +595,26 @@ void compute_att_ddchi_rhs_ac_gpu(
  *        Parameters mirror kernels::update_att_ddchi_ac exactly; see acoustic.cpp.
  */
 void update_att_ddchi_ac_gpu(
-    View<Real,2>       att_ddchi,
+    View<Real,3>       att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,1> ddchi,
-    View<const Real,2> mem_coef)
+    View<const Real,2> mem_coef,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
+    View<const Real,3> ddchi_wd)
 {
-    const int nsls = static_cast<int>(att_ddchi.extent(0));
-    const int ndof = static_cast<int>(att_ddchi.extent(1));
-    if(nsls <= 0 || ndof <= 0) return;
+    const int nspec = static_cast<int>(att_ddchi.extent(0));
+    const int nsls  = static_cast<int>(att_ddchi.extent(1));
+    if(nsls <= 0 || nspec <= 0) return;
 
     auto stream = (cudaStream_t)(gpu::stream_compute);
+    const int has_wd = (elem_look_up_wd.size() > 0 && ddchi_wd.size() > 0) ? 1 : 0;
 
-    const int block = 256;
-    const int grid = (ndof + block - 1) / block;
-    update_att_ddchi_ac_kernel<<<grid, block, 0, stream>>>(
-        att_ddchi, ddchi_prev, ddchi, mem_coef, nsls, ndof
+    update_att_ddchi_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
+        att_ddchi, ddchi_prev, ddchi, mem_coef, conn, elem_look_up_wd, conn_wd,
+        ddchi_wd_prev, ddchi_wd, nsls, has_wd
     );
 }
 
@@ -550,25 +623,30 @@ void update_att_ddchi_ac_gpu(
  *        Parameters mirror kernels::compute_att_force_ac exactly; see acoustic.cpp.
  */
 void compute_att_force_ac_gpu(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,2> mem_coef,
     View<const Real,3> Dfactor_k,
     View<const Real,2> xkappa,
     View<const Real,2> jacodet,
     View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset, bool is_rk)
 {
     if(nspec_used <= 0) return;
 
     auto stream = (cudaStream_t)(gpu::stream_compute);
-    const int nsls = static_cast<int>(att_ddchi.extent(0));
+    const int nsls = static_cast<int>(att_ddchi.extent(1));
+    const int has_wd = (elem_look_up_wd.size() > 0 && ddchi_wd_prev.size() > 0) ? 1 : 0;
 
     compute_att_force_ac_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
         att_ddchi, ddchi_prev, mem_coef, Dfactor_k, xkappa, jacodet, conn,
+        elem_look_up_wd, conn_wd, ddchi_wd_prev,
         libgll::d_wgll_elem.data_handle(),
-        force, ispec_start, offset, nsls, is_rk ? 1 : 0
+        force, ispec_start, offset, nsls, is_rk ? 1 : 0, has_wd
     );
 }
 

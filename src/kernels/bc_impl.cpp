@@ -68,8 +68,7 @@ void apply_discontinuity_bc_gpu(
     View<const int,2> gll_nodes,
     View<const Real,2> jacoSF,
     View<const int,2> conn,
-    View<const Real,2> jacodet,
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
     View<Real,2> field);
@@ -311,10 +310,10 @@ apply_traction_bc(
  *
  * Accumulates onto `field` the surface contribution of a discontinuity, made of
  * an inertial (mass-weighted acceleration) term and a traction term:
- * `field(ig, d) += -mass * accel_bc + trac_bc * jacoSF`, where
- * `mass = xrho * jacodet * wgll3d` is the lumped mass weight of the GLL node.
- * Atomic accumulation is used because multiple surface points may map to the
- * same global node.
+ * `field(ig, d) += -mass_wd * accel_bc + trac_bc * jacoSF`. This is the
+ * `DT_Gamma - M^- Dw..Gamma` load of CPML.pdf (8.14), and its viscoacoustic
+ * counterpart in (8.17). Atomic accumulation is used because multiple surface
+ * points may map to the same global node.
  *
  * @param iface_start Starting index of the boundary faces to process.
  * @param nfaces Number of boundary faces to process for this physics.
@@ -324,8 +323,11 @@ apply_traction_bc(
  * @param gll_nodes Surface GLL index map for each face.
  * @param jacoSF Surface Jacobian/weight per face GLL point.
  * @param conn Element-to-global connectivity for this physics.
- * @param jacodet Volume Jacobian determinant per element GLL point.
- * @param xrho Density per element GLL point.
+ * @param mass_wd Lumped mass weight at the interface points, shape (nfaces, NGLLSF):
+ *        rho * jacodet * wgll3d for the solid, kappa^-1 * jacodet * wgll3d for the
+ *        fluid, each including whatever the time scheme folds into the effective
+ *        mass. Precomputed once by the solver, so this kernel needs no material or
+ *        quadrature lookup and is keyed purely on the face.
  * @param accel_bc Prescribed acceleration on boundary points, shape (nfaces, NGLLSF, ncomp).
  * @param trac_bc Prescribed traction on boundary points, shape (nfaces, NGLLSF, ncomp).
  * @param field Acceleration field to update in place, shape (nlocal, ncomp).
@@ -336,8 +338,7 @@ void apply_discontinuity_bc(
     View<const int,2> gll_nodes,
     View<const Real,2> jacoSF,
     View<const int,2> conn,
-    View<const Real,2> jacodet,
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
     View<Real,2> field,bool gpu_mode)
@@ -345,7 +346,7 @@ void apply_discontinuity_bc(
     if(gpu_mode) {
         kernels::apply_discontinuity_bc_gpu(
             iface_start, nfaces, elem_offset, ncomp,
-            faces, gll_nodes, jacoSF, conn, jacodet, xrho,
+            faces, gll_nodes, jacoSF, conn, mass_wd,
             accel_bc, trac_bc, field
         );
         return;
@@ -355,9 +356,6 @@ void apply_discontinuity_bc(
 
     if (nfaces <= 0) return;
 
-    // get weigts
-    const auto &wgll3d = libgll::wgll_elem;
-
     for (int iface0 = 0; iface0 < nfaces; ++iface0) {
         for(int igll2 = 0; igll2 < NGLLSF; ++igll2) {
             const int iface = iface_start + iface0;
@@ -366,13 +364,14 @@ void apply_discontinuity_bc(
             const int igll3 = gll_nodes(iface, igll2);
             const int ig = conn(ispec, igll3);
 
-            // compute mass matrix
-            Real mass = xrho(ispec,igll3) * jacodet(ispec,igll3) * wgll3d[igll3];
-
+            // the lumped mass weight, precomputed per interface point
+            Real mass = mass_wd(iface0, igll2);
+            Real jacoSF_val = jacoSF(iface, igll2);
+            
             for(int d = 0; d < ncomp; ++d) {
                 // add acceleration and traction contributions
                 Real contrib = -mass * accel_bc(iface0, igll2, d) + 
-                                trac_bc(iface0, igll2, d) * jacoSF(iface, igll2);
+                                trac_bc(iface0, igll2, d) * jacoSF_val;
                 field(ig, d) += contrib;
             }
         }
@@ -428,8 +427,7 @@ void apply_discontinuity_bc_gpu(
     View<const int,2> gll_nodes,
     View<const Real,2> jacoSF,
     View<const int,2> conn,
-    View<const Real,2> jacodet,
-    View<const Real,2> xrho,
+    View<const Real,2> mass_wd,
     View<const Real,3> accel_bc,
     View<const Real,3> trac_bc,
     View<Real,2> field)

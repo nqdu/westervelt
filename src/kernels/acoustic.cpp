@@ -73,13 +73,16 @@ void compute_internal_force_ac_gpu(
 #endif
 
 void compute_att_force_ac_gpu(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,2> mem_coef,
     View<const Real,3> Dfactor_k,
     View<const Real,2> xkappa,
     View<const Real,2> jacodet,
     View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset, bool is_rk)
 #ifndef USE_GPU
@@ -89,10 +92,14 @@ void compute_att_force_ac_gpu(
 #endif
 
 void compute_att_ddchi_rhs_ac_gpu(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
-    View<Real,2>       att_ddchi_rhs)
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd,
+    View<Real,3>       att_ddchi_rhs)
 #ifndef USE_GPU
 {}
 #else
@@ -100,10 +107,15 @@ void compute_att_ddchi_rhs_ac_gpu(
 #endif
 
 void update_att_ddchi_ac_gpu(
-    View<Real,2>       att_ddchi,
+    View<Real,3>       att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,1> ddchi,
-    View<const Real,2> mem_coef)
+    View<const Real,2> mem_coef,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
+    View<const Real,3> ddchi_wd)
 #ifndef USE_GPU
 {}
 #else
@@ -541,6 +553,50 @@ void compute_internal_force_ac(
 }
 
 /**
+ * @brief the interface jump of CPML.pdf (8.17) at element-local node q, or 0.
+ *
+ * The negative-side memory equation is driven by chi..^- = chi..^+ + Delta chi..Gamma,
+ * so every element inside the discontinuity box must add the jump at its interface
+ * nodes before the g^p recurrence sees it. conn_wd stores iface0*NGLLSF + igll2 and
+ * the wd fields are keyed on the FACE, decoded exactly as compute_displ_ac() does.
+ * Component 0 is the only one: the fluid BC field is the scalar potential, ncomp = 1.
+ */
+static inline Real wd_jump_(int ispec_wd, int q,
+                            View<const int,2> conn_wd,
+                            View<const Real,3> field_wd)
+{
+    if(ispec_wd < 0) return (Real)0;
+    const int idx = conn_wd(ispec_wd, q);
+    if(idx < 0) return (Real)0;
+    const int iface0 = idx / NGLL2;
+    const int igll2  = idx - iface0 * NGLL2;
+    return field_wd(iface0, igll2, 0);
+}
+
+/**
+ * @brief both interface jumps at element-local node q in a single conn_wd decode.
+ *
+ * The Newmark recurrence needs Delta chi..Gamma at step n and n+1 at the SAME point,
+ * so the element, the node and therefore the (iface0, igll2) decode are shared; only
+ * the field differs. Doing it once halves the conn_wd traffic and the integer divide.
+ */
+static inline void wd_jump2_(int ispec_wd, int q,
+                             View<const int,2> conn_wd,
+                             View<const Real,3> field_a,
+                             View<const Real,3> field_b,
+                             Real &ja, Real &jb)
+{
+    ja = (Real)0; jb = (Real)0;
+    if(ispec_wd < 0) return;
+    const int idx = conn_wd(ispec_wd, q);
+    if(idx < 0) return;
+    const int iface0 = idx / NGLL2;
+    const int igll2  = idx - iface0 * NGLL2;
+    ja = field_a(iface0, igll2, 0);
+    jb = field_b(iface0, igll2, 0);
+}
+
+/**
  * @brief attenuation memory force, the second RHS term of CPML.pdf (7.18).
  *
  * The Newmark update (7.15) couples chi..n+1 to g^p_n+1, and eliminating the memory
@@ -574,8 +630,11 @@ void compute_internal_force_ac(
  * That is the only difference between the two branches. The mass matrix likewise
  * drops Gamma under RK, leaving M_U alone.
  *
- * @param att_ddchi  memory variables g^p, NODAL, shape(NSLS,ndof); step n under
- *                   Newmark, the current stage value under RK
+ * @param att_ddchi  memory variables g^p, ELEMENT-WISE, shape(nspec,NSLS,N); step n
+ *                   under Newmark, the current stage value under RK. Element-wise
+ *                   because (8.17) drives the negative side of a discontinuity with
+ *                   chi..^- = chi..^+ + Delta chi..Gamma, so g^p jumps across Gamma
+ *                   and no longer lives in the C^0 space of chi
  * @param ddchi_prev chi..n, the acceleration entering this step, shape(ndof).
  *                   UNUSED, and may be empty, when is_rk
  * @param mem_coef   per mechanism, shape(NSLS,3): (alpha_p, beta~_p, gamma~_p) of
@@ -585,6 +644,12 @@ void compute_internal_force_ac(
  * @param xkappa     modulus at the reference frequency, shape(nspec,N)
  * @param jacodet    jacobian determinant, shape(nelmnts,N), indexed by the GLOBAL element
  * @param conn       connectivity, shape(nspec,N)
+ * @param elem_look_up_wd ispec -> ispec_wd, shape(nspec), -1 off the discontinuity;
+ *                   EMPTY when there is no discontinuity on this rank
+ * @param conn_wd    shape(nspec_wd,NGLLEM), iface0*NGLLSF + igll2 at the interface
+ *                   nodes and -1 elsewhere
+ * @param ddchi_wd_prev Delta chi..Gamma at step n, shape(nfaces,NGLLSF,1), keyed on the
+ *                   FACE like every other wd field. UNUSED when is_rk
  * @param force      force accumulator, shape(ndof); this term is subtracted from it
  * @param ispec_start first element, nspec_used how many, offset ispec -> ielem
  * @param is_rk      true to use the stage value g^p directly, (7.14); false for the
@@ -592,13 +657,16 @@ void compute_internal_force_ac(
  * @param gpu_mode   dispatch to the CUDA implementation
  */
 void compute_att_force_ac(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,2> mem_coef,
     View<const Real,3> Dfactor_k,
     View<const Real,2> xkappa,
     View<const Real,2> jacodet,
     View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset,bool is_rk,bool gpu_mode)
 {
@@ -607,16 +675,19 @@ void compute_att_force_ac(
     if(gpu_mode) {
         compute_att_force_ac_gpu(
             att_ddchi, ddchi_prev, mem_coef, Dfactor_k, xkappa, jacodet, conn,
+            elem_look_up_wd, conn_wd, ddchi_wd_prev,
             force, ispec_start, nspec_used, offset, is_rk
         );
         return;
     }
 
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
-    const int nsls = static_cast<int>(att_ddchi.extent(0));
+    const int nsls = static_cast<int>(att_ddchi.extent(1));
+    const bool has_wd = elem_look_up_wd.size() > 0 && ddchi_wd_prev.size() > 0;
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
+        const int ispec_wd = has_wd ? elem_look_up_wd(ispec) : -1;
 
         for(int q = 0; q < NGLLEM; ++q) {
             const int inode = conn(ispec, q);
@@ -629,13 +700,16 @@ void compute_att_force_ac(
             Real acc = 0.;
             if(is_rk) {
                 for(int p = 0; p < nsls; ++p) {
-                    acc += Dfactor_k(ispec,p,q) * att_ddchi(p,inode);
+                    acc += Dfactor_k(ispec,p,q) * att_ddchi(ispec,p,q);
                 }
             }
             else {
-                const Real a_prev = ddchi_prev(inode);
+                // chi..n as the NEGATIVE side sees it, (8.17): the jump belongs to
+                // the predictor as well, because it drives the same g^p.
+                const Real a_prev = ddchi_prev(inode) +
+                                    wd_jump_(ispec_wd, q, conn_wd, ddchi_wd_prev);
                 for(int p = 0; p < nsls; ++p) {
-                    const Real v = mem_coef(p,0) * att_ddchi(p,inode)
+                    const Real v = mem_coef(p,0) * att_ddchi(ispec,p,q)
                                  + mem_coef(p,1) * a_prev;
                     acc += Dfactor_k(ispec,p,q) * v;
                 }
@@ -659,37 +733,60 @@ void compute_att_force_ac(
  * term is chi.. and not the raw force. It ASSIGNS y_rhs rather than accumulating, so
  * the attenuation block needs no clearing in rk_update(istage,0,dt).
  *
- * @param att_ddchi     g^p at the current stage, shape(NSLS,ndof)
+ * @param att_ddchi     g^p at the current stage, shape(nspec,NSLS,N)
  * @param ddchi         chi.. at the current stage, shape(ndof)
  * @param mem_coef      shape(NSLS,3); under RK column 0 holds w_p (see prepare_att_arrays)
- * @param att_ddchi_rhs output d(g^p)/dt, shape(NSLS,ndof)
+ * @param conn          connectivity, shape(nspec,N)
+ * @param elem_look_up_wd ispec -> ispec_wd, shape(nspec); EMPTY without a discontinuity
+ * @param conn_wd       shape(nspec_wd,NGLLEM), see compute_att_force_ac
+ * @param ddchi_wd      Delta chi..Gamma at this stage, shape(nfaces,NGLLSF,1)
+ * @param att_ddchi_rhs output d(g^p)/dt, shape(nspec,NSLS,N)
  * @param gpu_mode      dispatch to the CUDA implementation
  */
 void compute_att_ddchi_rhs_ac(
-    View<const Real,2> att_ddchi,
+    View<const Real,3> att_ddchi,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
-    View<Real,2>       att_ddchi_rhs,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd,
+    View<Real,3>       att_ddchi_rhs,
     bool gpu_mode)
 {
     if(att_ddchi.size() == 0) return;
 
     if(gpu_mode) {
-        compute_att_ddchi_rhs_ac_gpu(att_ddchi, ddchi, mem_coef, att_ddchi_rhs);
+        compute_att_ddchi_rhs_ac_gpu(att_ddchi, ddchi, mem_coef, conn,
+                                     elem_look_up_wd, conn_wd, ddchi_wd,
+                                     att_ddchi_rhs);
         return;
     }
 
-    const int nsls = static_cast<int>(att_ddchi.extent(0));
-    const int ndof = static_cast<int>(att_ddchi.extent(1));
+    const int nspec = static_cast<int>(att_ddchi.extent(0));
+    const int nsls  = static_cast<int>(att_ddchi.extent(1));
+    const bool has_wd = elem_look_up_wd.size() > 0 && conn_wd.size() > 0 &&
+                        ddchi_wd.size() > 0;
 
-    for(int p = 0; p < nsls; ++p) {
-        const Real wp = mem_coef(p,0);
-        const Real* __restrict g = &att_ddchi(p,0);
-        Real* __restrict rhs = &att_ddchi_rhs(p,0);
-        const Real* __restrict a = ddchi.data_handle();
+    // chi.. gathered to this element's GLL points once, so the mechanism loop below
+    // can run q-innermost: att_ddchi(ispec,p,.) is contiguous in q, which vectorizes,
+    // whereas p-innermost strides by N and cannot.
+    alignas(32) Real a[NGLLEM];
 
-        for(int i = 0; i < ndof; ++i) {
-            rhs[i] = -wp * g[i] + a[i];
+    for(int ispec = 0; ispec < nspec; ++ispec) {
+        const int ispec_wd = has_wd ? elem_look_up_wd(ispec) : -1;
+
+        for(int q = 0; q < NGLLEM; ++q) {
+            a[q] = ddchi(conn(ispec,q)) + wd_jump_(ispec_wd, q, conn_wd, ddchi_wd);
+        }
+
+        for(int p = 0; p < nsls; ++p) {
+            const Real wp = mem_coef(p,0);
+            const Real* __restrict g   = &att_ddchi(ispec,p,0);
+            Real* __restrict       rhs = &att_ddchi_rhs(ispec,p,0);
+            for(int q = 0; q < NGLLEM; ++q) {
+                rhs[q] = -wp * g[q] + a[q];
+            }
         }
     }
 }
@@ -705,43 +802,76 @@ void compute_att_ddchi_rhs_ac(
  * eliminated by the Schur complement (7.18). Running it before would use the previous
  * step's acceleration twice and silently drop one order.
  *
- * Purely nodal and purely local -- no element loop, no material factor, no quadrature.
- * That is the point of leaving J_R outside the definition of g^p (see (7.11) and the
- * regularity remark that follows it): the driving term is chi.. alone with unit
- * coefficient and the w_p are global, so this is NSLS independent scalar recurrences
- * over the dofs, and every material property stays in the weighted mass matrices.
+ * Purely local -- no derivatives, no material factor, no quadrature. That is the point
+ * of leaving J_R outside the definition of g^p (see (7.11) and the regularity remark
+ * that follows it): the driving term is chi.. alone with unit coefficient and the w_p
+ * are global, so this is NSLS independent scalar recurrences and every material
+ * property stays in the weighted mass matrices. The loop is over (element, GLL point)
+ * rather than over dofs only because of the interface jump of (8.17): away from a
+ * discontinuity every element sharing a dof writes the same value, which is exactly
+ * the C^0 field the nodal version used to store.
  *
- * @param att_ddchi g^p, shape(NSLS,ndof), updated in place: g^p_n in, g^p_n+1 out
+ * @param att_ddchi g^p, shape(nspec,NSLS,N), updated in place: g^p_n in, g^p_n+1 out
  * @param ddchi_prev chi..n, shape(ndof)
  * @param ddchi      chi..n+1, shape(ndof)
  * @param mem_coef   per mechanism (alpha_p, beta~_p, gamma~_p) of (7.16), shape(NSLS,3)
+ * @param conn       connectivity, shape(nspec,N)
+ * @param elem_look_up_wd ispec -> ispec_wd, shape(nspec); EMPTY without a discontinuity
+ * @param conn_wd    shape(nspec_wd,NGLLEM), see compute_att_force_ac
+ * @param ddchi_wd_prev Delta chi..Gamma at step n,   shape(nfaces,NGLLSF,1)
+ * @param ddchi_wd      Delta chi..Gamma at step n+1, shape(nfaces,NGLLSF,1)
  * @param gpu_mode   dispatch to the CUDA implementation
  */
 void update_att_ddchi_ac(
-    View<Real,2>       att_ddchi,
+    View<Real,3>       att_ddchi,
     View<const Real,1> ddchi_prev,
     View<const Real,1> ddchi,
     View<const Real,2> mem_coef,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> ddchi_wd_prev,
+    View<const Real,3> ddchi_wd,
     bool gpu_mode)
 {
     if(att_ddchi.size() == 0) return;
 
     if(gpu_mode) {
-        update_att_ddchi_ac_gpu(att_ddchi, ddchi_prev, ddchi, mem_coef);
+        update_att_ddchi_ac_gpu(att_ddchi, ddchi_prev, ddchi, mem_coef, conn,
+                                elem_look_up_wd, conn_wd, ddchi_wd_prev, ddchi_wd);
         return;
     }
 
-    const int nsls = static_cast<int>(att_ddchi.extent(0));
-    const int ndof = static_cast<int>(att_ddchi.extent(1));
+    const int nspec = static_cast<int>(att_ddchi.extent(0));
+    const int nsls  = static_cast<int>(att_ddchi.extent(1));
+    const bool has_wd = elem_look_up_wd.size() > 0 && conn_wd.size() > 0 &&
+                        ddchi_wd.size() > 0 && ddchi_wd_prev.size() > 0;
 
-    for(int p = 0; p < nsls; ++p) {
-        const Real c0 = mem_coef(p,0), c1 = mem_coef(p,1), c2 = mem_coef(p,2);
-        Real* __restrict g = &att_ddchi(p,0);
-        const Real* __restrict a_prev = ddchi_prev.data_handle();
-        const Real* __restrict a_cur  = ddchi.data_handle();
+    // chi..n and chi..n+1 gathered to this element's GLL points once, so the mechanism
+    // loop below can run q-innermost: att_ddchi(ispec,p,.) is contiguous in q, which
+    // vectorizes, whereas p-innermost strides by N and cannot. The gather itself is
+    // done exactly as often as before -- once per point, not once per (point,mechanism).
+    alignas(32) Real a_prev[NGLLEM], a_cur[NGLLEM];
 
-        for(int i = 0; i < ndof; ++i) {
-            g[i] = c0 * g[i] + c1 * a_prev[i] + c2 * a_cur[i];
+    for(int ispec = 0; ispec < nspec; ++ispec) {
+        const int ispec_wd = has_wd ? elem_look_up_wd(ispec) : -1;
+
+        for(int q = 0; q < NGLLEM; ++q) {
+            const int inode = conn(ispec,q);
+            // both accelerations are the negative-side ones on the interface, (8.17);
+            // one conn_wd decode serves both, the point being the same
+            Real jp, jc;
+            wd_jump2_(ispec_wd, q, conn_wd, ddchi_wd_prev, ddchi_wd, jp, jc);
+            a_prev[q] = ddchi_prev(inode) + jp;
+            a_cur[q]  = ddchi(inode)      + jc;
+        }
+
+        for(int p = 0; p < nsls; ++p) {
+            const Real c0 = mem_coef(p,0), c1 = mem_coef(p,1), c2 = mem_coef(p,2);
+            Real* __restrict g = &att_ddchi(ispec,p,0);
+            for(int q = 0; q < NGLLEM; ++q) {
+                g[q] = c0 * g[q] + c1 * a_prev[q] + c2 * a_cur[q];
+            }
         }
     }
 }
