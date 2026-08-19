@@ -11,6 +11,7 @@
 
 #include <array>
 #include <stdexcept>
+#include <set>
 #include <vector>
 
 namespace WaveSem3D {
@@ -22,10 +23,11 @@ size_t AcousticSolver::rk_natt_() const
 {
     if(!mat_fluid_->ATTENUATION) return 0;
 
-    // att_ddchi is NODAL, shape(NSLS,ndof) -- no GLL padding, unlike the
-    // element-wise arrays: g^p of (7.11) lives on the dofs, not the quadrature
-    // points of an element.
-    return (size_t)mat_fluid_->nsls_att * ndof;
+    // att_ddchi is ELEMENT-WISE, shape(nspec,NSLS,N) with the same GLL padding as
+    // every other element array: (8.17) makes g^p jump across an injection
+    // interface, so it can no longer be stored per dof (see AcousticSolver.hpp).
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : constants::NGLLEM;
+    return (size_t)nspec * mat_fluid_->nsls_att * N;
 }
 
 /**
@@ -151,6 +153,106 @@ void AcousticSolver::compute_mass_matrix()
     }
 
     detail::deep_copy(rmassinv, h_rmassinv);
+
+    // Same weight, restricted to the injection interface. Built here rather than in
+    // prepare_boundary_conditions() so that it can never drift from the mass matrix
+    // the solution is divided by -- (8.17) subtracts M^- Dchi..Gamma from the very
+    // row that rmassinv then inverts.
+    this -> prepare_discontinuity_mass_();
+}
+
+/**
+ * @brief lumped mass and the previous-step jump at the injection interface,
+ *        CPML.pdf (8.17).
+ *
+ * mass_wd is the diagonal of M^- at the interface points, keyed on the FACE like
+ * every other discontinuity array. The weight is the one compute_mass_matrix()
+ * assembles at the same points:
+ *
+ *     no attenuation : 1/kappa
+ *     rk             : J_U            = scale_kappa/kappa
+ *     newmark        : J_U + Gamma J_R = (scale_kappa + sum_p Dfactor_k(p) c2_p)/kappa
+ *
+ * The Newmark form carries Gamma because the Schur elimination (7.18) folds Gamma M_R
+ * into the effective mass, and eliminating chi..^- = chi..^+ + Dchi..Gamma multiplies
+ * the jump by that same effective mass -- not by M_U alone.
+ *
+ * ddchi_wd_prev holds Dchi..Gamma at step n. Only the Newmark recurrence (7.15) needs
+ * it (it reads chi..n as well as chi..n+1); under RK the integrator owns the history,
+ * so it stays empty and every kernel branches it off.
+ */
+void AcousticSolver::prepare_discontinuity_mass_()
+{
+    using namespace constants;
+
+    auto &bc = bc_ptr->discontinuity_bc;
+    if(bc.nfaces <= 0) return;   // same guard apply_discontinuity_force() uses
+
+    const auto &bdry = *bc.bdry_ptr;
+    const bool att = mat_fluid_->ATTENUATION;
+    const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    const int NSLS = att ? mat_fluid_->nsls_att : 0;
+
+    std::vector<Real> h_mass_vec((size_t)bc.nfaces * NGLLSF, (Real)0.0);
+    View<Real,2> h_mass(h_mass_vec.data(), bc.nfaces, NGLLSF);
+
+    // ONE contribution per (element, node). M^- is a volume mass matrix, so its
+    // diagonal at an interface node is the sum over the jump-side ELEMENTS that
+    // contain it -- but the kernel loops over FACES. An element owning two or three
+    // faces of Gamma (the box edges) would otherwise pay its mass twice or three
+    // times at the nodes they share, so the repeat visits are left at zero here.
+    // Note the scope: per element, NOT globally. Two different elements sharing an
+    // edge node must both contribute, exactly as the assembled M^- would.
+    // The traction term in the same kernel is a genuine surface integral and stays
+    // per-face; only this inertial term is deduplicated.
+    //
+    // The face owner IS the negative side, whichever way extrapolation is set: the
+    // flag only chooses which region that is. So this is always M^-. Whether the face
+    // list can reach all of M^- depends on the shape of the negative region at Gamma:
+    //
+    //   negative = box interior (extrapolation: false) -- convex, so every negative
+    //     element touching Gamma owns a face there and M^- is reproduced exactly,
+    //     once the dedup below removes a corner element's repeated faces.
+    //   negative = box exterior (extrapolation: true) -- concave at every box edge.
+    //     The element diagonally across an edge touches Gamma but owns no face, so
+    //     neither this mass nor conn_wd reaches it; the dedup simply never fires
+    //     because each face is then named through a different neighbour.
+    std::set<std::pair<int,int>> seen;
+
+    for(int iface0 = 0; iface0 < bc.nfaces; iface0 ++) {
+        const int iface = iface0 + bc.face_start;
+        const int ielem = bdry.face_ielem(iface);
+        const int ispec = ielem - elem_offset_;
+
+        for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+            const int igll3 = bdry.gll_nodes(iface, igll2);
+            if(!seen.insert({ielem, igll3}).second) continue;  // already paid
+
+            const double jw = mesh_->jacodet(ielem, igll3) * libgll::wgll_elem[igll3];
+            const double kappa_inv = 1. / mat_fluid_->xkappa(ispec, igll3);
+
+            double weight = 1.;
+            if(att) {
+                weight = mat_fluid_->scale_kappa(ispec, igll3);
+                if(!is_rk) {
+                    for(int p = 0; p < NSLS; p ++) {
+                        weight += mat_fluid_->Dfactor_k(ispec, p, igll3)
+                                * h_mem_coef(p, 2);   // c2_p
+                    }
+                }
+            }
+            h_mass(iface0, igll2) = (Real)(jw * weight * kappa_inv);
+        }
+    }
+
+    mass_wd = pool_.addDevice<Real>("AcousticSolver/mass_wd", bc.nfaces, NGLLSF);
+    detail::deep_copy(mass_wd, h_mass);
+
+    if(att && !is_rk) {
+        ddchi_wd_prev = pool_.addDevice<Real>("AcousticSolver/ddchi_wd_prev",
+                                              bc.nfaces, NGLLSF, bc.ncomp);
+        detail::fill(ddchi_wd_prev, 0);
+    }
 }
 
 /**
@@ -216,8 +318,14 @@ void AcousticSolver::prepare_arrays()
     }
     detail::deep_copy2D(h_displ, displ);
 
+    // comm arrays
     this->prepare_comm_arrays();
+
+    // seismograms
     this->prepare_seismograms();
+
+    // prepare boundary condition arrays
+    this->prepare_boundary_conditions();
 
     // attenuation memory variables. MUST precede compute_mass_matrix: under
     // Newmark the c2 coefficient of the g^p recurrence folds into the mass
@@ -227,9 +335,6 @@ void AcousticSolver::prepare_arrays()
     }
 
     this->compute_mass_matrix();
-
-    // prepare boundary condition arrays
-    this->prepare_boundary_conditions();
 
     // memory variables for PML
     if(mesh_->ENABLE_PML) {
@@ -484,16 +589,18 @@ void AcousticSolver::prepare_att_arrays()
 {
     const int NSLS = mat_fluid_->nsls_att;
 
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : constants::NGLLEM;
+
     if(param.TIME_SCHEME == TimeSchemeOption::RK) {
         // g^p is an rk variable: y = [chi,dchi,att_ddchi,pml_M,pml_N], so it
         // sits between [chi,dchi] and the PML block, with d(g^p)/dt in the
         // matching slot of y_rhs -- the pairing pml_M/pml_M_rhs also uses.
         size_t offset = rk_ptr->n - rk_npml_() - rk_natt_();
-        att_ddchi     = View(rk_ptr->y.data_handle() + offset, NSLS, ndof);
-        att_ddchi_rhs = View(rk_ptr->y_rhs.data_handle() + offset, NSLS, ndof);
+        att_ddchi     = View(rk_ptr->y.data_handle() + offset, nspec, NSLS, N);
+        att_ddchi_rhs = View(rk_ptr->y_rhs.data_handle() + offset, nspec, NSLS, N);
     }
     else {
-        att_ddchi = pool_.addDevice<Real>("AcousticSolver/att_ddchi", NSLS, ndof);
+        att_ddchi = pool_.addDevice<Real>("AcousticSolver/att_ddchi", nspec, NSLS, N);
         detail::fill(att_ddchi, 0);   // g^p(0) = 0, eq. (7.12)
 
         // chi..n, saved by newmark_update(0) before ddchi becomes the force

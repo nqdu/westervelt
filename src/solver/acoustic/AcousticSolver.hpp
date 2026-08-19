@@ -68,16 +68,31 @@ public:
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
     View<Real,3> stf_adj; // adjoint source time function, shape(nrecvs,NDIM,nt)
 
-    // Attenuation memory variables g^p of CPML.pdf (7.11), nodal rather than
-    // element-wise: (7.12) drives them with ddchi alone and a unit coefficient,
-    // so every material property stays in the weighted mass matrices and g^p is
-    // a plain C^0 field living on the same dofs as chi. Shape (NSLS,ndof) --
-    // dof innermost, matching every other per-point array here, so a thread per
-    // dof reads coalesced and the p-loop is NSLS separate coalesced streams.
-    View<Real,2> att_ddchi;   // shape(NSLS,ndof)
-    View<Real,2> att_ddchi_rhs; // rk only: d(g^p)/dt slot of y_rhs, same shape
+    // Attenuation memory variables g^p of CPML.pdf (7.11), ELEMENT-WISE. (7.12) alone
+    // would make them nodal -- it drives them with ddchi at unit coefficient, so g^p
+    // would be a C^0 field on the same dofs as chi -- but (8.17) drives the negative
+    // side of a wavefield discontinuity with chi..^- = chi..^+ + Dchi..Gamma, so g^p
+    // jumps across Gamma and cannot be stored per dof. Shape (nspec,NSLS,N), N padded
+    // on the device: this matches Dfactor_k(ispec,p,q) index for index, so
+    // compute_att_force_ac reads both with one triple, and one block per element with
+    // one thread per GLL point keeps every write private (no atomics).
+    View<Real,3> att_ddchi;   // shape(nspec,NSLS,N)
+    View<Real,3> att_ddchi_rhs; // rk only: d(g^p)/dt slot of y_rhs, same shape
     View<Real,2> mem_coef; // shape(NSLS,3)
     View<Real,2> h_mem_coef; // host mirror of mem_coef, read by compute_mass_matrix
+
+    // Wavefield injection, CPML.pdf (8.17). Both are keyed on the FACE, exactly like
+    // discontinuity_bc.u/a/traction, so the face loop reads them directly and conn_wd
+    // decodes them the same way the strain kernels do.
+    //
+    // mass_wd is the lumped mass weight at the interface points -- the diagonal of M^-
+    // in the -M^- Dchi..Gamma term of (8.17): kappa^-1 * jacodet * wgll3d for the fluid
+    // (rho * jacodet * wgll3d for the solid). With attenuation under Newmark the
+    // eliminated system (7.18) replaces M_U by M_U + Gamma M_R, so this carries the
+    // same weight compute_mass_matrix() assembles -- otherwise the injected
+    // acceleration and the mass it is later divided by would disagree.
+    View<Real,2> mass_wd;       // shape(nfaces,NGLLSF)
+    View<Real,3> ddchi_wd_prev; // shape(nfaces,NGLLSF,1), Dchi..Gamma at step n
 
     // Previous step's acceleration, the chi..n that the g^p recurrence of CPML.pdf
     // (7.15) needs. ddchi is the force accumulator during compute_forces and is
@@ -219,6 +234,10 @@ private:
     void prepare_pml_coefs();
     void prepare_att_arrays();
     void prepare_boundary_conditions();
+
+    // lumped mass + previous-step jump at the injection interface, CPML.pdf (8.17);
+    // called from compute_mass_matrix() so the two weights cannot disagree
+    void prepare_discontinuity_mass_();
 
     // sizes of the attenuation / PML blocks inside the rk state vector
     // y = [chi,dchi,att_ddchi,pml_M,pml_N]; each is 0 when that feature is off

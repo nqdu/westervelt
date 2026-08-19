@@ -81,6 +81,12 @@ private:
     // mass matrix inverse, shape(ndof,NDIM)
     View<Real,2> rmassinv; // shape(ndof,NDIM)
 
+    // Lumped mass at the injection interface, rho * jacodet * wgll3d, keyed on the
+    // FACE like discontinuity_bc.u/a/traction. This is the diagonal of M^- in the
+    // DT_Gamma - M^- Dw..Gamma load of CPML.pdf (8.14); built by compute_mass_matrix()
+    // so it cannot drift from the mass the solution is divided by.
+    View<Real,2> mass_wd; // shape(nfaces,NGLLSF)
+
     // taper matrix
     View<Real,2> mask_taper; // shape(ndof,NDIM)
 

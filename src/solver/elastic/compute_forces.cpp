@@ -156,7 +156,7 @@ compute_forces(Real t,bool send_stage)
         bc_ptr->apply_neumann(accel,conn);
 
         // apply discontinuity boundary conditions, as an surface integral
-        bc_ptr->apply_discontinuity_force(mat_solid_->d_xrho, accel, conn);
+        bc_ptr->apply_discontinuity_force(mass_wd, accel, conn);
     }
 
     #undef RUN_REGULAR

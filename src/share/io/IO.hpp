@@ -30,6 +30,9 @@ inline const std::string EXTERNAL_MESH_DIR = DATA_DIR + "/MESH/";
 inline const std::string DATABASE_FILE = OUTPUT_DIR + "/database.h5";
 inline const std::string MESH_FILE = OUTPUT_DIR + "/mesh.h5";
 
+// boundary condition filenames
+inline const std::string BCFIELD_DIR = "BC_FIELD/";
+
 const inline std::unordered_set<std::string> VALID_FIELD_NAMES = {
     "displ_x","displ_y","displ_z",
     "veloc_x","veloc_y","veloc_z",

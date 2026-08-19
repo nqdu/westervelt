@@ -7,6 +7,9 @@
 
 #include <fmt/format.h>
 
+#include <set>
+#include <utility>
+
 namespace WaveSem3D {
 
 /**
@@ -86,6 +89,48 @@ compute_mass_matrix()
         }
     }
     detail::deep_copy(rmassinv, h_rmassinv);
+
+    // Lumped mass at the injection interface, the diagonal of M^- in the
+    // DT_Gamma - M^- Dw..Gamma load of CPML.pdf (8.14). Built from the same
+    // rho * jacodet * wgll expression as the loop above, and keyed on the FACE so
+    // apply_discontinuity_bc needs no material or quadrature lookup. Elastic
+    // attenuation drives its memory variables from the strain, not the
+    // acceleration, so unlike the fluid nothing extra folds into this mass.
+    auto &bc = bc_ptr->discontinuity_bc;
+    if(bc.nfaces > 0) {   // same guard apply_discontinuity_force() uses
+        using constants::NGLLSF;
+        const auto &bdry = *bc.bdry_ptr;
+
+        std::vector<Real> h_mass_vec((size_t)bc.nfaces * NGLLSF, (Real)0.0);
+        View<Real,2> h_mass(h_mass_vec.data(), bc.nfaces, NGLLSF);
+
+        // ONE contribution per (element, node): M^- is a volume mass matrix but the
+        // kernel loops over faces, so an element owning two or three faces of Gamma
+        // (the box edges) would pay its mass twice or three times at the nodes they
+        // share. Per element, NOT globally -- two different elements sharing an edge
+        // node must both contribute, as the assembled M^- would. The traction term in
+        // the same kernel is a real surface integral and stays per-face.
+        // Exact when the negative region is convex at Gamma (extrapolation: false,
+        // i.e. faces owned from inside the box), where every negative element touching
+        // Gamma owns a face; see AcousticSolver::prepare_discontinuity_mass_.
+        std::set<std::pair<int,int>> seen;
+
+        for(int iface0 = 0; iface0 < bc.nfaces; iface0 ++) {
+            const int iface = iface0 + bc.face_start;
+            const int ielem = bdry.face_ielem(iface);
+            const int ispec = ielem - elem_offset_;
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                const int igll3 = bdry.gll_nodes(iface, igll2);
+                if(!seen.insert({ielem, igll3}).second) continue;  // already paid
+
+                h_mass(iface0, igll2) = mesh_->jacodet(ielem,igll3) * wgll_elem[igll3]
+                                      * mat_solid_->xrho(ispec,igll3);
+            }
+        }
+
+        mass_wd = pool_.addDevice<Real>("ElasticSolver/mass_wd", bc.nfaces, NGLLSF);
+        detail::deep_copy(mass_wd, h_mass);
+    }
 }
 
 /**
