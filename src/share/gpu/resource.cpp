@@ -35,21 +35,25 @@ gpuResourceManager::init()
 
     // allocate jobs to each gpu on this node
     int rank = mpi::rank();
-    int dev_count;
-    cudaGetDeviceCount(&dev_count);
+    const int dev_count = device_count();
 
     if(dev_count == 0) {
         mpi::abort("No CUDA-capable devices found, but GPU_MODE is enabled.");
     }
-    cudaSetDevice(rank % dev_count);
+    const int dev_id = rank % dev_count;
+    cudaSetDevice(dev_id);
 
-    // get gpu info 
+    // get gpu info. Query the device this rank actually selected, not device 0:
+    // on a multi-GPU node the two differ and the banner would describe a device
+    // this rank never touches.
     cudaDeviceProp prop;
-    cudaGetDeviceProperties(&prop, 0);
+    if(cudaGetDeviceProperties(&prop, dev_id) != cudaSuccess) {
+        mpi::abort("cudaGetDeviceProperties failed for the selected device.");
+    }
     if(rank == 0) {
         fmt::print("\nInitializing GPU resources...\n");
         // print the parsed properties
-        fmt::print("\n--- Device {}: {} ---\n", rank % dev_count, prop.name);
+        fmt::print("\n--- Device {}: {} ---\n", dev_id, prop.name);
 
         // Compute Capability
         fmt::print("  Compute Capability:          {}.{}\n", prop.major, prop.minor);
@@ -90,6 +94,30 @@ gpuResourceManager::~gpuResourceManager()
 }
 
 } // namespace detail
+
+/**
+ * @brief number of usable CUDA devices, 0 if there are none
+ *
+ * Returns 0 for a build without GPU support and for a runtime that reports no
+ * device -- no driver installed, or no hardware. Never aborts, so it is safe to
+ * call before deciding whether GPU work is possible at all.
+ *
+ * The status check is the point of this function. cudaGetDeviceCount leaves its
+ * out-parameter UNTOUCHED when it fails, so an unchecked call yields whatever
+ * was on the stack; that stale nonzero value then walks straight past any
+ * "do we have a GPU" guard and the failure resurfaces much later as a
+ * std::bad_alloc out of the first device allocation.
+ */
+int device_count()
+{
+#ifdef USE_GPU
+    int count = 0;
+    if(cudaGetDeviceCount(&count) != cudaSuccess) return 0;
+    return count;
+#else
+    return 0;
+#endif
+}
 
 void initialize (bool has_gpu)
 {

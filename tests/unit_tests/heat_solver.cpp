@@ -146,7 +146,25 @@ TEST(HeatKernel, GpuMatchesHostOnAQuadratic)
 {
     using gpu::NGLL3PAD;
 
+    // CI builds the .cu sources on hosted runners that have no device attached,
+    // which is as far as compile-and-link coverage can go there. Skip instead of
+    // failing, but only when the runtime genuinely reports no device: on any
+    // machine with a GPU this test still runs in full.
+    if(gpu::device_count() == 0) {
+        GTEST_SKIP() << "no CUDA-capable device available";
+    }
+
     libgll::initialize();
+
+    // gpu::initialize flips the process-global GPU_MODE and nothing puts it
+    // back, so without this guard the host-only HeatSolver tests that run after
+    // this one would route their allocations to the device too.
+    struct GpuModeGuard {
+        bool saved;
+        GpuModeGuard() : saved(gpu::GPU_MODE) {}
+        ~GpuModeGuard() { gpu::GPU_MODE = saved; }
+    } gpu_mode_guard;
+
     gpu::initialize(true);
     libgll::to_device();
 

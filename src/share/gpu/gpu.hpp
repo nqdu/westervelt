@@ -29,6 +29,8 @@ extern gpuResourceManager manager_;
 } // namespace detail
 
 
+int device_count(); // number of usable CUDA devices, 0 if none (or if built without GPU support)
+
 void initialize (bool has_gpu); // global initialization of GPU resources, including streams and device selection
 
 void sync_copy_stream(); // synchronize the copy stream
