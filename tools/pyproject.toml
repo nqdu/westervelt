@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wsem"
+version = "0.1.0"
+description = "Python companion to the WaveSem3D spectral-element solver"
+requires-python = ">=3.9"
+dependencies = ["numpy", "h5py"]
+
+[project.optional-dependencies]
+# only wsem.attenuation needs these; wsem.Mesh does not
+attenuation = ["scipy", "matplotlib"]
+
+# wsem/_internal holds the FK C++ sources and is NOT a python package; it is
+# built by wsem/_internal/CMakeLists.txt, which writes libfk*.so into wsem/lib
+[tool.setuptools]
+packages = ["wsem", "wsem.attenuation"]
+
+[tool.setuptools.package-data]
+wsem = ["lib/*.so"]
