@@ -633,6 +633,11 @@ get_sourcetime_functions(
             tshift = std::min(tshift,tt);
         }
         mpi::allreduce(&tshift,&t0,1,MPI_MIN);
+
+        // set t0 = 0 if nevts_glob == 0, to avoid t0 = 1.0e20
+        if(nevts_glob == 0) {
+            t0 = 0.;
+        }
     }
 
     // compute source time function
