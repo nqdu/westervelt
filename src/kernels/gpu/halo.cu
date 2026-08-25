@@ -7,6 +7,7 @@ namespace WaveSem3D
 {
 
 namespace {
+/** @brief gather the MPI-neighbor nodes of data into the contiguous send buffer buf_sd */
 __global__ void halo_pack_buffer_kernel(
     View<int, 1> nbr_indices,
     View<Real, 2> buf_sd,
@@ -24,6 +25,7 @@ __global__ void halo_pack_buffer_kernel(
     }
 }
 
+/** @brief scatter-add the received buffer buf_rv back onto data at the neighbor nodes */
 __global__ void halo_unpack_buffer_kernel(
     View<const int, 1> nbr_indices,
     View<const Real, 2> buf_rv,
@@ -45,6 +47,7 @@ __global__ void halo_unpack_buffer_kernel(
 
 namespace kernels{
 
+/** @brief launch halo_pack_buffer_kernel */
 void halo_pack_buffer_gpu(
     View<int, 1> nbr_indices,
     View<Real, 2> buf_sd,
@@ -63,6 +66,7 @@ void halo_pack_buffer_gpu(
     );
 }
 
+/** @brief launch halo_unpack_buffer_kernel */
 void halo_unpack_buffer_gpu(
     View<const int, 1> nbr_indices,
     View<const Real, 2> buf_rv,

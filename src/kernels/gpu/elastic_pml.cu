@@ -85,6 +85,24 @@ __device__ __forceinline__ void update_pml_M_and_force_dev(
 #endif
 }
 
+/**
+ * @brief RK counterpart of update_pml_M_and_force_dev
+ *
+ * The integrator advances Me itself, so only evaluate dMe/dt = -beta*Me + rhs
+ * (CPML.pdf 3.20/3.22). The force still picks up the current Me, exactly as in
+ * the Newmark path. rhs_prev0 is the RK residual slot; Me the weighted memory
+ * tensor. Uses static-extent views of this element's slabs (compile-time
+ * strides, no dynamic-View metadata in registers).
+ * @param ie element-local index in the PML region
+ * @param q GLL point index
+ * @param rhs current-step right-hand side, shape(NDIM,NDIM)
+ * @param rhs_prev0 RK right-hand side buffer, shape(nspec_pml,NDIM,NDIM,NGLL3PAD), receives dMe/dt
+ * @param Me0 PML memory tensor, shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
+ * @param coef0 PML time coefficients, shape(nspec_pml,3,NDIM,NGLL3PAD)
+ * @param tempx [in/out] x volume-force accumulator, adds the row/column sums of Me
+ * @param tempy [in/out] y volume-force accumulator, adds the row/column sums of Me
+ * @param tempz [in/out] z volume-force accumulator, adds the row/column sums of Me
+ */
 __device__ __forceinline__ void  update_M_rhs_and_force(
     int ie, int q,
     const Real (&rhs)[NDIM][NDIM],
@@ -363,6 +381,26 @@ compute_pml_force_el_kernel(
     }
 }
 
+/**
+ * @brief assemble the elastic PML internal force, gpu version
+ * @tparam ConstitutiveModel constitutive law providing compute_stress(...)
+ * @param model constitutive model instance (only LinearElastic today, see INSTANTIATE_MODEL)
+ * @param strain strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param pml_M PML memory tensor, shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
+ * @param pml_time_coef PML time coefficients, shape(nspec_pml,3,NDIM,NGLL3PAD)
+ * @param Rsum instantaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
+ * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
+ * @param pml_M_rhs persistent previous-RHS buffer (Newmark) or RK residual slot, shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
+ * @param jacodet jacobian determinant, shape(nspec,NGLL3PAD)
+ * @param jacomat jacobian matrix, shape(nspec,NDIM,NDIM,NGLL3PAD); jacomat(a,b) = d xi_a / d x_b
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param force [in/out] internal force at every node, shape(ndof,NDIM), accumulated into
+ * @param ispec_start first element index handled by this grid
+ * @param nspec_used number of elements to process
+ * @param offset element offset (ispec + offset = global element index)
+ * @param offset_pml PML region offset (ispec - offset_pml = element-local PML index)
+ * @param is_rk true under the RK integrator (only the M right-hand side is computed)
+ */
 template<typename ConstitutiveModel>
 void compute_pml_force_el_gpu(
     const ConstitutiveModel& model,

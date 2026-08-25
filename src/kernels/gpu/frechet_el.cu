@@ -17,6 +17,20 @@ namespace {
 // which only the first NGLLEM participate (the rest index into the padded tail
 // of the device arrays, so they simply return).
 
+/**
+ * @brief load the six Voigt strain components at (ispec,q) into scalar references
+ *
+ * Voigt ordering used throughout kernels: [xx, yy, zz, yz, xz, xy].
+ * @param eps strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param ispec element index
+ * @param q GLL point index
+ * @param exx [out] xx strain component
+ * @param eyy [out] yy strain component
+ * @param ezz [out] zz strain component
+ * @param eyz [out] yz strain component
+ * @param exz [out] xz strain component
+ * @param exy [out] xy strain component
+ */
 __device__ __forceinline__
 void load_eps_voigt(View<const Real,3>& eps, int ispec, int q,
                     Real& exx, Real& eyy, Real& ezz,
@@ -31,6 +45,17 @@ void load_eps_voigt(View<const Real,3>& eps, int ispec, int q,
     exy = eps(ispec, 5, q);
 }
 
+/**
+ * @brief density sensitivity kernel, one block per element and one thread per GLL point
+ *
+ * rho_kl(ispec,q) += xrho(ispec,q)^2 * dt * (b_displ(inode,.) . a_accel(inode,.)).
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param b_displ backward displacement field, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration field, shape(ndof,NDIM)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param xrho density, shape(nspec,NGLL3PAD)
+ * @param rho_kl [in/out] density kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 __global__ void compute_rho_kl_el_kernel(
     Real dt,
     View<const Real,2> b_displ,
@@ -54,6 +79,16 @@ __global__ void compute_rho_kl_el_kernel(
 }
 
 
+/**
+ * @brief Hessian kernel for density, one block per element and one thread per GLL point
+ *
+ * hess_kl(ispec,q) += dt * (b_accel(inode,.) . a_accel(inode,.)).
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param b_accel backward acceleration field, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration field, shape(ndof,NDIM)
+ * @param hess_kl [in/out] Hessian kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 __global__ void compute_hess_kl_el_kernel(
     Real dt,
     View<const int,2> conn,
@@ -75,6 +110,21 @@ __global__ void compute_hess_kl_el_kernel(
 }
 
 
+/**
+ * @brief isotropic elastic kernel without attenuation, one block per element and one thread per GLL point
+ *
+ * Accumulates the kappa (bulk) and mu (shear) sensitivities from the product of
+ * backward and adjoint strains, using the standard isotropic split: the
+ * volumetric (kappa) term depends on the trace-strain product, the deviatoric
+ * (mu) term on the tensor inner product with the engineering-shear convention.
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param kappa_kl [in/out] bulk kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param mu_kl [in/out] shear kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 __global__ void compute_noatt_kl_iso_el_kernel(
     Real dt,
     View<const Real,3> b_eps,
@@ -110,6 +160,16 @@ __global__ void compute_noatt_kl_iso_el_kernel(
 }
 
 
+/**
+ * @brief anisotropic elastic kernel without attenuation, one block per element and one thread per GLL point
+ *
+ * Accumulates the 21 independent elastic-tensor sensitivities from the product
+ * of backward and adjoint strains (upper-triangular C_ij in 6x6 Voigt form).
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param cij_kl [in/out] elastic-tensor kernel, shape(nspec,21,NGLL3PAD), accumulated into
+ */
 __global__ void compute_noatt_kl_aniso_el_kernel(
     Real dt,
     View<const Real,3> b_eps,
@@ -150,6 +210,32 @@ __global__ void compute_noatt_kl_aniso_el_kernel(
 }
 
 
+/**
+ * @brief isotropic elastic kernel with attenuation, one block per element and one thread per GLL point
+ *
+ * Accumulates kappa, mu, and the two quality-factor kernels (Qk, Qm) over four
+ * accumulation channels, including the memory-variable (SLS) stress
+ * contributions from M_st and the Dfac scaling factors.
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param NSLS number of standard-linear-solid mechanisms
+ * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param scale_kappa kappa scaling for the un-attenuated channel, shape(nspec,NGLL3PAD)
+ * @param scale_mu mu scaling for the un-attenuated channel, shape(nspec,NGLL3PAD)
+ * @param scale_kappa_dqi kappa scaling derivative wrt Q^-1, shape(nspec,NGLL3PAD)
+ * @param scale_mu_dqi mu scaling derivative wrt Q^-1, shape(nspec,NGLL3PAD)
+ * @param Dfac_k kappa attenuation factors, shape(nspec,NSLS,NGLL3PAD)
+ * @param Dfac_m mu attenuation factors, shape(nspec,NSLS,NGLL3PAD)
+ * @param Dfac_k_dqi kappa attenuation factors derivative wrt Q^-1, shape(nspec,NSLS,NGLL3PAD)
+ * @param Dfac_m_dqi mu attenuation factors derivative wrt Q^-1, shape(nspec,NSLS,NGLL3PAD)
+ * @param M_st memory-variable stresses, shape(nspec,NSLS,6,NGLL3PAD)
+ * @param kappa_kl [in/out] bulk kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param mu_kl [in/out] shear kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param Qk_kl [in/out] bulk quality-factor kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param Qm_kl [in/out] shear quality-factor kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 __global__ void compute_att_kl_iso_el_kernel(
     Real dt, int NSLS,
     View<const Real,3> b_eps,
@@ -252,6 +338,30 @@ __global__ void compute_att_kl_iso_el_kernel(
     }
 }
 
+/**
+ * @brief boundary-kernel contribution of one face GLL point (rho, stiffness and normal-derivative terms, eq 5.4)
+ *
+ * Sums the rho term and the T^b/T^a stress terms (isotropic or anisotropic via
+ * ENABLE_ANISO) over the face node, returning the scalar contribution that the
+ * caller multiplies by dt and accumulates into bdry_kl.
+ * @param ielem global element index of the face, or -1 for a missing face
+ * @param igll2 face-local GLL point index
+ * @param iface global face index
+ * @param gll_nodes face-to-element-GLL map, shape(nfaces,NGLLSF)
+ * @param norm face normals, shape(nfaces,NGLLSF,NDIM)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param xrho density, shape(nspec,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param xcij anisotropic elastic tensor, shape(nspec,21,NGLL3PAD)
+ * @param b_displ backward displacement, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration, shape(ndof,NDIM)
+ * @param b_ds backward displacement gradient, shape(nspec,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds adjoint displacement gradient, shape(nspec,NDIM,NDIM,NGLL3PAD)
+ * @param offset element offset (ielem - offset = element-local index)
+ * @param ENABLE_ANISO true for the anisotropic C_ij formulation
+ * @return the boundary-kernel scalar for this point, before the dt factor
+ */
 __device__ __forceinline__ Real 
 compute_boundary_kernels_impl_scalar(
     int ielem, int igll2, int iface,
@@ -365,6 +475,33 @@ compute_boundary_kernels_impl_scalar(
 }
 
 
+/**
+ * @brief boundary sensitivity kernel over free-surface/interface faces, one thread per (face, GLL point)
+ *
+ * Evaluates compute_boundary_kernels_impl_scalar on both sides of each face and
+ * accumulates (s_top - s_bot) * dt into bdry_kl.
+ * @param nfaces1 number of bottom-side faces (0 disables that side)
+ * @param nfaces2 number of top-side faces (0 disables that side)
+ * @param nfaces number of faces to iterate over (max of the two sides)
+ * @param faces1 element index of each bottom-side face, shape(nfaces1)
+ * @param faces2 element index of each top-side face, shape(nfaces2)
+ * @param gll_nodes1 bottom-side face-to-element-GLL map, shape(nfaces1,NGLLSF)
+ * @param gll_nodes2 top-side face-to-element-GLL map, shape(nfaces2,NGLLSF)
+ * @param norm face normals, shape(nfaces,NGLLSF,NDIM)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param xrho density, shape(nspec,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param xcij anisotropic elastic tensor, shape(nspec,21,NGLL3PAD)
+ * @param b_displ backward displacement, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration, shape(ndof,NDIM)
+ * @param b_ds backward displacement gradient, shape(nspec,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds adjoint displacement gradient, shape(nspec,NDIM,NDIM,NGLL3PAD)
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param offset element offset (ielem - offset = element-local index)
+ * @param ENABLE_ANISO true for the anisotropic C_ij formulation
+ * @param bdry_kl [in/out] boundary kernel, shape(nfaces,NGLLSF), accumulated into
+ */
 __global__ void compute_bdry_kl_el_impl (
     int nfaces1, int nfaces2,int nfaces,
     View<const int,1> faces1,
@@ -415,6 +552,45 @@ __global__ void compute_bdry_kl_el_impl (
 }
 
 
+/**
+ * @brief acoustic-elastic coupling boundary kernel, one thread per (face, GLL point)
+ *
+ * Combines the elastic-side boundary kernel with the acoustic side (rho and
+ * kappa terms of eq 5.4/5.5), plus the tangential-velocity and surface-traction
+ * coupling terms, accumulating (kl_el - kl_ac) * dt into bdry_kl.
+ * @param nfaces number of coupling faces
+ * @param faces_ac element index of each face on the acoustic side, shape(nfaces)
+ * @param faces_el element index of each face on the elastic side, shape(nfaces)
+ * @param gll_nodes_ac acoustic face-to-element-GLL map, shape(nfaces,NGLLSF)
+ * @param gll_nodes_el elastic face-to-element-GLL map, shape(nfaces,NGLLSF)
+ * @param norm face normals, shape(nfaces,NGLLSF,NDIM)
+ * @param conn_ac acoustic connectivity, shape(nspec_ac,NGLL3PAD)
+ * @param conn_el elastic connectivity, shape(nspec_el,NGLL3PAD)
+ * @param xrho_ac acoustic density, shape(nspec_ac,NGLL3PAD)
+ * @param xrho_el elastic density, shape(nspec_el,NGLL3PAD)
+ * @param xkappa_ac acoustic bulk modulus, shape(nspec_ac,NGLL3PAD)
+ * @param xkappa_el elastic bulk modulus, shape(nspec_el,NGLL3PAD)
+ * @param xmu_el elastic shear modulus, shape(nspec_el,NGLL3PAD)
+ * @param xcij_el elastic anisotropic tensor, shape(nspec_el,21,NGLL3PAD)
+ * @param b_chi backward acoustic potential, shape(ndof_ac)
+ * @param a_chi adjoint acoustic potential, shape(ndof_ac)
+ * @param a_ddci adjoint acoustic acceleration, shape(ndof_ac)
+ * @param b_displ_ac backward acoustic displacement, shape(nspec_ac,NDIM,NGLL3PAD)
+ * @param a_displ_ac adjoint acoustic displacement, shape(nspec_ac,NDIM,NGLL3PAD)
+ * @param a_accel_ac adjoint acoustic acceleration, shape(nspec_ac,NDIM,NGLL3PAD)
+ * @param b_displ_el backward elastic displacement, shape(ndof_el,NDIM)
+ * @param a_displ_el adjoint elastic displacement, shape(ndof_el,NDIM)
+ * @param a_accel_el adjoint elastic acceleration, shape(ndof_el,NDIM)
+ * @param b_ds_ac backward acoustic displacement gradient, shape(nspec_ac,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds_ac adjoint acoustic displacement gradient, shape(nspec_ac,NDIM,NDIM,NGLL3PAD)
+ * @param b_ds_el backward elastic displacement gradient, shape(nspec_el,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds_el adjoint elastic displacement gradient, shape(nspec_el,NDIM,NDIM,NGLL3PAD)
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param offset_el elastic element offset (ielem - offset_el = element-local index)
+ * @param offset_ac acoustic element offset (ielem - offset_ac = element-local index)
+ * @param ENABLE_ANISO true for the anisotropic C_ij formulation
+ * @param bdry_kl [in/out] coupling boundary kernel, shape(nfaces,NGLLSF), accumulated into
+ */
 __global__ void compute_bdry_kl_coupling_impl(
     int nfaces,
     View<const int,1> faces_ac,
@@ -538,6 +714,15 @@ __global__ void compute_bdry_kl_coupling_impl(
 
 } // namespace
 
+/**
+ * @brief launch compute_rho_kl_el_kernel over all elements
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param b_displ backward displacement field, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration field, shape(ndof,NDIM)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param xrho density, shape(nspec,NGLL3PAD)
+ * @param rho_kl [in/out] density kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 void compute_rho_kl_el_gpu(
     Real dt,
     View<const Real,2> b_displ,
@@ -554,6 +739,14 @@ void compute_rho_kl_el_gpu(
         dt, b_displ, a_accel, conn, xrho, rho_kl);
 }
 
+/**
+ * @brief launch compute_hess_kl_el_kernel over all elements
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param b_accel backward acceleration field, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration field, shape(ndof,NDIM)
+ * @param hess_kl [in/out] Hessian kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 void compute_hess_kl_el_gpu(
     Real dt,
     View<const int,2> conn,
@@ -570,6 +763,16 @@ void compute_hess_kl_el_gpu(
 }
 
 
+/**
+ * @brief launch compute_noatt_kl_iso_el_kernel over all elements
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param kappa_kl [in/out] bulk kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param mu_kl [in/out] shear kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 void compute_noatt_kl_iso_el_gpu(
     Real dt,
     View<const Real,3> b_eps,
@@ -588,6 +791,13 @@ void compute_noatt_kl_iso_el_gpu(
 }
 
 
+/**
+ * @brief launch compute_noatt_kl_aniso_el_kernel over all elements
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param cij_kl [in/out] elastic-tensor kernel, shape(nspec,21,NGLL3PAD), accumulated into
+ */
 void compute_noatt_kl_aniso_el_gpu(
     Real dt,
     View<const Real,3> b_eps,
@@ -602,6 +812,28 @@ void compute_noatt_kl_aniso_el_gpu(
         dt, b_eps, a_eps, cij_kl);
 }
 
+/**
+ * @brief launch compute_att_kl_iso_el_kernel over all elements
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param NSLS number of standard-linear-solid mechanisms
+ * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param scale_kappa kappa scaling for the un-attenuated channel, shape(nspec,NGLL3PAD)
+ * @param scale_mu mu scaling for the un-attenuated channel, shape(nspec,NGLL3PAD)
+ * @param scale_kappa_dqi kappa scaling derivative wrt Q^-1, shape(nspec,NGLL3PAD)
+ * @param scale_mu_dqi mu scaling derivative wrt Q^-1, shape(nspec,NGLL3PAD)
+ * @param Dfac_k kappa attenuation factors, shape(nspec,NSLS,NGLL3PAD)
+ * @param Dfac_m mu attenuation factors, shape(nspec,NSLS,NGLL3PAD)
+ * @param Dfac_k_dqi kappa attenuation factors derivative wrt Q^-1, shape(nspec,NSLS,NGLL3PAD)
+ * @param Dfac_m_dqi mu attenuation factors derivative wrt Q^-1, shape(nspec,NSLS,NGLL3PAD)
+ * @param M_st memory-variable stresses, shape(nspec,NSLS,6,NGLL3PAD)
+ * @param kappa_kl [in/out] bulk kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param mu_kl [in/out] shear kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param Qk_kl [in/out] bulk quality-factor kernel, shape(nspec,NGLL3PAD), accumulated into
+ * @param Qm_kl [in/out] shear quality-factor kernel, shape(nspec,NGLL3PAD), accumulated into
+ */
 void compute_att_kl_iso_el_gpu(
     Real dt, int NSLS,
     View<const Real,3> b_eps,
@@ -632,6 +864,27 @@ void compute_att_kl_iso_el_gpu(
         M_st, kappa_kl, mu_kl, Qk_kl, Qm_kl);
 }
 
+/**
+ * @brief launch compute_bdry_kl_el_impl with one thread per (face, surface GLL point)
+ * @param faces1 bottom-side faces, shape(nfaces1)
+ * @param faces2 top-side faces, shape(nfaces2)
+ * @param gll_nodes1 bottom-side face-to-element-GLL map, shape(nfaces1,NGLLSF)
+ * @param gll_nodes2 top-side face-to-element-GLL map, shape(nfaces2,NGLLSF)
+ * @param norm face normals, shape(nfaces,NGLLSF,NDIM)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param xrho density, shape(nspec,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param xmu shear modulus, shape(nspec,NGLL3PAD)
+ * @param xcij anisotropic elastic tensor, shape(nspec,21,NGLL3PAD)
+ * @param b_displ backward displacement, shape(ndof,NDIM)
+ * @param a_accel adjoint acceleration, shape(ndof,NDIM)
+ * @param b_ds backward displacement gradient, shape(nspec,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds adjoint displacement gradient, shape(nspec,NDIM,NDIM,NGLL3PAD)
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param offset element offset (ielem - offset = element-local index)
+ * @param ENABLE_ANISO true for the anisotropic C_ij formulation
+ * @param bdry_kl [in/out] boundary kernel, shape(nfaces,NGLLSF), accumulated into
+ */
 void compute_boundary_kernels_el_gpu(
     View<const int,1> faces1,
     View<const int,1> faces2,
@@ -675,6 +928,40 @@ void compute_boundary_kernels_el_gpu(
     );
 }
 
+/**
+ * @brief launch compute_bdry_kl_coupling_impl with one thread per (face, surface GLL point)
+ * @param faces_ac acoustic-side faces, shape(nfaces)
+ * @param faces_el elastic-side faces, shape(nfaces)
+ * @param gll_nodes_ac acoustic face-to-element-GLL map, shape(nfaces,NGLLSF)
+ * @param gll_nodes_el elastic face-to-element-GLL map, shape(nfaces,NGLLSF)
+ * @param norm face normals, shape(nfaces,NGLLSF,NDIM)
+ * @param conn_ac acoustic connectivity, shape(nspec_ac,NGLL3PAD)
+ * @param conn_el elastic connectivity, shape(nspec_el,NGLL3PAD)
+ * @param xrho_ac acoustic density, shape(nspec_ac,NGLL3PAD)
+ * @param xrho_el elastic density, shape(nspec_el,NGLL3PAD)
+ * @param xkappa_ac acoustic bulk modulus, shape(nspec_ac,NGLL3PAD)
+ * @param xkappa_el elastic bulk modulus, shape(nspec_el,NGLL3PAD)
+ * @param xmu_el elastic shear modulus, shape(nspec_el,NGLL3PAD)
+ * @param xcij_el elastic anisotropic tensor, shape(nspec_el,21,NGLL3PAD)
+ * @param b_chi backward acoustic potential, shape(ndof_ac)
+ * @param a_chi adjoint acoustic potential, shape(ndof_ac)
+ * @param a_ddci adjoint acoustic acceleration, shape(ndof_ac)
+ * @param b_displ_ac backward acoustic displacement, shape(nspec_ac,NDIM,NGLL3PAD)
+ * @param a_displ_ac adjoint acoustic displacement, shape(nspec_ac,NDIM,NGLL3PAD)
+ * @param a_accel_ac adjoint acoustic acceleration, shape(nspec_ac,NDIM,NGLL3PAD)
+ * @param b_displ_el backward elastic displacement, shape(ndof_el,NDIM)
+ * @param a_displ_el adjoint elastic displacement, shape(ndof_el,NDIM)
+ * @param a_accel_el adjoint elastic acceleration, shape(ndof_el,NDIM)
+ * @param b_ds_ac backward acoustic displacement gradient, shape(nspec_ac,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds_ac adjoint acoustic displacement gradient, shape(nspec_ac,NDIM,NDIM,NGLL3PAD)
+ * @param b_ds_el backward elastic displacement gradient, shape(nspec_el,NDIM,NDIM,NGLL3PAD)
+ * @param a_ds_el adjoint elastic displacement gradient, shape(nspec_el,NDIM,NDIM,NGLL3PAD)
+ * @param dt time step (negated for the backward/adjoint run)
+ * @param offset_el elastic element offset (ielem - offset_el = element-local index)
+ * @param offset_ac acoustic element offset (ielem - offset_ac = element-local index)
+ * @param ENABLE_ANISO true for the anisotropic C_ij formulation
+ * @param bdry_kl [in/out] coupling boundary kernel, shape(nfaces,NGLLSF), accumulated into
+ */
 void compute_boundary_kernels_coupling_gpu(
     View<const int,1> faces_ac,
     View<const int,1> faces_el,

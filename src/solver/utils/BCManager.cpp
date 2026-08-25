@@ -477,11 +477,16 @@ prepare_discontinuity_bc_(View<const int,2> h_conn)
             }
         }
 
+        int N = NGLLEM;
+        if(gpu::GPU_MODE) {
+            N = gpu::NGLL3PAD; // pad to 32 for GPU
+        }
+
         // copy h_elem_lookup and h_conn_wd to device
         bc.elem_lookup = pool_.addDevice<int>("BCManager/" + bc.name + "_elem_lookup", nspec);
         detail::deep_copy(bc.elem_lookup, h_elem_lookup);
-        bc.conn = pool_.addDevice<int>("BCManager/" + bc.name + "_conn_wd", nspec_wd, NGLLEM);
-        detail::deep_copy(bc.conn, h_conn_wd);
+        bc.conn = pool_.addDevice<int>("BCManager/" + bc.name + "_conn_wd", nspec_wd, N);
+        detail::deep_copy2D(bc.conn, h_conn_wd);
     }
 }
 

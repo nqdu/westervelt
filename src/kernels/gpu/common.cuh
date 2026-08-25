@@ -18,6 +18,7 @@ namespace gpu
 // sources, seismograms, frechet_el, coupling_impl).
 constexpr int WAVESEM_BLOCK = 256;
 
+/** @brief number of blocks needed to cover n work items at the given block size */
 inline unsigned int grid_size(int n, int block = WAVESEM_BLOCK)
 {
     return static_cast<unsigned int>((n + block - 1) / block);

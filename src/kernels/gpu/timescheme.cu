@@ -10,6 +10,7 @@ namespace kernels {
 
 namespace {
 
+/** @brief Newmark predictor half-step: v += dtover2*a; u += dt*v */
 __global__ void newmark_update_kernel_0(
     Real dt,Real dtover2,
     Real *__restrict u, 
@@ -25,6 +26,7 @@ __global__ void newmark_update_kernel_0(
     }
 }
 
+/** @brief Newmark corrector half-step: v += dtover2*a */
 __global__ void newmark_update_kernel_1(
     Real dtover2,
     Real *__restrict v, 
@@ -38,6 +40,7 @@ __global__ void newmark_update_kernel_1(
     }
 }
 
+/** @brief implicit-Newmark predictor: u += dt*v + cu*a (using old v), then v += cv*a */
 __global__ void newmark_implicit_predict_kernel(
     Real dt, Real cu, Real cv,
     Real *__restrict u, Real *__restrict v, const Real *__restrict a, int n
@@ -51,6 +54,7 @@ __global__ void newmark_implicit_predict_kernel(
     }
 }
 
+/** @brief implicit-Newmark corrector: u += cu*a; v += cv*a, using the re-solved acceleration */
 __global__ void newmark_implicit_correct_kernel(
     Real cu, Real cv,
     Real *__restrict u, Real *__restrict v, const Real *__restrict a, int n
@@ -64,6 +68,7 @@ __global__ void newmark_implicit_correct_kernel(
     }
 }
 
+/** @brief LDDRK residual update: y_rk = alpha*y_rk + dt*y_rhs */
 __global__ void RK_update_kernel_1(
     Real dt,
     Real *__restrict y_rk,
@@ -78,6 +83,7 @@ __global__ void RK_update_kernel_1(
     }
 }
 
+/** @brief LDDRK solution update: y += beta*y_rk */
 __global__ void RK_update_kernel_2(
     Real dt,
     Real *__restrict y,

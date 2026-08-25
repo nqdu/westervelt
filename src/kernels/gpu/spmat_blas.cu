@@ -9,7 +9,7 @@ namespace kernels
 
 namespace {
 
-// portable double atomic add (hardware atomicAdd(double*) needs SM 6.0+)
+/** @brief portable double atomicAdd via CAS loop (hardware atomicAdd(double*) needs SM 6.0+) */
 __device__ double atomicAddDouble(double* address, double val) {
     unsigned long long* addr = reinterpret_cast<unsigned long long*>(address);
     unsigned long long old = *addr, assumed;
@@ -21,6 +21,7 @@ __device__ double atomicAddDouble(double* address, double val) {
     return __longlong_as_double(old);
 }
 
+/** @brief y += a*x, grid-stride over n */
 __global__ void axpy_kernel(Real a, const Real* __restrict__ x,
                             Real* __restrict__ y, int64_t n) {
     for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -28,12 +29,14 @@ __global__ void axpy_kernel(Real a, const Real* __restrict__ x,
         y[i] += a * x[i];
 }
 
+/** @brief x *= a, grid-stride over n */
 __global__ void scal_kernel(Real a, Real* __restrict__ x, int64_t n) {
     for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
         i < n; i += (int64_t)blockDim.x * gridDim.x)
         x[i] *= a;
 }
 
+/** @brief y = a*x, grid-stride over n */
 __global__ void copy_scaled_kernel(Real a, const Real* __restrict__ x,
                                    Real* __restrict__ y, int64_t n) {
     for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -41,6 +44,7 @@ __global__ void copy_scaled_kernel(Real a, const Real* __restrict__ x,
         y[i] = a * x[i];
 }
 
+/** @brief y = x + b*y, grid-stride over n */
 __global__ void xpby_kernel(const Real* __restrict__ x, Real b,
                             Real* __restrict__ y, int64_t n) {
     for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -48,6 +52,7 @@ __global__ void xpby_kernel(const Real* __restrict__ x, Real b,
         y[i] = x[i] + b * y[i];
 }
 
+/** @brief block-reduce sum(w_i * x_i * y_i) in double precision, atomically added into *result */
 __global__ void wdot_kernel(const Real* __restrict__ x, const Real* __restrict__ y,
                             const Real* __restrict__ w, int64_t n, double* result) {
     double s = 0.0;
@@ -76,6 +81,7 @@ __global__ void wdot_kernel(const Real* __restrict__ x, const Real* __restrict__
     }
 }
 
+/** @brief pick a fixed 256-thread block size and a grid-stride-capped block count for n items */
 inline void launch_config(int64_t n, int& blocks, int& threads) {
     threads = 256;
     int64_t nb = (n + threads - 1) / threads;
@@ -86,6 +92,7 @@ inline void launch_config(int64_t n, int& blocks, int& threads) {
 
 } // namespace
 
+/** @brief launch axpy_kernel: y += a*x */
 void spmat_axpy_gpu(Real a, View<const Real,1> x, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
@@ -94,6 +101,7 @@ void spmat_axpy_gpu(Real a, View<const Real,1> x, View<Real,1> y) {
     axpy_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), y.data_handle(), n);
 }
 
+/** @brief launch scal_kernel: x *= a */
 void spmat_scal_gpu(Real a, View<Real,1> x) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
@@ -102,6 +110,7 @@ void spmat_scal_gpu(Real a, View<Real,1> x) {
     scal_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), n);
 }
 
+/** @brief launch copy_scaled_kernel: y = a*x */
 void spmat_copy_scaled_gpu(Real a, View<const Real,1> x, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
@@ -110,6 +119,7 @@ void spmat_copy_scaled_gpu(Real a, View<const Real,1> x, View<Real,1> y) {
     copy_scaled_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), y.data_handle(), n);
 }
 
+/** @brief launch xpby_kernel: y = x + b*y */
 void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
@@ -118,6 +128,7 @@ void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y) {
     xpby_kernel<<<blocks, threads, 0, stream>>>(x.data_handle(), b, y.data_handle(), n);
 }
 
+/** @brief weighted dot product sum(w_i * x_i * y_i); w may be empty for an unweighted dot */
 double spmat_wdot_gpu(View<const Real,1> x, View<const Real,1> y, View<const Real,1> w) {
     const int64_t n = x.extent(0);
     if(n == 0) return 0.0;

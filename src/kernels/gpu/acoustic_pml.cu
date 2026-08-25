@@ -19,8 +19,12 @@ constexpr int NGLL2 = NGLL * NGLL;
 namespace {
 
 
-// The current RHS (m_cur) is held in registers; rhs is the single persistent
-// buffer holding the previous step's RHS (read g_prev, then overwrite with g_cur).
+/**
+ * @brief Newmark update of the PML memory variable M and its contribution to the acoustic force
+ *
+ * The current RHS (m_cur) is held in registers; rhs is the single persistent
+ * buffer holding the previous step's RHS (read g_prev, then overwrite with g_cur).
+ */
 __device__ __forceinline__ void
 update_pml_M_and_force(
     int ispec_abs,int ie_glob,int q,
@@ -41,9 +45,13 @@ update_pml_M_and_force(
     temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
 }
 
-// RK counterpart: the integrator advances Me itself, so only evaluate
-// dM_i/dt = -beta_i M_i + m_cur (CPML.pdf 3.20/3.22). The force still picks up
-// the current M, exactly as in the Newmark path.
+/**
+ * @brief RK counterpart of update_pml_M_and_force
+ *
+ * The integrator advances Me itself, so only evaluate dM_i/dt = -beta_i M_i +
+ * m_cur (CPML.pdf 3.20/3.22). The force still picks up the current M, exactly
+ * as in the Newmark path.
+ */
 __device__ __forceinline__ void
 update_M_rhs_and_force(
     int ispec_abs,int ie_glob,int q,
@@ -60,6 +68,14 @@ update_M_rhs_and_force(
 }
 
 
+/**
+ * @brief one block per element: acoustic PML force, advancing the M memory variable en route
+ *
+ * Reduces the weighted displacement gradient through Rsum/Rtrans (CPML.pdf
+ * 3.20/3.22) to get the PML force contribution, updating the M memory
+ * variable (Newmark or its RK right-hand side, depending on is_rk) at each
+ * GLL point as a side effect.
+ */
 __global__ void __launch_bounds__(gpu::NGLL3PAD,4)
 compute_pml_force_ac_gpu_kernel(
     View<const Real,4> pml_time_coef,
@@ -252,17 +268,17 @@ compute_pml_force_ac_gpu_kernel(
 /**
  * @brief compute PML force for acoustic wave equation, gpu version
  * 
- * @param xrho density at quadrature points, shape(nspec,NGLLEM)
- * @param pml_time_coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLLEM)
- * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM) 
- * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
- * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLLEM)
- * @param conn connectivity of the mesh, shape(nspec,NDIM+1)
- * @param pml_chi_grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)  
- * @param pml_chi_grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param pml_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param pml_M_rhs persistent previous-step RHS for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
+ * @param xrho density at quadrature points, shape(nspec,NGLL3PAD)
+ * @param pml_time_coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLL3PAD)
+ * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD) 
+ * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
+ * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLL3PAD)
+ * @param conn connectivity of the mesh, shape(nspec,NGLL3PAD)
+ * @param pml_chi_grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)  
+ * @param pml_chi_grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
+ * @param pml_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
+ * @param pml_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
+ * @param pml_M_rhs persistent previous-step RHS for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
  * @param force output force, shape(nspec)
  * @param ispec_start starting element index
  * @param nspec_used number of elements to compute
