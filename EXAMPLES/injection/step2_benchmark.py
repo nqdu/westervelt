@@ -13,7 +13,7 @@ norm[:,-1] = 1.
 
 # load seismograms 
 fio = h5py.File("OUTPUT_FILES/seismograms_el.h5","r")
-ista = 7
+ista = 1
 data_ref = fio[names[ista] + ".BHZ.semd"][:,0]
 nt = fio.attrs['header/npts'][0]
 dt = fio.attrs['header/delta'][0]
@@ -26,7 +26,10 @@ model, param = fk.read_fk_model("./DATA/FKMODEL")
 rho,vp,vs,h,ztop,z_ref = model['rho'],model['vp'],model['vs'],model['h'],model['ztop'],model['z_ref']
 
 # run fk
-out = fk.fk(x,y,z,norm,rho,vp,vs,h,np.ones(nsta,dtype=bool),**param,
+is_el = np.zeros(nsta,dtype=bool)
+is_el[1] = True
+print(is_el)
+out = fk.fk(x,y,z,norm,rho,vp,vs,h,is_el,**param,
             z_ref=z_ref,nstep=nt,dt=dt)
 
 displ = out['displ'][:]
@@ -41,7 +44,7 @@ plt.figure(figsize=(8,4))
 plt.plot(t,data_ref,label="wsem")
 plt.plot(t,displ[:,ista,2],label="fk",ls='--')
 diff = data_ref - displ[:,ista,2]
-plt.plot(t,diff*10,label="diffx10")
+#lt.plot(t,diff*10,label="diffx10")
 #plt.plot(t,data_org[:,1],label="fkd")
 plt.legend()
 plt.savefig("benchmark.png",dpi=300)

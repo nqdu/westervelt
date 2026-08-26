@@ -6,14 +6,13 @@ materials:
   # domain must include all material ids used in the mesh
   domain:
     - tag: 0
-      filename: "./tomo_files/1.txt"
+      filename: "./tomo_files/0.txt"
     - tag: 1
-      filename: "./tomo_files/2.txt"
+      filename: "./tomo_files/1.txt"
     - tag: 2
-      filename: "./tomo_files/3.txt"
+      filename: "./tomo_files/2.txt"
     - tag: 3
-      filename: "./tomo_files/4.txt"
-    - 
+      filename: "./tomo_files/3.txt"
   pml:
     f0: 0.4
     order: 2
@@ -69,8 +68,8 @@ receivers:
 # General Simulation Control
 # ==============================================================================
 simulation:
-  dt: 0.05                  # Time step size
-  nstep: 2000              # Total number of time steps
+  dt: 0.01                 # Time step size
+  nstep: 5000              # Total number of time steps
   
   # Time Integration Scheme
   # Options: "Newmark", "RK" (>100 wavelength)
@@ -135,7 +134,7 @@ seismograms:
 # Output: Full Field (Snapshots)
 # ==============================================================================
 snapshots:
-  enabled: true       # Legacy: SAVE_SNAPSHOT > 0
+  enabled: false       # Legacy: SAVE_SNAPSHOT > 0
   save_type: "vtk"  # Options: "vtk", "h5"
   interval: 100       # Legacy: NT_SNAP
   high_resolution: false  # Legacy: SNAP_HIGH_RESOLUTION
