@@ -12,59 +12,64 @@ namespace WaveSem3D
 {
 
 /**
- * @brief check if the model file contains attenuation/anisotropy information
- * 
- * @param filename model file name
+ * @brief check if the model contains attenuation/anisotropy information
+ *
+ * Works the same for a tomography file and for an inline constant model: the
+ * latter is expanded to the same header shape by ModelSource, so only the
+ * stream differs.
+ *
+ * @param src model source (file or inline property string)
  * @param att output, true if contains attenuation info
  * @param aniso output, true if contains anisotropy info
  */
-static void 
-check_file(
-    const std::string &filename,
+static void
+check_model(
+    const ModelSource &src,
     bool &att,bool &aniso,
     int &intp_flag
 )
 {
-    std::ifstream fp(filename);
-    if(!fp.is_open()) {
-        throw std::runtime_error("MaterialDatabase::check_file error: cannot open file " + filename);
+    const std::string filename = src.label();
+    auto fpp = src.open();
+    if(!fpp) {
+        throw std::runtime_error("MaterialDatabase::check_model error: cannot open file " + filename);
     }
+    std::istream &fp = *fpp;
 
     // read line by line
     double dummy_db;
     int dummy_int;
     for(int i = 0; i < 6; i ++) {
         if(!(fp >> dummy_db)) {
-            throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
+            throw std::runtime_error("MaterialDatabase::check_model error: file " + filename + " has invalid format.");
         }
     }
     for(int i = 0; i < 3; i ++) {
         if(!(fp >> dummy_int)) {
-            throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
+            throw std::runtime_error("MaterialDatabase::check_model error: file " + filename + " has invalid format.");
         }
     }
 
     // next is tag
     int tag_mat, tag_att;
     if(!(fp >> tag_mat >> tag_att)) {
-        throw std::runtime_error("MaterialDatabase::check_file error: file " + filename + " has invalid format.");
+        throw std::runtime_error("MaterialDatabase::check_model error: file " + filename + " has invalid format.");
     }
 
-    // A heat file (tag 3) reuses the same header shape but its second slot is an
+    // A heat model (tag 3) reuses the same header shape but its second slot is an
     // anisotropy flag for the conductivity, not attenuation, and it says nothing
     // about the mechanical model. Reject it here so it can never be handed to
-    // materials.domain and silently flip the global aniso/att flags: heat files
-    // are found from the mechanical ones by the ".heat" suffix instead.
+    // `fileorstr` and silently flip the global aniso/att flags.
     if(tag_mat == 3) {
         throw std::runtime_error(
-            "MaterialDatabase::check_file error: " + filename + " is a heat model "
-            "(tag 3). Heat files are not listed in materials.domain; they are read "
-            "as <mechanical file>.heat for the regions selected by heat.physics."
+            "MaterialDatabase::check_model error: " + filename + " is a heat model "
+            "(tag 3), which cannot be a mechanical model. Heat properties belong to "
+            "the domain entry's 'heat' key."
         );
     }
     if(tag_mat < 0 || tag_mat > 2) {
         throw std::runtime_error(
-            "MaterialDatabase::check_file error: " + filename +
+            "MaterialDatabase::check_model error: " + filename +
             " has unknown material tag " + std::to_string(tag_mat)
         );
     }
@@ -80,6 +85,64 @@ check_file(
 
     // att
     att = (tag_att == 1);
+}
+
+/**
+ * @brief check that a heat source really is a heat model
+ *
+ * read_tomo_header() discards the material tag, so without this a mechanical
+ * model handed to the `heat` key would be read as heat with its attenuation
+ * flag reinterpreted as the conductivity anisotropy flag -- wrong properties,
+ * no complaint. Mirrors check_model() on the other key.
+ *
+ * @param src heat model source (file or inline property string)
+ */
+static void
+check_heat_model(const ModelSource &src)
+{
+    const std::string filename = src.label();
+    auto fpp = src.open();
+    if(!fpp) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_heat_model error: cannot open file " + filename);
+    }
+    std::istream &fp = *fpp;
+
+    double dummy_db;
+    int dummy_int;
+    for(int i = 0; i < 6; i ++) {
+        if(!(fp >> dummy_db)) {
+            throw std::runtime_error(
+                "MaterialDatabase::check_heat_model error: file " + filename +
+                " has invalid format.");
+        }
+    }
+    for(int i = 0; i < 3; i ++) {
+        if(!(fp >> dummy_int)) {
+            throw std::runtime_error(
+                "MaterialDatabase::check_heat_model error: file " + filename +
+                " has invalid format.");
+        }
+    }
+
+    int tag_mat, aniso_k;
+    if(!(fp >> tag_mat >> aniso_k)) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_heat_model error: file " + filename +
+            " has invalid format.");
+    }
+    if(tag_mat != 3) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_heat_model error: " + filename + " has material "
+            "tag " + std::to_string(tag_mat) + ", but a heat model must be tag 3."
+        );
+    }
+    if(aniso_k != 0 && aniso_k != 1) {
+        throw std::runtime_error(
+            "MaterialDatabase::check_heat_model error: " + filename + " has aniso_k = " +
+            std::to_string(aniso_k) + "; expected 0 (rhocv k) or 1 (rhocv kx ky kz)."
+        );
+    }
 }
 
 /**
@@ -251,20 +314,71 @@ build(
 
     // first check all material file, let me know if it contains att/aniso
     int nmat_ids = mesh.mat_id_list.size();
-    std::map<int,std::string> tomo_files;
+    std::map<int,ModelSource> tomo_files;
+    std::map<int,ModelSource> heat_files;   //!< only for tags carrying a `heat` key
     std::map<int,int> tomo_intp_flags;
     bool att = true, aniso = true;
     for(int i = 0; i < nmat_ids; i ++) {
         int mat_id = mesh.mat_id_list[i];
 
-        // find file name
+        // Each domain entry gives `fileorstr`: either a path to a tomography
+        // file, or an inline "tag_mat tag_att p1 p2 ..." property string that
+        // sets one constant material over every element carrying this tag.
+        // ModelSource tells the two apart and presents both as the same
+        // tomography-format stream. The required `type` key says which form
+        // the entry is: "tomo", "str", or "auto" to infer it from the entry.
         bool has_file = false;
-        std::string filename;
+        ModelSource src;
         for(const auto &item : node) {
             int tag = item["tag"].as<int>();
             if(tag == mat_id) {
-                filename = item["filename"].as<std::string>();
-                filename = IO::DATA_DIR + "/" + filename;
+                if(!item["fileorstr"]) {
+                    throw std::runtime_error(
+                        "MaterialDatabase::build error: materials.domain entry for tag " +
+                        std::to_string(mat_id) + " has no 'fileorstr' key (it was renamed "
+                        "from 'filename'; it now accepts a path OR a property string).");
+                }
+                if(!item["type"]) {
+                    throw std::runtime_error(
+                        "MaterialDatabase::build error: materials.domain entry for tag " +
+                        std::to_string(mat_id) + " has no 'type' key. It is required: "
+                        "use \"tomo\" for a tomography file, \"str\" for a property "
+                        "string, or \"auto\" to decide from the entry itself.");
+                }
+                try {
+                    const auto kind = ModelSource::parse_kind(item["type"].as<std::string>());
+                    src = ModelSource::from_config(item["fileorstr"].as<std::string>(),
+                                                   IO::DATA_DIR, kind);
+
+                    // `heat` is the same pair of keys for the heat model, and is
+                    // read here for every entry that carries one. Whether it was
+                    // needed is decided further down, once the regions selected
+                    // by heat.physics are known.
+                    if(item["heat"]) {
+                        if(!item["heat_type"]) {
+                            throw std::runtime_error(
+                                "ModelSource error: a 'heat' key needs a 'heat_type' "
+                                "key beside it: \"tomo\" for a tomography file, "
+                                "\"str\" for a property string, or \"auto\".");
+                        }
+                        const auto hkind =
+                            ModelSource::parse_kind(item["heat_type"].as<std::string>());
+                        heat_files[mat_id] = ModelSource::from_config(
+                            item["heat"].as<std::string>(), IO::DATA_DIR, hkind,
+                            ModelSource::Role::HEAT);
+                    }
+                    else if(item["heat_type"]) {
+                        throw std::runtime_error(
+                            "ModelSource error: 'heat_type' is set but 'heat' is not.");
+                    }
+                }
+                catch (const std::exception &e) {
+                    // name the offending region: the message alone does not say
+                    // which domain entry it came from
+                    throw std::runtime_error(
+                        std::string(e.what()) + " (materials.domain entry for tag " +
+                        std::to_string(mat_id) + ")");
+                }
                 has_file = true;
                 break;
             }
@@ -272,12 +386,12 @@ build(
         if(!has_file) {
             throw std::runtime_error("MaterialDatabase::build error: material id " + std::to_string(mat_id) + " not found in config file.");
         }
-        tomo_files[mat_id] = filename;
+        tomo_files[mat_id] = src;
 
-        // check filename 
+        // check the model
         bool att1, aniso1;
         int intp_flag;
-        check_file(filename,att1,aniso1,intp_flag);
+        check_model(src,att1,aniso1,intp_flag);
         att = att && att1;
         aniso = aniso && aniso1;
         tomo_intp_flags[mat_id] = intp_flag;
@@ -349,7 +463,7 @@ build(
     // interpolate
     for(int i = 0; i < nmat_ids; i ++) {
         int mat_id = mesh.mat_id_list[i];
-        std::string filename = tomo_files[mat_id];
+        const ModelSource &filename = tomo_files[mat_id];
 
         // mask elements
         bool *interp_me = new bool[mesh.nelmnts];
@@ -418,20 +532,28 @@ build(
             const int itype = tag_type_all[i];
             if(itype < 0 || heat_phys[itype] == 0) continue;
 
-            const std::string heat_file = tomo_files[mat_id] + ".heat";
-            if(!IO::sys_inquire(heat_file)) {
+            // Every region the heat operator runs over states its own heat
+            // model: regions of one physics can differ in rhocv and k, so there
+            // is nothing global to fall back on.
+            const auto it_heat = heat_files.find(mat_id);
+            if(it_heat == heat_files.end()) {
                 throw std::runtime_error(
                     "MaterialDatabase::build error: heat.physics selects " +
-                    IO::PHYSICS_NAMES[itype] + ", but its heat model " + heat_file +
-                    " does not exist."
+                    IO::PHYSICS_NAMES[itype] + ", so the materials.domain entry for "
+                    "tag " + std::to_string(mat_id) + " needs a 'heat' key (with its "
+                    "'heat_type'): a \"3 aniso_k rhocv k ...\" property string, or a "
+                    "heat tomography file."
                 );
             }
+            const ModelSource &heat_src = it_heat->second;
+            check_heat_model(heat_src);
 
             bool *interp_me = new bool[mesh.nelmnts];
             for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
                 interp_me[ielem] = (mesh.elem_mat_id[ielem] == mat_id);
             }
-            this -> interp_heat_from_external_file(mesh, heat_file, interp_me);
+            this -> interp_heat_from_external_file(
+                mesh, heat_src, interp_me);
             delete[] interp_me;
         }
     }

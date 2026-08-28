@@ -7,6 +7,7 @@
 #include "mesh/MaterialType.hpp"
 #include "mesh/Mesh.hpp"
 #include "database/material.hpp"
+#include "database/model_source.hpp"
 #include "MemoryPool.hpp"
 
 #include <memory>
@@ -194,7 +195,7 @@ private:
     // interpolate functions
     void interp_from_external_file(
         const Mesh &mesh,
-        const std::string &filename,
+        const ModelSource &filename,
         const bool* interp_me,
         int intp_flag
     );
@@ -206,7 +207,7 @@ private:
     // owns the element, so this must run after the mechanical interpolation.
     void interp_heat_from_external_file(
         const Mesh &mesh,
-        const std::string &filename,
+        const ModelSource &filename,
         const bool* interp_me
     );
 

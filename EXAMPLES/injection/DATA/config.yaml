@@ -4,15 +4,28 @@
 
 materials:
   # domain must include all material ids used in the mesh
+  # `fileorstr` takes either form:
+  #   a tomography file   - "./tomo_files/model.xyz"
+  #   a property string   - "tag_mat tag_att p1 p2 ...", one constant material
+  #                         for every element carrying this tag
+  #     tag_mat: 0 acoustic "rho vp", 1 isotropic "rho vp vs",
+  #              2 anisotropic "rho c11..c66"
+  #     tag_att: 1 appends "Qk" for tag_mat 0, "Qk Qmu" for tag_mat 1 and 2
+  # `type:` is required and says which form the entry is:
+  #   "tomo" (a file path), "str" (a property string), or "auto" (infer it).
   domain:
     - tag: 0
-      filename: "./tomo_files/0.txt"
+      fileorstr: "./tomo_files/0.txt"
+      type: "tomo"
     - tag: 1
-      filename: "./tomo_files/1.txt"
+      fileorstr: "./tomo_files/1.txt"
+      type: "tomo"
     - tag: 2
-      filename: "./tomo_files/2.txt"
+      fileorstr: "./tomo_files/2.txt"
+      type: "tomo"
     - tag: 3
-      filename: "./tomo_files/3.txt"
+      fileorstr: "./tomo_files/3.txt"
+      type: "tomo"
   pml:
     f0: 0.4
     order: 2
