@@ -134,6 +134,30 @@ void irecv(T *buf,int size,int source,int tag, MPI_Request *request,
     MPI_Irecv(buf,size,DataType<T>(),source,tag,comm,request);
 }
 
+// Send_init / Recv_init: persistent counterparts of isend/irecv, for an exchange
+// whose peer, count, buffer and tag never change. The request is built once and
+// then armed with MPI_Start(all) per iteration, which skips the request
+// allocation and envelope construction that Isend/Irecv redo every call.
+//
+// Two obligations the non-persistent versions do not have:
+//   * `buf` is bound at init time and must stay live and at a fixed address
+//     until the request is freed;
+//   * the request must be released with MPI_Request_free, and that must happen
+//     BEFORE the communicator it was created on is freed.
+template<typename T>
+void send_init(const T *buf,int size,int dest,int tag, MPI_Request *request,
+            MPI_Comm comm = GLOB_COMM)
+{
+    MPI_Send_init(buf,size,DataType<T>(),dest,tag,comm,request);
+}
+
+template<typename T>
+void recv_init(T *buf,int size,int source,int tag, MPI_Request *request,
+            MPI_Comm comm = GLOB_COMM)
+{
+    MPI_Recv_init(buf,size,DataType<T>(),source,tag,comm,request);
+}
+
 // broadcast vector
 template<typename T>
 void bcast(std::vector<T> &vec,int root=0, MPI_Comm comm = GLOB_COMM)

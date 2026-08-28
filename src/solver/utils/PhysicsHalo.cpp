@@ -17,6 +17,12 @@
 
 namespace WaveSem3D {
 
+namespace {
+// Tag for the halo exchange itself. Each PhysicsHalo dups its own communicator,
+// so one tag suffices to keep separate halo patterns from matching each other.
+constexpr int HALO_TAG = 12041;
+} // namespace
+
 /**
  * @brief Build the halo communication pattern and allocate all send/receive
  *        metadata and buffers.
@@ -142,39 +148,60 @@ build(
         h_buf_rv = pool_.addPinned<Real>("h_buf_rv",comm_size,ndim);
 #endif
     }
-}
 
-/**
- * @brief Destroy the halo helper and release its duplicated MPI communicator.
- */
-PhysicsHalo::~PhysicsHalo()
-{
-    if (comm_ != MPI_COMM_NULL) {
-        MPI_Comm_free(&comm_);
-        comm_ = MPI_COMM_NULL;
+    // -------------------------------------------------------------
+    // Persistent send/recv requests
+    //
+    // Pick the MPI-visible buffers ONCE: a persistent request binds the address
+    // at init time, so this cannot be decided per call as it used to be. That is
+    // safe because gpu::GPU_MODE is set by gpu::initialize() before any solver
+    // reaches build(), and MemoryPool hands out one stable allocation per name.
+    // -------------------------------------------------------------
+    mpi_buf_sd_ = buf_sd.data_handle();
+    mpi_buf_rv_ = buf_rv.data_handle();
+#if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
+    if(gpu::GPU_MODE) {
+        mpi_buf_sd_ = h_buf_sd.data_handle();
+        mpi_buf_rv_ = h_buf_rv.data_handle();
+    }
+#endif
+
+    for(int ineigh = 0; ineigh < num_nbrs; ineigh++) {
+        const int istart = nbr_ptr[ineigh];
+        const int count  = (nbr_ptr[ineigh + 1] - istart) * ndim;
+
+        // same trick as the old exchange(): a neighbour that shares no node for
+        // this physics is wired to MPI_PROC_NULL, so Start completes at once
+        // instead of paying for a handshake
+        const int neigh_rank = (count == 0) ? MPI_PROC_NULL : nbr_ranks[ineigh];
+
+        mpi::send_init(mpi_buf_sd_ + istart * ndim, count,
+                       neigh_rank, HALO_TAG, &req_sd[ineigh], comm_);
+        mpi::recv_init(mpi_buf_rv_ + istart * ndim, count,
+                       neigh_rank, HALO_TAG, &req_rv[ineigh], comm_);
     }
 }
 
-static void 
-exchange(
-    int num_nbrs, const int *nbr_ptr, const int *nbr_ranks, int ndim,
-    Real *buf_sd_ptr, Real *buf_rv_ptr, 
-    std::vector<MPI_Request> &req_sd, std::vector<MPI_Request> &req_rv,
-    MPI_Comm comm)
+/**
+ * @brief Destroy the halo helper, releasing its persistent requests and then its
+ *        duplicated MPI communicator.
+ *
+ * Order matters: the persistent requests were created on comm_ and must be freed
+ * before it is. Every request is inactive here, since async_update waits on both
+ * directions before returning.
+ */
+PhysicsHalo::~PhysicsHalo()
 {
-    const int tag = 12041;
-    for (int ineigh = 0; ineigh < num_nbrs; ineigh++) {
-        int istart = nbr_ptr[ineigh];
-        int iend   = nbr_ptr[ineigh + 1];
-        int count  = iend - istart;
+    for (auto &r : req_sd) {
+        if (r != MPI_REQUEST_NULL) MPI_Request_free(&r);
+    }
+    for (auto &r : req_rv) {
+        if (r != MPI_REQUEST_NULL) MPI_Request_free(&r);
+    }
 
-        int neigh_rank = nbr_ranks[ineigh];
-        if (count == 0) neigh_rank = MPI_PROC_NULL;   // avoid wasted handshake
-
-        mpi::isend(buf_sd_ptr + istart * ndim, count * ndim,
-                   neigh_rank, tag, &req_sd[ineigh],comm);
-        mpi::irecv(buf_rv_ptr + istart * ndim, count * ndim,
-                   neigh_rank, tag, &req_rv[ineigh],comm);
+    if (comm_ != MPI_COMM_NULL) {
+        MPI_Comm_free(&comm_);
+        comm_ = MPI_COMM_NULL;
     }
 }
 
@@ -196,12 +223,11 @@ async_send(View<const Real, 2> data)
     );
 
     // -------------------------------------------------------------
-    // Stage to pinned host memory if not GPU-aware; otherwise pass device pointer
-    // directly. Either way, ensure the pack kernel has finished before MPI reads it.
+    // Stage to pinned host memory if not GPU-aware; otherwise MPI reads the
+    // device buffer directly. Which of the two is bound to the persistent
+    // requests was decided in build(); all that remains here is to fill it and
+    // to ensure the pack kernel has finished before MPI reads it.
     // -------------------------------------------------------------
-    Real *buf_sd_ptr = buf_sd.data_handle();
-    Real *buf_rv_ptr = buf_rv.data_handle();
-
 #if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
 
     if(gpu::GPU_MODE) {
@@ -220,21 +246,16 @@ async_send(View<const Real, 2> data)
             compute_stream
         );
         gpu::sync_compute_stream(); // ensure the device->host copy has completed before MPI reads it
-        buf_sd_ptr = h_buf_sd.data_handle();
-        buf_rv_ptr = h_buf_rv.data_handle();
     }
 #endif
 
 
     // -------------------------------------------------------------
-    // Post non-blocking sends and receives
+    // Arm the persistent requests built in build(). Receives first, so a
+    // neighbour's data has somewhere to land as early as possible.
     // -------------------------------------------------------------
-    exchange(
-        num_nbrs, nbr_ptr.data(), nbr_ranks.data(), ndim,
-        buf_sd_ptr, buf_rv_ptr,
-        req_sd, req_rv,
-        comm_
-    );
+    MPI_Startall(num_nbrs, req_rv.data());
+    MPI_Startall(num_nbrs, req_sd.data());
 }
 
 
