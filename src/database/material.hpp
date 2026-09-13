@@ -187,11 +187,14 @@ public:
     // note the heat covers the whole domain (nelments_all)
     View<Real,2> Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLLEM)
     View<Real,3> xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLLEM), anisotropic thermal conductivity
+    View<Real,2> xalpha_T; // linear thermal expansion coefficient alpha (1/K), shape(nelmnts_all,NGLLEM);
+                           // the thermoelastic coupling of heat.pdf (5) is gamma = 3*kappa*alpha
 
 
     // device mirror
     View<Real,2> d_Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLL3PAD)
     View<Real,3> d_xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLL3PAD),
+    View<Real,2> d_xalpha_T; // thermal expansion coefficient, shape(nelmnts_all,NGLL3PAD)
 
     // average temperature for each element
     Real T0 = 0; // reference temperature

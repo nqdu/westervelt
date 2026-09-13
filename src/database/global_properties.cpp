@@ -87,18 +87,21 @@ assemble_global_properties(
         throw std::runtime_error("MaterialHeat::assemble_global_properties error: invalid property name!");
     }
 
-    // conductivity component this name selects, -1 for the scalar Cv*rho
+    // the scalar fields, and the conductivity component a name selects
+    const bool is_rhocv = (name == "rhocv");
+    const bool is_alpha = (name == "alpha_T");
     int idim = -1;
     if     (name == "kx") idim = 0;
     else if(name == "ky") idim = 1;
     else if(name == "kz") idim = 2;
-    else if(name != "rhocv") return; // a mechanical property, not ours
+    else if(!is_rhocv && !is_alpha) return; // a mechanical property, not ours
 
     for(int ispec = 0; ispec < nelmnts; ispec ++) {
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
         size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
-        glob_data[idx_glob] = (idim < 0) ? Cvxrho(ispec,igll3)
-                                         : xkappa_T(ispec,idim,igll3);
+        glob_data[idx_glob] = is_rhocv ? Cvxrho(ispec,igll3)
+                            : is_alpha ? xalpha_T(ispec,igll3)
+                                       : xkappa_T(ispec,idim,igll3);
     }}
 }
 

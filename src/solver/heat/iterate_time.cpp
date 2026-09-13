@@ -9,8 +9,7 @@
 namespace WaveSem3D
 {
 
-namespace {
-void compute_forces_with_mask(
+void accumulate_heat_stiffness(
     const Mesh &mesh,
     const MaterialDatabase &db,
     const uint8_t *enable_phys,
@@ -52,11 +51,9 @@ void compute_forces_with_mask(
     }
 }
 
-} // namespace
-
 void HeatSolver::compute_forces(Real t, bool send_stage)
 {
-    compute_forces_with_mask(
+    accumulate_heat_stiffness(
         *mesh_,
         *mat_db_,
         enable_phys.data(),
@@ -70,12 +67,27 @@ void HeatSolver::compute_forces(Real t, bool send_stage)
     // carries the minus. Added at the send stage so the halo assembles them along
     // with the stiffness, exactly as ElasticSolver::compute_forces does.
     if(send_stage) {
-        if(bc_ptr_) {
-            View<Real,2> force_2d(force_.data_handle(), ndof, 1);
-            bc_ptr_->apply_neumann(force_2d, conn);
-        }
-        add_source_terms_(force_, t);
+        this -> add_external_loads(t, force_);
     }
+}
+
+/**
+ * @brief accumulate the external heat loads at time t into `field`
+ *
+ * The Neumann flux and the point sources -- everything on the right of
+ * C theta. + K theta = F. Split out so the implicit schemes, which need F at
+ * their own sample time rather than at the stiffness's, can ask for it directly.
+ *
+ * @param t     current time
+ * @param field accumulated, shape(ndof)
+ */
+void HeatSolver::add_external_loads(Real t, View<Real,1> field)
+{
+    if(bc_ptr_) {
+        View<Real,2> field_2d(field.data_handle(), ndof, 1);
+        bc_ptr_->apply_neumann(field_2d, conn);
+    }
+    add_source_terms_(field, t);
 }
 
 void HeatSolver::exchange_send(View<Real,1> field)
@@ -185,9 +197,9 @@ void SpMatOpHeat::Adotx(View<const Real,1> x, View<Real,1> y) const {
 
     // same two-batch shape as HeatSolver::compute_forces, but on the operator's own
     // input/output rather than theta/force_
-    compute_forces_with_mask(*mesh_, *db_, enable_phys_, x, y, 0, gpu::GPU_MODE);
+    accumulate_heat_stiffness(*mesh_, *db_, enable_phys_, x, y, 0, gpu::GPU_MODE);
     this -> exchange_send(y);
-    compute_forces_with_mask(*mesh_, *db_, enable_phys_, x, y, 1, gpu::GPU_MODE);
+    accumulate_heat_stiffness(*mesh_, *db_, enable_phys_, x, y, 1, gpu::GPU_MODE);
     this -> exchange_recv(y);
     // y holds -K x, so the negative scale rebuilds +dt/2 K x for A = C + dt/2 K
     kernels::spmat_scal(-dt_/2.0, y, gpu::GPU_MODE);
@@ -207,7 +219,6 @@ void SpMatOpHeat::Adotx(View<const Real,1> x, View<Real,1> y) const {
 void HeatSolver::iterate_time_cn(int it,bool interp_seismograms) 
 {
     auto theta_2d = View<Real,2>(theta.data_handle(), ndof, 1);
-    auto force_2d = View<Real,2>(force_.data_handle(), ndof, 1);
     if(bc_ptr_) {
         bc_ptr_->read();
         bc_ptr_->apply_fixed(theta_2d, conn);
@@ -219,23 +230,29 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     kernels::apply_massinv(rhs_, rmass_, gpu::GPU_MODE);
 
     // Crank-Nicolson needs the stiffness on its own -- its loads are sampled at
-    // t_{n+1/2}, not at t_n -- so this goes through compute_forces_with_mask rather
-    // than compute_forces(), which would fold in the loads at the wrong time.
+    // t_{n+1/2}, not at t_n -- so this goes through accumulate_heat_stiffness
+    // rather than compute_forces(), which would fold in the loads at the wrong time.
     detail::fill(force_, 0.0);
-    compute_forces_with_mask(*mesh_, *mat_db_, enable_phys.data(),
+    accumulate_heat_stiffness(*mesh_, *mat_db_, enable_phys.data(),
                              theta, force_, 0, gpu::GPU_MODE);
     this -> exchange_send(force_);
-    compute_forces_with_mask(*mesh_, *mat_db_, enable_phys.data(),
+    accumulate_heat_stiffness(*mesh_, *mat_db_, enable_phys.data(),
                              theta, force_, 1, gpu::GPU_MODE);
     this -> exchange_recv(force_);
 
     // force_ holds -K theta_n, so this is rhs_ += -dt/2 K theta_n
     kernels::spmat_axpy(dt/2.0, force_, rhs_, gpu::GPU_MODE);
+    // The heat loads, sampled at t_{n+1/2}. They come out of a point-source
+    // scatter and a face integral, so each rank holds only a PARTIAL sum at a
+    // shared dof and they must be assembled -- a source sitting on a partition
+    // boundary would otherwise leave theta with different values at the same
+    // physical dof on the two ranks, and CG assumes a consistent vector.
+    // (The explicit step gets this for free: compute_forces() adds the loads at
+    // the send stage, inside the stiffness exchange.)
     detail::fill(force_, 0.0);
-    if(bc_ptr_) {
-        bc_ptr_->apply_neumann(force_2d, conn);
-    }
-    add_source_terms_(force_, t0 + (it + 0.5) * dt);  // t_{n+1/2}, absolute
+    this -> add_external_loads(t0 + (it + 0.5) * dt, force_);  // t_{n+1/2}, absolute
+    this -> exchange_send(force_);
+    this -> exchange_recv(force_);
     kernels::spmat_axpy(dt, force_, rhs_, gpu::GPU_MODE);
     if(bc_ptr_) {
         auto rhs_2d = View<Real,2>(rhs_.data_handle(), ndof, 1);

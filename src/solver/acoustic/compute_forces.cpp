@@ -125,41 +125,49 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         );
     }
 
-    // add source terms if this is the send stage
+    // add the external loads if this is the send stage, so the halo assembles
+    // them together with -K chi
     if(send_stage) {
-        this -> add_source_terms(t);
-
-        // apply boundary conditions to forces
-        auto ddchi_2d = View<Real,2>(ddchi.data_handle(), ndof, 1);
-
-        //  neumann boundary conditions
-        bc_ptr->apply_neumann(ddchi_2d, conn);
-
-        // apply discontinuity boundary conditions. The fluid mass matrix is
-        // kappa^-1-weighted, not rho-weighted (CPML.pdf 8.15), so this passes the
-        // lumped mass built by prepare_discontinuity_mass_() rather than d_xrho.
-        bc_ptr->apply_discontinuity_force(mass_wd, ddchi_2d, conn);
+        this -> add_external_loads(t, ddchi);
     }
 }
 
-void AcousticSolver::add_source_terms(Real t)
+/**
+ * @brief accumulate the external loads at time t into `field`
+ *
+ * The fluid counterpart of ElasticSolver::add_external_loads: point (or adjoint)
+ * sources, the Neumann load and the injected discontinuity, with no stiffness
+ * and no state advanced, so an implicit scheme can ask for F at t_{n+1} on its
+ * own.
+ *
+ * @param t     current time
+ * @param field accumulated, shape(ndof)
+ */
+void AcousticSolver::add_external_loads(Real t, View<Real,1> field)
 {
-    // ddchi is a scalar nodal field; view it as a single-component dof field
-    View<Real,2> ddchi_2d(ddchi.data_handle(), ndof, 1);
+    // the field is a scalar nodal one; view it as a single-component dof field
+    View<Real,2> field_2d(field.data_handle(), ndof, 1);
     if(param.SIMU_TYPE != 'A') {
         // One path whether or not the fluid attenuates: the displacement-source skip
         // must not depend on attenuation, and the generic add_forward_source() knows
         // nothing about it. Without attenuation the material views are empty and the
         // kernel reduces to evts_terms * S(t).
         kernels::add_forward_source_visco_ac(
-            ddchi, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
+            field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
             mat_fluid_->d_scale_kappa, mat_fluid_->d_Dfactor_k,
             t, param.t0, param.dt, param.nt, gpu::GPU_MODE
         );
     } else {
-        kernels::add_adjoint_source(ddchi_2d, conn, recv_elemnts, recv_terms,
+        kernels::add_adjoint_source(field_2d, conn, recv_elemnts, recv_terms,
                                     stf_adj, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
+
+    // surface integrals: Neumann load and the injected discontinuity. The fluid
+    // mass matrix is kappa^-1-weighted, not rho-weighted (CPML.pdf 8.15), so this
+    // passes the lumped mass built by prepare_discontinuity_mass_() rather than
+    // d_xrho.
+    bc_ptr->apply_neumann(field_2d, conn);
+    bc_ptr->apply_discontinuity_force(mass_wd, field_2d, conn);
 }
 
 /**

@@ -208,6 +208,9 @@ void MaterialHeat::write_gll() const
     // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
     fs.put_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
 
+    // thermal expansion coefficient, shape(nelmnts,NGLLEM)
+    WRITE_EL(xalpha_T, 1., "xalpha_T");
+
     // close file
     fs.close();
 }
@@ -248,6 +251,9 @@ void MaterialHeat::read_gll()
 
     // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
     fs.get_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
+
+    // thermal expansion coefficient
+    READ_EL(xalpha_T, 1., "xalpha_T");
 
     fs.close();
 

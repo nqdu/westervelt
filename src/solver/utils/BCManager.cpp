@@ -344,33 +344,41 @@ prepare_fixed_bc_(View<const int,2> h_conn)
     }
     ndof += 1; // as h_conn is 0-based
 
-    // initialize a temporary array to mark fixed nodes, 1 for fixed, 0 for free
-    std::vector<uint8_t> temp(ndof, 0);
-
-    // loop fixed boundary condition faces and mark the nodes in temp
+    // mark the nodes of every face of the named surfaces
     const auto &bs_all = mesh_->boundary_surfaces;
-    std::vector<std::string> bc_names = {"fixed", "dirichlet"};
+    auto mark_surface = [&](const std::string &name, std::vector<uint8_t> &mark) {
+        auto &bdry = bs_all.at(name);
+        for(int iface = 0; iface < bdry.nfaces; iface ++) {
+            int ielem = bdry.face_ielem(iface);
+            if(!is_active_element(ielem)) {
+                continue;
+            }
+            int ispec = ielem - offset;
+            for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
+                int igll3 = bdry.gll_nodes(iface,igll2);
+                mark[h_conn(ispec,igll3)] = 1;
+            }
+        }
+    };
+
+    // ---- fixed nodes: clamped to zero by apply_fixed -------------------------
+    // "fixed" (or "free" in a fluid) surfaces. every surface named "<kind>" or
+    // "<kind>_*" counts, which covers both the per-physics split ("fixed_el") and
+    // user named surfaces ("fixed_bottom"). A Dirichlet surface is NOT a fixed one
+    // in a forward/backward run -- it carries its own values -- but the adjoint
+    // run drops the Dirichlet BCs (see initialize()) and holds those surfaces at
+    // zero instead, so there they join the fixed nodes.
+    std::vector<uint8_t> temp(ndof, 0);
+    std::vector<std::string> bc_names = {"fixed"};
     if(physics_id_ == (int)MaterialType::FLUID) {
-        bc_names = {"free", "dirichlet"};
+        bc_names = {"free"};
+    }
+    if(simu_type_ == 'A') {
+        bc_names.push_back("dirichlet");
     }
     for(const auto &bc_name : bc_names) {
-        // get boundary faces for this physics and mark the nodes in temp. every
-        // surface named "<bc_name>" or "<bc_name>_*" counts, which covers both the
-        // per-physics split ("fixed_el") and user named surfaces ("fixed_bottom")
         for(const auto &name : this->collect_bc_names_(bc_name)) {
-            auto &bdry = bs_all.at(name);
-            for(int iface = 0; iface < bdry.nfaces; iface ++) {
-                int ielem = bdry.face_ielem(iface);
-                if(!is_active_element(ielem)) {
-                    continue;
-                }
-                int ispec = ielem - offset;
-                for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
-                    int igll3 = bdry.gll_nodes(iface,igll2);
-                    int ig = h_conn(ispec,igll3);
-                    temp[ig] = 1; // mark this node as fixed
-                }
-            }
+            mark_surface(name, temp);
         }
     }
 
@@ -391,29 +399,37 @@ prepare_fixed_bc_(View<const int,2> h_conn)
         }
     }
 
-    // count the number of fixed nodes
-    int npts_fixed = 0;
-    for(int i = 0; i < ndof; i ++) {
-        if(temp[i] == 1) npts_fixed ++;
+    // ---- constrained nodes: fixed plus the enabled Dirichlet BCs -------------
+    // every dof whose value is prescribed, i.e. an identity row of an implicit
+    // operator (apply_identity). Only the BCs initialize() kept, so a disabled
+    // Dirichlet surface is left free, exactly as apply_dirichlet leaves it.
+    std::vector<uint8_t> temp_con = temp;
+    for(const auto &bc : dirichlet_bcs) {
+        mark_surface(bc.name, temp_con);
     }
 
-    // allocate fixed_bc array
-    std::vector<int> h_fixed_bc_vec(npts_fixed);
-    View<int,1> h_fixed_bc(h_fixed_bc_vec.data(), npts_fixed);
-    int idx = 0;
-    for(int i = 0; i < ndof; i ++) {
-        if(temp[i] == 1) {
-            h_fixed_bc[idx] = i;
-            idx ++;
+    // node lists, host -> device
+    auto build_list = [&](const std::vector<uint8_t> &mark, const std::string &key) {
+        std::vector<int> ids;
+        for(int i = 0; i < ndof; i ++) {
+            if(mark[i] == 1) ids.push_back(i);
         }
-    }
-    fixed_bc_nodes = pool_.addDevice<int>("BCManager/fixed_bc_nodes", npts_fixed);
-    detail::deep_copy(fixed_bc_nodes, h_fixed_bc);
+        const int npts = static_cast<int>(ids.size());
+        View<int,1> list = pool_.addDevice<int>(key, npts);
+        detail::deep_copy(list, View<const int,1>(ids.data(), npts));
+        return list;
+    };
+    fixed_bc_nodes       = build_list(temp,     "BCManager/fixed_bc_nodes");
+    constrained_bc_nodes = build_list(temp_con, "BCManager/constrained_bc_nodes");
 
-    int ndoes_all = 0;
-    mpi::allreduce(&npts_fixed, &ndoes_all, 1, MPI_SUM);
+    int nfixed_loc = static_cast<int>(fixed_bc_nodes.extent(0));
+    int ncon_loc   = static_cast<int>(constrained_bc_nodes.extent(0));
+    int nfixed_all = 0, ncon_all = 0;
+    mpi::allreduce(&nfixed_loc, &nfixed_all, 1, MPI_SUM);
+    mpi::allreduce(&ncon_loc, &ncon_all, 1, MPI_SUM);
     if(mpi::rank() == 0) {
-        fmt::print("Fixed BC enabled, total fixed nodes = {}\n", ndoes_all);
+        fmt::print("Fixed BC enabled, total fixed nodes = {}, "
+                   "constrained (fixed + Dirichlet) nodes = {}\n", nfixed_all, ncon_all);
     }
 }
 
@@ -634,14 +650,32 @@ apply_fixed(
     );
 }
 
+/**
+ * @brief identity rows: field = source at every constrained dof (fixed and Dirichlet)
+ */
 void BCManager::
 apply_identity(View<const Real,2> source, View<Real,2> field)
 {
-    if(fixed_bc_nodes.extent(0) <= 0) return;
+    if(constrained_bc_nodes.extent(0) <= 0) return;
 
     kernels::apply_dirichlet_identity(
-        fixed_bc_nodes,
+        constrained_bc_nodes,
         source,
+        field,
+        gpu::GPU_MODE
+    );
+}
+
+/**
+ * @brief zero every constrained dof (fixed and Dirichlet), the P of a symmetric elimination
+ */
+void BCManager::
+apply_constrained_zero(View<Real,2> field)
+{
+    if(constrained_bc_nodes.extent(0) <= 0) return;
+
+    kernels::apply_dirichlet_zero(
+        constrained_bc_nodes,
         field,
         gpu::GPU_MODE
     );

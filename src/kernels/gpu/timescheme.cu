@@ -68,6 +68,53 @@ __global__ void newmark_implicit_correct_kernel(
     }
 }
 
+/** @brief the two Newmark history combinations: hat = a0 u + a2 v + a3 a, bar = a1 u + a4 v + a5 a */
+__global__ void newmark_implicit_history_kernel(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    const Real *__restrict u, const Real *__restrict v, const Real *__restrict a,
+    Real *__restrict hat, Real *__restrict bar, int n
+)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) {
+        Real ui = u[i], vi = v[i], ai = a[i];
+        hat[i] = a0 * ui + a2 * vi + a3 * ai;
+        bar[i] = a1 * ui + a4 * vi + a5 * ai;
+    }
+}
+
+/** @brief displacement-form implicit-Newmark update; both rates read the OLD v and a */
+__global__ void newmark_implicit_advance_kernel(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    const Real *__restrict u_new,
+    Real *__restrict u, Real *__restrict v, Real *__restrict a, int n
+)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) {
+        Real un = u_new[i];
+        Real du = un - u[i];
+        Real vi = v[i], ai = a[i];
+        u[i] = un;
+        a[i] = a0 * du - a2 * vi - a3 * ai;
+        v[i] = a1 * du - a4 * vi - a5 * ai;
+    }
+}
+
+/** @brief Crank-Nicolson rate update: ydot = b0*(y_new - y) - ydot, then y = y_new */
+__global__ void crank_nicolson_advance_kernel(
+    Real b0, const Real *__restrict y_new,
+    Real *__restrict y, Real *__restrict ydot, int n
+)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) {
+        Real yn = y_new[i];
+        ydot[i] = b0 * (yn - y[i]) - ydot[i];
+        y[i] = yn;
+    }
+}
+
 /** @brief LDDRK residual update: y_rk = alpha*y_rk + dt*y_rhs */
 __global__ void RK_update_kernel_1(
     Real dt,
@@ -172,6 +219,55 @@ void newmark_implicit_correct_gpu(
     const Real cv = gamma * dt;
     newmark_implicit_correct_kernel<<<numBlocks, blockSize, 0, stream>>>(
         cu, cv, u.data_handle(), v.data_handle(), a.data_handle(), n);
+}
+
+/// @brief the two Newmark history combinations (device); see kernels/timescheme.hpp
+void newmark_implicit_history_gpu(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u, View<const Real,1> v, View<const Real,1> a,
+    View<Real,1> hat, View<Real,1> bar
+)
+{
+    int n = static_cast<int>(u.size());
+    int blockSize = 256;
+    int numBlocks = (n + blockSize - 1) / blockSize;
+    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+
+    newmark_implicit_history_kernel<<<numBlocks, blockSize, 0, stream>>>(
+        a0, a1, a2, a3, a4, a5, u.data_handle(), v.data_handle(), a.data_handle(),
+        hat.data_handle(), bar.data_handle(), n);
+}
+
+/// @brief displacement-form implicit Newmark update (device); see kernels/timescheme.hpp
+void newmark_implicit_advance_gpu(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u_new,
+    View<Real,1> u, View<Real,1> v, View<Real,1> a
+)
+{
+    int n = static_cast<int>(u.size());
+    int blockSize = 256;
+    int numBlocks = (n + blockSize - 1) / blockSize;
+    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+
+    newmark_implicit_advance_kernel<<<numBlocks, blockSize, 0, stream>>>(
+        a0, a1, a2, a3, a4, a5, u_new.data_handle(),
+        u.data_handle(), v.data_handle(), a.data_handle(), n);
+}
+
+/// @brief Crank-Nicolson rate update (device); see kernels/timescheme.hpp
+void crank_nicolson_advance_gpu(
+    Real b0, View<const Real,1> y_new,
+    View<Real,1> y, View<Real,1> ydot
+)
+{
+    int n = static_cast<int>(y.size());
+    int blockSize = 256;
+    int numBlocks = (n + blockSize - 1) / blockSize;
+    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+
+    crank_nicolson_advance_kernel<<<numBlocks, blockSize, 0, stream>>>(
+        b0, y_new.data_handle(), y.data_handle(), ydot.data_handle(), n);
 }
 
 /**

@@ -52,6 +52,41 @@ void newmark_implicit_correct_gpu(
 ;
 #endif
 
+/// @brief device counterpart of newmark_implicit_history(); no-op stub without USE_GPU
+void newmark_implicit_history_gpu(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u, View<const Real,1> v, View<const Real,1> a,
+    View<Real,1> hat, View<Real,1> bar
+)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+/// @brief device counterpart of newmark_implicit_advance(); no-op stub without USE_GPU
+void newmark_implicit_advance_gpu(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u_new,
+    View<Real,1> u, View<Real,1> v, View<Real,1> a
+)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
+/// @brief device counterpart of crank_nicolson_advance(); no-op stub without USE_GPU
+void crank_nicolson_advance_gpu(
+    Real b0, View<const Real,1> y_new,
+    View<Real,1> y, View<Real,1> ydot
+)
+#ifndef USE_GPU
+{}
+#else
+;
+#endif
+
 /**
  * @brief device (GPU) counterpart of RK_update(); see it for semantics
  *
@@ -231,6 +266,80 @@ void newmark_implicit_correct(
     for(size_t i = 0; i < n; i++){
         u(i) += cu * a(i);
         v(i) += cv * a(i);
+    }
+}
+
+/**
+ * @brief the two Newmark history combinations of heat.pdf (30); see the header
+ *
+ * @param gpu_mode run on the device; all Views must then be device memory
+ */
+void newmark_implicit_history(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u, View<const Real,1> v, View<const Real,1> a,
+    View<Real,1> hat, View<Real,1> bar, bool gpu_mode
+)
+{
+    if(gpu_mode) {
+        newmark_implicit_history_gpu(a0, a1, a2, a3, a4, a5, u, v, a, hat, bar);
+        return;
+    }
+
+    const size_t n = u.size();
+    for(size_t i = 0; i < n; i++){
+        const Real ui = u(i), vi = v(i), ai = a(i);
+        hat(i) = a0 * ui + a2 * vi + a3 * ai;
+        bar(i) = a1 * ui + a4 * vi + a5 * ai;
+    }
+}
+
+/**
+ * @brief displacement-form implicit Newmark update, heat.pdf (26); see the header
+ *
+ * @param gpu_mode run on the device; all Views must then be device memory
+ */
+void newmark_implicit_advance(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u_new,
+    View<Real,1> u, View<Real,1> v, View<Real,1> a, bool gpu_mode
+)
+{
+    if(gpu_mode) {
+        newmark_implicit_advance_gpu(a0, a1, a2, a3, a4, a5, u_new, u, v, a);
+        return;
+    }
+
+    const size_t n = u.size();
+    for(size_t i = 0; i < n; i++){
+        // both rates read the OLD v and a, so neither may be written first
+        const Real du = u_new(i) - u(i);
+        const Real vi = v(i), ai = a(i);
+        u(i) = u_new(i);
+        a(i) = a0 * du - a2 * vi - a3 * ai;
+        v(i) = a1 * du - a4 * vi - a5 * ai;
+    }
+}
+
+/**
+ * @brief Crank-Nicolson rate update, heat.pdf (28); see the header
+ *
+ * @param gpu_mode run on the device; all Views must then be device memory
+ */
+void crank_nicolson_advance(
+    Real b0, View<const Real,1> y_new,
+    View<Real,1> y, View<Real,1> ydot, bool gpu_mode
+)
+{
+    if(gpu_mode) {
+        crank_nicolson_advance_gpu(b0, y_new, y, ydot);
+        return;
+    }
+
+    const size_t n = y.size();
+    for(size_t i = 0; i < n; i++){
+        const Real yn = y_new(i);
+        ydot(i) = b0 * (yn - y(i)) - ydot(i);
+        y(i) = yn;
     }
 }
 

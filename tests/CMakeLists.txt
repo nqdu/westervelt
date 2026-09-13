@@ -59,6 +59,11 @@ target_link_libraries(unit_heat_solver solver kernels database mesh shared
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} fmt GTest::gtest)
 add_test(NAME unit_heat_solver COMMAND unit_heat_solver)
 
+# unit_thermoelastic : TASI coupling operators of heat.pdf (24)
+add_executable(unit_thermoelastic unit_tests/thermoelastic.cpp)
+target_link_libraries(unit_thermoelastic kernels shared GTest::gtest_main)
+add_test(NAME unit_thermoelastic COMMAND unit_thermoelastic)
+
 # --- integration tests ---------------------------------------------------------
 
 # integration_spmat_solvers : CG / GMRES Krylov solvers
@@ -70,6 +75,23 @@ add_test(NAME integration_spmat_solvers COMMAND integration_spmat_solvers)
 add_executable(integration_newmark_implicit integration_tests/newmark_implicit.cpp)
 target_link_libraries(integration_newmark_implicit solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME integration_newmark_implicit COMMAND integration_newmark_implicit)
+
+# integration_block_jacobi : block-Jacobi preconditioned GMRES, heat.pdf section 6
+add_executable(integration_block_jacobi integration_tests/block_jacobi.cpp)
+target_link_libraries(integration_block_jacobi solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
+add_test(NAME integration_block_jacobi COMMAND integration_block_jacobi)
+
+# integration_tasi_operator : monolithic TASI operator assembly, heat.pdf (29)
+add_executable(integration_tasi_operator integration_tests/tasi_operator.cpp)
+target_link_libraries(integration_tasi_operator solver kernels database mesh shared fmt
+                      ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
+add_test(NAME integration_tasi_operator COMMAND integration_tasi_operator)
+
+# integration_tasi_blocks : the real A_uu / A_chichi diagonal blocks, heat.pdf (32)
+add_executable(integration_tasi_blocks integration_tests/tasi_blocks.cpp)
+target_link_libraries(integration_tasi_blocks solver kernels database mesh shared fmt
+                      ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
+add_test(NAME integration_tasi_blocks COMMAND integration_tasi_blocks)
 
 # integration_crank_nicolson : Crank-Nicolson (parabolic / heat) time stepping
 add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)

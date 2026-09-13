@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <type_traits>
 #include <fstream>
 #include <vector>
 
@@ -112,7 +113,10 @@ check_simu_parameters() const
     }
 
     const Real diff_number = alpha_glob * dt / (dx_glob * dx_glob);
-    const bool explicit_scheme = (param.TIME_SCHEME != TimeSchemeOption::CRANK_NICOLSON);
+    // Crank-Nicolson and the monolithic TASI step are both unconditionally
+    // stable; only forward Euler and RK have a diffusion limit to respect.
+    const bool explicit_scheme = (param.TIME_SCHEME == TimeSchemeOption::NEWMARK ||
+                                  param.TIME_SCHEME == TimeSchemeOption::RK);
 
     if(myrank == 0) {
         fmt::print("\nHeat simulation parameters\n");
@@ -202,6 +206,25 @@ write_snapshot(int it)
 }
 
 /**
+ * @brief write one receiver's time series as its own dataset, from rank 0 alone
+ *
+ * A plain independent HDF5 write: create_or_open_dataset() and H5Dwrite() carry
+ * no MPI, unlike HDF5File::put_var(). Mirrors write_seismogram_h5() in
+ * solver/elastic/seismograms.cpp, for the same reason.
+ */
+static void write_series_h5(HDF5File &fs, const std::string &dset,
+                            const Real *data, int npts)
+{
+    hid_t h5type = std::is_same_v<Real,double> ? H5T_NATIVE_DOUBLE
+                                               : H5T_NATIVE_FLOAT;
+
+    hsize_t glob_dims[1] = {(hsize_t)npts};
+    hid_t dset_id = fs.create_or_open_dataset(dset, 1, h5type, glob_dims);
+    H5Dwrite(dset_id, h5type, H5S_ALL, H5S_ALL, H5P_DEFAULT, data);
+    H5Dclose(dset_id);
+}
+
+/**
  * @brief write the receiver time series to OUTPUT_FILES/seismograms_heat.h5
  *
  * One flat dataset "<net>.<sta>.T" per receiver, holding the whole run: a heat
@@ -209,9 +232,16 @@ write_snapshot(int it)
  * the chunked, restartable machinery the wave solvers use buys nothing here.
  *
  * Receivers are gathered to rank 0 and written there, as in
- * ElasticSolver::write_seismograms -- with serial HDF5 only rank 0 may touch the
- * file, though open/create_group/put_attr/close carry an internal barrier and so
- * must be entered by every rank.
+ * ElasticSolver::write_seismograms. Two rules follow from that, and getting
+ * either wrong deadlocks the run rather than producing a bad file:
+ *
+ *  - open/create_group/put_attr/close carry an internal barrier, so EVERY rank
+ *    must enter them, even one holding no receiver.
+ *  - the per-receiver write must NOT go through HDF5File::put_var, which is
+ *    collective too (get_slab_loc does an MPI_Allgather): rank 0 would call it
+ *    once per receiver in the whole run while the others called it not at all.
+ *    write_series_h5() below does the independent rank-0 write instead, exactly
+ *    as ElasticSolver's write_seismogram_h5() does.
  */
 void HeatSolver::
 write_seismograms() const
@@ -252,7 +282,7 @@ write_seismograms() const
         std::vector<Real> series;
         for(int ir = 0; ir < nrecvs; ir ++) {
             pack(ir, series);
-            fs.put_var(recv_names[ir] + ".T", series.data(), {nstep});
+            write_series_h5(fs, recv_names[ir] + ".T", series.data(), nstep);
         }
 
         for(int src = 1; src < nprocs; src ++) {
@@ -265,7 +295,7 @@ write_seismograms() const
                 mpi::recv(name.data(),len,src,TAG_NAME);
                 series.resize(nstep);
                 mpi::recv(series.data(),nstep,src,TAG_DATA);
-                fs.put_var(name + ".T", series.data(), {nstep});
+                write_series_h5(fs, name + ".T", series.data(), nstep);
             }
         }
     }

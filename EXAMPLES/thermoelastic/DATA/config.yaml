@@ -1,0 +1,162 @@
+# ==============================================================================
+# Thermoelastic (TASI) demo -- xtasi, docs/theory/heat.pdf
+#
+# A unit heat pulse at the centre of a uniform elastic cube. The temperature it
+# releases diffuses; the thermal stress -gamma*theta of heat.pdf (9) sets the
+# solid moving; the solid's strain rate feeds back into the thermal field. All
+# three fields are solved together each step, as the monolithic system of
+# heat.pdf (29).
+#
+# The deck is uniform (rho = 1, vp = 2, vs = 1, rho*cv = 1, k = 1) so every
+# number below reads directly, and there is no absorbing layer -- see mesh.yaml
+# for why the TASI operator cannot have one.
+# ==============================================================================
+
+materials:
+  # domain must include all material ids used in the mesh
+  # `fileorstr` takes either form:
+  #   a tomography file   - "./tomo_files/model.xyz"
+  #   a property string   - "tag_mat tag_att p1 p2 ...", one constant material
+  #                         for every element carrying this tag
+  #     tag_mat: 0 acoustic "rho vp", 1 isotropic "rho vp vs",
+  #              2 anisotropic "rho c11..c66"
+  #     tag_att: 1 appends "Qk" for tag_mat 0, "Qk Qmu" for tag_mat 1 and 2
+  # `type:` is required and says which form the entry is:
+  #   "tomo" (a file path), "str" (a property string), or "auto" (infer it).
+  # Every region selected by heat.physics must also give `heat` + `heat_type`,
+  # in the same two forms: "3 aniso_k rhocv k alpha" (aniso_k 1 -> "rhocv kx ky kz
+  # alpha"), alpha being the thermal expansion coefficient (1/K).
+  domain:
+    - tag: 0
+      fileorstr: "1 0 1.0 2.0 1.0"        # rho vp vs, uniform elastic cube
+      type: "str"
+      # rhocv k alpha, uniform. alpha is the thermal expansion coefficient;
+      # gamma = 3*kappa*alpha is the thermoelastic coupling of heat.pdf (5), and
+      # alpha = 0 switches the coupling off entirely, which is what
+      # benchmark.py's reference run does.
+      heat: "3 0 1.0 1.0 3.0e-5"
+      heat_type: "str"
+
+  heat:
+    # T0 scales the thermal row's coupling back to the solid: heat.pdf (21) row
+    # 3 carries T0*C_utheta^T. With T0 = 0 the temperature would still push the
+    # solid, but the solid would not heat the temperature back -- a one-way
+    # coupling. Non-zero here so the demo exercises the two-way system.
+    T0: 300.
+
+  pml:
+    f0: 2
+    order: 2
+    k0: 1.0
+    k1: 0.0
+  sponge:
+    f0: 0.4
+    order: 2
+
+# ==============================================================================
+# Heat
+# ==============================================================================
+# Which mechanical regions the heat operator runs over. Heat owns no elements,
+# so this run-time selection is what defines its domain -- everything here, but
+# a smoothing run would typically name a single region.
+heat:
+  physics: ["solid"]
+
+cube2sph:
+  enabled: false
+  central_lat: 0.0
+  central_lon: 0.0
+  radius: 6371.0
+  rot_angle: 0.0
+  i_am_earth: true
+  enable_ellipticity: false
+
+# ==============================================================================
+# Unit Scaling (Nondimensionalization)
+# ==============================================================================
+# All identity, so every number in this deck is read literally. Note the
+# conductivity and heat-source scales are *derived* from these (see
+# share/misc/scaling.hpp); `k` below is only an extra multiplier on the derived
+# conductivity scale, not a value in W/m/K.
+scaling:
+  density: 1.
+  modulus: 1.
+  force: 1.0
+  cv: 1.
+  temperature: 1.  # temperature scale Theta [K]; 1 => theta is in K
+  k: 1.
+  G: 6.67430e-11
+
+source:
+  format: "ascii"
+  filename: "source.in"
+  use_external_stf: false
+  stf_file: "stf.h5"
+
+receivers:
+  format: "ascii"
+  filename: "receivers.in"
+
+# ==============================================================================
+# General Simulation Control
+# ==============================================================================
+simulation:
+  dt: 0.02
+  nstep: 40
+  # REQUIRED by xtasi, which refuses anything else. It names the whole coupled
+  # scheme of heat.pdf section 5: Newmark-beta for the displacement (and the
+  # acoustic potential, when there is a fluid) and Crank-Nicolson for the
+  # temperature, solved together. Both halves are unconditionally stable, so dt
+  # is set by accuracy rather than by a diffusion or CFL limit -- forward Euler
+  # on this mesh would need dt <~ dx^2/(2*NDIM*alpha), i.e. far more steps.
+  time_scheme: "NewmarkImplicit"
+
+  RK:
+    stages: 6
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+    beta: [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+
+  stability_check_interval: 10
+  print_source_time_func: true
+
+  boundary_conditions:
+    nt_dump: 5
+    disabled_bcs: []
+
+adjoint:
+  save_state:
+    type: "none"
+    points_per_period: 8
+    kernel_f0: 5.0
+    nt_dump: 10
+  adj_sources:
+    filename: "adj_sources.h5"
+
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields:
+    displacement: true
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: false
+
+# The mechanical fields go to snap_it*.h5; the temperature is written alongside
+# them to snap_heat_it*.h5, because it spans every element and carries the TOTAL
+# T_0 + theta rather than a perturbation. See TASISolver::write_snapshot.
+snapshots:
+  enabled: true
+  save_type: "h5"
+  interval: 20
+  high_resolution: false
+  fields: ["displ_x","displ_y","displ_z","displ_norm"]
+
+green_db:
+  enabled: false
+  type: "strain"
+
+node_local_io:
+  enabled: false
+  path: "/tmp"

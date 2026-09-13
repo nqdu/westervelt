@@ -147,16 +147,10 @@ compute_forces(Real t,bool send_stage)
     }
 
 
-    // add source terms
+    // add the external loads, at the send stage so the halo assembles them
+    // together with -K u
     if(send_stage) {
-        this -> add_source_terms(t);
-
-        // add boundary conditions to forces
-        // apply neumann boundary conditions, as an surface integral 
-        bc_ptr->apply_neumann(accel,conn);
-
-        // apply discontinuity boundary conditions, as an surface integral
-        bc_ptr->apply_discontinuity_force(mass_wd, accel, conn);
+        this -> add_external_loads(t, accel);
     }
 
     #undef RUN_REGULAR
@@ -164,20 +158,32 @@ compute_forces(Real t,bool send_stage)
 }
 
 /**
- * @brief add source terms to accel at time t
- * @param t current time
+ * @brief accumulate the external loads at time t into `field`
+ *
+ * Everything that sits on the right of M u.. + K u = F: the point sources (the
+ * adjoint sources for a SIMU_TYPE 'A' run), the Neumann traction and the
+ * discontinuity flux. Split out of compute_forces() so an implicit scheme can
+ * ask for F on its own -- it needs the load at t_{n+1} while the stiffness is
+ * inside its operator -- without re-deriving which pieces make it up.
+ *
+ * @param t     current time
+ * @param field accumulated, shape(ndof,NDIM)
  */
 void ElasticSolver::
-add_source_terms(Real t)
+add_external_loads(Real t, View<Real,2> field)
 {
     if(param.SIMU_TYPE != 'A') {
-        kernels::add_forward_source(accel, conn, evts_elemnts, evts_terms,
+        kernels::add_forward_source(field, conn, evts_elemnts, evts_terms,
                                     stf_func, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
     else {
-        kernels::add_adjoint_source(accel, conn, recv_elemnts, recv_terms,
+        kernels::add_adjoint_source(field, conn, recv_elemnts, recv_terms,
                                     stf_adj, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }
+
+    // surface integrals: Neumann traction and the driven discontinuity
+    bc_ptr->apply_neumann(field, conn);
+    bc_ptr->apply_discontinuity_force(mass_wd, field, conn);
 }
 
 

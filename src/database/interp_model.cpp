@@ -277,13 +277,20 @@ interp_acoustic_model(const ModelSource &tomo_file,
  *     xmin xmax ymin ymax zmin zmax
  *     nx ny nz
  *     3  aniso_k                     <- tag 3 = heat, aniso_k = 0/1
- *     x y z  rhocv  k                (aniso_k = 0)
- *     x y z  rhocv  kx ky kz         (aniso_k = 1)
+ *     x y z  rhocv  k         alpha  (aniso_k = 0)
+ *     x y z  rhocv  kx ky kz  alpha  (aniso_k = 1)
  *
  * rhocv is the volumetric heat capacity rho*cv (J/m^3/K) given directly rather
  * than as rho and cv separately: when heat is used as a smoothing operator it is
  * a fictitious weight (rhocv = 1, k = sigma^2/2 gives a Gaussian of width sigma),
  * not a physical density, so inheriting the mechanical rho would be wrong.
+ *
+ * alpha is the linear thermal expansion coefficient (1/K), the alpha of the
+ * thermoelastic coupling gamma = 3*kappa*alpha of heat.pdf (5). It comes LAST so
+ * its column does not move when aniso_k switches the conductivity between one
+ * and three columns. A pure heat or smoothing run never reads it, but the column
+ * is still required: one layout per aniso_k, and a file that silently lost it
+ * would otherwise become a TASI run with no coupling.
  *
  * Heat arrays span every element, so they are indexed by the global local
  * element id with no material offset.
@@ -311,10 +318,11 @@ interp_heat_model(const ModelSource &tomo_file,
     for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
     for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
 
-    // allocate space for tomo model: rhocv + (1 or 3) conductivity components
+    // allocate space for tomo model: rhocv + (1 or 3) conductivity components + alpha
     const int nk = aniso_k ? 3 : 1;
+    const int row_alpha = 1 + nk;
     int size = nz * ny * nx;
-    int npars = 1 + nk;
+    int npars = 2 + nk;
     std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
@@ -336,6 +344,8 @@ interp_heat_model(const ModelSource &tomo_file,
     for(int d = 0; d < nk; d ++) {
         row_minmax(1 + d, k_min[d], k_max[d]);
     }
+    double alpha_min, alpha_max;
+    row_minmax(row_alpha, alpha_min, alpha_max);
 
     // now loop each element
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
@@ -364,6 +374,14 @@ interp_heat_model(const ModelSource &tomo_file,
                 );
                 mat.xkappa_T(ielem,d,igll3) = set_params(kd,k_min[row],k_max[row]);
             }
+
+            double alpha = trilinear_interp(
+                model.data() + row_alpha * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,
+                x,y,z
+            );
+            mat.xalpha_T(ielem,igll3) = set_params(alpha,alpha_min,alpha_max);
         }
     }
 }

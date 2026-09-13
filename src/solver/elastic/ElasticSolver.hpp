@@ -168,6 +168,13 @@ public:
 
     // force function
     void compute_forces(Real t,bool send_stage);
+
+    // Accumulate everything on the RIGHT of M u.. + K u = F -- point sources (or
+    // adjoint sources), the Neumann traction and the discontinuity flux -- into
+    // `field` at time t. No stiffness, and no state advanced, so an implicit
+    // solver can ask for the load on its own; compute_forces() calls it at the
+    // send stage so the halo assembles the loads along with -K u.
+    void add_external_loads(Real t, View<Real,2> field);
     void invert_mass_matrix();
 
     // iteration
@@ -230,9 +237,6 @@ private:
 
     // transfer abs_inner data to/from global data
     void trans_abs_inner_field(const bool read_abs);
-
-    // add source
-    void add_source_terms(Real t);
 
     // host-device transfer for gpu solver
     void sync_host();

@@ -102,6 +102,14 @@ void AcousticSolver::rk_update(int istage,int iphase,Real dt)
  */
 void AcousticSolver::iterate_time(int it, bool interp_seismograms)
 {
+    // NewmarkImplicit names the coupled TASI scheme of heat.pdf section 5, which
+    // TASISolver owns. Running it through this explicit step would silently give
+    // plain Newmark, so refuse rather than produce a plausible wrong answer.
+    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK_IMPLICIT) {
+        mpi::abort("AcousticSolver::iterate_time: simulation.time_scheme is "
+                   "\"NewmarkImplicit\", which only xtasi can run.\n");
+    }
+
     Real dt = param.dt;
     Real t = param.t0 + it * dt;
     const char SIMU_TYPE = param.SIMU_TYPE;

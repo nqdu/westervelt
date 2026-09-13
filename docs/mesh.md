@@ -666,7 +666,7 @@ materials:
     - tag: 0
       fileorstr: "1 0 2700 5800 3400"
       type: "str"
-      heat: "3 0 1.0 12500.0"          # rhocv k
+      heat: "3 0 1.0 12500.0 3.0e-5"   # rhocv k alpha
       heat_type: "str"
     - tag: 1
       fileorstr: "./tomo_files/crust.xyz"
@@ -680,15 +680,23 @@ heat:
 A heat model is `tag_mat = 3`, and its second header field is not attenuation but
 `aniso_k`, the conductivity anisotropy flag:
 
-| `aniso_k` | properties        |
-|:---------:|:------------------|
-| 0         | `rhocv k`         |
-| 1         | `rhocv kx ky kz`  |
+| `aniso_k` | properties              |
+|:---------:|:------------------------|
+| 0         | `rhocv k alpha`         |
+| 1         | `rhocv kx ky kz alpha`  |
 
 `rhocv` is the volumetric heat capacity $\rho c_v$ given directly, not as $\rho$
 and $c_v$ separately: when heat is used as a smoothing operator it is a
 fictitious weight, so inheriting the mechanical $\rho$ would be wrong
 (`rhocv` = 1, $k = \sigma^2/2$ gives a Gaussian of width $\sigma$).
+
+`alpha` is the linear thermal expansion coefficient $\alpha$ (1/K), which sets
+the thermoelastic coupling $\gamma = 3\kappa\alpha$ of the TASI solver, with
+$\kappa$ the bulk modulus of the region's mechanical model. It comes last so its
+column does not move when `aniso_k` changes the conductivity's width. A pure heat
+or smoothing run never reads it, but the column is still required — one layout
+per `aniso_k` — so give 0 when it does not apply. A file one column short is
+rejected by name rather than read with every row shifted.
 
 The keys are required on exactly the regions `heat.physics` selects, and
 `heat_type` is required whenever `heat` is present. A selected region without
@@ -705,7 +713,10 @@ there is nothing global to fall back on.
 > property strings, and heat models were previously found by suffixing the
 > mechanical file's path with `.heat` rather than being named. Configuration
 > files using either older convention are rejected with a message naming what to
-> write instead.
+> write instead. The same holds for the thermal expansion coefficient, which
+> used to be the single `scaling.alpha_T` key: that key is now an error, and a
+> heat model written before the `alpha` column existed is rejected as one column
+> short.
 
 ### Tomography file format
 

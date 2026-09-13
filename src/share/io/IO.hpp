@@ -59,7 +59,8 @@ const inline std::unordered_set<std::string> VALID_MATERIAL_NAMES = {
         "Qm",
         // heat, written by MaterialHeat only
         "rhocv",
-        "kx", "ky", "kz"
+        "kx", "ky", "kz",
+        "alpha_T"
     };
 
 // supported boundary condition types

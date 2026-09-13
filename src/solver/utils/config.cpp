@@ -258,11 +258,16 @@ check()  const
         mpi::abort(info);
     }
 
-    // the solvers only dispatch on NEWMARK/RK, anything else would be silently
-    // treated as RK
-    if(TIME_SCHEME != TimeSchemeOption::NEWMARK && TIME_SCHEME != TimeSchemeOption::RK) {
-        std::string info = "simulation.time_scheme should be one of [Newmark, RK], "
-                           "the implicit schemes are not wired into the solvers yet!\n";
+    // The wave solvers dispatch on NEWMARK/RK only, and anything else would be
+    // silently treated as RK. NewmarkImplicit is allowed through because it
+    // names the whole COUPLED scheme of heat.pdf section 5 -- TASISolver owns
+    // the step and drives the elastic and acoustic solvers as state containers,
+    // never through their own time loop, which is where they refuse it instead.
+    if(TIME_SCHEME != TimeSchemeOption::NEWMARK && TIME_SCHEME != TimeSchemeOption::RK &&
+       TIME_SCHEME != TimeSchemeOption::NEWMARK_IMPLICIT) {
+        std::string info = "simulation.time_scheme should be one of "
+                           "[Newmark, RK, NewmarkImplicit]; CrankNicolson is the heat "
+                           "solver's alone!\n";
         mpi::abort(info);
     }
 

@@ -5,6 +5,7 @@
 
 #include "yaml-cpp/yaml.h"
 
+#include <sstream>
 #include <fstream>
 #include <fmt/core.h>
 
@@ -140,7 +141,40 @@ check_heat_model(const ModelSource &src)
     if(aniso_k != 0 && aniso_k != 1) {
         throw std::runtime_error(
             "MaterialDatabase::check_heat_model error: " + filename + " has aniso_k = " +
-            std::to_string(aniso_k) + "; expected 0 (rhocv k) or 1 (rhocv kx ky kz)."
+            std::to_string(aniso_k) + "; expected 0 (rhocv k alpha) or 1 "
+            "(rhocv kx ky kz alpha)."
+        );
+    }
+
+    // Column count of the first data row. read_model_tomo() reads a fixed number
+    // of values per row and never checks the stream, so a row with a column too
+    // few does not fail: every later row shifts by one and the properties come
+    // out quietly wrong. That is exactly what a heat file written before the
+    // thermal expansion column existed looks like, so refuse it here, by name.
+    std::string rest_of_header, row;
+    std::getline(fp, rest_of_header);
+    while(std::getline(fp, row)) {
+        if(row.find_first_not_of(" \t\r") != std::string::npos) break;
+    }
+    std::istringstream row_ss(row);
+    int ncols = 0;
+    for(double v; row_ss >> v; ) ncols ++;
+
+    const int nprops = ModelSource::expected_nprops(3, aniso_k);
+    if(ncols != 3 + nprops) {
+        const std::string layout = aniso_k ? "x y z rhocv kx ky kz alpha"
+                                           : "x y z rhocv k alpha";
+        std::string hint;
+        if(ncols == 2 + nprops) {
+            hint = " It is one column short, which is what a heat model written "
+                   "before the thermal expansion coefficient was added looks like: "
+                   "append alpha (1/K) as the last column.";
+        }
+        throw std::runtime_error(
+            "MaterialDatabase::check_heat_model error: " + filename + " has " +
+            std::to_string(ncols) + " columns per row; aniso_k = " +
+            std::to_string(aniso_k) + " expects " + std::to_string(3 + nprops) +
+            " (" + layout + ")." + hint
         );
     }
 }
@@ -541,7 +575,7 @@ build(
                     "MaterialDatabase::build error: heat.physics selects " +
                     IO::PHYSICS_NAMES[itype] + ", so the materials.domain entry for "
                     "tag " + std::to_string(mat_id) + " needs a 'heat' key (with its "
-                    "'heat_type'): a \"3 aniso_k rhocv k ...\" property string, or a "
+                    "'heat_type'): a \"3 aniso_k rhocv k ... alpha\" property string, or a "
                     "heat tomography file."
                 );
             }

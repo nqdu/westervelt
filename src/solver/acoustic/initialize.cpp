@@ -447,13 +447,14 @@ setup_sources_receivers(const SeisOBS &system)
     evts_terms = pool_.addDevice<Real>("AcousticSolver/evts_terms", nevts, N);
     evts_elemnts = pool_.addDevice<int>("AcousticSolver/evts_elemnts", nevts);
     evts_is_force = pool_.addDevice<uint8_t>("AcousticSolver/evts_is_force", nevts);
-    evts_displ_terms = pool_.addDevice<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, param.nt);
+    evts_displ_terms = pool_.addDevice<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, N);
     detail::fill(evts_terms, 0);
+    detail::fill(evts_displ_terms, 0);
     detail::deep_copy(stf_func, h_src_stf);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
     detail::deep_copy(evts_is_force, h_evts_is_force);
-    detail::deep_copy(evts_displ_terms, h_evts_displ_terms);
+    detail::deep_copy2D(evts_displ_terms, h_evts_displ_terms);
 
     // subslice receiver terms for the fluid material
     nrecvs = system.get_local_recvs_count(*mesh_, mat_type);

@@ -1,0 +1,71 @@
+# ==============================================================================
+# Thermoelastic (TASI) demo: a uniform elastic cube, no absorbing layer.
+#
+# The monolithic TASI operator carries no PML and no attenuation: the PML and
+# viscoelastic force kernels advance memory variables as they form the stress,
+# which cannot happen inside a Krylov solve. So this box is closed, with natural
+# (traction-free, zero-flux) boundaries, and the run is kept short enough that
+# the elastic wave does not return from them.
+# ==============================================================================
+
+external: false
+
+grid:
+  scaling_length: 1.0
+
+  bounds:
+    x_min: -8.0
+    x_max:  8.0
+    y_min: -8.0
+    y_max:  8.0
+    z_min: -8.0         # z_max comes from the interface file below
+
+  elements:
+    nx: 10
+    ny: 10
+
+layers:
+  enable_doubling: false
+  list:
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 10
+
+# ==============================================================================
+# Material Definitions
+# ==============================================================================
+# Heat owns no elements of its own (see src/mesh/MaterialType.hpp): the elements
+# are ordinary solid ones, and config.yaml heat.physics selects them for the
+# heat operator.
+materials:
+  - type: 1         # ac=0, solid=1, poro=2
+
+domain:
+  - material_tag: 0
+    index_range:
+      x: [0, 9]
+      y: [0, 9]
+      z: [0, 9]
+
+# ==============================================================================
+# Absorbing Boundary Conditions
+# ==============================================================================
+# None: a PML is meaningless for diffusion, and a source inside an absorbing
+# element is rejected by SeisOBS::locate_sources_.
+boundaries:
+  abc_type: "None"
+
+  abs_thickness:
+    x: [0, 0]
+    y: [0, 0]
+    z: [0, 0]
+
+physical_groups:
+  discontinuity:
+    enabled: false
+    location:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: false

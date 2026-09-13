@@ -111,7 +111,7 @@ struct ModelSource {
             case 0: return 2  + (flag ? 1 : 0);   // rho vp        [Qk]
             case 1: return 3  + (flag ? 2 : 0);   // rho vp vs     [Qk Qm]
             case 2: return 22 + (flag ? 2 : 0);   // rho c11..c66  [Qk Qm]
-            case 3: return 2  + (flag ? 2 : 0);   // rhocv k  |  rhocv kx ky kz
+            case 3: return 3  + (flag ? 2 : 0);   // rhocv k alpha  |  rhocv kx ky kz alpha
             default: return -1;
         }
     }
@@ -182,7 +182,7 @@ struct ModelSource {
         if (tok.size() < 3 || !is_strict_int(tok[0]) || !is_strict_int(tok[1])) {
             throw std::runtime_error(
                 "ModelSource error: '" + s + "' is not a property string; expected \"" +
-                (heat ? std::string("3 aniso_k rhocv k ...")
+                (heat ? std::string("3 aniso_k rhocv k ... alpha")
                       : std::string("tag_mat tag_att p1 p2 ...")) +
                 "\" with integer tags.");
         }
@@ -200,7 +200,7 @@ struct ModelSource {
             throw std::runtime_error(
                 "ModelSource error: '" + s + "' has material tag " +
                 std::to_string(tag_mat) + ", but a heat model must be tag 3 "
-                "(\"3 aniso_k rhocv k\", or \"3 1 rhocv kx ky kz\").");
+                "(\"3 0 rhocv k alpha\", or \"3 1 rhocv kx ky kz alpha\").");
         }
         const int nprops = expected_nprops(tag_mat, flag);
         if (nprops < 0) {
@@ -304,7 +304,7 @@ struct ModelSource {
     /** @brief the property order a tag pair expects, for error messages */
     static std::string layout_hint(int tag_mat, int flag)
     {
-        if (tag_mat == 3) return flag ? "rhocv kx ky kz" : "rhocv k";
+        if (tag_mat == 3) return flag ? "rhocv kx ky kz alpha" : "rhocv k alpha";
 
         std::string base;
         switch (tag_mat) {

@@ -40,6 +40,10 @@ target_link_libraries(xfwd_ac solver kernels database mesh shared ${EXTERNAL_LIB
 add_executable(xfwd_heat xfwd_heat.cpp)
 target_link_libraries(xfwd_heat solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
+# xtasi: forward thermo-acoustic-solid (TASI) modeling, docs/theory/heat.pdf
+add_executable(xtasi xtasi.cpp)
+target_link_libraries(xtasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
 # xasi: ASI modeling
 add_executable(xasi xasi.cpp)
 target_link_libraries(xasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
