@@ -80,7 +80,8 @@ struct BCManager {
     // than one). Left default-constructed (is_enabled false, nfaces 0) when there
     // is none.
     DiscontinuityBC discontinuity_bc;
-    View<int,1> fixed_bc_nodes; // fixed boundary condition nodes, shape(npts_fixed)
+    View<int,1> fixed_bc_nodes; // nodes clamped to zero: fixed/free surfaces (+ Dirichlet ones in an adjoint run) and the PML outer edge, shape(npts_fixed)
+    View<int,1> constrained_bc_nodes; // every node with a prescribed value: fixed_bc_nodes plus the enabled Dirichlet BCs, shape(npts_con)
     // PMLPhysicalBC pml_phy_bc; // PML physical boundary condition
 
     BCManager() = default;
@@ -93,7 +94,8 @@ struct BCManager {
     void apply_dirichlet(View<Real,2> field, View<const int,2> conn, int deriv=0);
     void apply_neumann(View<Real,2> field, View<const int,2> conn);
     void apply_fixed(View<Real,2> field, View<const int,2> conn);
-    void apply_identity(View<const Real,2> source, View<Real,2> field);
+    void apply_identity(View<const Real,2> source, View<Real,2> field); // over constrained_bc_nodes
+    void apply_constrained_zero(View<Real,2> field);                    // over constrained_bc_nodes
     void apply_discontinuity_force(View<const Real,2> mass_wd,View<Real,2> field, View<const int,2> conn);
 
 private:

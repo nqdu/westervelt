@@ -273,7 +273,12 @@ prepare_checkpointing()
     if(param.SIMU_TYPE == 'F') { // write for forward, read for backward
         mode = 'w';
     }
-    char order = (mode == 'w') ? 'F' : 'B';
+    // `order` is the READ direction (see WavefieldIO::open); it is ignored on
+    // write, and the decimated layout only accepts 'B'. Deriving it from the
+    // open mode made every forward run with a decimated checkpoint abort in
+    // open() with "decimated layout supports backward ('B') read only", i.e.
+    // save_state subsample/checkpointing never worked at all.
+    char order = 'B';
 
     // get no. of time steps to save
     int nstage = 1;

@@ -59,6 +59,19 @@ __device__ __forceinline__ void update_pml_N_dev(
 #endif
 }
 
+/**
+ * @brief RK counterpart of update_pml_N_dev: only evaluate dN/dt = -beta*N + du/dx
+ *
+ * The RK integrator advances N itself, so the persistent previous-gradient
+ * buffer is not touched on this path. Touches only index (ie, *, *, q), so each
+ * GPU thread can call this independently for its own q.
+ * @param ie element-local index in the PML region
+ * @param q GLL point index
+ * @param grad current displacement gradient du_i/dx_j, shape(NDIM,NDIM)
+ * @param coef0 PML time coefficients, shape(nspec_abs,3,NDIM,NGLL3PAD)
+ * @param N PML memory tensor, shape(nspec_abs,NDIM,NDIM(^2),NGLL3PAD)
+ * @param N_rhs [out] right-hand side of the memory-tensor ODE, same shape as N
+ */
 __device__ __forceinline__ void compute_N_rhs(
     int ie, int q,
     const Real grad[NDIM][NDIM],
@@ -95,10 +108,20 @@ __device__ __forceinline__ void compute_N_rhs(
 #endif
 }
 
-// grad0 carries the current du/dx in and the stretched gradient out. The
-// instantaneous term must come from that in-register value, never from the
-// persistent pml_grad: pml_grad only holds the previous step's du/dx for the
-// Newmark recurrence and is not written at all on the RK path.
+/**
+ * @brief apply the stretched-coordinate transform to the gradient: grad0 = Rsum*du/dx + Rtrans*N
+ *
+ * grad0 carries the current du/dx in and the stretched gradient out. The
+ * instantaneous term must come from that in-register value, never from the
+ * persistent pml_grad: pml_grad only holds the previous step's du/dx for the
+ * Newmark recurrence and is not written at all on the RK path.
+ * @param ie element-local index in the PML region
+ * @param q GLL point index
+ * @param Ne PML memory tensor, shape(nspec_abs,NDIM,NDIM(^2),NGLL3PAD)
+ * @param Rs staged Rsum, row-major [comp][q] with NGLL3PAD stride
+ * @param Rt staged Rtrans, row-major [comp][q] with NGLL3PAD stride
+ * @param grad0 [in/out] current displacement gradient on entry, stretched gradient on exit
+ */
 __device__ __forceinline__ void compute_pml_grad_dev(
     int ie, int q,
     View<Real,4> Ne,
@@ -460,6 +483,19 @@ __global__ void compute_internal_force_el_kernel(
 } // namespace 
 
 
+/**
+ * @brief compute the symmetric strain tensor (Voigt form) at every GLL point of the regular elements, gpu version
+ * @param displ displacement at every node, shape(ndof,NDIM)
+ * @param jacomat jacobian matrix, shape(nspec,NDIM,NDIM,NGLL3PAD); jacomat(a,b) = d xi_a / d x_b
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param elem_look_up_wd weak-discontinuity element lookup, shape(nspec)
+ * @param conn_wd weak-discontinuity connectivity, shape(nspec_wd,NGLL3PAD)
+ * @param displ_wd weak-discontinuity displacement jump, shape(nfaces,NGLLSF,NDIM)
+ * @param strain [out] strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param ispec_start first element index handled by this grid
+ * @param nspec_used number of elements to process
+ * @param offset element offset (ispec + offset = global element index)
+ */
 void compute_strain_el_gpu(View<const Real,2> displ,
                        View<const Real,4> jacomat,
                        View<const int,2>  conn,
@@ -490,6 +526,27 @@ void compute_strain_el_gpu(View<const Real,2> displ,
     );
 }
 
+/**
+ * @brief compute the symmetric strain tensor (Voigt form) at every GLL point of the PML elements, gpu version
+ *
+ * Also advances the PML memory tensor N (Newmark recurrence or its RK
+ * right-hand side, depending on is_rk) at each GLL point en route.
+ * @param displ displacement at every node, shape(ndof,NDIM)
+ * @param jacomat jacobian matrix, shape(nspec,NDIM,NDIM,NGLL3PAD); jacomat(a,b) = d xi_a / d x_b
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param pml_time_coef PML time coefficients, shape(nspec_pml,3,NDIM,NGLL3PAD)
+ * @param Rsum instantaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
+ * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
+ * @param strain [out] strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param pml_grad previous displacement gradient, shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
+ * @param pml_N PML memory tensor, shape(nspec_pml,NDIM,NDIM(^2),NGLL3PAD)
+ * @param pml_N_rhs RK right-hand side buffer for N, shape(nspec_pml,NDIM,NDIM(^2),NGLL3PAD)
+ * @param ispec_start first element index handled by this grid
+ * @param nspec_used number of elements to process
+ * @param offset element offset (ispec + offset = global element index)
+ * @param offset_pml PML region offset (ispec - offset_pml = element-local PML index)
+ * @param is_rk true under the RK integrator (only the N right-hand side is computed)
+ */
 void compute_pml_strain_el_gpu(View<const Real,2> displ,
                        View<const Real,4> jacomat,
                        View<const int,2>  conn,
@@ -521,6 +578,19 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
 }
 
 
+/**
+ * @brief compute the elastic internal force at each dof, gpu version
+ * @tparam ConstitutiveModel constitutive law providing compute_stress(...)
+ * @param model constitutive model instance (LinearElastic or ViscoElastic)
+ * @param strain strain in Voigt form, shape(nspec,6,NGLL3PAD)
+ * @param jacodet jacobian determinant, shape(nspec,NGLL3PAD)
+ * @param jacomat jacobian matrix, shape(nspec,NDIM,NDIM,NGLL3PAD); jacomat(a,b) = d xi_a / d x_b
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param force [in/out] internal force at every node, shape(ndof,NDIM), accumulated into
+ * @param ispec_start first element index handled by this grid
+ * @param nspec_used number of elements to process
+ * @param offset element offset (ispec + offset = global element index)
+ */
 template<typename ConstitutiveModel>
 void compute_internal_force_el_gpu(
     const ConstitutiveModel& model,

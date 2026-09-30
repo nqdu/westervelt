@@ -29,12 +29,39 @@ struct SpMatOpBase {
 
     virtual void Adotx(View<const Real,1> x, View<Real,1> y) const = 0; // y = A * x
 
-    // Parallel inner product  sum_i x_i * y_i * inv_count_i  , reduced over all
-    // MPI ranks. inv_count_ (set by the derived class) removes the double
-    // counting of shared degrees of freedom; if it is left empty every weight
-    // is treated as 1. Implemented in the base class; override only if a
-    // different inner product is required.
-    virtual Real parallel_dot(View<const Real, 1> x, View<const Real, 1> y) const;
+    // Apply the preconditioner, z = M^-1 r. The default is the identity, which
+    // makes cg() the standard unpreconditioned CG. Derived classes may override
+    // (e.g. Jacobi with the operator diagonal).
+    virtual void precondition(View<const Real,1> r, View<Real,1> z) const;
+
+    // Parallel inner product  sum_i x_i * y_i * w_i  , reduced over all MPI
+    // ranks, where w is weights(): the assembly multiplicity that removes the
+    // double counting of shared degrees of freedom. An empty w means unit
+    // weights.
+    //
+    // NOT virtual. Every operator in the code uses this one formula; the two
+    // classes that used to override it (RightPreconditionedOp and
+    // SpMatOpConstrainedBlock) only forwarded to the operator they wrap, because
+    // a wrapper owns no weights of its own. That is a data problem, not a
+    // dispatch one, so they call borrow_weights() instead and weights() resolves
+    // it. Being non-virtual is also what lets this be a template, which the
+    // mixed-precision Krylov vectors need.
+    //
+    // Returns double regardless of Real. The vectors may be single precision,
+    // but the reduction must not be: a Krylov method loses orthogonality at the
+    // rate its inner products lose accuracy, and an MPI_SUM over NP ranks in
+    // float both rounds NP times and changes its summation order with the rank
+    // count, so the solver would converge differently -- or stall -- purely as a
+    // function of how many ranks it runs on.
+    template<typename Tx, typename Ty>
+    double parallel_dot(View<const Tx,1> x, View<const Ty,1> y) const;
+
+    // The assembly weights this operator's inner product uses: its own
+    // inv_count_, or those of the operator it borrows from. Walks the chain, so
+    // a wrapper around a wrapper still reaches the leaf that owns the weights --
+    // the recursion the virtual overrides used to give for free. An empty view
+    // means unit weights.
+    View<const Real,1> weights() const;
 
     /**
      * @brief Solve A x = b with the Conjugate Gradient method.
@@ -51,6 +78,19 @@ struct SpMatOpBase {
      */
     int cg(View<const Real,1> b, View<Real,1> x,
            Real rtol = 1e-6, int maxiter = 1000, bool verbose = false);
+
+    // Whether the last cg()/gmres() call actually reached its tolerance. The
+    // iteration count alone cannot say: "stopped at maxiter" and "converged on
+    // the last allowed iteration" are the same number. Callers that use the
+    // solution must check this.
+    bool converged() const { return converged_; }
+
+    // Smallest relative residual the working precision can deliver. A Krylov
+    // residual cannot be driven below the precision of the vectors it is built
+    // from: once ||r||/||b|| reaches eps(Real) the recursive residual is noise,
+    // orthogonality is lost, and the recurrences diverge instead of stalling.
+    // cg() clamps rtol to this and says so once.
+    static Real rtol_floor();
 
     /**
      * @brief Solve A x = b with restarted GMRES(restart).
@@ -79,7 +119,16 @@ protected:
     bool gpu_mode_ = false;  // true when dm_ lives in device memory
 
     View<Real,1> inv_count_; // shape = (nrows), used for inner product normalization
+
+    // A wrapper operator (one that forwards Adotx to another) owns no assembly
+    // weights; point this at the operator it wraps and weights() will find them.
+    // Resolved at call time rather than copied, so it cannot go stale if the
+    // wrapped operator re-initializes and its pool hands back a new buffer.
+    void borrow_weights(const SpMatOpBase *src) { weight_src_ = src; }
+    const SpMatOpBase *weight_src_ = nullptr;
+
     bool is_symmetric_ = false;
+    bool converged_ = false; // set by cg()/gmres(), read through converged()
 };
 
 } // namespace WaveSem3D

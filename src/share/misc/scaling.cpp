@@ -4,6 +4,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <stdexcept>
 
 namespace WaveSem3D
 {
@@ -13,10 +14,18 @@ namespace WaveSem3D
  *
  * A missing file or a missing key leaves that factor at 1, so a config without
  * a [scaling] block gives identity scaling rather than an error.
+ *
+ * The one key that IS an error is `alpha_T`. It used to hold the thermal
+ * expansion coefficient for the whole run; alpha is now a per-point heat model
+ * property (MaterialHeat::xalpha_T), and its nondimensional scale is derived
+ * from `temperature`. Ignoring a leftover key would be the worst outcome: a
+ * user setting `alpha_T: 0` to switch the coupling off would get a fully
+ * coupled run with no warning.
  */
 MaterialScaling read_scaling_from_config()
 {
     MaterialScaling s;
+    bool stale_alpha = false;
     try {
         YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
         YAML::Node sc = config["scaling"];
@@ -26,12 +35,23 @@ MaterialScaling read_scaling_from_config()
             if(sc["force"])   s.force   = sc["force"].as<Real>();
             if(sc["cv"])      s.cv      = sc["cv"].as<Real>();
             if(sc["k"])       s.k       = sc["k"].as<Real>();
-            if(sc["alpha_T"]) s.alpha_T = sc["alpha_T"].as<Real>();
+            if(sc["G"])       s.G       = sc["G"].as<Real>();
             if(sc["temperature"]) s.temperature = sc["temperature"].as<Real>();
+            stale_alpha = static_cast<bool>(sc["alpha_T"]);
         }
     }
     catch(const std::exception &) {
         // no config file / no [scaling] section: keep unit scaling (no-op)
+    }
+
+    // outside the try, which would otherwise swallow it
+    if(stale_alpha) {
+        throw std::runtime_error(
+            "config.yaml error: scaling.alpha_T is no longer read. The thermal "
+            "expansion coefficient is now the last field of each domain entry's heat "
+            "model (\"3 0 rhocv k alpha\" or \"3 1 rhocv kx ky kz alpha\"); its scale "
+            "is derived from scaling.temperature. Delete the key and move the value "
+            "there.");
     }
     return s;
 }
@@ -58,6 +78,7 @@ HeatScaling heat_scales(const MaterialScaling &s, Real scale_length)
     h.k     = rho_c * scale_length * scale_length * inv_T * s.k;
     h.Q     = rho_c * s.temperature *
               scale_length * scale_length * scale_length * inv_T;
+    h.alpha = 1 / s.temperature;
 
     return h;
 }

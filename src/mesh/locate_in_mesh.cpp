@@ -1,8 +1,36 @@
 #include "mesh/Mesh.hpp"
+#include "mesh/mesh_utils.hpp"
 
 #include "share/quadrature/libgll.hpp"
+#include "share/quadrature/libgrl.hpp"
+
+#include <algorithm>
+#include <cmath>
 
 namespace WaveSem3D {
+
+namespace detail {
+/**
+ * @brief outer bound of the radial search in a mapped infinite element
+ *
+ * `g_last` is the outermost GRL knot, the edge of the element's nodal support.
+ * The bound is that knot plus the same 1% overshoot a finite element gets past
+ * gamma = 1, capped at half the remaining gap to the pole at gamma = 1 so that
+ * the overshoot shrinks as the knots crowd the pole at high polynomial order.
+ *
+ * The result is finally clamped to the largest double below 1. The whole point
+ * of the bound is that 1 - gamma_max is strictly positive, so the infinite map
+ * r = 2 R_in / (1 - gamma) can never divide by zero; the clamp makes that hold
+ * for every input, including a degenerate g_last >= 1 that no Gauss-Radau rule
+ * produces but that an uninitialised knot table could.
+ */
+double infinite_gamma_max(double g_last)
+{
+    const double gmax = g_last + std::min(0.01 * g_last, 0.5 * (1.0 - g_last));
+    return std::min(gmax, std::nextafter(1.0, 0.0));
+}
+} // namespace detail
+
 
 /**
  * @brief Get the local coordinates by using inverse distance weighted interpolation
@@ -25,6 +53,18 @@ get_local_coordinates(
     double jaco_loc;
     double locs[NDIM],deri[NDIM*NDIM];
     std::array<double,NDIM> gll_locs;
+
+    // An infinite element's radial map r(gamma) = 2 R_in / (1 - gamma) has a
+    // pole at gamma = 1: landing on it gives -inf + inf = NaN, and stepping
+    // past it flips to the far branch (a large negative radius). Its nodal
+    // support ends at the last GRL knot, so that knot plays the role 1 plays
+    // for a finite element and gets the same 1% overshoot: 0.8858 -> 0.8946 at
+    // NPOL = 4. The knot tends to 1 with the polynomial order, so the overshoot
+    // is also capped at half the gap to the pole, which never binds at the
+    // orders in use and keeps the clamp safe at any order.
+    const double gama_max = is_inf_elem[ielem]
+                          ? detail::infinite_gamma_max(libgrl::knots[constants::NGLL-1])
+                          : 1.01;
 
     // now we use nonlinear optimization to get best xi and gama
     const int num_iter = 5;
@@ -55,7 +95,8 @@ get_local_coordinates(
         // make sure we still in this element
         if(xi > 1.01 || xi < -1.01) xi = xi / std::abs(xi) * 1.01;
         if(eta > 1.01 || eta < -1.01) eta = eta / std::abs(eta) * 1.01;
-        if(gamma > 1.01 || gamma < -1.01) gamma = gamma / std::abs(gamma) * 1.01;
+        if(gamma > gama_max) gamma = gama_max;
+        if(gamma < -1.01) gamma = -1.01;
     }
 
     // compute distance

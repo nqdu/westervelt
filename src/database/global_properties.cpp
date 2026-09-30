@@ -64,6 +64,37 @@ assemble_global_properties(
 }
 
 /**
+ * @brief Assemble properties for the gravity (vacuum) material.
+ *
+ * The vacuum stores nothing: its density is exactly zero, and every other
+ * property is physically undefined, written as NaN so a caller cannot mistake a
+ * vacuum sample for a real one. `nelmnts` is set by the owning
+ * MaterialDatabase::assemble_global_property from the mesh element count.
+ */
+void MaterialGravity ::
+assemble_global_properties(
+    int elem_offset,
+    const std::string &name,
+    Real *__restrict glob_data)
+{
+    using namespace constants;
+
+    if(valid_properties_.find(name) == valid_properties_.end()) {
+        throw std::runtime_error("MaterialGravity::assemble_global_properties error: invalid property name!");
+    }
+
+    const Real value = (name == "rho")
+        ? Real(0)
+        : std::numeric_limits<Real>::quiet_NaN();
+
+    for(int ispec = 0; ispec < nelmnts; ispec ++) {
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
+            glob_data[(size_t)(elem_offset + ispec) * NGLLEM + igll3] = value;
+        }
+    }
+}
+
+/**
  * @brief Assemble global properties for heat material.
  *
  * Heat spans every element, so it is always called with elem_offset = 0 and runs
@@ -87,18 +118,21 @@ assemble_global_properties(
         throw std::runtime_error("MaterialHeat::assemble_global_properties error: invalid property name!");
     }
 
-    // conductivity component this name selects, -1 for the scalar Cv*rho
+    // the scalar fields, and the conductivity component a name selects
+    const bool is_rhocv = (name == "rhocv");
+    const bool is_alpha = (name == "alpha_T");
     int idim = -1;
     if     (name == "kx") idim = 0;
     else if(name == "ky") idim = 1;
     else if(name == "kz") idim = 2;
-    else if(name != "rhocv") return; // a mechanical property, not ours
+    else if(!is_rhocv && !is_alpha) return; // a mechanical property, not ours
 
     for(int ispec = 0; ispec < nelmnts; ispec ++) {
     for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
         size_t idx_glob = (elem_offset + ispec) * NGLLEM + igll3;
-        glob_data[idx_glob] = (idim < 0) ? Cvxrho(ispec,igll3)
-                                         : xkappa_T(ispec,idim,igll3);
+        glob_data[idx_glob] = is_rhocv ? Cvxrho(ispec,igll3)
+                            : is_alpha ? xalpha_T(ispec,igll3)
+                                       : xkappa_T(ispec,idim,igll3);
     }}
 }
 
@@ -211,10 +245,13 @@ assemble_global_property(
         throw std::runtime_error("MaterialDatabase::assemble_global_property error: invalid property name!");
     }
 
-    // finally
+    // Every material assembles its own element range. The gravity (vacuum)
+    // material stores nothing, so it reads its range from the mesh here: give
+    // each material its global element count before handing it the offset.
     for(int id = 0; id < NMAT_MAX; id ++) {
         const auto mat_ptr = map_[id].get();
         if(mat_ptr == nullptr) continue;
+        mat_ptr->nelmnts = mesh.elem_counts[id];
         mat_ptr->assemble_global_properties(
             mesh.elem_offset[id],
             name,

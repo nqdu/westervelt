@@ -100,6 +100,68 @@ void newmark_implicit_correct(
     View<Real,1> u, View<Real,1> v, View<const Real,1> a,bool gpu_mode = false
 );
 
+/**
+ * @brief the two Newmark history combinations of heat.pdf (30) (host/OpenMP)
+ *
+ * The DISPLACEMENT form of implicit Newmark solves for u_{n+1} rather than
+ * a_{n+1} (see NewmarkTimeImplicit), and its effective load is built from two
+ * fixed combinations of the state at t_n:
+ *
+ *   hat = a0*u + a2*v + a3*a      (multiplies the mass, acceleration level)
+ *   bar = a1*u + a4*v + a5*a      (multiplies the damping-like coupling terms,
+ *                                  velocity level)
+ *
+ * Both are formed in one pass because every caller needs both and they read the
+ * same three arrays.
+ *
+ * @param a0..a5 integration constants of heat.pdf (27)
+ * @param u,v,a  state at t_n, shape(n), read only
+ * @param hat    OVERWRITTEN, shape(n)
+ * @param bar    OVERWRITTEN, shape(n)
+ */
+void newmark_implicit_history(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u, View<const Real,1> v, View<const Real,1> a,
+    View<Real,1> hat, View<Real,1> bar, bool gpu_mode = false
+);
+
+/**
+ * @brief displacement-form implicit Newmark update, heat.pdf (26) (host/OpenMP)
+ *
+ * Given the solved u_{n+1}, recover the new acceleration and velocity and then
+ * install the new displacement:
+ *   a_{n+1} = a0*(u_new - u) - a2*v - a3*a
+ *   v_{n+1} = a1*(u_new - u) - a4*v - a5*a
+ *   u_{n+1} = u_new
+ * Both rates are computed from the OLD v,a before either is overwritten.
+ *
+ * @param a0..a5 integration constants of heat.pdf (27)
+ * @param u_new  the solved u_{n+1}, shape(n), read only
+ * @param u,v,a  state at t_n, shape(n), advanced in place to t_{n+1}
+ */
+void newmark_implicit_advance(
+    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
+    View<const Real,1> u_new,
+    View<Real,1> u, View<Real,1> v, View<Real,1> a, bool gpu_mode = false
+);
+
+/**
+ * @brief Crank-Nicolson rate update, heat.pdf (28) (host/OpenMP)
+ *
+ *   ydot_{n+1} = b0*(y_new - y_n) - ydot_n
+ *   y_{n+1}    = y_new
+ * The rate is computed from the old y before y is overwritten.
+ *
+ * @param b0    2/dt, the Crank-Nicolson constant of heat.pdf (28)
+ * @param y_new the solved y_{n+1}, shape(n), read only
+ * @param y     state, shape(n), advanced in place
+ * @param ydot  rate, shape(n), advanced in place
+ */
+void crank_nicolson_advance(
+    Real b0, View<const Real,1> y_new,
+    View<Real,1> y, View<Real,1> ydot, bool gpu_mode = false
+);
+
 } // namespace kernels
 
 } // namespace WaveSem3D

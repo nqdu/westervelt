@@ -7,6 +7,7 @@
 #include "mesh/MaterialType.hpp"
 #include "mesh/Mesh.hpp"
 #include "database/material.hpp"
+#include "database/model_source.hpp"
 #include "MemoryPool.hpp"
 
 #include <memory>
@@ -194,7 +195,7 @@ private:
     // interpolate functions
     void interp_from_external_file(
         const Mesh &mesh,
-        const std::string &filename,
+        const ModelSource &filename,
         const bool* interp_me,
         int intp_flag
     );
@@ -206,8 +207,18 @@ private:
     // owns the element, so this must run after the mechanical interpolation.
     void interp_heat_from_external_file(
         const Mesh &mesh,
-        const std::string &filename,
+        const ModelSource &filename,
         const bool* interp_me
+    );
+
+    // Interpolate a 1-D radial profile (rows "r rho vp vs") onto the flagged
+    // elements, in radius. `physics_type` picks the target material:
+    // FLUID kappa = rho vp^2; SOLID mu = rho vs^2, kappa = rho vp^2 - 4/3 mu.
+    void interp_radial_from_file(
+        const Mesh &mesh,
+        const ModelSource &filename,
+        const bool* interp_me,
+        int physics_type
     );
 
     MemoryPool pool_;

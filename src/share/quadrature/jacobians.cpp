@@ -53,18 +53,65 @@ inv3x3or2x2(const double a[NDIM][NDIM],double ainv[NDIM][NDIM])
 }
 
 /**
+ * @brief radial shape functions of a mapped infinite element (Zienkiewicz-Bettess)
+ *
+ * The radial direction of an infinite element is *always* carried by exactly two
+ * control nodes, whatever NCTRL is: the element's inner and outer skeleton
+ * planes, read as the points at zeta = -1 and zeta = 0 rather than zeta = -1 and
+ * zeta = +1. The map is
+ *
+ *     M_0(zeta) = -2 zeta / (1 - zeta) ,  M_1(zeta) = (1 + zeta) / (1 - zeta)
+ *
+ * which sends zeta = 1 to r = infinity. When the two planes are radially aligned
+ * at r_0 and r_1 = 2 r_0 this is r(zeta) = 2 r_0 / (1 - zeta), i.e. the decay
+ * pole sits at the origin, which is what the mesher builds
+ * (--inf-outer-factor 2). M_0 + M_1 = 1 and M_0' + M_1' = 0, so a rigid
+ * translation is still reproduced.
+ *
+ * On a quadratic skeleton (NCTRL == 3) the intermediate radial plane carries no
+ * radial shape function at all: its weight is written as zero, so the caller's
+ * tensor-product loop skips it and the radial map stays two-node. The lateral
+ * directions keep their full NCTRL Lagrange basis.
+ *
+ * The outer end zeta = 1 is a pole of the map, which is exactly why the radial
+ * quadrature is Gauss-Radau-Legendre with its free end there (libgrl): no node
+ * and no integration point ever lands at infinity.
+ */
+static void
+eval_shape_1d_infinite(double zeta, double *shape, double *dshape)
+{
+    using namespace constants;
+
+    for(int i = 0; i < NCTRL; i ++) {
+        shape[i] = 0.0;
+        dshape[i] = 0.0;
+    }
+
+    const double inv = 1.0 / (1.0 - zeta);
+    const double inv2 = inv * inv;
+    shape[0]         = -2.0 * zeta * inv;
+    shape[NCTRL-1]   = (1.0 + zeta) * inv;
+    dshape[0]        = -2.0 * inv2;
+    dshape[NCTRL-1]  =  2.0 * inv2;
+}
+
+/**
  * @brief compute the jacobian for one element
  * @param skelcoord skeleton coordinates of the element (NCTRL,NDIM)
  * @param gll_loc location of the GLL point in reference element, shape(NDIM)
  * @param loc output: coordinates of the GLL point in physical space, shape(NDIM)
  * @param deriv output: derivatives of the shape function at the GLL point, stored in row-major order, i.e., deriv(i,j) = dx_i/dxi_j
  * @param jaco_det output: jacobian determinant at the GLL point
+ * @param is_inf treat the third direction as the radial coordinate of a mapped
+ *               infinite element (see eval_shape_1d_infinite); gll_loc[2] is
+ *               then a GRL knot (libgrl) instead of a GLL one
  */
 void compute_jacobian_one_element(
     const double *skelcoord,
     const double *gll_loc,
     double *loc, double *deriv,
-    double &jaco_det
+    double &jaco_det,
+    bool is_inf
 )
 {
     using namespace constants;
@@ -80,7 +127,12 @@ void compute_jacobian_one_element(
     double poly_termz[NCTRL],poly_deriz[NCTRL];
     lagrange_poly(gll_loc[0],NCTRL,cnodes.data(),poly_termx,poly_derix);
     lagrange_poly(gll_loc[1],NCTRL,cnodes.data(),poly_termy,poly_deriy);
-    lagrange_poly(gll_loc[2],NCTRL,cnodes.data(),poly_termz,poly_deriz);
+    if(is_inf) {
+        eval_shape_1d_infinite(gll_loc[2],poly_termz,poly_deriz);
+    }
+    else {
+        lagrange_poly(gll_loc[2],NCTRL,cnodes.data(),poly_termz,poly_deriz);
+    }
 
    // loop around all control points to calculate xloc/derivatives
     double xloc_sum{},yloc_sum{},zloc_sum{};

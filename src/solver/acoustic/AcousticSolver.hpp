@@ -182,6 +182,12 @@ public:
 
     // force function
     void compute_forces(Real t,bool send_stage);
+
+    // Accumulate everything on the RIGHT of M chi.. + K chi = F -- point sources
+    // (or adjoint sources), the Neumann load and the injected discontinuity --
+    // into `field` at time t. No stiffness, no state advanced; compute_forces()
+    // calls it at the send stage. See ElasticSolver::add_external_loads.
+    void add_external_loads(Real t, View<Real,1> field);
     void invert_mass_matrix();
 
     // iteration
@@ -249,9 +255,6 @@ private:
 
     // transfer abs_inner data to/from global data
     void trans_abs_inner_field(const bool read_abs);
-
-    // add source
-    void add_source_terms(Real t);
 
     // host-device transfer for gpu solver
     void sync_host();

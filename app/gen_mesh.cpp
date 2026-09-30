@@ -6,6 +6,7 @@
 
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
+#include "share/quadrature/libgrl.hpp"
 #include "share/io/IO.hpp"
 #include "share/gpu/gpu.hpp"
 
@@ -18,6 +19,7 @@ int main(int argc, char **argv){
     mpi::initialize(&argc,&argv);
     wsem::gpu::initialize(false); // initialize GPU resources, but don't use GPU for mesh generation
     wsem::libgll::initialize();
+    wsem::libgrl::initialize();
 
     int myrank = mpi::rank();
 
@@ -55,6 +57,11 @@ int main(int argc, char **argv){
 
     // check mesh quality
     mesh.check_quality();
+
+    // the halo lists must line up with the neighbours', see
+    // Mesh::check_halo_consistency; a permutation there is silent everywhere
+    // else and shows up only as a wrong answer on a thin set of shared nodes
+    mesh.check_halo_consistency();
 
     // save mesh to hdf5 file
     mesh.write();

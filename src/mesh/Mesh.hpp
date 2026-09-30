@@ -144,6 +144,17 @@ public:
     std::vector<int> abs_map; // shape(nelmnts_abs)
     std::vector<int> g2abs_map; // shape(nelmnts) -1 if not in absorbing layer
 
+    // Infinite gravity element flag: the outermost radial layer, discretised
+    // with Gauss-Radau-Legendre radial basis functions (libgrl). Derived by the
+    // mesher from the outer Dirichlet far-field surface ("fixed_gravity").
+    std::vector<uint8_t> is_inf_elem; // shape(nelmnts)
+
+    // Radius R_in at which the finite vacuum buffer ends and the infinite layer
+    // begins, i.e. the inner face of the is_inf_elem cells. It sits above the
+    // free surface, and the infinite radial map r(zeta) = 2 R_in / (1 - zeta)
+    // is anchored on it. 0 when the mesh has no infinite elements.
+    double inf_inner_radius = 0.0;
+
     // coloring
     int maxcolors; // maximum colors
     std::vector<int> colors; // shape(nelmnts)
@@ -190,6 +201,7 @@ public:
     View<int,2> d_conn; // shape(nelmnts,NGLL3PAD)
     View<Real,4> d_jacomat; // shape(nelmnts,NDIM,NDIM,NGLL3PAD)
     View<Real,2> d_jacodet; // shape(nelmnts,NGLL3PAD)
+    View<uint8_t,1> d_is_inf_elem; // shape(nelmnts)
 
     // external code allocates through here
     template<typename T, typename... Extents>
@@ -218,6 +230,7 @@ public:
 
     int get_nelmts_by_material(int mat_type) const;
 
+
     // jacobians functions
     void
     compute_jacobian(int ielem,const double *gll_loc,
@@ -242,11 +255,13 @@ public:
     void compute_attenuation_model();
     void set_reference_sls_model(const Real *tau_ref,const Real *om_ref);
 
-    // mesh info
+    // mesh info. include_inf_elem=false skips the infinite gravity elements,
+    // whose deliberately stretched radial cells would otherwise dominate the
+    // reported sizes; the default matches the PML/stability sizing uses.
     void get_media_info(std::array<Real,10> &info,bool print_out) const;
-    void check_quality() const;
-    void check_distance(Real &dmin_glob,Real &dmax_glob) const;
-    void check_elemsize(Real &dmin_glob,Real &dmax_glob) const;
+    void check_quality(bool include_inf_elem = false) const;
+    void check_distance(Real &dmin_glob,Real &dmax_glob,bool include_inf_elem = false) const;
+    void check_elemsize(Real &dmin_glob,Real &dmax_glob,bool include_inf_elem = false) const;
     
     int build_material_dof_table(
         int mat_type,
@@ -276,6 +291,14 @@ public:
     void write_surfaces_vtk(const std::string &vtkfile) const;
 
     void synchronize(Real* __restrict matrixin,int cols) const;
+
+    // Verify that the halo lists agree with the neighbour's. The pack/unpack
+    // exchange is a straight element-wise +=, so entry i of nbr_indices must
+    // name the SAME physical point on both ranks; nothing else checks this, and
+    // a mismatch shows up only as a wrong answer on a thin set of nodes. Sends
+    // the coordinates of each shared node and compares them entry by entry.
+    // Returns the number of mismatched entries, summed over all ranks.
+    int check_halo_consistency(bool verbose = true) const;
     void to_device();
 
 private:

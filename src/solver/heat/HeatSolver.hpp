@@ -17,6 +17,28 @@
 namespace WaveSem3D
 {
 
+/**
+ * @brief accumulate -K_theta * temperature into `force` for one MPI batch
+ *
+ * iphase 0 takes the elements on the MPI boundary, 1 the interior, so a caller
+ * can overlap the halo exchange with the interior assembly. `enable_phys`
+ * selects which mechanical regions the heat operator acts on (config.yaml
+ * heat.physics).
+ *
+ * Free rather than a member because three different operators need exactly this
+ * assembly -- the explicit step, SpMatOpHeat, and the TASI thermal block -- and
+ * a second copy of it could only drift from this one. Note the sign: the kernel
+ * carries the minus, so callers wanting +K flip it themselves.
+ */
+void accumulate_heat_stiffness(
+    const Mesh &mesh,
+    const MaterialDatabase &db,
+    const uint8_t *enable_phys,
+    View<const Real,1> temperature,
+    View<Real,1> force,
+    int iphase,
+    bool gpu_mode);
+
 // define a overload spmat operator for heat equation, which is a special case of acoustic equation with only one component
 class SpMatOpHeat : public SpMatOpBase
 {
@@ -113,6 +135,18 @@ public:
 
     void setup_sources_receivers(const SeisOBS &system);
     void compute_seismograms(int it);
+
+    // Accumulate the external heat loads at time t into `field`: the Neumann
+    // flux and the point sources. No conduction, no state advanced, so an
+    // implicit scheme can ask for F on its own. See
+    // ElasticSolver::add_external_loads.
+    void add_external_loads(Real t, View<Real,1> field);
+
+    // The halo and the boundary conditions, for an operator built outside this
+    // class that must assemble and constrain the same way this one does -- the
+    // TASI thermal block. Both may be null.
+    PhysicsHalo *halo() const { return halo_ptr_.get(); }
+    BCManager *bc() const { return bc_ptr_.get(); }
 
     // time loop, seismograms, snapshots and progress reporting
     void forward_simulation();

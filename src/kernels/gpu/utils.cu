@@ -10,14 +10,16 @@ namespace kernels {
 
 namespace {
 
-// valid because val >= 0: non-negative IEEE floats/doubles order like ints
+/** @brief atomicMax on a non-negative float via its int bit pattern (valid because non-negative IEEE floats order like ints) */
 __device__ void atomicMaxNonNeg(float* addr, float val) {
     atomicMax(reinterpret_cast<int*>(addr), __float_as_int(val));
 }
+/** @brief atomicMax on a non-negative double via its int64 bit pattern (same trick as the float overload) */
 __device__ void atomicMaxNonNeg(double* addr, double val) {
     atomicMax(reinterpret_cast<long long*>(addr), __double_as_longlong(val));
 }
 
+/** @brief block-reduce max(|data_i|) via warp shuffle then atomicMaxNonNeg into *result */
 template <typename T>
 __global__ void reduceAbsMax(const T* __restrict__ data, int n, T* result) {
     T m = T(0);                                      // abs max is >= 0
@@ -47,7 +49,8 @@ __global__ void reduceAbsMax(const T* __restrict__ data, int n, T* result) {
 template __global__ void reduceAbsMax<float>(const float*, int, float*);
 template __global__ void reduceAbsMax<double>(const double*, int, double*);
 
-__global__ void 
+/** @brief force *= rmassinv elementwise, grid-stride over n */
+__global__ void
 apply_massinv_kernel(Real* __restrict__ force, const Real* __restrict__ rmassinv, int n) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     int stride = blockDim.x * gridDim.x;
@@ -56,6 +59,7 @@ apply_massinv_kernel(Real* __restrict__ force, const Real* __restrict__ rmassinv
     }
 }
 
+/** @brief copy the (f0,f1,f2) triple to/from the inner-boundary staging buffer field_abs_inner, per node_ids/conn */
 __global__ void
 fill_abs_buffer_kernel(
     View<Real,2> f0,
@@ -95,6 +99,7 @@ fill_abs_buffer_kernel(
 
 } // namespace 
 
+/** @brief max(|f_i|) over the whole field, computed on device */
 Real get_field_abs_max_gpu(View<const Real,1> f)
 {
     // get stream
@@ -107,6 +112,12 @@ Real get_field_abs_max_gpu(View<const Real,1> f)
 
     int n = f.size();
 
+    // a rank can legitimately hold no dofs of this field (e.g. no fluid, so the
+    // acoustic ndof is 0). max over an empty set is 0, and launching with
+    // gridDim.x == 0 would be an invalid configuration whose sticky error
+    // surfaces in the NEXT unrelated CUDA call.
+    if (n <= 0) { cudaFree(d_result); return 0; }
+
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
     reduceAbsMax<<<numBlocks, blockSize, 0, stream>>>(f.data_handle(), n, d_result);
@@ -118,6 +129,7 @@ Real get_field_abs_max_gpu(View<const Real,1> f)
     return result;
 }
 
+/** @brief launch apply_massinv_kernel: force *= rmassinv elementwise */
 void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
 {
     int n = force.size();
@@ -128,6 +140,11 @@ void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
     cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
+
     apply_massinv_kernel<<<numBlocks, blockSize, 0, stream>>>(
         force.data_handle(), rmassinv.data_handle(), n
     );  
@@ -156,6 +173,11 @@ void fill_abs_buffer_gpu(
     int ncomp = f0.extent(1);
     int npts_inner = field_abs_inner.extent(0);
     int numBlocks = (npts_inner * ncomp + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
 
     fill_abs_buffer_kernel<<<numBlocks, blockSize, 0, stream>>>(
         f0, f1, f2, field_abs_inner, ipt_start, elem_offset, node_ids, conn, write

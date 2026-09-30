@@ -1,0 +1,9 @@
+# Everything the regression harnesses generate. The inputs that are NOT
+# generated -- regression_prem_cube/DATA, regression_fluid/DATA,
+# regression_fluid/baseline_digest.txt -- are deliberately not matched here.
+OUTPUT_FILES/
+out_*/
+run_*.log
+external_*.dat
+core.*
+regression_gasi/DATA/

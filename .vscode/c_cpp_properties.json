@@ -23,6 +23,21 @@
         },
 
         {
+            "name": "scinet",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v4/Compiler/gcc12/openmpi/4.1.5/include",
+                "/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v4/Compiler/gcc12/hdf5/1.14.2/include",
+                "/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/Core/cudacore/12.6.2/include"
+            ],
+            "defines": [],
+            "compilerPath": "/cvmfs/soft.computecanada.ca/gentoo/2023/x86-64-v3/usr/x86_64-pc-linux-gnu/gcc-bin/12/g++",
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++20",
+            "intelliSenseMode": "linux-gcc-x64"
+        },
+
+        {
             "name": "Mac",
             "includePath": [
                 "${workspaceFolder}/**",

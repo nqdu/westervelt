@@ -3,6 +3,7 @@
 
 #include "share/quadrature/PolyTools.hpp"
 #include "share/quadrature/libgll.hpp"
+#include "share/quadrature/libgrl.hpp"
 #include "constants.hpp"
 #include <fmt/core.h>
 
@@ -10,15 +11,27 @@
 namespace WaveSem3D {
 
 /**
- * @brief compute coordinates and derivative for a given point 3D implementation 
- * 
+ * @brief Compute coordinates and derivative for a given point (3D).
+ *
+ * `gll_loc` is the point in the element's own reference cube. For a finite
+ * element that is the usual GLL coordinate triple in [-1,1]^3. For an infinite
+ * element (mesh.is_inf_elem[ielem]) the first two entries are unchanged but the
+ * radial one is the Gauss-Radau-Legendre coordinate zeta of libgrl, which lives
+ * on the same [-1,1) but is mapped to the physical radius by the infinite map
+ *
+ *     r(zeta) = 2 R_in / (1 - zeta)                 (mesh.inf_inner_radius)
+ *
+ * so zeta = 1 is r = infinity. That map is applied inside
+ * compute_jacobian_one_element through its `is_inf` flag, which swaps the
+ * radial shape functions for the two-node infinite ones; nothing has to be
+ * rescaled afterwards, because the Jacobian it returns is already the one of
+ * the infinite map.
+ *
  * @param[in] ielem element index
- * @param[in] gll_loc xi_loc,eta_loc,gama_loc local coordinates [-1,1]
- * @param[out] loc xloc,yloc,zloc geometrical coordinates 
- * @param[out] deriv[0-2] xix_loc,xiy_loc,xiz_loc dxi / d(x,y,z) 
- * @param[out] deriv[3-5] etax_loc,etay_loc,etaz_loc deta/d(x,y,z)
- * @param[out] deriv[6-8] gamax_loc,gamay_loc,gamaz_loc dgama / d(x,y,z) 
- * @param[out] jacobian_loc jacobian 
+ * @param[in] gll_loc xi_loc,eta_loc,gamma_loc local coordinates
+ * @param[out] loc xloc,yloc,zloc geometrical coordinates
+ * @param[out] deriv derivatives of the inverse Jacobian, deriv(i,j) = dxi_i/dx_j
+ * @param[out] jaco_loc jacobian determinant
  */
 void Mesh::
 compute_jacobian(int ielem,const double *gll_loc,
@@ -27,9 +40,10 @@ compute_jacobian(int ielem,const double *gll_loc,
 {
     compute_jacobian_one_element(
         &skelcoord(ielem,0,0),
-        const_cast<double*>(gll_loc),
+        gll_loc,
         loc,deriv,
-        jaco_loc
+        jaco_loc,
+        is_inf_elem[ielem] != 0
     );
 }
 
@@ -51,12 +65,16 @@ void Mesh ::compute_jacobian()
 
     // update jacobians
     for(int ielem = 0; ielem < nelmnts; ielem ++){
+    // the radial knots of an infinite element are the GRL ones: its map has a
+    // pole at zeta = 1, which is exactly where the GLL table ends
+    const double *kz = is_inf_elem[ielem] ? libgrl::knots.data()
+                                          : libgll::knots.data();
     for(int iz = 0; iz < NGLLZ; iz ++){
     for(int iy = 0; iy < NGLLY; iy ++){
     for(int ix = 0; ix < NGLLX; ix++){
         using libgll::knots;
         int igll3 = INDEX2GLL(iz,iy,ix);
-        double gll_loc[NDIM] = {knots[ix],knots[iy],knots[iz]};
+        double gll_loc[NDIM] = {knots[ix],knots[iy],kz[iz]};
         double jacol;
         int inode = conn(ielem,igll3);
         this -> compute_jacobian(ielem,gll_loc,locs,deriv,jacol);

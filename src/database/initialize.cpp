@@ -126,6 +126,16 @@ initialize(int nelmnts_in,bool att,int nsls)
 }
 
 /**
+ * @brief the gravity (vacuum) material stores nothing; only the element count
+ *        is kept so the region can be visited.
+ */
+void MaterialGravity::
+initialize(int nelmnts_in)
+{
+    nelmnts = nelmnts_in;
+}
+
+/**
  * @brief allocate heat material arrays. Heat covers the whole domain, so
  *        nelmnts_in is nelmnts_all.
  */
@@ -137,6 +147,7 @@ initialize(int nelmnts_in)
 
     Cvxrho   = pool_.addHost<Real>("MaterialHeat/Cvxrho",   nelmnts, NGLLEM);
     xkappa_T = pool_.addHost<Real>("MaterialHeat/xkappa_T", nelmnts, NDIM, NGLLEM);
+    xalpha_T = pool_.addHost<Real>("MaterialHeat/xalpha_T", nelmnts, NGLLEM);
 }
 
 static double
@@ -408,8 +419,32 @@ rescale(bool to_nodim)
 }
 
 /**
+ * @brief min/max summary of the gravity (vacuum) material: nothing is stored,
+ *        its density is zero by construction.
+ */
+std::map<std::string, double> MaterialGravity::
+get_info(bool disp) const
+{
+    std::map<std::string, double> info;
+    info["min_rho"] = 0.0;
+    info["max_rho"] = 0.0;
+    if(disp && mpi::rank() == 0) {
+        fmt::print("\nGravity (vacuum) Material: rho = 0 (nothing stored)\n");
+    }
+    return info;
+}
+
+/**
+ * @brief the gravity material has nothing to rescale.
+ */
+void MaterialGravity::
+rescale(bool /*to_nodim*/)
+{
+}
+
+/**
  * @brief min/max summary of the heat material properties (Cv*rho, thermal
- *        conductivity), reduced across MPI ranks.
+ *        conductivity, thermal expansion), reduced across MPI ranks.
  */
 std::map<std::string, double> MaterialHeat::
 get_info(bool disp) const
@@ -422,6 +457,8 @@ get_info(bool disp) const
     info["max_Cvrho"]   = -std::numeric_limits<double>::infinity();
     info["min_kappa_T"] =  std::numeric_limits<double>::infinity();
     info["max_kappa_T"] = -std::numeric_limits<double>::infinity();
+    info["min_alpha_T"] =  std::numeric_limits<double>::infinity();
+    info["max_alpha_T"] = -std::numeric_limits<double>::infinity();
 
     // loop over all elements
     for(int ispec = 0; ispec < nelmnts; ispec ++){
@@ -434,6 +471,9 @@ get_info(bool disp) const
                 info["min_kappa_T"] = std::min(info["min_kappa_T"], kap);
                 info["max_kappa_T"] = std::max(info["max_kappa_T"], kap);
             }
+            double al = xalpha_T(ispec,igll3);
+            info["min_alpha_T"] = std::min(info["min_alpha_T"], al);
+            info["max_alpha_T"] = std::max(info["max_alpha_T"], al);
         }
     }
 
@@ -442,6 +482,8 @@ get_info(bool disp) const
     info["max_Cvrho"]   = get_global_minmax(info["max_Cvrho"],   false);
     info["min_kappa_T"] = get_global_minmax(info["min_kappa_T"], true);
     info["max_kappa_T"] = get_global_minmax(info["max_kappa_T"], false);
+    info["min_alpha_T"] = get_global_minmax(info["min_alpha_T"], true);
+    info["max_alpha_T"] = get_global_minmax(info["max_alpha_T"], false);
 
     // display
     if(disp && myrank == 0) {
@@ -450,6 +492,8 @@ get_info(bool disp) const
         fmt::print("min and max Cv*rho = {:g} {:g}\n", info["min_Cvrho"], info["max_Cvrho"]);
         fmt::print("min and max thermal conductivity = {:g} {:g}\n",
                    info["min_kappa_T"], info["max_kappa_T"]);
+        fmt::print("min and max thermal expansion = {:g} {:g}\n",
+                   info["min_alpha_T"], info["max_alpha_T"]);
     }
 
     return info;
@@ -460,7 +504,8 @@ get_info(bool disp) const
  *
  * The conductivity factor is derived, not configured: it is fixed by the
  * requirement that the heat equation keep its form under the same time scale
- * the wave solvers use. See heat_scales() and HeatScaling in material.hpp.
+ * the wave solvers use. The expansion factor is derived too: alpha multiplies a
+ * temperature to give a strain, so it scales as 1/Theta. See heat_scales().
  *
  * @param to_nodim if true, physical -> nondimensional, else nondimensional -> physical
  */
@@ -470,13 +515,16 @@ rescale(bool to_nodim)
     const HeatScaling h = heat_scales(read_scaling_from_config(), SCALE_LENGTH);
     Real scale_Cvrho = h.rhocv;
     Real scale_kappa = h.k;
+    Real scale_alpha = h.alpha;
     if(to_nodim){
         scale_Cvrho = 1. / scale_Cvrho;
         scale_kappa = 1. / scale_kappa;
+        scale_alpha = 1. / scale_alpha;
     }
 
     apply_scale(Cvxrho.data_handle(),   Cvxrho.size(),   scale_Cvrho);
     apply_scale(xkappa_T.data_handle(), xkappa_T.size(), scale_kappa);
+    apply_scale(xalpha_T.data_handle(), xalpha_T.size(), scale_alpha);
 }
 
 static Real 

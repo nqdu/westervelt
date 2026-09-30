@@ -167,6 +167,23 @@ void MaterialFluid::write_gll() const
 }
 
 /**
+ * @brief The gravity (vacuum) material stores nothing: no HDF5 group is written.
+ */
+void MaterialGravity::
+write_gll() const
+{
+}
+
+/**
+ * @brief The gravity (vacuum) material stores nothing: nothing to read.
+ */
+void MaterialGravity::read_gll()
+{
+    // rho = 0 by construction; there is no stored group and no data.
+    nelmnts = 0;
+}
+
+/**
  * @brief Write GLL-type heat material to the HDF5 database (default IO::DATABASE_FILE).
  *        Heat covers the whole domain, so nelmnts here is nelmnts_all.
  */
@@ -208,6 +225,9 @@ void MaterialHeat::write_gll() const
     // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
     fs.put_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
 
+    // thermal expansion coefficient, shape(nelmnts,NGLLEM)
+    WRITE_EL(xalpha_T, 1., "xalpha_T");
+
     // close file
     fs.close();
 }
@@ -248,6 +268,9 @@ void MaterialHeat::read_gll()
 
     // anisotropic thermal conductivity, shape(nelmnts,NDIM,NGLLEM)
     fs.get_var(NAME(xkappa_T), xkappa_T.data_handle(), {nelmnts, NDIM, NGLLEM});
+
+    // thermal expansion coefficient
+    READ_EL(xalpha_T, 1., "xalpha_T");
 
     fs.close();
 
@@ -582,6 +605,12 @@ read()
             case static_cast<int>(MaterialType::POROUS):
                 {
                     // porous material not implemented yet
+                }
+                break;
+            case static_cast<int>(MaterialType::GRAVITY):
+                {
+                    auto mat = std::make_unique<MaterialGravity>();
+                    this -> add_material(std::move(mat));
                 }
                 break;
             default:

@@ -629,7 +629,11 @@ get_sourcetime_functions(
         Real tshift = 1.0e20;
         int nevts_glob = seisrcs.size();
         for(int ie = 0; ie < nevts_glob; ie ++) {
+            int type = seisrcs[ie].wavelet_type;
             Real tt = -1.5 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
+            if(type == 3) { // ricker wavelet
+                tt = -1.2 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
+            }
             tshift = std::min(tshift,tt);
         }
         mpi::allreduce(&tshift,&t0,1,MPI_MIN);
@@ -662,8 +666,8 @@ get_sourcetime_functions(
             }
             double f0 = 1. / hdur;
             double f0_gauss = f0 * SOURCE_DECAY_MIMIC_TRIANGLE;
-
             int type = seisrcs[ie].wavelet_type;
+
             for(int it = 0; it < nt; it ++) {
                 Real t = t0 + it * dt;
                 if(type == 0) {

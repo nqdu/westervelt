@@ -47,7 +47,17 @@ struct SolverConfig
 
     // scale factor source
     Real SCALE_FORCE = 1.0;
-    
+
+    // ---- elasto-gravity (config.yaml [gravity], [simulation].rotation) ------
+    // Self-gravity is off by default: with GRAVITY_ENABLED false and
+    // OMEGA = 0 the solvers reproduce the original results.
+    bool GRAVITY_ENABLED = false;
+    Real GRAVITY_TOL = 1.0e-8;    // relative CG tolerance of the Poisson solve
+    int GRAVITY_MAXITER = -1;     // CG cap; <= 0 means ndof (exact for a SPD system)
+    std::string GRAVITY_FIXED_SURFACE = "fixed_gravity"; // Dirichlet far-field surface
+    std::string GRAVITY_REFERENCE_FILE = "gravity_field"; // reference field base
+    Real OMEGA[3] = {0.0, 0.0, 0.0}; // rotating-frame angular velocity, rad/s
+
     // snapshot
     bool SAVE_SNAPSHOT, SNAPSHOT_HIGH_RESOLUTION;
     bool SAVE_SNAP_AS_VTK;

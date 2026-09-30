@@ -1,0 +1,82 @@
+# Central-cube globe with a full PREM (r = 0..6371).
+#
+# external_material.dat lists types [1 solid (cube + inner core + mantle),
+# 0 fluid (outer core), 3 gravity], so:
+#   tag 0 -> MaterialType 1 (solid)
+#   tag 1 -> MaterialType 0 (fluid)
+#   tag 2 -> MaterialType 3 (gravity, vacuum)
+materials:
+  domain:
+    - tag: 0
+      fileorstr: "prem.dat"     # 1-D radial model r=0..6371 (r rho vp vs)
+      type: "1d"
+    - tag: 1
+      fileorstr: "prem.dat"
+      type: "1d"
+    - tag: 2
+      type: "gravity"
+
+  pml:
+    f0: 0.3
+    order: 2
+    k0: 1.0
+    k1: 0.0
+  sponge:
+    f0: 0.4
+    order: 2
+  attenuation:
+    freq_ref: 1.
+
+scaling:
+  density: 1.
+  modulus: 1.
+  force: 1.0
+  G: 6.67430e-11
+
+gravity:
+  enabled: true
+  solve_tolerance: 1.0e-8
+  max_iterations: -1      # <=0: use ndof
+  fixed_surface: "fixed_gravity"
+  reference_file: "gravity_field_prem_cube"
+
+simulation:
+  dt: 0.002
+  nstep: 1
+  rotation: [0.0, 0.0, 0.0]
+  time_scheme: "Newmark"
+  stability_check_interval: 10
+  print_source_time_func: false
+  boundary_conditions:
+    nt_dump: 5
+    disabled_bcs: []
+
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields:
+    displacement: false
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: false
+
+snapshots:
+  enabled: false
+  save_type: "h5"
+  interval: 50
+  high_resolution: false
+  fields: ["displ_norm"]
+
+adjoint:
+  save_state:
+    type: "none"
+    points_per_period: 8
+    kernel_f0: 5.0
+    nt_dump: 10
+  adj_sources:
+    filename: "adj_sources.h5"
+
+green_db:
+  enabled: false
+  type: "strain"

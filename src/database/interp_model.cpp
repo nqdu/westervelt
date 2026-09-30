@@ -4,6 +4,7 @@
 #include "database/aniso_model.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "database/attenuation_table.hpp"
+#include "database/model_source.hpp"
 
 #include <iostream>
 #include <fstream>
@@ -87,9 +88,9 @@ set_params(double a,double amin,double amax )
  * @param nx,ny,nz # of points in each direction
  * @param has_q # has attenuation
  */
-static void 
+static void
 read_tomo_header(
-    const std::string &tomo_file, double scale_length,
+    const ModelSource &src, double scale_length,
     double &xmin,double &xmax,
         double &ymin,double &ymax,
         double &zmin,double &zmax,int &nx,
@@ -101,25 +102,24 @@ read_tomo_header(
 
     // read meta data
     if(myrank == 0){
-        std::ifstream infile;
-        infile.open(tomo_file);
-        if(!infile.is_open()) {
-            fmt::print("cannot open {}\n",tomo_file);
-            infile.close();
+        auto infile = src.open();
+        if(!infile) {
+            fmt::print("cannot open {}\n",src.label());
             mpi::abort();
         }
-        infile >> xmin >> xmax >> ymin >> ymax >> zmin >> zmax;
-        infile >> nx >> ny >> nz;
-        infile >> dummy >> has_q;
+        *infile >> xmin >> xmax >> ymin >> ymax >> zmin >> zmax;
+        *infile >> nx >> ny >> nz;
+        *infile >> dummy >> has_q;
 
-        // close file
-        infile.close();
-
-        // print info
-        fmt::print("file header info:\n");
-        fmt::print("    nx = {}, ny = {}, nz = {}, has_q = {}\n",nx,ny,nz,has_q);
-        fmt::print("    xmin = {}, xmax = {}, ymin = {}, ymax = {}, zmin = {}, zmax = {}\n",xmin,xmax,ymin,ymax,zmin,zmax);
-        fmt::print("");
+        // print info. An inline model's box is synthetic (see ModelSource), so
+        // dumping it would only mislead; the properties themselves were already
+        // echoed by the caller.
+        if(!src.inlined) {
+            fmt::print("file header info:\n");
+            fmt::print("    nx = {}, ny = {}, nz = {}, has_q = {}\n",nx,ny,nz,has_q);
+            fmt::print("    xmin = {}, xmax = {}, ymin = {}, ymax = {}, zmin = {}, zmax = {}\n",xmin,xmax,ymin,ymax,zmin,zmax);
+            fmt::print("");
+        }
     }
 
     mpi::bcast_from_root(mpi::GLOB_COMM,xmin,xmax,ymin,
@@ -139,35 +139,31 @@ read_tomo_header(
  * @param npars # of parameters  
  * @param model model, size(npars,nx*ny*nz)
  */
-static void 
-read_model_tomo(const std::string &tomo_file,int npars,int size,
+static void
+read_model_tomo(const ModelSource &src,int npars,int size,
                 double* model)
 {
     int myrank = mpi::rank();
     if(myrank == 0) {
-        // open file
-        std::ifstream infile;
-        infile.open(tomo_file);
-        if(!infile.is_open()) {
-            fmt::print("cannot open {}\n",tomo_file);
-            infile.close();
+        auto infile = src.open();
+        if(!infile) {
+            fmt::print("cannot open {}\n",src.label());
             mpi::abort();
         }
 
         // skip top 3 lines
         std::string line;
         for(int i = 0; i < 3; i++){
-            std::getline(infile,line);
+            std::getline(*infile,line);
         }
 
         float x0,y0,z0;
         for(int idx = 0; idx < size; idx ++){
-            infile >> x0 >> y0 >> z0;
+            *infile >> x0 >> y0 >> z0;
             for(int j = 0; j < npars; j ++) {
-                infile >> model[j * size + idx];
+                *infile >> model[j * size + idx];
             }
         }
-        infile.close();
     }
 
     // bcast to all procs
@@ -182,7 +178,7 @@ read_model_tomo(const std::string &tomo_file,int npars,int size,
  * @param interp_this_elem if true, interpolate on this element 
  */
 static void 
-interp_acoustic_model(const std::string &tomo_file,
+interp_acoustic_model(const ModelSource &tomo_file,
                       const Mesh &mesh,
                       MaterialFluid &mat,
                       const bool * interp_this_elem)
@@ -275,18 +271,26 @@ interp_acoustic_model(const std::string &tomo_file,
 /**
  * @brief read a heat tomography model and interpolate over specific elements
  *
- * File layout, one ".heat" sibling per mechanical tomography file:
+ * File layout, given by the domain entry's `heat` key as either a tomography
+ * file or an inline property string:
  *
  *     xmin xmax ymin ymax zmin zmax
  *     nx ny nz
  *     3  aniso_k                     <- tag 3 = heat, aniso_k = 0/1
- *     x y z  rhocv  k                (aniso_k = 0)
- *     x y z  rhocv  kx ky kz         (aniso_k = 1)
+ *     x y z  rhocv  k         alpha  (aniso_k = 0)
+ *     x y z  rhocv  kx ky kz  alpha  (aniso_k = 1)
  *
  * rhocv is the volumetric heat capacity rho*cv (J/m^3/K) given directly rather
  * than as rho and cv separately: when heat is used as a smoothing operator it is
  * a fictitious weight (rhocv = 1, k = sigma^2/2 gives a Gaussian of width sigma),
  * not a physical density, so inheriting the mechanical rho would be wrong.
+ *
+ * alpha is the linear thermal expansion coefficient (1/K), the alpha of the
+ * thermoelastic coupling gamma = 3*kappa*alpha of heat.pdf (5). It comes LAST so
+ * its column does not move when aniso_k switches the conductivity between one
+ * and three columns. A pure heat or smoothing run never reads it, but the column
+ * is still required: one layout per aniso_k, and a file that silently lost it
+ * would otherwise become a TASI run with no coupling.
  *
  * Heat arrays span every element, so they are indexed by the global local
  * element id with no material offset.
@@ -297,7 +301,7 @@ interp_acoustic_model(const std::string &tomo_file,
  * @param interp_this_elem if true, interpolate on this element
  */
 static void
-interp_heat_model(const std::string &tomo_file,
+interp_heat_model(const ModelSource &tomo_file,
                   const Mesh &mesh,
                   MaterialHeat &mat,
                   const bool * interp_this_elem)
@@ -314,10 +318,11 @@ interp_heat_model(const std::string &tomo_file,
     for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
     for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
 
-    // allocate space for tomo model: rhocv + (1 or 3) conductivity components
+    // allocate space for tomo model: rhocv + (1 or 3) conductivity components + alpha
     const int nk = aniso_k ? 3 : 1;
+    const int row_alpha = 1 + nk;
     int size = nz * ny * nx;
-    int npars = 1 + nk;
+    int npars = 2 + nk;
     std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
@@ -339,6 +344,8 @@ interp_heat_model(const std::string &tomo_file,
     for(int d = 0; d < nk; d ++) {
         row_minmax(1 + d, k_min[d], k_max[d]);
     }
+    double alpha_min, alpha_max;
+    row_minmax(row_alpha, alpha_min, alpha_max);
 
     // now loop each element
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
@@ -367,6 +374,14 @@ interp_heat_model(const std::string &tomo_file,
                 );
                 mat.xkappa_T(ielem,d,igll3) = set_params(kd,k_min[row],k_max[row]);
             }
+
+            double alpha = trilinear_interp(
+                model.data() + row_alpha * size,
+                cordx.data(),cordy.data(),cordz.data(),
+                nx,ny,nz,
+                x,y,z
+            );
+            mat.xalpha_T(ielem,igll3) = set_params(alpha,alpha_min,alpha_max);
         }
     }
 }
@@ -380,7 +395,7 @@ interp_heat_model(const std::string &tomo_file,
  */
 static void
 interp_iso_model(
-    const std::string &tomo_file,
+    const ModelSource &tomo_file,
     const Mesh &mesh,
     MaterialSolid &mat,
     const bool * interp_this_elem)
@@ -512,7 +527,7 @@ interp_iso_model(
  */
 static void 
 interp_aniso_model(
-    const std::string &tomo_file,
+    const ModelSource &tomo_file,
     const Mesh &mesh,
     MaterialSolid &mat,
     const bool * interp_this_elem)
@@ -726,14 +741,19 @@ create_attenuation_arrays()
 void MaterialDatabase::
 interp_from_external_file(
     const Mesh &mesh,
-    const std::string &filename,
+    const ModelSource &filename,
     const bool* interp_me,
     int intp_flag
 )
 {
     int myrank = mpi::rank();
     if(myrank == 0){
-        fmt::print("\ninterpolating material parameters from file: {} ...\n",filename);
+        if(filename.inlined) {
+            fmt::print("\nsetting constant material properties: {} ...\n",filename.spec);
+        }
+        else {
+            fmt::print("\ninterpolating material parameters from file: {} ...\n",filename.path);
+        }
     }
 
     if(intp_flag == 0) { // acoustic
@@ -770,15 +790,15 @@ interp_from_external_file(
 }
 
 /**
- * @brief interpolate heat properties from one ".heat" tomography file
+ * @brief interpolate one region's heat properties from its `heat` entry
  * @param mesh Mesh class
- * @param filename heat tomography file
+ * @param filename heat model source: a tomography file or an inline constant
  * @param interp_me shape(nelmnts), if true, interpolate on this element
  */
 void MaterialDatabase::
 interp_heat_from_external_file(
     const Mesh &mesh,
-    const std::string &filename,
+    const ModelSource &filename,
     const bool* interp_me
 )
 {
@@ -789,10 +809,117 @@ interp_heat_from_external_file(
     }
 
     if(mpi::rank() == 0){
-        fmt::print("\ninterpolating heat properties from file: {} ...\n",filename);
+        if(filename.inlined) {
+            fmt::print("\nsetting constant heat properties: {} ...\n",filename.spec);
+        }
+        else {
+            fmt::print("\ninterpolating heat properties from file: {} ...\n",filename.path);
+        }
     }
 
     interp_heat_model(filename, mesh, *heat_, interp_me);
+}
+
+/**
+ * @brief Interpolate a 1-D radial profile onto elements, in radius.
+ *
+ * File format: one row per sample, whitespace separated "r rho vp vs", radii
+ * increasing (comments '#' and blank lines ignored). Ignoring r, the model is
+ * isotropic: SOLID gets mu = rho vs^2 and kappa = rho vp^2 - 4/3 mu, FLUID gets
+ * kappa = rho vp^2 (vs is read but ignored). Values outside the tabulated radius
+ * range are clamped to the nearest sample. Radii are physical; the mesh
+ * globcoord is nondimensional, so it is converted with mesh.SCALE_LENGTH.
+ */
+void MaterialDatabase::
+interp_radial_from_file(
+    const Mesh &mesh,
+    const ModelSource &src,
+    const bool* interp_me,
+    int physics_type)
+{
+    using namespace constants;
+    const int myrank = mpi::rank();
+
+    // read the profile on rank 0, then broadcast
+    int n = 0;
+    std::vector<double> rr, rho, vp, vs;
+    if(myrank == 0) {
+        std::ifstream fio(src.path);
+        if(!fio.is_open()) {
+            throw std::runtime_error("interp_radial_from_file: cannot open " + src.path);
+        }
+        std::string line;
+        while(std::getline(fio, line)) {
+            const size_t ic = line.find('#');
+            if(ic != std::string::npos) line.erase(ic);
+            std::istringstream iss(line);
+            double r, d, p, s;
+            if(!(iss >> r >> d >> p >> s)) continue;
+            rr.push_back(r); rho.push_back(d); vp.push_back(p); vs.push_back(s);
+        }
+        n = static_cast<int>(rr.size());
+        if(n < 2) {
+            throw std::runtime_error("interp_radial_from_file: " + src.path +
+                                     " needs at least two rows 'r rho vp vs'");
+        }
+        fmt::print("\ninterpolating 1-D radial model: {} ({} samples, r = {:.1f} .. {:.1f})\n",
+                   src.path, n, rr.front(), rr.back());
+    }
+    mpi::bcast(&n, 1, 0);
+    if(myrank != 0) { rr.resize(n); rho.resize(n); vp.resize(n); vs.resize(n); }
+    mpi::bcast(rr.data(), n, 0);
+    mpi::bcast(rho.data(), n, 0);
+    mpi::bcast(vp.data(), n, 0);
+    mpi::bcast(vs.data(), n, 0);
+
+    // find the bracketing sample and interpolate linearly
+    auto interp = [&](const std::vector<double> &v, double r) -> double {
+        if(r <= rr.front()) return v.front();
+        if(r >= rr.back()) return v.back();
+        int hi = static_cast<int>(std::upper_bound(rr.begin(), rr.end(), r) - rr.begin());
+        int lo = hi - 1;
+        double t = (r - rr[lo]) / (rr[hi] - rr[lo]);
+        return v[lo] * (1.0 - t) + v[hi] * t;
+    };
+
+    const int offset = mesh.elem_offset[physics_type];
+    for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+        if(interp_me[ielem] == false) continue;
+        const int il = ielem - offset;
+        for(int q = 0; q < NGLLEM; q ++) {
+            const int inode = mesh.conn(ielem, q);
+            const double x = mesh.globcoord(inode,0);
+            const double y = mesh.globcoord(inode,1);
+            const double z = mesh.globcoord(inode,2);
+            const double r = mesh.SCALE_LENGTH * std::sqrt(x*x + y*y + z*z);
+
+            const double d = interp(rho, r);
+            const double p = interp(vp, r);
+            const double s = interp(vs, r);
+
+            if(physics_type == static_cast<int>(MaterialType::FLUID)) {
+                auto *mat = static_cast<MaterialFluid*>(get(MaterialType::FLUID));
+                mat->xrho(il,q) = d;
+                mat->xkappa(il,q) = d * p * p;
+            }
+            else if(physics_type == static_cast<int>(MaterialType::SOLID)) {
+                auto *mat = static_cast<MaterialSolid*>(get(MaterialType::SOLID));
+                mat->xrho(il,q) = d;
+                const double dmu = d * s * s;
+                const double dkappa = d * p * p - 4.0 / 3.0 * dmu;
+                if(mat->ANISOTROPY) {
+                    double mu = dmu, kappa = dkappa;
+                    Real c21[21];
+                    voigt_model(c21, kappa, mu, false);
+                    for(int i = 0; i < 21; i ++) mat->xcij(il,i,q) = c21[i];
+                }
+                else {
+                    mat->xmu(il,q) = dmu;
+                    mat->xkappa(il,q) = dkappa;
+                }
+            }
+        }
+    }
 }
 
 } // namespace WaveSem3D

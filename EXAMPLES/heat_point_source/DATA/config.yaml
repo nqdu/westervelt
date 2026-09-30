@@ -11,11 +11,28 @@
 # ==============================================================================
 
 materials:
-  # domain lists the *mechanical* model. Heat properties are read from the
-  # sibling file "<filename>.heat" for each region heat.physics selects.
+  # domain must include all material ids used in the mesh
+  # `fileorstr` takes either form:
+  #   a tomography file   - "./tomo_files/model.xyz"
+  #   a property string   - "tag_mat tag_att p1 p2 ...", one constant material
+  #                         for every element carrying this tag
+  #     tag_mat: 0 acoustic "rho vp", 1 isotropic "rho vp vs",
+  #              2 anisotropic "rho c11..c66"
+  #     tag_att: 1 appends "Qk" for tag_mat 0, "Qk Qmu" for tag_mat 1 and 2
+  # `type:` is required and says which form the entry is:
+  #   "tomo" (a file path), "str" (a property string), or "auto" (infer it).
+  # Every region selected by heat.physics must also give `heat` + `heat_type`,
+  # in the same two forms: "3 aniso_k rhocv k alpha" (aniso_k 1 -> "rhocv kx ky kz
+  # alpha"), alpha being the thermal expansion coefficient (1/K).
+  # the heat model here is uniform, so it is equivalent to:
+  #   heat: "3 0 1.0 1.0 3.0e-5"
+  #   heat_type: "str"
   domain:
     - tag: 0
-      filename: "./tomo_files/tomo_uniform.xyz"
+      fileorstr: "./tomo_files/tomo_uniform.xyz"
+      type: "tomo"
+      heat: "./tomo_files/tomo_uniform.xyz.heat"
+      heat_type: "tomo"
 
   heat:
     T0: 0.          # reference temperature; theta is the perturbation T - T0
@@ -61,7 +78,6 @@ scaling:
   cv: 1.
   temperature: 1.  # temperature scale Theta [K]; 1 => theta is in K
   k: 1.
-  alpha_T: 3.0e-5
   G: 6.67430e-11
 
 source:

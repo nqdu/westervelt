@@ -14,6 +14,16 @@ constexpr int NGLL2 = NGLL * NGLL;
 
 namespace {
 
+/**
+ * @brief one block per element: -div(k_cond * grad(temperature)) * jacodet * wgll3d
+ *
+ * One thread per (padded) GLL point. Stages the element's temperature and both
+ * derivative tables into shared memory, forms the reference-frame gradient,
+ * rotates and scales it by the conductivity tensor and Jacobian, then
+ * contracts back to the physical gradient and accumulates -div(...) into
+ * force. Nodes on the element boundary use atomicAdd since they are shared
+ * with other elements' blocks; interior nodes write directly.
+ */
 __global__ void compute_forces_heat_kernel(
     View<const Real,1> temperature,
     View<const int,2> conn,
@@ -129,6 +139,7 @@ __global__ void compute_forces_heat_kernel(
 
 } // namespace
 
+/** @brief launch compute_forces_heat_kernel over elements [ispec_start, ispec_start+nspec_used) */
 void compute_forces_heat_gpu(
     View<const Real,1> temperature,
     View<const int,2> conn,
@@ -149,6 +160,11 @@ void compute_forces_heat_gpu(
     // launch kernel
     const int nthreads = NGLL3PAD;
     const int nblocks = nspec_used;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (nblocks <= 0) return;
+
     compute_forces_heat_kernel<<<nblocks,nthreads,shmem_size,stream>>>(
         temperature, conn, jacodet, jacomat, k_cond,
         libgll::d_hprime.data_handle(), 

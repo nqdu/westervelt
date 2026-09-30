@@ -19,8 +19,11 @@ struct PhysicsHalo
     std::vector<int> nbr_ranks; // shape(num_nbrs), nbr_ranks[i] is the rank of neighbor i
     std::vector<int> nbr_ptr; // shape(num_nbrs+1), nbr_ptr[i] is the starting index of neighbor i in nbr_indices
 
-    // mpi communication data and buffers
-    std::vector<MPI_Request> req_sd,req_rv; /// shape(num_nbrs)
+    // Persistent MPI requests, shape(num_nbrs). Created once in build() and
+    // armed with MPI_Startall per exchange; the peer, count, buffer and tag are
+    // fixed for the life of the halo, which is exactly what MPI_Send_init wants.
+    // Freed in the destructor, before comm_.
+    std::vector<MPI_Request> req_sd,req_rv;
 
     // buffers for sending and receiving data, shape(comm_size,ndim)
     View<int,1> nbr_indices;
@@ -45,6 +48,13 @@ struct PhysicsHalo
 
 private:
     MPI_Comm comm_ = MPI_COMM_NULL;
+
+    // The buffers actually handed to MPI: the device buffers, or the pinned
+    // staging ones when running on GPU without GPU-aware MPI. Chosen once in
+    // build() rather than per call, because a persistent request binds the
+    // address at init time. Safe because gpu::GPU_MODE is fixed by
+    // gpu::initialize() before any solver calls build().
+    Real *mpi_buf_sd_ = nullptr, *mpi_buf_rv_ = nullptr;
 
     MemoryPool pool_;
 

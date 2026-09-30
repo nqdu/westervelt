@@ -448,10 +448,8 @@ void compute_pml_strain_el(View<const Real,2> displ,
     }
 
     constexpr int NDIM = constants::NDIM;
-    constexpr int NGLL = libgll::NGLL;
     constexpr int NGLLEM = constants::NGLLEM;
     const Real* __restrict hp = libgll::hprime.data();
-    constexpr int NGLL2 = NGLL * NGLL;
 
     // temporary buffer for strain at every GLL point of this element
     alignas(32) Real u[NDIM][NGLLEM],G[NDIM][NDIM][NGLLEM];

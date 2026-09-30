@@ -20,6 +20,7 @@ namespace kernels
 //  apply_dirichlet_zero_gpu — clamp fixed nodes to zero
 // ---------------------------------------------------------------------------
 namespace {
+/** @brief zero every component of field at each fixed-Dirichlet node */
 __global__ void apply_dirichlet_zero_kernel(
     int ntotal, int ncomp,
     const int * __restrict__ fixed_bc_nodes,
@@ -36,6 +37,7 @@ __global__ void apply_dirichlet_zero_kernel(
 }
 } // anonymous namespace
 
+/** @brief launch apply_dirichlet_zero_kernel */
 void apply_dirichlet_zero_gpu(
     View<int,1> fixed_bc_nodes,
     View<Real,2> field)
@@ -56,6 +58,7 @@ void apply_dirichlet_zero_gpu(
 //  apply_dirichlet_identity_gpu — constrained matrix rows as identity
 // ---------------------------------------------------------------------------
 namespace {
+/** @brief copy source into field at each fixed-Dirichlet node (identity matrix row) */
 __global__ void apply_dirichlet_identity_kernel(
     int ntotal, int ncomp,
     const int * __restrict__ fixed_bc_nodes,
@@ -73,6 +76,7 @@ __global__ void apply_dirichlet_identity_kernel(
 }
 } // anonymous namespace
 
+/** @brief launch apply_dirichlet_identity_kernel */
 void apply_dirichlet_identity_gpu(
     View<int,1> fixed_bc_nodes,
     View<const Real,2> source,
@@ -95,6 +99,7 @@ void apply_dirichlet_identity_gpu(
 //  apply_dirichlet_bc_gpu — impose prescribed Dirichlet values
 // ---------------------------------------------------------------------------
 namespace {
+/** @brief overwrite field with the prescribed bc_field value at each boundary-face GLL node */
 __global__ void apply_dirichlet_bc_kernel(
     int iface_start, int ntotal, int NGLLSF, int elem_offset, int ncomp,
     View<const int,1> faces,
@@ -122,6 +127,7 @@ __global__ void apply_dirichlet_bc_kernel(
 }
 } // anonymous namespace
 
+/** @brief launch apply_dirichlet_bc_kernel */
 void apply_dirichlet_bc_gpu(
     int iface_start,int nfaces,int elem_offset,int ncomp,
     View<const int,1> faces,
@@ -144,6 +150,7 @@ void apply_dirichlet_bc_gpu(
 //  apply_roller_bc_gpu — remove the normal component (u <- u - (u.n) n)
 // ---------------------------------------------------------------------------
 namespace {
+/** @brief remove the normal component of field at each boundary-face GLL node: field -= (field.n) n */
 __global__ void apply_roller_bc_kernel(
     int iface_start, int ntotal, int NGLLSF, int elem_offset, int ncomp,
     View<const int,1> faces,
@@ -178,6 +185,7 @@ __global__ void apply_roller_bc_kernel(
 }
 } // anonymous namespace
 
+/** @brief launch apply_roller_bc_kernel */
 void apply_roller_bc_gpu(
     int iface_start,int nfaces,int elem_offset,
     View<const int,1> faces,
@@ -201,6 +209,7 @@ void apply_roller_bc_gpu(
 //  apply_traction_bc_gpu — accumulate traction * jacoSF as external load
 // ---------------------------------------------------------------------------
 namespace {
+/** @brief accumulate traction_vec * jacoSF as an external surface load on field */
 __global__ void apply_traction_bc_kernel(
     int iface_start, int ntotal, int NGLLSF, int elem_offset, int ncomp,
     View<const int,1> faces,
@@ -228,6 +237,7 @@ __global__ void apply_traction_bc_kernel(
 }
 } // anonymous namespace
 
+/** @brief launch apply_traction_bc_kernel */
 void apply_traction_bc_gpu(
     int iface_start,int nfaces,int elem_offset,int ncomp,
     View<const int,1> faces,
@@ -251,6 +261,7 @@ void apply_traction_bc_gpu(
 //  apply_discontinuity_bc_gpu — inertial (mass-weighted accel) + traction load
 // ---------------------------------------------------------------------------
 namespace {
+/** @brief accumulate the non-split-node discontinuity load -mass_wd*accel_bc + trac_bc*jacoSF on field */
 __global__ void apply_discontinuity_bc_kernel(
     int iface_start, int ntotal, int NGLLSF, int elem_offset, int ncomp,
     View<const int,1> faces,
@@ -286,6 +297,7 @@ __global__ void apply_discontinuity_bc_kernel(
 }
 } // anonymous namespace
 
+/** @brief launch apply_discontinuity_bc_kernel */
 void apply_discontinuity_bc_gpu(
     int iface_start,int nfaces,int elem_offset,int ncomp,
     View<const int,1> faces,

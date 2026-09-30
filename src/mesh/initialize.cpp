@@ -247,6 +247,8 @@ initialize(int nelmnts_in, const std::vector<MaterialBatch> &layout)
     // resize flags
     is_abs.resize(nelmnts);
     g2abs_map.resize(nelmnts);
+    is_inf_elem.assign(nelmnts, 0);
+    inf_inner_radius = 0.0;
 
     // colors
     colors.resize(nelmnts);

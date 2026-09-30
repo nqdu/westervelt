@@ -176,6 +176,30 @@ public:
     void compute_att_model();
 };
 
+// Gravity-only (vacuum) material.
+//
+// This MATERIAL is only the exterior/vacuum region: it stores NOTHING (no
+// arrays, no HDF5 group), its density is zero and other properties are NaN. It
+// is an exclusive per-element type so the element loops can visit the exterior,
+// but note that the gravity PHYSICS (the potential and its Poisson operator) is
+// solved over ALL element types, not just this batch.
+struct MaterialGravity : public MaterialBase {
+public:
+    MaterialGravity() : MaterialBase(MaterialType::GRAVITY) {}
+
+    void initialize(int nelmnts_in);
+
+    // overloaded virtual functions
+    virtual void read_gll() override;
+    virtual void write_gll() const override;
+    virtual void to_device() override;
+    virtual std::map<std::string, double> get_info(bool disp) const override;
+    virtual void assemble_global_properties(int elem_offset,const std::string &name,
+       Real *__restrict glob_data) override;
+
+    virtual void rescale(bool to_nodim = true) override;
+};
+
 // Heat conduction properties.
 //
 // Unlike the mechanical materials, heat owns no elements: the heat operator is
@@ -187,11 +211,14 @@ public:
     // note the heat covers the whole domain (nelments_all)
     View<Real,2> Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLLEM)
     View<Real,3> xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLLEM), anisotropic thermal conductivity
+    View<Real,2> xalpha_T; // linear thermal expansion coefficient alpha (1/K), shape(nelmnts_all,NGLLEM);
+                           // the thermoelastic coupling of heat.pdf (5) is gamma = 3*kappa*alpha
 
 
     // device mirror
     View<Real,2> d_Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLL3PAD)
     View<Real,3> d_xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLL3PAD),
+    View<Real,2> d_xalpha_T; // thermal expansion coefficient, shape(nelmnts_all,NGLL3PAD)
 
     // average temperature for each element
     Real T0 = 0; // reference temperature

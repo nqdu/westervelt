@@ -118,6 +118,14 @@ to_device()
 }
 
 /**
+ * @brief the gravity (vacuum) material stores nothing to transfer.
+ */
+void MaterialGravity ::
+to_device()
+{
+}
+
+/**
  * @brief copy heat material data to device
  */
 void MaterialHeat ::
@@ -129,15 +137,18 @@ to_device()
         // set device mirror to host data
         d_Cvxrho   = Cvxrho;
         d_xkappa_T = xkappa_T;
+        d_xalpha_T = xalpha_T;
     }
     else {
         // allocate padded device space and copy
         int N = gpu::NGLL3PAD;
         d_Cvxrho   = pool_.addDevice<Real>("Cvxrho",   nelmnts, N);
         d_xkappa_T = pool_.addDevice<Real>("xkappa_T", nelmnts, NDIM, N);
+        d_xalpha_T = pool_.addDevice<Real>("xalpha_T", nelmnts, N);
 
         detail::deep_copy2D(d_Cvxrho,   Cvxrho);
         detail::deep_copy2D(d_xkappa_T, xkappa_T);
+        detail::deep_copy2D(d_xalpha_T, xalpha_T);
     }
 }
 

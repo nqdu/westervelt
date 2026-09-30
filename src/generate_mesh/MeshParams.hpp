@@ -58,6 +58,17 @@ public:
     std::vector<int> elem_mat_id; // material id for each element shape(nelems), =0,1,2,3, nmat_ids-1
     std::vector<int> material_types; // list of material types in the mesh, shape(nmat_ids) 
 
+    // infinite gravity element flag, shape(nelmnts). Derived from the outer
+    // Dirichlet far-field surface ("fixed_gravity"): the elements owning its
+    // faces are the outermost radial layer, discretised with Gauss-Radau-Legendre
+    // radial basis functions.
+    std::vector<uint8_t> is_inf_elem;
+
+    // radius R_in of the buffer-zone top, i.e. the inner face of the infinite
+    // layer, in scaled mesh units. Measured from the flagged elements once the
+    // skeleton has been scaled; 0 when there are no infinite elements.
+    double inf_inner_radius = 0.0;
+
     // free surface
     std::unordered_map<std::string,std::vector<std::tuple<int,int>>> surface_map; // important surface map, key is surface name, value is list of (ielem,iside) for this surface
 

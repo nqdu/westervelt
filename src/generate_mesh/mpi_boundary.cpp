@@ -16,9 +16,16 @@ namespace WaveSem3D {
 
 #ifdef WSEM_USE_COORD_COMM_SORT
 //================================================================================================
-// Legacy coordinate-based path (verification fallback). Enabled with -DWSEM_USE_COORD_COMM_SORT.
-// It expands each contact to its plane of GLL points and reconciles the ordering between the two
-// ranks by exchanging float coordinates and matching with a tolerance.
+// Legacy coordinate-based path. DEAD CODE -- do not reach for it as a cross-check.
+//
+// It does NOT compile: it reads mesh.h_conn, and Mesh has no such member. Even if that were
+// repaired it would be unsafe on the current meshes: its tolerances are 1e-6 of the *skeleton*
+// bounding box while the coordinates it compares are globcoord, whose infinite-element nodes now
+// reach ~40x the skeleton radius, and it silently leaves index[j] = 0 for any point it fails to
+// match. It also compares Real, which is float in the default build.
+//
+// Kept only for reference. The coordinate-free path below is the one that builds, and it is
+// partition-independent by construction (keys come from global skeleton node ids, never geometry).
 //================================================================================================
 
 /**
@@ -310,6 +317,14 @@ enumerate_contact(int ielem,int ielemg,const int *corners,int ncorner,
         }
     }
     else { // ncorner == 4, shared face
+        // Only 1 (corner), 2 (edge) and 4 (face) are possible for conforming
+        // hexes. 3 would fall through to here and read gid[3]/pos[3], which were
+        // never written -- so reject it rather than key the point off garbage.
+        if(ncorner != 4) {
+            mpi::abort(fmt::format(
+                "enumerate_contact: element {} shares {} corners with its "
+                "neighbour; expected 1, 2 or 4\n", ielemg, ncorner));
+        }
         // origin = corner with the minimum global id
         int io = 0;
         for(int i = 1; i < 4; i++) if(gid[i] < gid[io]) io = i;
@@ -434,8 +449,17 @@ get_MPI_boundaries(Mesh &mesh)
         int ielemg = contact_points(ic,2);
 
         // local element id (ielem_index_global has been sorted to match mesh element ordering)
-        int ielem = std::find(ielem_index_global.begin(),ielem_index_global.end(),
-                              ielemg) - ielem_index_global.begin();
+        const auto it_e = std::find(ielem_index_global.begin(),ielem_index_global.end(),ielemg);
+        if(it_e == ielem_index_global.end()) {
+            // contact_points is the GLOBAL list, so a record whose column 0 is
+            // this rank must name an element this rank owns. If it does not, the
+            // list and the partition disagree; indexing conn() with the
+            // past-the-end position would read out of bounds.
+            mpi::abort(fmt::format(
+                "get_MPI_boundaries: contact record names global element {} as "
+                "belonging to rank {}, which does not own it\n", ielemg, myrank));
+        }
+        const int ielem = static_cast<int>(it_e - ielem_index_global.begin());
 
         // shared corner control-point indices (cols 4..7, -1 padded)
         int corners[4]; int ncorner = 0;
@@ -476,6 +500,7 @@ get_MPI_boundaries(Mesh &mesh)
             }
         }
     }
+
 #endif // WSEM_USE_COORD_COMM_SORT
 
     // get max_contact_pnts

@@ -141,16 +141,28 @@ get_sknewness(const double *skel_elem)
  * 
  */
 void Mesh:: 
-check_quality() const 
+check_quality(bool include_inf_elem) const 
 {
     using namespace constants;
     int myrank = mpi::rank();
     std::vector<double> aspect(nelmnts),skew(nelmnts);
 
-    // now loop to find the aspect ratio
+    auto skip_inf = [&](int ielem) {
+        return !include_inf_elem &&
+               ielem < static_cast<int>(is_inf_elem.size()) && is_inf_elem[ielem] != 0;
+    };
+
+    // now loop to find the aspect ratio. get_aspect_ratio() only returns the
+    // last element's min/max edge, so reduce over this rank's elements as we go
+    // and then MPI-reduce across ranks (otherwise the printed side lengths
+    // depend on which element each rank happens to process last, i.e. on the
+    // partitioning).
     double cords[8][NDIM];
     double max_len,min_len;
+    double max_len_loc = 0.0;
+    double min_len_loc = std::numeric_limits<double>::max();
     for(int ielem = 0; ielem < nelmnts; ielem ++){
+        if(skip_inf(ielem)) continue;
         // copy skeleton coordinates for this element
         if(NCTRLEM == 8) {
             std::memcpy(&cords[0][0], &skelcoord(ielem,0,0), sizeof(double) * 8 * NDIM);
@@ -171,20 +183,26 @@ check_quality() const
 
         aspect[ielem] = get_aspect_ratio(&cords[0][0],max_len,min_len);
         skew[ielem] = get_sknewness(&cords[0][0]);
+
+        max_len_loc = std::max(max_len_loc,max_len);
+        min_len_loc = std::min(min_len_loc,min_len);
     }
 
     // get max aspec ratio
     double max_asp = *std::max_element(aspect.begin(), aspect.end());
     double max_asp_all,max_len_all,min_len_all;
     mpi::allreduce(&max_asp,&max_asp_all,1,MPI_MAX);
-    mpi::allreduce(&max_len,&max_len_all,1,MPI_MAX);
-    mpi::allreduce(&min_len,&min_len_all,1,MPI_MIN);
+    mpi::allreduce(&max_len_loc,&max_len_all,1,MPI_MAX);
+    mpi::allreduce(&min_len_loc,&min_len_all,1,MPI_MIN);
     max_asp = max_asp_all; max_len = max_len_all;
     min_len = min_len_all;
 
     // compute histogram of skewness
     std::array<double,20> hist{};
+    int ne = 0;
     for(int ispec = 0;ispec < nelmnts; ispec ++){
+        if(skip_inf(ispec)) continue;
+        ne += 1;
         for(int i = 0; i < 20;i++){
             double lower = (double)i * (double)0.05;
             double upper = lower + 0.05;
@@ -194,7 +212,6 @@ check_quality() const
             }
         }
     }
-    int ne = nelmnts;
     std::array<double,20> hist_glob;
     int ne_glob;
     mpi::sum_all(hist.data(),hist_glob.data(),20);
@@ -249,7 +266,7 @@ INDEX2GLL(int k, int j, int i) {
  * @param[out] dmax_glob maximum distance
  */
 void Mesh::
-check_distance(Real &dmin_glob,Real &dmax_glob) const 
+check_distance(Real &dmin_glob,Real &dmax_glob,bool include_inf_elem) const 
 {
     using namespace constants;
 
@@ -264,6 +281,8 @@ check_distance(Real &dmin_glob,Real &dmax_glob) const
 
     // loop acoustic and elastic media to find mesh qualities
     for(int ielem = 0; ielem < nelmnts; ielem ++){
+    if(!include_inf_elem &&
+       ielem < static_cast<int>(is_inf_elem.size()) && is_inf_elem[ielem] != 0) continue;
     for(int iz = 0; iz < NGLL; iz++){
     for(int iy = 0; iy < NGLL; iy++){
     for(int ix = 0; ix < NGLL; ix++){
@@ -307,7 +326,7 @@ check_distance(Real &dmin_glob,Real &dmax_glob) const
  * @param[out] dmax_glob maximum distance
  */
 void Mesh::
-check_elemsize(Real &dmin_glob,Real &dmax_glob) const
+check_elemsize(Real &dmin_glob,Real &dmax_glob,bool include_inf_elem) const
 {
     using namespace constants;
     
@@ -322,6 +341,8 @@ check_elemsize(Real &dmin_glob,Real &dmax_glob) const
 
     // loop acoustic and elastic media to find mesh qualities
     for(int ielem = 0; ielem < nelmnts; ielem ++){
+    if(!include_inf_elem &&
+       ielem < static_cast<int>(is_inf_elem.size()) && is_inf_elem[ielem] != 0) continue;
     for(int iz = 0; iz < NGLLZ; iz += NGLLZ-1){
     for(int iy = 0; iy < NGLLY; iy += NGLLY-1){
     for(int ix = 0; ix < NGLLX; ix += NGLLX-1){

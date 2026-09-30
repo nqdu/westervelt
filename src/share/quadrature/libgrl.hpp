@@ -27,7 +27,7 @@ extern std::array<Real, NGLLEM> wgrl_elem;
 
 
 // GRL nodes and weights
-void gauss_radau_laguerre(double* xgrl, double* wgrl, size_t length);
+void gauss_radau_legendre(double* xgrl, double* wgrl, size_t length);
 
 void initialize();
 

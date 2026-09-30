@@ -12,6 +12,7 @@ namespace kernels
 constexpr int TPD = gpu::NGLL3PAD;
 using constants::NGLLEM;
 
+/** @brief one block per (receiver,component): dot recv_terms against field over the element's GLL points, tree-reduced into seismo(it,irloc,icomp) */
 __global__ void compute_seismogram_dof_kernel(
     int it, View<Real,2> field,
     View<int,2> conn,
@@ -52,9 +53,9 @@ __global__ void compute_seismogram_dof_kernel(
  * @brief compute seismograms from field
  * @param it current time index within the chunk
  * @param field field to sample, shape(ndof,ncomp)
- * @param conn connectivity matrix, shape(nelmnts,NGLLEM)
+ * @param conn connectivity matrix, shape(nelmnts,NGLL3PAD)
  * @param recv_elemnts elements to receive, shape(nrecvs)
- * @param recv_terms terms to receive, shape(nrecvs,NGLLEM)
+ * @param recv_terms terms to receive, shape(nrecvs,NGLL3PAD)
  * @param seismo seismogram output, shape(ntime,nrecvs,ncomp)
  */
 void compute_seismogram_dof_gpu(int it, View<Real,2> field,
@@ -76,6 +77,7 @@ void compute_seismogram_dof_gpu(int it, View<Real,2> field,
         it, field, conn, recv_elemnts, recv_terms, seismo, ncomp);
 }
 
+/** @brief same reduction as compute_seismogram_dof_kernel, but field is element-wise (nelmnts,ncomp,NGLL3PAD) so no conn lookup is needed */
 __global__ void compute_seismogram_elemwise_kernel(
     int it, View<Real,3> field,
     View<int,1> recv_elemnts,
@@ -111,12 +113,12 @@ __global__ void compute_seismogram_elemwise_kernel(
 }
 
 /**
- * @brief compute seismograms from field, field is element-wise (i.e. shape(nelmnts,ncomp,NGLLEM))
+ * @brief compute seismograms from field, field is element-wise (i.e. shape(nelmnts,ncomp,NGLL3PAD))
  * @param it current time index within the chunk
- * @param field field to sample, shape(nelmnts,ncomp,NGLLEM)
- * @param conn connectivity matrix, shape(nelmnts,NGLLEM)
+ * @param field field to sample, shape(nelmnts,ncomp,NGLL3PAD)
+ * @param conn connectivity matrix, shape(nelmnts,NGLL3PAD)
  * @param recv_elemnts elements to receive, shape(nrecvs)
- * @param recv_terms terms to receive, shape(nrecvs,NGLLEM)
+ * @param recv_terms terms to receive, shape(nrecvs,NGLL3PAD)
  * @param seismo seismogram output, shape(ntime,nrecvs,ncomp)
  */
 void compute_seismogram_elemwise_gpu(int it, View<Real,3> field,

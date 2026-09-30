@@ -19,7 +19,9 @@ struct MaterialScaling {
     Real temperature = 1;   // temperature scale Theta, K (1 => theta is in K)
     Real k           = 1;   // extra multiplier on the *derived* conductivity
                             // scale, see heat_scales() -- not W/m/K
-    Real alpha_T     = 1;   // thermal expansion coefficient, 1/K
+    Real G           = 6.67430e-11; // Newton's constant, m^3/kg/s^2, physical
+                            // (nondimensionalized by the gravity solver with
+                            // G' = G rho*^2 L^2 / M*)
 };
 
 // Load the [scaling] block from config.yaml. A missing file or missing key
@@ -39,12 +41,18 @@ MaterialScaling read_scaling_from_config();
 //     SCALE_Q = (rho cv)_s Theta L^3 / T
 //             = cv_s * Theta * L^2 * sqrt(density_s * modulus_s)
 //
+// and the thermal expansion coefficient, which turns a temperature into a
+// strain (gamma*theta = 3*kappa*alpha*theta is a stress), must scale as
+//
+//     SCALE_ALPHA = 1 / Theta
+//
 // scaling.k survives only as an explicit multiplier on SCALE_K for anyone who
 // wants to override it; it is 1 in every shipped config.
 struct HeatScaling {
     Real rhocv = 1;  // volumetric heat capacity, J/m^3/K
     Real k     = 1;  // thermal conductivity, W/m/K
     Real Q     = 1;  // point heat injection rate, W
+    Real alpha = 1;  // thermal expansion coefficient, 1/K
 };
 
 // @param s            factors read from config.yaml [scaling]

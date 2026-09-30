@@ -383,9 +383,12 @@ def plot_q(fit, fmin, fmax, fname="sls_fit.png", show=False):
     f = np.logspace(np.log10(0.1 * fmin), np.log10(10.0 * fmax), 2000)
     omega = 2.0 * np.pi * f
 
-    # exact Q, without and with the correction
+    # Exact Q, without and with the correction; plot attenuation Q^-1.
     q_unc = q_sls(omega, fit["tau_lin"], fit["omega_p"], kind)
     q_cor = q_sls(omega, fit["tau"], fit["omega_p"], kind)
+    qinv_target = 1.0 / q_target
+    qinv_unc = 1.0 / q_unc
+    qinv_cor = 1.0 / q_cor
 
     fig, (ax0, ax1) = plt.subplots(2, 1, figsize=(7.5, 6.2), sharex=True,
                                    gridspec_kw=dict(hspace=0.08))
@@ -398,25 +401,28 @@ def plot_q(fit, fmin, fmax, fname="sls_fit.png", show=False):
         ax.set_xlim(f[0], f[-1])
         ax.grid(alpha=0.3, which="both")
 
-    ax0.axhline(q_target, color="k", lw=1.2, label=f"target $Q$ = {q_target:g}")
-    ax0.plot(f, q_unc, color="tab:blue", lw=1.6,
+    ax0.axhline(qinv_target, color="k", lw=1.2,
+                label=f"target $Q^{{-1}}$ = {qinv_target:g}")
+    ax0.plot(f, qinv_unc, color="tab:blue", lw=1.6,
              label=f"linearized, $\\epsilon$ = {100 * fit['eps_lin']:.2f} %")
-    ax0.plot(f, q_cor, color="crimson", lw=1.8,
+    ax0.plot(f, qinv_cor, color="crimson", lw=1.8,
              label=f"corrected, $\\epsilon$ = {100 * fit['eps']:.2f} %")
-    ax0.set_ylim(0.7 * q_target, 1.45 * q_target)
-    ax0.set_ylabel("quality factor $Q$")
+    ax0.set_ylim(0.7 * qinv_target, 1.45 * qinv_target)
+    ax0.set_ylabel("attenuation $Q^{-1}$")
     ax0.legend(loc="upper left", fontsize=9, framealpha=0.9,
                title=f"$N$ = {len(fit['tau'])}, {kind} fit", title_fontsize=9)
 
     band = (f >= fmin) & (f <= fmax)
     ax1.axhline(0.0, color="k", lw=1.2)
-    ax1.plot(f, 100.0 * (q_unc / q_target - 1.0), color="tab:blue", lw=1.6)
-    ax1.plot(f, 100.0 * (q_cor / q_target - 1.0), color="crimson", lw=1.8)
-    rel = 100.0 * (q_unc[band] / q_target - 1.0)
+    ax1.plot(f, 100.0 * (qinv_unc / qinv_target - 1.0),
+             color="tab:blue", lw=1.6)
+    ax1.plot(f, 100.0 * (qinv_cor / qinv_target - 1.0),
+             color="crimson", lw=1.8)
+    rel = 100.0 * (qinv_unc[band] / qinv_target - 1.0)
     rel = rel[np.isfinite(rel)]
     m = max(np.percentile(np.abs(rel), 98) if rel.size else 1e-3, 1e-3)
     ax1.set_ylim(-2.0 * m, 2.0 * m)
-    ax1.set_ylabel("relative error of $Q$ / %")
+    ax1.set_ylabel("relative error of $Q^{-1}$ / %")
     ax1.set_xlabel("frequency / Hz")
 
     fig.savefig(fname, dpi=150, bbox_inches="tight")

@@ -10,6 +10,13 @@ using constants::NDIM;
 using gpu::NGLL3PAD;
 
 namespace {
+/**
+ * @brief elastic->acoustic interface coupling: add n.u * jacoSFw into the fluid RHS
+ *
+ * PML-active faces (face2pml >= 0) additionally update the pml_coupl_xi memory
+ * variable (or its RHS, under RK) from the interface displacement before
+ * forming the dot product with the PML transform tensors Rsum/Rtrans.
+ */
 __global__ void add_coupling_forces_el2ac_kernel(
     char SIMU_TYPE, int nfaces,
     View<const int,1> faces,
@@ -130,6 +137,13 @@ __global__ void add_coupling_forces_el2ac_kernel(
 }
 
 
+/**
+ * @brief acoustic->elastic interface coupling: add -ddchi * n * jacoSFw into the solid force
+ *
+ * Mirrors add_coupling_forces_el2ac_kernel with the roles of the memory
+ * variable swapped: PML-active faces update pml_coupl_zeta (or its RHS, under
+ * RK) from ddchi before forming the traction with Rsum/Rtrans.
+ */
 __global__ void add_coupling_forces_ac2el_kernel(
     char SIMU_TYPE, int nfaces,
     View<const int,1> faces,
@@ -246,6 +260,7 @@ __global__ void add_coupling_forces_ac2el_kernel(
 
 } // namespace
 
+/** @brief launch add_coupling_forces_el2ac_kernel */
 void add_coupling_forces_el2ac_gpu(
     char SIMU_TYPE,
     View<const int,1> faces,
@@ -279,6 +294,7 @@ void add_coupling_forces_el2ac_gpu(
         face2pml, coefs, pml_coupl_xi, pml_coupl_xi_rhs, pml_displ, force_ac, is_rk);
 }
 
+/** @brief launch add_coupling_forces_ac2el_kernel */
 void add_coupling_forces_ac2el_gpu(
     char SIMU_TYPE,
     View<const int,1> faces,

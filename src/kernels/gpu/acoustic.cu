@@ -21,10 +21,10 @@ namespace {
  * @brief update PML N. dN_i /dt = -beta_i N_i + grad_i, or d N_{li} / dt = -b_l N_{li} + grad_{i} for curvilinear system.
  * @param ie current element index
  * @param q current quadrature point index
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLLEM)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
+ * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
+ * @param grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
+ * @param coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLL3PAD)
+ * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
  */
 __device__ __forceinline__ void
 update_pml_N(
@@ -61,11 +61,11 @@ update_pml_N(
  * 
  * @param ie current element index
  * @param q current quadrature point index
- * @param xrho current density at the quadrature point, shape(nspec_pml,NGLLEM)
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM) 
- * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
+ * @param xrho current density at the quadrature point, shape(nspec_pml,NGLL3PAD)
+ * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
+ * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD) 
+ * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
+ * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
  * @param ux/y/z displacement in PML, output
  */
 // RK counterpart of update_pml_N: the integrator advances N itself, so only
@@ -92,6 +92,7 @@ compute_N_rhs(
 #endif
 }
 
+/** @brief evaluate the PML displacement u_i = (Rsum_i grad_i + Rtrans_i N_i) / rho, device version of compute_N_rhs's companion */
 __device__ __forceinline__ void
 compute_pml_displ(
     int ie,int q,
@@ -333,6 +334,7 @@ compute_pml_displ_ac_kernel(
     }
 }
 
+/** @brief one block per element: contract the weighted displacement gradient with hprimeT/jacomat to accumulate -div(displ)*J*wgll3d into force */
 __global__ void compute_internal_force_ac_kernel(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
@@ -400,9 +402,18 @@ __global__ void compute_internal_force_ac_kernel(
     }
 }
 
-// interface jump of CPML.pdf (8.17) at element-local node q, or 0. Mirrors wd_jump_()
-// in acoustic.cpp: conn_wd holds iface0*NGLLSF + igll2 and the wd fields are keyed on
-// the FACE. ncomp is 1 for the fluid, so component 0 is the only one.
+/**
+ * @brief interface jump of CPML.pdf (8.17) at element-local node q, or 0
+ *
+ * Mirrors wd_jump_() in acoustic.cpp: conn_wd holds iface0*NGLLSF + igll2 and
+ * the wd fields are keyed on the FACE. ncomp is 1 for the fluid, so component
+ * 0 is the only one.
+ * @param ispec_wd element-local index of the weak-discontinuity neighbor, or -1
+ * @param q element-local GLL point index
+ * @param conn_wd weak-discontinuity connectivity, shape(nspec_wd,NGLL3PAD)
+ * @param field_wd weak-discontinuity field, shape(nfaces,NGLLSF,ncomp)
+ * @return the jump value at (ispec_wd,q), or 0 when not on a discontinuity
+ */
 __device__ __forceinline__ Real wd_jump_dev(
     int ispec_wd, int q,
     const View<const int,2> &conn_wd,
@@ -416,9 +427,19 @@ __device__ __forceinline__ Real wd_jump_dev(
     return field_wd(iface0, igll2, 0);
 }
 
-// both interface jumps in a single conn_wd decode; mirrors wd_jump2_() in acoustic.cpp.
-// The Newmark recurrence wants Delta chi..Gamma at step n and n+1 at the same point, so
-// the element, node and decode are shared and only the field differs.
+/**
+ * @brief both interface jumps in a single conn_wd decode; mirrors wd_jump2_() in acoustic.cpp
+ *
+ * The Newmark recurrence wants Delta chi..Gamma at step n and n+1 at the same
+ * point, so the element, node and decode are shared and only the field differs.
+ * @param ispec_wd element-local index of the weak-discontinuity neighbor, or -1
+ * @param q element-local GLL point index
+ * @param conn_wd weak-discontinuity connectivity, shape(nspec_wd,NGLL3PAD)
+ * @param field_a previous-step weak-discontinuity field, shape(nfaces,NGLLSF,ncomp)
+ * @param field_b current-step weak-discontinuity field, shape(nfaces,NGLLSF,ncomp)
+ * @param ja [out] jump from field_a
+ * @param jb [out] jump from field_b
+ */
 __device__ __forceinline__ void wd_jump2_dev(
     int ispec_wd, int q,
     const View<const int,2> &conn_wd,
@@ -436,10 +457,31 @@ __device__ __forceinline__ void wd_jump2_dev(
     jb = field_b(iface0, igll2, 0);
 }
 
-// attenuation memory force of CPML.pdf (7.18); see compute_att_force_ac() in
-// acoustic.cpp. Pointwise in the element -- no derivatives, so no shared memory and no
-// halo -- one block per element, one thread per GLL point. Interior points belong to a
-// single element and can use a plain accumulate; only the element faces need an atomic.
+/**
+ * @brief attenuation memory force of CPML.pdf (7.18); see compute_att_force_ac() in acoustic.cpp
+ *
+ * Pointwise in the element -- no derivatives, so no shared memory and no halo --
+ * one block per element, one thread per GLL point. Interior points belong to a
+ * single element and can use a plain accumulate; only the element faces need an
+ * atomic.
+ * @param att_ddchi memory variables, shape(nspec,nsls,NGLL3PAD)
+ * @param ddchi_prev acceleration at the previous step, shape(ndof)
+ * @param mem_coef memory-variable recurrence coefficients, shape(nsls,3)
+ * @param Dfactor_k attenuation factors, shape(nspec,nsls,NGLL3PAD)
+ * @param xkappa bulk modulus, shape(nspec,NGLL3PAD)
+ * @param jacodet jacobian determinant, shape(nspec,NGLL3PAD)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param elem_look_up_wd weak-discontinuity element lookup, shape(nspec)
+ * @param conn_wd weak-discontinuity connectivity, shape(nspec_wd,NGLL3PAD)
+ * @param ddchi_wd_prev previous weak-discontinuity acceleration, shape(nfaces,NGLLSF,1)
+ * @param wgll3d 3-D GLL weights
+ * @param force [in/out] force at every node, shape(ndof), accumulated into
+ * @param ispec_start first element index handled by this grid
+ * @param offset element offset (ispec + offset = global element index)
+ * @param nsls number of standard-linear-solid mechanisms
+ * @param is_rk 1 under the RK integrator (uses the stage value straight), 0 under Newmark
+ * @param has_wd 1 when weak discontinuities are enabled
+ */
 __global__ void compute_att_force_ac_kernel(
     View<const Real,3> att_ddchi,
     View<const Real,1> ddchi_prev,
@@ -498,10 +540,25 @@ __global__ void compute_att_force_ac_kernel(
     }
 }
 
-// memory-variable update of CPML.pdf (7.15) line 4; see update_att_ddchi_ac() in
-// acoustic.cpp. One block per element, one thread per GLL point -- the same mapping
-// as compute_att_force_ac_kernel, now that g^p is element-wise. Each (ispec,q) slot
-// belongs to exactly one thread, so no atomics; the shared dofs are read, not written.
+/**
+ * @brief memory-variable update of CPML.pdf (7.15) line 4; see update_att_ddchi_ac() in acoustic.cpp
+ *
+ * One block per element, one thread per GLL point -- the same mapping as
+ * compute_att_force_ac_kernel, now that g^p is element-wise. Each (ispec,q) slot
+ * belongs to exactly one thread, so no atomics; the shared dofs are read, not
+ * written.
+ * @param att_ddchi memory variables, updated in place, shape(nspec,nsls,NGLL3PAD)
+ * @param ddchi_prev acceleration at the previous step, shape(ndof)
+ * @param ddchi acceleration at the current step, shape(ndof)
+ * @param mem_coef memory-variable recurrence coefficients, shape(nsls,3)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param elem_look_up_wd weak-discontinuity element lookup, shape(nspec)
+ * @param conn_wd weak-discontinuity connectivity, shape(nspec_wd,NGLL3PAD)
+ * @param ddchi_wd_prev previous weak-discontinuity acceleration, shape(nfaces,NGLLSF,1)
+ * @param ddchi_wd current weak-discontinuity acceleration, shape(nfaces,NGLLSF,1)
+ * @param nsls number of standard-linear-solid mechanisms
+ * @param has_wd 1 when weak discontinuities are enabled
+ */
 __global__ void update_att_ddchi_ac_kernel(
     View<Real,3>       att_ddchi,
     View<const Real,1> ddchi_prev,
@@ -535,8 +592,22 @@ __global__ void update_att_ddchi_ac_kernel(
     }
 }
 
-// rk right-hand side of the memory ODE (7.12); see compute_att_ddchi_rhs_ac() in
-// acoustic.cpp. Same thread mapping as the newmark update above.
+/**
+ * @brief RK right-hand side of the memory ODE (7.12); see compute_att_ddchi_rhs_ac() in acoustic.cpp
+ *
+ * Same thread mapping as the Newmark update above. The integrator advances the
+ * memory variables itself, so only d(g^p)/dt = -beta_p g^p + chi.. is computed.
+ * @param att_ddchi memory variables, shape(nspec,nsls,NGLL3PAD)
+ * @param ddchi acceleration at the current step, shape(ndof)
+ * @param mem_coef memory-variable recurrence coefficients, shape(nsls,3)
+ * @param conn connectivity, shape(nspec,NGLL3PAD)
+ * @param elem_look_up_wd weak-discontinuity element lookup, shape(nspec)
+ * @param conn_wd weak-discontinuity connectivity, shape(nspec_wd,NGLL3PAD)
+ * @param ddchi_wd current weak-discontinuity acceleration, shape(nfaces,NGLLSF,1)
+ * @param att_ddchi_rhs [out] memory-variable right-hand side, shape(nspec,nsls,NGLL3PAD)
+ * @param nsls number of standard-linear-solid mechanisms
+ * @param has_wd 1 when weak discontinuities are enabled
+ */
 __global__ void compute_att_ddchi_rhs_ac_kernel(
     View<const Real,3> att_ddchi,
     View<const Real,1> ddchi,
@@ -680,6 +751,11 @@ void compute_displ_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (nspec_used <= 0) return;
+
     compute_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         chi, xrho, jacomat, conn,
         elem_look_up_wd, conn_wd, chi_wd,
@@ -726,6 +802,11 @@ void compute_pml_displ_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (nspec_used <= 0) return;
+
     compute_pml_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         chi, xrho, jacomat, conn, 
         elem_look_up_wd, conn_wd, chi_wd, 
@@ -739,10 +820,10 @@ void compute_pml_displ_ac_gpu(
 /**
  * @brief compute internal force at each dof, gpu version
  * 
- * @param displ displacement at every GLL point, shape (nspec, NDIM, NGLLEM)
- * @param jacodet determinant of jacobian matrix, shape (nspec, NGLLEM)
- * @param jacomat jacobian matrix, shape (nspec, NDIM, NDIM, NGLLEM) jaco(a,b) = d xi_a / d x_b
- * @param conn connectivity, shape (nspec, NGLLEM)
+ * @param displ displacement at every GLL point, shape (nspec, NDIM, NGLL3PAD)
+ * @param jacodet determinant of jacobian matrix, shape (nspec, NGLL3PAD)
+ * @param jacomat jacobian matrix, shape (nspec, NDIM, NDIM, NGLL3PAD) jaco(a,b) = d xi_a / d x_b
+ * @param conn connectivity, shape (nspec, NGLL3PAD)
  * @param force internal force at every GLL point, shape (ndof)
  * @param ispec_start starting index of the element
  * @param nspec_used number of elements used
@@ -768,6 +849,11 @@ void compute_internal_force_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (nspec_used <= 0) return;
+
     compute_internal_force_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         displ, jacodet, jacomat, conn,
         libgll::d_hprimeT.data_handle(), 

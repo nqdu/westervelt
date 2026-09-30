@@ -13,6 +13,7 @@ using constants::NDIM;
 
 namespace {
 
+/** @brief floor((t - t0)/dt) as the lower sample index for lerp, or -1 if t falls outside [t0, t0+(nt-1)*dt) */
 __device__ __forceinline__
 int stf_index(Real t, Real t0, Real dt, int nt)
 {
@@ -33,6 +34,7 @@ int stf_index(Real t, Real t0, Real dt, int nt)
     return it;
 }
 
+/** @brief linearly interpolate stf(isrc,idim,:) at time t; 0 outside the sampled range */
 __device__ __forceinline__
 Real interpolate_stf(Real t, Real t0, Real dt, int nt,
                      View<const Real,3> stf, int isrc, int idim)
@@ -50,6 +52,7 @@ Real interpolate_stf(Real t, Real t0, Real dt, int nt,
 
 constexpr int SRC_BLOCK = 256;
 
+/** @brief scatter-add the interpolated source time function, weighted by evts_terms, into field at each event's element */
 __global__ void add_forward_source_kernel(
     View<Real,2> field,
     View<const int,2> conn,
@@ -76,17 +79,22 @@ __global__ void add_forward_source_kernel(
     atomicAdd(&field(inode,icomp), evts_terms(iev,icomp,igll) * stf);
 }
 
-// viscoacoustic forward source; see add_forward_source_visco_ac() in sources.cpp for
-// the formulation. One thread per (event, GLL point): the NSLS+1 stf rows are shared
-// by the whole element, so every thread of an event interpolates the same S and G_p
-// -- a few redundant loads in exchange for keeping the kernel flat and atomic-free
-// of any cross-thread state.
-//
-// Unlike the host routine this does NOT hoist the G_p into a per-thread array. nsls
-// is a runtime bound, so gp[] would be dynamically indexed and land in local memory:
-// the "cache" would cost a spill store plus a spill load per mechanism, to save an
-// interpolation that is two coalesced loads and a lerp off a row every thread of the
-// event is already reading. Folding it into the accumulation keeps one live scalar.
+/**
+ * @brief viscoacoustic forward source: adds scale_kappa*S + sum_p Dfactor_k_p*G_p
+ *
+ * see add_forward_source_visco_ac() in sources.cpp for the formulation. One
+ * thread per (event, GLL point): the NSLS+1 stf rows are shared by the whole
+ * element, so every thread of an event interpolates the same S and G_p -- a
+ * few redundant loads in exchange for keeping the kernel flat and atomic-free
+ * of any cross-thread state.
+ *
+ * Unlike the host routine this does NOT hoist the G_p into a per-thread array.
+ * nsls is a runtime bound, so gp[] would be dynamically indexed and land in
+ * local memory: the "cache" would cost a spill store plus a spill load per
+ * mechanism, to save an interpolation that is two coalesced loads and a lerp
+ * off a row every thread of the event is already reading. Folding it into the
+ * accumulation keeps one live scalar.
+ */
 __global__ void add_forward_source_visco_ac_kernel(
     View<Real,1> field,
     View<const int,2> conn,
@@ -124,6 +132,7 @@ __global__ void add_forward_source_visco_ac_kernel(
     atomicAdd(&field(inode), evts_terms(iev,igll) * acc);
 }
 
+/** @brief scatter-add the interpolated adjoint source time function, weighted by recv_terms, into field at each receiver's element */
 __global__ void add_adjoint_source_kernel(
     View<Real,2> field,
     View<const int,2> conn,
@@ -152,6 +161,7 @@ __global__ void add_adjoint_source_kernel(
 
 } // namespace
 
+/** @brief launch add_forward_source_kernel over all (event,component,GLL) triples */
 void add_forward_source_gpu(View<Real,2> field,
                         View<const int,2> conn,
                         View<const int,1> evts_elemnts,
@@ -169,6 +179,11 @@ void add_forward_source_gpu(View<Real,2> field,
 
     const int total = nevts * ncomp * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (grid <= 0) return;
+
     add_forward_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, evts_elemnts, evts_terms, stf_func,
         t, t0, dt, nt, nevts, ncomp);
@@ -176,6 +191,7 @@ void add_forward_source_gpu(View<Real,2> field,
 
 
 
+/** @brief launch add_forward_source_visco_ac_kernel over all (event,GLL) pairs */
 void add_forward_source_visco_ac_gpu(View<Real,1> field,
                         View<const int,2> conn,
                         View<const int,1> evts_elemnts,
@@ -194,12 +210,18 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
 
     const int total = nevts * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (grid <= 0) return;
+
     add_forward_source_visco_ac_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
         scale_kappa, Dfactor_k, t, t0, dt, nt, nevts, nsls);
 }
 
 
+/** @brief launch add_adjoint_source_kernel over all (receiver,component,GLL) triples */
 void add_adjoint_source_gpu(View<Real,2> field,
                         View<const int,2> conn,
                         View<const int,1> recv_elemnts,
@@ -215,6 +237,11 @@ void add_adjoint_source_gpu(View<Real,2> field,
 
     const int total = nrecvs * ncomp * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (grid <= 0) return;
+
     add_adjoint_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, recv_elemnts, recv_terms, stf_adj,
         t, t0, dt, nt, nrecvs, ncomp);

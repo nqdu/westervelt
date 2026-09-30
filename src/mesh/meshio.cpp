@@ -96,6 +96,8 @@ write() const
 
     // write material flag
     fs.put_var("is_abs", is_abs.data(), {nelmnts});
+    fs.put_var("is_inf_elem", is_inf_elem.data(), {nelmnts});
+    fs.put_attr("inf_inner_radius", &inf_inner_radius, 1);
     fs.put_var("elem_mat_type", elem_mat_type.data(), {nelmnts});
     fs.put_var("elem_mat_id", elem_mat_id.data(), {nelmnts});
     int nmat_ids = mat_id_list.size();
@@ -300,6 +302,18 @@ read()
 
     // read material flag
     fs.get_var("is_abs", is_abs.data(), {nelmnts});
+    // infinite-element flag: optional, so meshes written before the feature
+    // (or without it) still load with every element finite. Test on `dims`,
+    // which inquire_var broadcasts on every rank; its return value is a valid
+    // hid only on rank 0 in the serial-HDF5 fallback.
+    {
+        std::vector<hsize_t> dims;
+        fs.inquire_var("is_inf_elem", dims);
+        if(!dims.empty()) {
+            fs.get_var("is_inf_elem", is_inf_elem.data(), {nelmnts});
+            fs.get_attr("inf_inner_radius", &inf_inner_radius, 1);
+        }
+    }
     fs.get_var("elem_mat_type", elem_mat_type.data(), {nelmnts});
     fs.get_var("elem_mat_id", elem_mat_id.data(), {nelmnts});
     int nmat_ids;

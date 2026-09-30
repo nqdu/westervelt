@@ -6,6 +6,7 @@
 #include "tensor.hpp"
 #include "constants.hpp"
 #include "mesh/MaterialType.hpp"
+#include "share/mpi/mpi.hpp"
 
 #include <tuple>
 
@@ -135,6 +136,11 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
             break;
         case (int) MaterialType::POROUS :
             vwgt[ielem] = 60;
+            break;
+        case (int) MaterialType::GRAVITY :
+            // vacuum exterior: carries only the Poisson operator, no mechanical
+            // work, so it is deliberately cheap for the partitioner
+            vwgt[ielem] = 5;
             break;
         default:
             vwgt[ielem] = 40;
@@ -328,6 +334,23 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
             }
 
             if(nb_count > 0) { // there is at least a contact point
+                // Columns 4..7 hold at most 4 corners. Two conforming hexes share
+                // a corner, an edge or a face, i.e. 1, 2 or 4 anchors; anything
+                // else means the pair touches on more than one entity, which this
+                // record cannot represent. Writing it anyway would run past
+                // column 7 into the NEXT contact record and corrupt it silently.
+                if(nb_count > 4) {
+                    mpi::abort(fmt::format(
+                        "partition_metis: elements {} and {} share {} corner "
+                        "nodes; a contact record holds at most 4. The mesh is "
+                        "non-conforming or wrapped onto itself.\n",
+                        ielem, ielem_ng, nb_count));
+                }
+                if(ncount >= num_contacts) {
+                    mpi::abort(fmt::format(
+                        "partition_metis: more contacts than the {} estimated "
+                        "from max_planes_rank\n", num_contacts));
+                }
                 contact_points(ncount,0) = ipart;            // this partition
                 contact_points(ncount,1) = eparts[ielem_ng]; // neighbor partition
                 contact_points(ncount,2) = ielem;            // this (global) element id

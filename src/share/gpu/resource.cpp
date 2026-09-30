@@ -27,13 +27,10 @@ gpuResourceManager::init()
 #ifdef USE_GPU
     if(! GPU_MODE) return; 
 
-    cudaStream_t st_compute, st_copy;
-    st_compute = cudaStreamDefault;
-    cudaStreamCreate(&st_copy);
-    stream_compute = reinterpret_cast<int64_t>(st_compute);
-    stream_copy = reinterpret_cast<int64_t>(st_copy);
-
-    // allocate jobs to each gpu on this node
+    // Select the device FIRST. cudaStreamCreate() binds the new stream to
+    // whatever device is current, so creating it before cudaSetDevice() gives
+    // every rank a stream on device 0 while ranks 1.. go on to compute
+    // elsewhere. That is invisible at one rank and wrong at more than one.
     int rank = mpi::rank();
     const int dev_count = device_count();
 
@@ -41,7 +38,17 @@ gpuResourceManager::init()
         mpi::abort("No CUDA-capable devices found, but GPU_MODE is enabled.");
     }
     const int dev_id = rank % dev_count;
-    cudaSetDevice(dev_id);
+    // checked: an unchecked cudaSetDevice that fails leaves device 0 current
+    // while every later allocation is assumed to be on dev_id
+    if(cudaSetDevice(dev_id) != cudaSuccess) {
+        mpi::abort("cudaSetDevice failed for the device this rank was assigned.");
+    }
+
+    cudaStream_t st_compute, st_copy;
+    st_compute = cudaStreamDefault;
+    cudaStreamCreate(&st_copy);
+    stream_compute = reinterpret_cast<int64_t>(st_compute);
+    stream_copy = reinterpret_cast<int64_t>(st_copy);
 
     // get gpu info. Query the device this rank actually selected, not device 0:
     // on a multi-GPU node the two differ and the banner would describe a device

@@ -333,14 +333,12 @@ find_free_surface_()
 
     int icount = 0;
     int izcount = 0;
-    int nelemz = nelmnts / (nelemx * nelemy);
     for(int ilayer = 0; ilayer < nlayers; ilayer ++){
         int nz = nelemz_per_layer[ilayer];
         for(int iz = 0; iz < nz; iz ++) {
         for(int iy = 0; iy < nelemy; iy ++) {
         for(int ix = 0; ix < nelemx; ix ++) {
             int ielem = icount + iz * nelemy * nelemx + iy * nelemx + ix;
-            int iz1 = iz + izcount;
 
             // add flags for free surface 
             int iside = find_face_side(iz,iy,ix,ilayer,ielem,
@@ -531,6 +529,7 @@ initialize(int nspec_in)
     elem_mat_id.resize(nelmnts,-1);
     eparts.resize(nelmnts);
     is_abs.resize(nelmnts);
+    is_inf_elem.assign(nelmnts, 0);
     is_abs_xmax.resize(nelmnts);
     is_abs_xmin.resize(nelmnts);
     is_abs_ymax.resize(nelmnts);

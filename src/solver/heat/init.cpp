@@ -176,8 +176,15 @@ void HeatSolver::setup_sources_receivers(const SeisOBS &system)
     for(int iph = 0; iph < nphys; ++iph) {
         if(enable_phys[iph] == 0) continue;
 
+        // NOT skipped when nmat == 0. locate_sources_in_material() is COLLECTIVE
+        // -- it reduces the used-source count, serializes its per-rank report
+        // behind one barrier per rank, and derives t0 from a global MPI_MIN over
+        // every source in the run. A rank that owns no source in this region must
+        // still enter all of that, or the ranks desynchronize and the run
+        // deadlocks. (Elastic/AcousticSolver call it unconditionally for the same
+        // reason.) With nmat == 0 every view below is zero-length and the routine
+        // simply contributes nothing but its collectives.
         const int nmat = system.get_local_evts_count(*mesh_, iph, true);
-        if(nmat == 0) continue;
 
         std::vector<int> mat_elem_vec(nmat);
         std::vector<Real> mat_terms_vec(static_cast<size_t>(nmat) * NDIM * NGLLEM, 0.0);
@@ -192,6 +199,8 @@ void HeatSolver::setup_sources_receivers(const SeisOBS &system)
         if(found != nmat) {
             throw std::runtime_error("HeatSolver::setup_sources_receivers: source count mismatch");
         }
+        // t0 comes from a global MPI_MIN over EVERY source in the run, so each
+        // enabled region returns the same number on every rank; take the first.
         if(!have_t0) {
             t0_local = mat_t0;
             have_t0 = true;
@@ -240,8 +249,9 @@ void HeatSolver::setup_sources_receivers(const SeisOBS &system)
     for(int iph = 0; iph < nphys; ++iph) {
         if(enable_phys[iph] == 0) continue;
 
+        // unconditional for the same reason as the source loop above:
+        // locate_receivers_in_material() is collective
         const int nmat = system.get_local_recvs_count(*mesh_, iph);
-        if(nmat == 0) continue;
 
         std::vector<int> mat_recv_elem_vec(nmat);
         std::vector<double> mat_recv_locs_vec(static_cast<size_t>(nmat) * NDIM, 0.0);

@@ -1,3 +1,4 @@
+import os
 import numpy as np 
 import matplotlib.pyplot as plt 
 
@@ -31,6 +32,10 @@ f.close()
 
 
 # set velocity
+# this example reads its material inline from config.yaml, so
+# ../tomo_files/ is not shipped; recreate it for the file below
+os.makedirs("../tomo_files", exist_ok=True)
+
 f = open("../tomo_files/tomo_1layer_bench.xyz","w")
 z = np.linspace(zmin,0.0,nz)
 zmax = z.max()
