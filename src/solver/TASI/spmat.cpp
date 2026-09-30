@@ -180,6 +180,9 @@ SpMatOpConstrainedBlock::SpMatOpConstrainedBlock(const SpMatOpBase *inner,
     ncols = inner_->ncols;
     is_symmetric_ = inner_->is_symmetric();
     xp_ = pool_.addDevice<Real>("SpMatOpConstrainedBlock/xp", ncols);
+
+    // the inner block's rank weights: the constrained dofs are still shared dofs
+    borrow_weights(inner_);
 }
 
 void SpMatOpConstrainedBlock::Adotx(View<const Real,1> x, View<Real,1> y) const

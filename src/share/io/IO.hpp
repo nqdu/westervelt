@@ -77,13 +77,15 @@ const inline std::unordered_set<std::string> VALID_BC_NAMES = {
 const inline std::vector<std::string> PHYSICS_SUFFIX = {
     "ac",
     "el",
-    "poro"
+    "poro",
+    "gr"
 };
 
 const inline std::vector<std::string> PHYSICS_NAMES = {
     "acoustic",
     "elastic",
-    "poroelastic"
+    "poroelastic",
+    "gravity"
 };
 
 // Heat is not a MaterialType (it owns no elements, see mesh/MaterialType.hpp),

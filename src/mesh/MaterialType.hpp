@@ -8,6 +8,12 @@ namespace WaveSem3D
 // these, and they partition the mesh into the element batches that the
 // mechanical solvers iterate over.
 //
+// GRAVITY is the exterior/vacuum batch of a global model: it carries no
+// mechanical properties (density zero) and is a real exclusive type, unlike
+// heat, because it does own elements. It is the gravity MATERIAL only; the
+// gravity PHYSICS (the potential phi and its Poisson operator) acts on all
+// element types, solid, fluid and vacuum alike.
+//
 // Heat is deliberately NOT a member. Heat conduction owns no elements of its
 // own: the heat operator is applied over whichever of the batches below the
 // user selects at run time (config.yaml heat.physics), so its domain is a
@@ -18,7 +24,8 @@ enum class MaterialType : int
     FLUID = 0,
     SOLID,
     POROUS,
-    SIZE = 3
+    GRAVITY,
+    SIZE = 4
 };
 
 // BCManager physics id for a solver whose domain is the union of every enabled

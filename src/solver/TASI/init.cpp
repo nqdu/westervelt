@@ -34,8 +34,9 @@ void lumped_mass(const Mesh &mesh, View<const Real,2> density, View<const int,2>
 {
     using namespace constants;
 
-    const int64_t ndof = (int64_t)out.extent(0) / ncomp;
-    for(int64_t i = 0; i < out.extent(0); ++i) out(i) = 0;
+    const int64_t nout = (int64_t)out.extent(0);
+    const int64_t ndof = nout / ncomp;
+    for(int64_t i = 0; i < nout; ++i) out(i) = 0;
     for(int ispec = 0; ispec < nspec; ++ispec) {
         const int ielem = ispec + istart;
         for(int q = 0; q < NGLLEM; ++q) {

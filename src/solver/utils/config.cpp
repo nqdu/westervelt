@@ -175,6 +175,31 @@ read()
         // get units 
         const auto &scale_node = config["scaling"];
         SCALE_FORCE = scale_node["force"].as<Real>();
+
+        // elasto-gravity: self-gravity switch and the Poisson solve controls.
+        // The whole [gravity] block is optional so existing configs are
+        // unchanged (gravity stays off).
+        const auto &grav_node = config["gravity"];
+        if(grav_node) {
+            if(grav_node["enabled"]) GRAVITY_ENABLED = grav_node["enabled"].as<bool>();
+            if(grav_node["solve_tolerance"]) GRAVITY_TOL = grav_node["solve_tolerance"].as<Real>();
+            if(grav_node["max_iterations"]) GRAVITY_MAXITER = grav_node["max_iterations"].as<int>();
+            if(grav_node["fixed_surface"]) GRAVITY_FIXED_SURFACE = grav_node["fixed_surface"].as<std::string>();
+            // deprecated alias from the Robin-truncation version
+            else if(grav_node["boundary_surface"]) GRAVITY_FIXED_SURFACE = grav_node["boundary_surface"].as<std::string>();
+            if(grav_node["reference_file"]) GRAVITY_REFERENCE_FILE = grav_node["reference_file"].as<std::string>();
+        }
+
+        // rotating frame, rad/s, physical units (nondimensionalized later with
+        // the same L, rho*, M* as the gravity term)
+        const auto &rot_node = simu_node["rotation"];
+        if(rot_node) {
+            if(rot_node.size() != 3) {
+                fmt::print("simulation.rotation must have exactly 3 components [Ox,Oy,Oz]!\n");
+                mpi::abort_rank(0);
+            }
+            for(int i = 0; i < 3; i ++) OMEGA[i] = rot_node[i].as<Real>();
+        }
     }
 
     // broadcast, the enums go through an int since MPI has no enum type
@@ -191,12 +216,16 @@ read()
         NT_SEISMO,SEISMO_FORMAT_AS_H5,
         time_scheme_id,DUMP_F0,
         SNAPSHOT_HIGH_RESOLUTION,
-        SAVE_SNAP_AS_VTK
+        SAVE_SNAP_AS_VTK,
+        GRAVITY_ENABLED,GRAVITY_TOL,GRAVITY_MAXITER,
+        OMEGA[0],OMEGA[1],OMEGA[2]
     );
     SAVE_STATE = static_cast<CheckpointOption>(save_state_id);
     TIME_SCHEME = static_cast<TimeSchemeOption>(time_scheme_id);
 
     mpi::bcast(FWD_TMP_DIR);
+    mpi::bcast(GRAVITY_FIXED_SURFACE);
+    mpi::bcast(GRAVITY_REFERENCE_FILE);
 
     int ntypes = SNAPSHOT_FIELDS.size();
     mpi::bcast_from_root(mpi::GLOB_COMM,ntypes);

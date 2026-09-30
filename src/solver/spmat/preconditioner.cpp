@@ -71,6 +71,10 @@ RightPreconditionedOp::RightPreconditionedOp(const SpMatOpBase *A, Preconditione
     ncols = A_->ncols;
     is_symmetric_ = false;   // A*M^-1 is not symmetric even when A is
     tmp_.resize(static_cast<size_t>(ncols));
+
+    // the real operator owns the assembly weights (inv_count), and the
+    // preconditioned system lives in the same space, so use its inner product
+    borrow_weights(A_);
 }
 
 void RightPreconditionedOp::Adotx(View<const Real,1> x, View<Real,1> y) const
@@ -78,13 +82,6 @@ void RightPreconditionedOp::Adotx(View<const Real,1> x, View<Real,1> y) const
     View<Real,1> t(tmp_.data(), ncols);
     M_->apply(x, t);                                  // t = M^-1 x
     A_->Adotx(View<const Real,1>(tmp_.data(), ncols), y);  // y = A t
-}
-
-Real RightPreconditionedOp::parallel_dot(View<const Real,1> x, View<const Real,1> y) const
-{
-    // defer to the real operator: it owns the assembly weights (inv_count) and
-    // the MPI reduction, and the preconditioned system lives in the same space
-    return A_->parallel_dot(x, y);
 }
 
 
@@ -110,11 +107,11 @@ int gmres_preconditioned(const SpMatOpBase &A, PreconditionerBase &M,
     // is given, which here is r0, not b. Rescale so that rtol keeps meaning
     // "relative to b" as the caller expects -- otherwise a warm start (small r0)
     // would silently demand a far tighter solve than was asked for.
-    const Real bnorm  = std::sqrt(A.parallel_dot(b, b));
-    const Real r0norm = std::sqrt(AM.parallel_dot(View<const Real,1>(r0.data(), n),
-                                                  View<const Real,1>(r0.data(), n)));
+    const double bnorm  = std::sqrt(A.parallel_dot(b, b));
+    const double r0norm = std::sqrt(AM.parallel_dot(View<const Real,1>(r0.data(), n),
+                                                    View<const Real,1>(r0.data(), n)));
     if(r0norm <= 0) return 0;   // the initial guess already solves it
-    const Real rtol_eff = (bnorm > 0) ? rtol * bnorm / r0norm : rtol;
+    const Real rtol_eff = (bnorm > 0) ? Real(rtol * bnorm / r0norm) : rtol;
 
     const int iters = AM.gmres(View<const Real,1>(r0.data(), n),
                                View<Real,1>(u.data(), n),

@@ -90,8 +90,6 @@ public:
 
     void Adotx(View<const Real,1> x, View<Real,1> y) const override;
 
-    Real parallel_dot(View<const Real,1> x, View<const Real,1> y) const override;
-
 private:
     const SpMatOpBase *A_;
     PreconditionerBase *M_;

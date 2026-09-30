@@ -180,11 +180,6 @@ public:
 
     void Adotx(View<const Real,1> x, View<Real,1> y) const override;
 
-    // the inner block's rank weights: the constrained dofs are still shared dofs
-    Real parallel_dot(View<const Real,1> x, View<const Real,1> y) const override {
-        return inner_->parallel_dot(x, y);
-    }
-
 private:
     const SpMatOpBase *inner_;
     BCManager *bc_;
