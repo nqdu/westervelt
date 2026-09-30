@@ -529,6 +529,7 @@ initialize(int nspec_in)
     elem_mat_id.resize(nelmnts,-1);
     eparts.resize(nelmnts);
     is_abs.resize(nelmnts);
+    is_inf_elem.assign(nelmnts, 0);
     is_abs_xmax.resize(nelmnts);
     is_abs_xmin.resize(nelmnts);
     is_abs_ymax.resize(nelmnts);

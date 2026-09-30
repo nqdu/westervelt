@@ -50,6 +50,7 @@ namespace WaveSem3D {
  */
 struct ModelSource {
     bool inlined = false;
+    bool radial = false; //!< a 1-D radial profile (interpolated in r, not xyz)
     std::string path;   //!< file path, when !inlined
     std::string text;   //!< expanded tomography-format content, when inlined
     std::string spec;   //!< the raw config string, for error/log messages
@@ -60,8 +61,10 @@ struct ModelSource {
      * Selected by the config's `type` key, which is required, so the form is
      * stated rather than guessed. AUTO is still available for entries that
      * would rather be inferred: it falls back to looks_like_property_string().
+     * GRAVITY marks a gravity-only (vacuum) region: those elements have no
+     * material model at all, so no file or property string is read or needed.
      */
-    enum class Kind { AUTO, TOMO, STRING };
+    enum class Kind { AUTO, TOMO, STRING, GRAVITY, RADIAL };
 
     /**
      * @brief Which key a source is being built for.
@@ -92,10 +95,15 @@ struct ModelSource {
         if (k == "str" || k == "string" || k == "const" || k == "constant" ||
             k == "property" || k == "props")
             return Kind::STRING;
+        if (k == "gravity" || k == "gr" || k == "vacuum")
+            return Kind::GRAVITY;
+        if (k == "1d" || k == "radial" || k == "profile" || k == "r")
+            return Kind::RADIAL;
 
         throw std::runtime_error(
             "ModelSource error: unknown type '" + s + "'. Expected \"tomo\" "
-            "(a tomography file), \"str\" (an inline property string), or \"auto\" "
+            "(a tomography file), \"str\" (an inline property string), "
+            "\"gravity\" (a vacuum gravity region, no model), or \"auto\" "
             "(decide from the entry itself).");
     }
 
@@ -272,6 +280,15 @@ struct ModelSource {
         switch (kind) {
             case Kind::TOMO:   return from_file(data_dir + "/" + s);
             case Kind::STRING: return from_property_string(s, role);
+            case Kind::GRAVITY:
+                throw std::runtime_error(
+                    "ModelSource error: a gravity (vacuum) region has no model; "
+                    "remove the 'fileorstr' entry or drop type \"gravity\".");
+            case Kind::RADIAL: {
+                ModelSource m = from_file(data_dir + "/" + s);
+                m.radial = true;
+                return m;
+            }
             case Kind::AUTO:
             default:
                 if (looks_like_property_string(s)) return from_property_string(s, role);

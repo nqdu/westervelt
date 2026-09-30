@@ -167,6 +167,23 @@ void MaterialFluid::write_gll() const
 }
 
 /**
+ * @brief The gravity (vacuum) material stores nothing: no HDF5 group is written.
+ */
+void MaterialGravity::
+write_gll() const
+{
+}
+
+/**
+ * @brief The gravity (vacuum) material stores nothing: nothing to read.
+ */
+void MaterialGravity::read_gll()
+{
+    // rho = 0 by construction; there is no stored group and no data.
+    nelmnts = 0;
+}
+
+/**
  * @brief Write GLL-type heat material to the HDF5 database (default IO::DATABASE_FILE).
  *        Heat covers the whole domain, so nelmnts here is nelmnts_all.
  */
@@ -588,6 +605,12 @@ read()
             case static_cast<int>(MaterialType::POROUS):
                 {
                     // porous material not implemented yet
+                }
+                break;
+            case static_cast<int>(MaterialType::GRAVITY):
+                {
+                    auto mat = std::make_unique<MaterialGravity>();
+                    this -> add_material(std::move(mat));
                 }
                 break;
             default:

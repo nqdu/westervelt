@@ -118,6 +118,14 @@ to_device()
 }
 
 /**
+ * @brief the gravity (vacuum) material stores nothing to transfer.
+ */
+void MaterialGravity ::
+to_device()
+{
+}
+
+/**
  * @brief copy heat material data to device
  */
 void MaterialHeat ::

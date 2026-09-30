@@ -176,6 +176,30 @@ public:
     void compute_att_model();
 };
 
+// Gravity-only (vacuum) material.
+//
+// This MATERIAL is only the exterior/vacuum region: it stores NOTHING (no
+// arrays, no HDF5 group), its density is zero and other properties are NaN. It
+// is an exclusive per-element type so the element loops can visit the exterior,
+// but note that the gravity PHYSICS (the potential and its Poisson operator) is
+// solved over ALL element types, not just this batch.
+struct MaterialGravity : public MaterialBase {
+public:
+    MaterialGravity() : MaterialBase(MaterialType::GRAVITY) {}
+
+    void initialize(int nelmnts_in);
+
+    // overloaded virtual functions
+    virtual void read_gll() override;
+    virtual void write_gll() const override;
+    virtual void to_device() override;
+    virtual std::map<std::string, double> get_info(bool disp) const override;
+    virtual void assemble_global_properties(int elem_offset,const std::string &name,
+       Real *__restrict glob_data) override;
+
+    virtual void rescale(bool to_nodim = true) override;
+};
+
 // Heat conduction properties.
 //
 // Unlike the mechanical materials, heat owns no elements: the heat operator is

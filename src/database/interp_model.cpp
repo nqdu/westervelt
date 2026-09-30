@@ -820,4 +820,106 @@ interp_heat_from_external_file(
     interp_heat_model(filename, mesh, *heat_, interp_me);
 }
 
+/**
+ * @brief Interpolate a 1-D radial profile onto elements, in radius.
+ *
+ * File format: one row per sample, whitespace separated "r rho vp vs", radii
+ * increasing (comments '#' and blank lines ignored). Ignoring r, the model is
+ * isotropic: SOLID gets mu = rho vs^2 and kappa = rho vp^2 - 4/3 mu, FLUID gets
+ * kappa = rho vp^2 (vs is read but ignored). Values outside the tabulated radius
+ * range are clamped to the nearest sample. Radii are physical; the mesh
+ * globcoord is nondimensional, so it is converted with mesh.SCALE_LENGTH.
+ */
+void MaterialDatabase::
+interp_radial_from_file(
+    const Mesh &mesh,
+    const ModelSource &src,
+    const bool* interp_me,
+    int physics_type)
+{
+    using namespace constants;
+    const int myrank = mpi::rank();
+
+    // read the profile on rank 0, then broadcast
+    int n = 0;
+    std::vector<double> rr, rho, vp, vs;
+    if(myrank == 0) {
+        std::ifstream fio(src.path);
+        if(!fio.is_open()) {
+            throw std::runtime_error("interp_radial_from_file: cannot open " + src.path);
+        }
+        std::string line;
+        while(std::getline(fio, line)) {
+            const size_t ic = line.find('#');
+            if(ic != std::string::npos) line.erase(ic);
+            std::istringstream iss(line);
+            double r, d, p, s;
+            if(!(iss >> r >> d >> p >> s)) continue;
+            rr.push_back(r); rho.push_back(d); vp.push_back(p); vs.push_back(s);
+        }
+        n = static_cast<int>(rr.size());
+        if(n < 2) {
+            throw std::runtime_error("interp_radial_from_file: " + src.path +
+                                     " needs at least two rows 'r rho vp vs'");
+        }
+        fmt::print("\ninterpolating 1-D radial model: {} ({} samples, r = {:.1f} .. {:.1f})\n",
+                   src.path, n, rr.front(), rr.back());
+    }
+    mpi::bcast(&n, 1, 0);
+    if(myrank != 0) { rr.resize(n); rho.resize(n); vp.resize(n); vs.resize(n); }
+    mpi::bcast(rr.data(), n, 0);
+    mpi::bcast(rho.data(), n, 0);
+    mpi::bcast(vp.data(), n, 0);
+    mpi::bcast(vs.data(), n, 0);
+
+    // find the bracketing sample and interpolate linearly
+    auto interp = [&](const std::vector<double> &v, double r) -> double {
+        if(r <= rr.front()) return v.front();
+        if(r >= rr.back()) return v.back();
+        int hi = static_cast<int>(std::upper_bound(rr.begin(), rr.end(), r) - rr.begin());
+        int lo = hi - 1;
+        double t = (r - rr[lo]) / (rr[hi] - rr[lo]);
+        return v[lo] * (1.0 - t) + v[hi] * t;
+    };
+
+    const int offset = mesh.elem_offset[physics_type];
+    for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+        if(interp_me[ielem] == false) continue;
+        const int il = ielem - offset;
+        for(int q = 0; q < NGLLEM; q ++) {
+            const int inode = mesh.conn(ielem, q);
+            const double x = mesh.globcoord(inode,0);
+            const double y = mesh.globcoord(inode,1);
+            const double z = mesh.globcoord(inode,2);
+            const double r = mesh.SCALE_LENGTH * std::sqrt(x*x + y*y + z*z);
+
+            const double d = interp(rho, r);
+            const double p = interp(vp, r);
+            const double s = interp(vs, r);
+
+            if(physics_type == static_cast<int>(MaterialType::FLUID)) {
+                auto *mat = static_cast<MaterialFluid*>(get(MaterialType::FLUID));
+                mat->xrho(il,q) = d;
+                mat->xkappa(il,q) = d * p * p;
+            }
+            else if(physics_type == static_cast<int>(MaterialType::SOLID)) {
+                auto *mat = static_cast<MaterialSolid*>(get(MaterialType::SOLID));
+                mat->xrho(il,q) = d;
+                const double dmu = d * s * s;
+                const double dkappa = d * p * p - 4.0 / 3.0 * dmu;
+                if(mat->ANISOTROPY) {
+                    double mu = dmu, kappa = dkappa;
+                    Real c21[21];
+                    voigt_model(c21, kappa, mu, false);
+                    for(int i = 0; i < 21; i ++) mat->xcij(il,i,q) = c21[i];
+                }
+                else {
+                    mat->xmu(il,q) = dmu;
+                    mat->xkappa(il,q) = dkappa;
+                }
+            }
+        }
+    }
+}
+
 } // namespace WaveSem3D

@@ -351,7 +351,25 @@ build(
     std::map<int,ModelSource> tomo_files;
     std::map<int,ModelSource> heat_files;   //!< only for tags carrying a `heat` key
     std::map<int,int> tomo_intp_flags;
+    std::set<int> radial_tags; // tags whose model is a 1-D radial profile
     bool att = true, aniso = true;
+
+    // Physics type of every tag, reduced across ranks: a rank owning no element
+    // of a tag cannot see its type locally, but the collective interpolation
+    // loops below must agree on which tags carry a model and which are gravity
+    // (vacuum) regions. -1 marks a tag with no local element anywhere.
+    std::vector<int> tag_type(nmat_ids, -1), tag_type_all(nmat_ids, -1);
+    for(int i = 0; i < nmat_ids; i ++) {
+        const int mat_id = mesh.mat_id_list[i];
+        for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
+            if(mesh.elem_mat_id[ielem] == mat_id) {
+                tag_type[i] = mesh.elem_mat_type[ielem];
+                break;
+            }
+        }
+    }
+    mpi::allreduce(tag_type.data(), tag_type_all.data(), nmat_ids, MPI_MAX);
+
     for(int i = 0; i < nmat_ids; i ++) {
         int mat_id = mesh.mat_id_list[i];
 
@@ -361,26 +379,61 @@ build(
         // ModelSource tells the two apart and presents both as the same
         // tomography-format stream. The required `type` key says which form
         // the entry is: "tomo", "str", or "auto" to infer it from the entry.
+        //
+        // A gravity (vacuum) tag is the exception: it has no model at all, so
+        // its entry states type "gravity" and carries no `fileorstr`. Its
+        // density is zero by construction (MaterialGravity).
+        const bool is_gravity =
+            (tag_type_all[i] == static_cast<int>(MaterialType::GRAVITY));
         bool has_file = false;
         ModelSource src;
         for(const auto &item : node) {
             int tag = item["tag"].as<int>();
             if(tag == mat_id) {
-                if(!item["fileorstr"]) {
-                    throw std::runtime_error(
-                        "MaterialDatabase::build error: materials.domain entry for tag " +
-                        std::to_string(mat_id) + " has no 'fileorstr' key (it was renamed "
-                        "from 'filename'; it now accepts a path OR a property string).");
-                }
                 if(!item["type"]) {
                     throw std::runtime_error(
                         "MaterialDatabase::build error: materials.domain entry for tag " +
                         std::to_string(mat_id) + " has no 'type' key. It is required: "
                         "use \"tomo\" for a tomography file, \"str\" for a property "
-                        "string, or \"auto\" to decide from the entry itself.");
+                        "string, \"gravity\" for a vacuum gravity region, or \"auto\" "
+                        "to decide from the entry itself.");
                 }
                 try {
                     const auto kind = ModelSource::parse_kind(item["type"].as<std::string>());
+
+                    // gravity regions carry no model; keep them out of the
+                    // attenuation/anisotropy flags and of tomo_files entirely
+                    if(kind == ModelSource::Kind::GRAVITY) {
+                        if(!is_gravity) {
+                            throw std::runtime_error(
+                                "type \"gravity\" but the mesh material assigned to tag " +
+                                std::to_string(mat_id) + " is not a gravity material "
+                                "(check mesh.yaml materials[] and domain[]).");
+                        }
+                        if(item["fileorstr"]) {
+                            throw std::runtime_error(
+                                "a gravity (vacuum) region has no material model, so its "
+                                "entry must not carry a 'fileorstr' key.");
+                        }
+                        if(item["heat"]) {
+                            throw std::runtime_error(
+                                "a gravity (vacuum) region cannot carry a 'heat' model.");
+                        }
+                        has_file = true;
+                        break;
+                    }
+                    if(is_gravity) {
+                        throw std::runtime_error(
+                            "the mesh material assigned to tag " + std::to_string(mat_id) +
+                            " is gravity, so its domain entry must have type \"gravity\" "
+                            "and no 'fileorstr'.");
+                    }
+
+                    if(!item["fileorstr"]) {
+                        throw std::runtime_error(
+                            "materials.domain entry has no 'fileorstr' key (it was renamed "
+                            "from 'filename'; it now accepts a path OR a property string).");
+                    }
                     src = ModelSource::from_config(item["fileorstr"].as<std::string>(),
                                                    IO::DATA_DIR, kind);
 
@@ -420,7 +473,22 @@ build(
         if(!has_file) {
             throw std::runtime_error("MaterialDatabase::build error: material id " + std::to_string(mat_id) + " not found in config file.");
         }
+
+        // gravity tags have no model: nothing to interpolate, nothing to check
+        if(is_gravity) {
+            continue;
+        }
+
         tomo_files[mat_id] = src;
+
+        // A 1-D radial model is isotropic and carries no attenuation; its
+        // physics type (from the mesh) picks the target material later.
+        if(src.radial) {
+            att = false;
+            aniso = false;
+            radial_tags.insert(mat_id);
+            continue;
+        }
 
         // check the model
         bool att1, aniso1;
@@ -478,7 +546,16 @@ build(
             case static_cast<int>(MaterialType::POROUS):
                 throw std::runtime_error("MaterialDatabase::build error: POROUS material not implemented yet.");
                 break;
-            
+
+            case static_cast<int>(MaterialType::GRAVITY):
+                {
+                    int nelmnts_gr = mesh.elem_counts[imat];
+                    auto mat = std::make_unique<MaterialGravity>();
+                    mat->initialize(nelmnts_gr);
+                    this -> add_material(std::move(mat));
+                }
+                break;
+
             default:
                 throw std::runtime_error("MaterialDatabase::build error: unknown material type " + std::to_string(imat));
                 break;
@@ -497,6 +574,11 @@ build(
     // interpolate
     for(int i = 0; i < nmat_ids; i ++) {
         int mat_id = mesh.mat_id_list[i];
+
+        // gravity (vacuum) tags have no model to interpolate
+        if(tag_type_all[i] == static_cast<int>(MaterialType::GRAVITY)) {
+            continue;
+        }
         const ModelSource &filename = tomo_files[mat_id];
 
         // mask elements
@@ -511,11 +593,17 @@ build(
         }
 
         // interpolate
-        this -> interp_from_external_file(
-            mesh,filename,
-            interp_me,
-            tomo_intp_flags[mat_id]
-        );
+        if(radial_tags.count(mat_id) != 0) {
+            this -> interp_radial_from_file(
+                mesh, filename, interp_me, tag_type_all[i]);
+        }
+        else {
+            this -> interp_from_external_file(
+                mesh,filename,
+                interp_me,
+                tomo_intp_flags[mat_id]
+            );
+        }
 
         // free memory
         delete[] interp_me;
@@ -546,21 +634,9 @@ build(
         }
         this -> set_heat_material(std::move(mat_heat));
 
-        // The material type of each tag, reduced across ranks: a rank owning no
-        // element of a tag cannot see its type locally, but the loop below reads
-        // files collectively and so must agree on which tags are selected.
-        std::vector<int> tag_type(nmat_ids, -1), tag_type_all(nmat_ids, -1);
-        for(int i = 0; i < nmat_ids; i ++) {
-            const int mat_id = mesh.mat_id_list[i];
-            for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
-                if(mesh.elem_mat_id[ielem] == mat_id) {
-                    tag_type[i] = mesh.elem_mat_type[ielem];
-                    break;
-                }
-            }
-        }
-        mpi::allreduce(tag_type.data(), tag_type_all.data(), nmat_ids, MPI_MAX);
-
+        // The material type of each tag is already reduced across ranks in
+        // tag_type_all, computed before the model loop, because the model loop
+        // must know which tags are gravity and have no model.
         for(int i = 0; i < nmat_ids; i ++) {
             const int mat_id = mesh.mat_id_list[i];
             const int itype = tag_type_all[i];

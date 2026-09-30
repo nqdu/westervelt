@@ -126,6 +126,16 @@ initialize(int nelmnts_in,bool att,int nsls)
 }
 
 /**
+ * @brief the gravity (vacuum) material stores nothing; only the element count
+ *        is kept so the region can be visited.
+ */
+void MaterialGravity::
+initialize(int nelmnts_in)
+{
+    nelmnts = nelmnts_in;
+}
+
+/**
  * @brief allocate heat material arrays. Heat covers the whole domain, so
  *        nelmnts_in is nelmnts_all.
  */
@@ -406,6 +416,30 @@ rescale(bool to_nodim)
 
     apply_scale(xrho.data_handle(), xrho.size(), scale_rho);
     apply_scale(xkappa.data_handle(), xkappa.size(), scale_modulus);
+}
+
+/**
+ * @brief min/max summary of the gravity (vacuum) material: nothing is stored,
+ *        its density is zero by construction.
+ */
+std::map<std::string, double> MaterialGravity::
+get_info(bool disp) const
+{
+    std::map<std::string, double> info;
+    info["min_rho"] = 0.0;
+    info["max_rho"] = 0.0;
+    if(disp && mpi::rank() == 0) {
+        fmt::print("\nGravity (vacuum) Material: rho = 0 (nothing stored)\n");
+    }
+    return info;
+}
+
+/**
+ * @brief the gravity material has nothing to rescale.
+ */
+void MaterialGravity::
+rescale(bool /*to_nodim*/)
+{
 }
 
 /**
