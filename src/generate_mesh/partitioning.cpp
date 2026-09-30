@@ -1,10 +1,13 @@
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
+#include "share/quadrature/libgrl.hpp"
 
 #include "mesh/MaterialType.hpp"
 
 #include "generate_mesh/MeshParams.hpp"
+
+#include <algorithm>
 #include "generate_mesh/metis_interface.hpp"
 #include "mesh/mesh_utils.hpp"
 
@@ -277,10 +280,14 @@ get_mesh_structrue(Mesh &mesh)
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++){
         int ielemg = ielem_index_global[ielem];
         mesh.is_abs[ielem] = is_abs[ielemg];
+        mesh.is_inf_elem[ielem] = is_inf_elem[ielemg];
         mesh.elem_mat_type[ielem] = elem_mat_type[ielemg];
         mesh.elem_mat_id[ielem] = elem_mat_id[ielemg];
         if(mesh.is_abs[ielem]) nelmnts_abs_loc += 1;
     }
+
+    // the buffer-zone radius is a global property of the mesh, not a partition
+    mesh.inf_inner_radius = inf_inner_radius;
 
     // set material id list
     int nmat_ids = material_types.size();
@@ -317,38 +324,52 @@ get_mesh_structrue(Mesh &mesh)
     std::vector<double> ynodes(mesh.nelmnts * NGLLEM);
     std::vector<double> znodes(mesh.nelmnts * NGLLEM);
     for(int ielem = 0; ielem < mesh.nelmnts; ielem ++) {
-    for(int iz = 0; iz < NGLLZ; iz ++) {
-    for(int iy = 0; iy < NGLLY; iy ++) {
-    for(int ix = 0; ix < NGLLX; ix++) {
-        int igll3 = iz * NGLLX * NGLLY + iy * NGLLX + ix;
-        std::array<double,NDIM> locs;
-        std::array<double,NDIM*NDIM> deriv;
-        std::array<double,NDIM> gll_locs{knots[ix],knots[iy],knots[iz]};
-        double jacol = 0.0;
-        mesh.compute_jacobian(
-            ielem,gll_locs.data(),
-            locs.data(),deriv.data(),
-            jacol
-        );
+        // the radial knots of an infinite element are the GRL ones: its map has a
+        // pole at zeta = 1, which is exactly where the GLL table ends
+        const double *kz = mesh.is_inf_elem[ielem] ? libgrl::knots.data()
+                                                   : libgll::knots.data();
+        for(int iz = 0; iz < NGLLZ; iz ++) {
+        for(int iy = 0; iy < NGLLY; iy ++) {
+        for(int ix = 0; ix < NGLLX; ix++) {
+            int igll3 = iz * NGLLX * NGLLY + iy * NGLLX + ix;
+            std::array<double,NDIM> locs;
+            std::array<double,NDIM*NDIM> deriv;
+            std::array<double,NDIM> gll_locs{knots[ix],knots[iy],kz[iz]};
+            double jacol = 0.0;
+            mesh.compute_jacobian(
+                ielem,gll_locs.data(),
+                locs.data(),deriv.data(),
+                jacol
+            );
 
-        // set values
-  
-        mesh.jacodet(ielem,igll3) = jacol;
-        for(int i = 0; i < NDIM; i++){
-            for(int j = 0; j < NDIM; j++){
-                mesh.jacomat(ielem,i,j,igll3) = deriv[i*NDIM+j];
+            // set values
+    
+            mesh.jacodet(ielem,igll3) = jacol;
+            for(int i = 0; i < NDIM; i++){
+                for(int j = 0; j < NDIM; j++){
+                    mesh.jacomat(ielem,i,j,igll3) = deriv[i*NDIM+j];
+                }
             }
-        }
 
-        // get coordinates
-        xnodes[ielem * NGLLEM + igll3] = locs[0];
-        ynodes[ielem * NGLLEM + igll3] = locs[1];
-        znodes[ielem * NGLLEM + igll3] = locs[2];
-    }}}}
+            // get coordinates
+            xnodes[ielem * NGLLEM + igll3] = locs[0];
+            ynodes[ielem * NGLLEM + igll3] = locs[1];
+            znodes[ielem * NGLLEM + igll3] = locs[2];
+        }}}
+    }
 
-    // get local numbering
+    // Get local numbering. The merge tolerance is derived from the GLOBAL
+    // skeleton bounding box, not from this rank's points: it must be identical
+    // on every rank and independent of the partition, or two ranks can merge the
+    // same neighbourhood differently and leave a crack that no halo check can
+    // see. Taking it from the skeleton also keeps the infinite elements out of
+    // it -- their outermost GLL nodes reach ~40x the skeleton radius and would
+    // otherwise dictate the tolerance for the fine interior nodes.
+    const double skel_extent = std::max({XMAX - XMIN, YMAX - YMIN, ZMAX - ZMIN});
+    const double merge_tol = 1.0e-9 * ((skel_extent > 0.0) ? skel_extent : 1.0);
     int nptstot = get_unique(xnodes.data(),ynodes.data(),znodes.data(),
-                            mesh.conn.data_handle(),mesh.nelmnts * NGLLEM);
+                            mesh.conn.data_handle(),mesh.nelmnts * NGLLEM,
+                            merge_tol);
     get_indirect_connectivity(mesh.conn.data_handle(),mesh.nelmnts,NGLLEM);
     mesh.ndof = nptstot;
     mesh.globcoord = mesh.add<Real>("globcoord",nptstot,NDIM);
