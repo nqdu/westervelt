@@ -18,11 +18,11 @@ NGLLEM = NGLLSF * NGLL
 #: spatial dimensions
 NDIM = 3
 
-#: physics suffixes, indexed by MaterialType (FLUID, SOLID, POROUS)
-PHYSICS_SUFFIX = ("ac", "el", "poro")
+#: physics suffixes, indexed by MaterialType (FLUID, SOLID, POROUS, GRAVITY)
+PHYSICS_SUFFIX = ("ac", "el", "poro", "gr")
 
 #: the spelled-out names, same order
-PHYSICS_NAMES = ("acoustic", "elastic", "poroelastic")
+PHYSICS_NAMES = ("acoustic", "elastic", "poroelastic", "gravity")
 
 
 def physics_id(physics: str) -> int:
