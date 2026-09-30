@@ -1,0 +1,5 @@
+# Central-cube cubed sphere (SPECFEM3D_GLOBE-style), no mesh doubling.
+external: true
+
+grid:
+  scaling_length: 1.0

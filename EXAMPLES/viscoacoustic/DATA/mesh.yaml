@@ -1,0 +1,67 @@
+# ==============================================================================
+# Mesh Geometry & Discretization
+# ==============================================================================
+
+external: false
+
+grid:
+  scaling_length: 1.0
+
+  bounds:
+    x_min: -1500.0
+    x_max:  1500.0
+    y_min: -1500.0
+    y_max:  1500.0
+    z_min: -1500.0
+
+  elements:
+    nx: 40
+    ny: 40
+
+# ==============================================================================
+# Vertical Layering (Interfaces)
+# ==============================================================================
+layers:
+  enable_doubling: false
+
+  list:
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 40
+
+# ==============================================================================
+# Material Definitions
+# ==============================================================================
+materials:
+  - type: 0         # acoustic fluid
+
+# ==============================================================================
+# Domain Partitioning
+# ==============================================================================
+domain:
+  - material_tag: 0
+    index_range:
+      x: [0, 39]
+      y: [0, 39]
+      z: [0, 39]
+
+# ==============================================================================
+# Absorbing Boundary Conditions (PML/Sponge/None)
+# ==============================================================================
+boundaries:
+  abc_type: "None"
+
+  abs_thickness:
+    x: [2, 2]
+    y: [2, 2]
+    z: [2, 2]
+
+physical_groups:
+  discontinuity:
+    enabled: false
+    location:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: false
