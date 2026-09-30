@@ -35,6 +35,7 @@ MaterialScaling read_scaling_from_config()
             if(sc["force"])   s.force   = sc["force"].as<Real>();
             if(sc["cv"])      s.cv      = sc["cv"].as<Real>();
             if(sc["k"])       s.k       = sc["k"].as<Real>();
+            if(sc["G"])       s.G       = sc["G"].as<Real>();
             if(sc["temperature"]) s.temperature = sc["temperature"].as<Real>();
             stale_alpha = static_cast<bool>(sc["alpha_T"]);
         }

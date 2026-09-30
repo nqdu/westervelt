@@ -195,14 +195,27 @@ golub_welsch(const double *alpha, const double *beta, double *xgl, double *wgl, 
 
 
 /**
- * @brief Laguerre function L_{n}(x) = e^{-x/2} * l_n(x)
- * 
- * @param n degree of laguerre polynomail
- * @param x 
+ * @brief Legendre polynomial P_n(x) and its derivative, by the standard
+ *        three-term recurrence
+ *
+ * @param n degree
+ * @param x evaluation point
+ * @param p output P_n(x)
+ * @param dp output P_n'(x)
  */
-static double
-laguerre_func(size_t n, double x) {
-    return std::laguerre(n,x) * std::exp(-x/2.);
+static void
+legendre_and_deriv(size_t n, double x, double &p, double &dp) {
+    if(n == 0) { p = 1.; dp = 0.; return; }
+
+    double p0 = 1., p1 = x;      // P_{k-1}, P_k
+    double dp0 = 0., dp1 = 1.;   // P'_{k-1}, P'_k
+    for(size_t k = 1; k < n; k ++) {
+        double p2  = ((2. * k + 1.) * x * p1 - k * p0) / (k + 1.);
+        double dp2 = dp0 + (2. * k + 1.) * p1;
+        p0 = p1; p1 = p2;
+        dp0 = dp1; dp1 = dp2;
+    }
+    p = p1; dp = dp1;
 }
 
 namespace libgrl {
@@ -219,50 +232,67 @@ std::array<double, NGLL> knots, wgrl;
 std::array<Real,NGLL> wgrl_real;
 
 /**
- * @brief compute gauss radau laguerre knots and weights
- * 
- * @param xgrl output array for knots, shape(length)
+ * @brief compute gauss radau legendre knots and weights on [-1,1]
+ *
+ * The rule has `length` points, the first of which is pinned to the left end
+ * x = -1, and is exact for polynomials up to degree 2*length-2.
+ *
+ * @param xgrl output array for knots, shape(length), ascending with xgrl[0] = -1
  * @param wgrl output array for weights, shape(length)
  * @param length size of xgrl
  */
-void gauss_radau_laguerre(double *xgrl,double *wgrl,size_t length)
+void gauss_radau_legendre(double *xgrl,double *wgrl,size_t length)
 {
     if(length <  2) {
         printf("length should be >= 2\n");
         exit(1);
     }
 
-    // compute golub-welsch for n = length - 1, and then add the end point 0
-    size_t n = length - 1;
-    xgrl[0] = 0.;
-    wgrl[0] = 1. / (n + 1.); // the end point has weight 1/n
-    double *alpha = new double[n];
-    double *beta = new double[n-1];
-    for(size_t i = 0; i < n; i ++) {
-        alpha[i] = 2. * i + 2; 
+    // Legendre recurrence coefficients: alpha_i = 0 and, in the orthonormal
+    // normalisation, beta_i = (i+1) / sqrt((2i+1)(2i+3)); the corresponding
+    // monic coefficient is beta_i^2.
+    const size_t n = length;
+    std::vector<double> alpha(n,0.), beta(n-1,0.);
+    for(size_t i = 0; i + 1 < n; i ++) {
+        beta[i] = (i + 1.) / std::sqrt((2. * i + 1.) * (2. * i + 3.));
+    }
 
-        if(i < n - 1) {
-            double fac = (i + 1.) * (i + 2.);
-            beta[i] = std::sqrt(fac);
+    // Golub's Radau modification: replacing the last diagonal entry by
+    //   alpha_{n-1} = r - beta_{n-2}^2 * p_{n-2}(r) / p_{n-1}(r)
+    // forces the eigenvalue r = -1 into the spectrum of J, where p_k are the
+    // monic Legendre polynomials, obtained from p_{k+1} = x p_k - beta_{k-1}^2 p_{k-1}.
+    const double r = -1.;
+    {
+        double pm1 = 0., pk = 1.; // p_{-1}, p_0
+        for(size_t k = 0; k + 1 < n; k ++) {
+            const double bsq = (k == 0) ? 0. : beta[k-1] * beta[k-1];
+            const double pnext = r * pk - bsq * pm1;
+            pm1 = pk; pk = pnext;
         }
+        // pk = p_{n-1}(r), pm1 = p_{n-2}(r)
+        alpha[n-1] = r - beta[n-2] * beta[n-2] * pm1 / pk;
     }
 
-    // the weight function is w(x) = x * exp(-x), so the zero-th moment is mu0 = \int_0^\infty x * exp(-x) dx = 1
-    double mu0 = 1.;
-    golub_welsch(alpha, beta, xgrl + 1, wgrl + 1, mu0, n);
+    // the weight function is w(x) = 1 on [-1,1], so mu0 = \int_{-1}^{1} dx = 2
+    const double mu0 = 2.;
+    golub_welsch(alpha.data(), beta.data(), xgrl, wgrl, mu0, n);
 
-    // we don't believe the weights from golub-welsch are accurate enough, so we recompute the weights using the formula w_i = mu0 / (L'_{n+1}(x_i) * L_n(x_i)) = 1 / ((n + 1) * L_n(x_i)^2)
-    for(size_t i = 1; i < n + 1; i ++) {
-        wgrl[i] = 1. /((n +1.) * std::pow(laguerre_func(n,xgrl[i]),2));
+    // the pinned node is exact by construction, and the weights from
+    // golub-welsch are not accurate enough, so we recompute them from
+    //   w_0 = 2 / n^2 ,  w_i = 1 / [(1 - x_i) P'_{n-1}(x_i)^2]
+    xgrl[0] = r;
+    wgrl[0] = 2. / (double)(n * n);
+    for(size_t i = 1; i < n; i ++) {
+        double p,dp;
+        legendre_and_deriv(n - 1, xgrl[i], p, dp);
+        wgrl[i] = 1. / ((1. - xgrl[i]) * dp * dp);
     }
-    delete[] alpha;
-    delete[] beta;
 }
 
 void initialize()
 {
     // compute GRL nodes and weights
-    gauss_radau_laguerre(knots.data(), wgrl.data(), NGLL);
+    gauss_radau_legendre(knots.data(), wgrl.data(), NGLL);
 
     // wgll in Real precision
     for(int i = 0; i < NGLL; i ++) {
@@ -279,13 +309,13 @@ void initialize()
         }
     }
 
-    using libgll::wgll_real;
+    using libgll::wgll;
 
     // ND factor
     for(int igll = 0; igll < NGLLEM; igll ++) {
         int k = igll / NGLLSF, ij = igll % NGLLSF;
         int j = ij / NGLL, i = ij % NGLL;
-        wgrl_elem[igll] = wgll_real[i] * wgll_real[j] * wgrl_real[k];
+        wgrl_elem[igll] = (Real)(wgll[i] * wgll[j] * wgrl[k]);
     }
 
     // copy to device if needed

@@ -63,11 +63,17 @@ inline void to_device() {}
 } // namespace libgll
 
 
+// Geometric map of one element. With is_inf = true the third reference
+// coordinate is the radial coordinate of a mapped infinite element: that
+// direction always has exactly two control nodes, whatever NCTRL is, namely the
+// inner and outer skeleton planes, read as the points at zeta = -1 and zeta = 0;
+// zeta -> 1 is r = infinity. See jacobians.cpp.
 void compute_jacobian_one_element(
     const double *skelcoord,
     const double *gll_loc,
     double *loc, double *deriv,
-    double &jaco_loc
+    double &jaco_loc,
+    bool is_inf = false
 );
 
 void compute_jacobian_one_element_2or3(

@@ -19,6 +19,9 @@ struct MaterialScaling {
     Real temperature = 1;   // temperature scale Theta, K (1 => theta is in K)
     Real k           = 1;   // extra multiplier on the *derived* conductivity
                             // scale, see heat_scales() -- not W/m/K
+    Real G           = 6.67430e-11; // Newton's constant, m^3/kg/s^2, physical
+                            // (nondimensionalized by the gravity solver with
+                            // G' = G rho*^2 L^2 / M*)
 };
 
 // Load the [scaling] block from config.yaml. A missing file or missing key
