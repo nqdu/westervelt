@@ -179,6 +179,11 @@ void add_forward_source_gpu(View<Real,2> field,
 
     const int total = nevts * ncomp * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (grid <= 0) return;
+
     add_forward_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, evts_elemnts, evts_terms, stf_func,
         t, t0, dt, nt, nevts, ncomp);
@@ -205,6 +210,11 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
 
     const int total = nevts * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (grid <= 0) return;
+
     add_forward_source_visco_ac_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
         scale_kappa, Dfactor_k, t, t0, dt, nt, nevts, nsls);
@@ -227,6 +237,11 @@ void add_adjoint_source_gpu(View<Real,2> field,
 
     const int total = nrecvs * ncomp * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (grid <= 0) return;
+
     add_adjoint_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, recv_elemnts, recv_terms, stf_adj,
         t, t0, dt, nt, nrecvs, ncomp);

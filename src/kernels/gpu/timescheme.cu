@@ -174,6 +174,11 @@ void newmark_update_gpu(
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
 
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
+
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
     Real dtover2 = dt * (Real)0.5;
@@ -196,10 +201,16 @@ void newmark_implicit_predict_gpu(
     int n = static_cast<int>(u.size());
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
     const Real cu = dt * dt * ((Real)0.5 - beta);
     const Real cv = dt * ((Real)1.0 - gamma);
+
     newmark_implicit_predict_kernel<<<numBlocks, blockSize, 0, stream>>>(
         dt, cu, cv, u.data_handle(), v.data_handle(), a.data_handle(), n);
 }
@@ -213,10 +224,16 @@ void newmark_implicit_correct_gpu(
     int n = static_cast<int>(u.size());
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
     const Real cu = beta * dt * dt;
     const Real cv = gamma * dt;
+
     newmark_implicit_correct_kernel<<<numBlocks, blockSize, 0, stream>>>(
         cu, cv, u.data_handle(), v.data_handle(), a.data_handle(), n);
 }
@@ -231,6 +248,11 @@ void newmark_implicit_history_gpu(
     int n = static_cast<int>(u.size());
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
     newmark_implicit_history_kernel<<<numBlocks, blockSize, 0, stream>>>(
@@ -248,6 +270,11 @@ void newmark_implicit_advance_gpu(
     int n = static_cast<int>(u.size());
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
     newmark_implicit_advance_kernel<<<numBlocks, blockSize, 0, stream>>>(
@@ -264,6 +291,11 @@ void crank_nicolson_advance_gpu(
     int n = static_cast<int>(y.size());
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 
     crank_nicolson_advance_kernel<<<numBlocks, blockSize, 0, stream>>>(
@@ -301,6 +333,11 @@ void RK_update_gpu(
 
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
 
     auto stream = (gpu::gpuStream_t) gpu::stream_compute;
 

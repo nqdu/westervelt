@@ -160,6 +160,11 @@ void compute_forces_heat_gpu(
     // launch kernel
     const int nthreads = NGLL3PAD;
     const int nblocks = nspec_used;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (nblocks <= 0) return;
+
     compute_forces_heat_kernel<<<nblocks,nthreads,shmem_size,stream>>>(
         temperature, conn, jacodet, jacomat, k_cond,
         libgll::d_hprime.data_handle(), 

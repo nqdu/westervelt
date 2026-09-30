@@ -751,6 +751,11 @@ void compute_displ_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (nspec_used <= 0) return;
+
     compute_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         chi, xrho, jacomat, conn,
         elem_look_up_wd, conn_wd, chi_wd,
@@ -797,6 +802,11 @@ void compute_pml_displ_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (nspec_used <= 0) return;
+
     compute_pml_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         chi, xrho, jacomat, conn, 
         elem_look_up_wd, conn_wd, chi_wd, 
@@ -839,6 +849,11 @@ void compute_internal_force_ac_gpu(
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (nspec_used <= 0) return;
+
     compute_internal_force_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         displ, jacodet, jacomat, conn,
         libgll::d_hprimeT.data_handle(), 

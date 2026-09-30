@@ -9,6 +9,9 @@
 #include <fmt/core.h>
 #include <iostream>
 #include <fstream>
+#include <limits>
+#include <cmath>
+#include <algorithm>
 
 namespace WaveSem3D {
 
@@ -327,6 +330,30 @@ read_external_mesh()
     this -> read_boundary_surfaces_();
     mpi::barrier_all();
 
+    // Derive the infinite-element flags from the outer Dirichlet far-field
+    // surface: every element owning one of its faces is an infinite gravity
+    // element (the outermost radial layer). Absent the surface, no element is
+    // flagged and the mesh is a plain Robin-truncated one.
+    {
+        const auto it_sf = surface_map.find("fixed_gravity");
+        if(it_sf != surface_map.end()) {
+            int nflag = 0;
+            for(const auto &t : it_sf->second) {
+                const int ielem = std::get<0>(t);
+                if(ielem < 0 || ielem >= nelmnts) {
+                    mpi::abort("fixed_gravity surface: element " +
+                               std::to_string(ielem) + " is out of range!\n");
+                }
+                is_inf_elem[ielem] = 1;
+                nflag += 1;
+            }
+            if(myrank == 0) {
+                fmt::print("found {} infinite gravity elements from the "
+                           "fixed_gravity surface\n", nflag);
+            }
+        }
+    }
+
     // read PML flags
     filename = "external_abs.dat";
     if(IO::sys_inquire(filename) == false) {
@@ -406,6 +433,34 @@ read_external_mesh()
     XMIN /= SCALE_LENGTH; XMAX /= SCALE_LENGTH;
     YMIN /= SCALE_LENGTH; YMAX /= SCALE_LENGTH;
     ZMIN /= SCALE_LENGTH; ZMAX /= SCALE_LENGTH;
+
+    // Buffer-zone radius R_in: the inner face of the infinite layer, which is
+    // the smallest skeleton radius the flagged elements touch. The infinite
+    // radial map r(zeta) = 2 R_in / (1 - zeta) is anchored on it, so it is
+    // stored in the same scaled units as the skeleton. Reduced over all ranks
+    // because the surface is only read where its elements live.
+    inf_inner_radius = 0.0;
+    {
+        double r_in_loc = std::numeric_limits<double>::max();
+        for(int ielem = 0; ielem < nelmnts; ielem ++) {
+            if(is_inf_elem[ielem] == 0) continue;
+            for(int ictrl = 0; ictrl < constants::NCTRLEM; ictrl ++) {
+                const double r = std::sqrt(xmesh(ielem,ictrl)*xmesh(ielem,ictrl) +
+                                           ymesh(ielem,ictrl)*ymesh(ielem,ictrl) +
+                                           zmesh(ielem,ictrl)*zmesh(ielem,ictrl));
+                r_in_loc = std::min(r_in_loc, r);
+            }
+        }
+        mpi::min_all(&r_in_loc, &inf_inner_radius, 1);
+        if(inf_inner_radius == std::numeric_limits<double>::max()) {
+            inf_inner_radius = 0.0; // no infinite elements anywhere
+        }
+        else if(myrank == 0) {
+            fmt::print("infinite layer: buffer-zone radius R_in = {:.6g} "
+                       "(scaled), r(zeta) = 2 R_in / (1 - zeta)\n",
+                       inf_inner_radius);
+        }
+    }
 }
 
 } // namespace WaveSem3D

@@ -112,6 +112,12 @@ Real get_field_abs_max_gpu(View<const Real,1> f)
 
     int n = f.size();
 
+    // a rank can legitimately hold no dofs of this field (e.g. no fluid, so the
+    // acoustic ndof is 0). max over an empty set is 0, and launching with
+    // gridDim.x == 0 would be an invalid configuration whose sticky error
+    // surfaces in the NEXT unrelated CUDA call.
+    if (n <= 0) { cudaFree(d_result); return 0; }
+
     int blockSize = 256;
     int numBlocks = (n + blockSize - 1) / blockSize;
     reduceAbsMax<<<numBlocks, blockSize, 0, stream>>>(f.data_handle(), n, d_result);
@@ -134,6 +140,11 @@ void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
     cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
 
     // launch kernel
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
+
     apply_massinv_kernel<<<numBlocks, blockSize, 0, stream>>>(
         force.data_handle(), rmassinv.data_handle(), n
     );  
@@ -162,6 +173,11 @@ void fill_abs_buffer_gpu(
     int ncomp = f0.extent(1);
     int npts_inner = field_abs_inner.extent(0);
     int numBlocks = (npts_inner * ncomp + blockSize - 1) / blockSize;
+
+    // a rank can legitimately hold no work of this kind (no fluid elements, no
+    // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
+    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    if (numBlocks <= 0) return;
 
     fill_abs_buffer_kernel<<<numBlocks, blockSize, 0, stream>>>(
         f0, f1, f2, field_abs_inner, ipt_start, elem_offset, node_ids, conn, write

@@ -105,6 +105,7 @@ void Mesh::to_device()
         d_conn = conn;
         d_jacomat = jacomat;
         d_jacodet = jacodet;
+        d_is_inf_elem = View<uint8_t,1>(is_inf_elem.data(), nelmnts);
     }
     else {
         // allocate device memory for mesh data
@@ -114,11 +115,13 @@ void Mesh::to_device()
         d_conn = pool_.addDevice<int>("conn", nelmnts, N);
         d_jacomat = pool_.addDevice<Real>("jacomat", nelmnts, constants::NDIM, constants::NDIM, N);
         d_jacodet = pool_.addDevice<Real>("jacodet", nelmnts, N);
+        d_is_inf_elem = pool_.addDevice<uint8_t>("is_inf_elem", nelmnts);
 
         // copy data to device
         detail::deep_copy2D(d_conn, conn);
         detail::deep_copy2D(d_jacomat, jacomat);
         detail::deep_copy2D(d_jacodet, jacodet);
+        detail::deep_copy(d_is_inf_elem, View<const uint8_t,1>(is_inf_elem.data(), nelmnts));
     }
 
     // copy boudary faces, boundary nodes and coupling faces to device

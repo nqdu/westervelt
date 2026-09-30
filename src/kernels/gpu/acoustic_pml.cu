@@ -311,6 +311,7 @@ void compute_pml_force_ac_gpu(
     // launch kernel
     dim3 grid(nspec_used);
     dim3 block(NGLL3PAD);
+
     compute_pml_force_ac_gpu_kernel<<<grid, block, shmem_bytes, stream>>>(
         pml_time_coef, 
         Rsum, Rtrans, 

@@ -918,6 +918,11 @@ void compute_boundary_kernels_el_gpu(
     // launch a kernel with nfaces * NGLLSF threads, where each thread handles one face and one GLL point.
     int threads_per_block = 256;
     int num_blocks = (nfaces * NGLLSF + threads_per_block - 1) / threads_per_block;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (num_blocks <= 0) return;
+
     compute_bdry_kl_el_impl<<<num_blocks, threads_per_block, 0, stream>>>(
         nfaces1, nfaces2, nfaces,
         faces1, faces2,
@@ -1005,6 +1010,11 @@ void compute_boundary_kernels_coupling_gpu(
     // launch nfaces * NGLLSF threads, one per face and surface GLL point.
     int threads_per_block = 256;
     int num_blocks = (nfaces * NGLLSF + threads_per_block - 1) / threads_per_block;
+    // a rank can legitimately hold no work of this kind (no source, no receivers,
+    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
+    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    if (num_blocks <= 0) return;
+
     compute_bdry_kl_coupling_impl<<<num_blocks, threads_per_block, 0, stream>>>(
         nfaces,
         faces_ac, faces_el,

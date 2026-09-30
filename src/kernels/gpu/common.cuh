@@ -25,6 +25,7 @@ inline unsigned int grid_size(int n, int block = WAVESEM_BLOCK)
 }
 
 } // namespace gpu
+
 } // namespace WaveSem3D
 
 #endif
