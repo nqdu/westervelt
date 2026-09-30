@@ -13,6 +13,11 @@ add_executable(unit_jacobian unit_tests/jacobian.cpp)
 target_link_libraries(unit_jacobian shared fmt GTest::gtest_main)
 add_test(NAME unit_jacobian COMMAND unit_jacobian)
 
+# unit_get_unique : coincident-point merge used by the mesher (header-only)
+add_executable(unit_get_unique unit_tests/get_unique.cpp)
+target_link_libraries(unit_get_unique shared fmt GTest::gtest_main)
+add_test(NAME unit_get_unique COMMAND unit_get_unique)
+
 # unit_locate_points : mesh point-location (needs MPI)
 add_executable(unit_locate_points unit_tests/locate_points.cpp)
 target_link_libraries(unit_locate_points mesh shared GTest::gtest_main ${MPI_C_LIBRARIES})
@@ -58,6 +63,11 @@ add_executable(unit_heat_solver unit_tests/heat_solver.cpp)
 target_link_libraries(unit_heat_solver solver kernels database mesh shared
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} fmt GTest::gtest)
 add_test(NAME unit_heat_solver COMMAND unit_heat_solver)
+
+# unit_gravity_poisson : gravity kernels of Elasto_Gravity.pdf Eq. (118)
+add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
+target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)
+add_test(NAME unit_gravity_poisson COMMAND unit_gravity_poisson)
 
 # unit_thermoelastic : TASI coupling operators of heat.pdf (24)
 add_executable(unit_thermoelastic unit_tests/thermoelastic.cpp)

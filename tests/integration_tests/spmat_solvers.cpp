@@ -34,6 +34,31 @@ struct DenseOp : SpMatOpBase {
     }
 };
 
+// Operator carrying non-trivial assembly weights, i.e. what a real operator has
+// once inv_count_ is set from the node multiplicity.
+struct WeightedOp : DenseOp {
+    std::vector<Real> w;
+    WeightedOp(int n, std::vector<Real> a, std::vector<Real> wi)
+        : DenseOp(n, std::move(a), true), w(std::move(wi)) {
+        inv_count_ = View<Real,1>(w.data(), n);
+    }
+};
+
+// Minimal stand-in for RightPreconditionedOp / SpMatOpConstrainedBlock: forwards
+// the matrix action and owns no weights of its own, so it must borrow them.
+struct WrapOp : SpMatOpBase {
+    const SpMatOpBase *inner_;
+    explicit WrapOp(const SpMatOpBase *inner) : inner_(inner) {
+        nrows = inner->nrows;
+        ncols = inner->ncols;
+        is_symmetric_ = inner->is_symmetric();
+        borrow_weights(inner_);
+    }
+    virtual void Adotx(View<const Real,1> x, View<Real,1> y) const override {
+        inner_->Adotx(x, y);
+    }
+};
+
 // relative residual ||b - A x|| / ||b||
 Real rel_residual(const DenseOp& op, const std::vector<Real>& b, std::vector<Real>& x) {
     const int n = op.nrows;
@@ -149,6 +174,44 @@ TEST(SpMatSolvers, ParallelDotMatchesReference) {
     const Real got = op.parallel_dot(View<const Real,1>(x.data(), n),
                                      View<const Real,1>(y.data(), n));
     EXPECT_NEAR(got, (Real)ref, 1e-4 * (std::abs((Real)ref) + 1));
+}
+
+// A wrapper owns no inv_count_ of its own. Before parallel_dot was made
+// non-virtual the wrappers forwarded the call; now they borrow the weights, and
+// weights() must walk the chain so a wrapper AROUND a wrapper still reaches the
+// leaf. Getting this wrong is silent at one rank -- the weights are all 1 there
+// -- and gives a wrongly double-counted inner product in parallel, so the test
+// uses weights that are deliberately not 1.
+TEST(SpMatSolvers, WrapperBorrowsTheInnerOperatorsWeights)
+{
+    const int n = 32;
+    std::vector<Real> w(n);
+    for(int i = 0; i < n; ++i) w[i] = (Real)(1.0 / (1.0 + (i % 3)));   // 1, 1/2, 1/3
+
+    WeightedOp inner(n, spd_matrix(n), w);
+    WrapOp wrap(&inner);
+    WrapOp wrap2(&wrap);          // wrapper around a wrapper
+
+    std::vector<Real> x(n), y(n);
+    double weighted = 0.0, plain = 0.0;
+    for(int i = 0; i < n; ++i) {
+        x[i] = (Real)(0.5*i - 3.0);
+        y[i] = (Real)std::cos(0.2*i);
+        weighted += (double)x[i]*y[i]*w[i];
+        plain    += (double)x[i]*y[i];
+    }
+    const View<const Real,1> xv(x.data(), n), yv(y.data(), n);
+
+    // the weights must actually matter, or the test proves nothing
+    ASSERT_GT(std::abs(weighted - plain), 1e-3 * std::abs(plain));
+
+    const double tol = 1e-4 * (std::abs(weighted) + 1);
+    EXPECT_NEAR(inner.parallel_dot(xv, yv), weighted, tol);
+    EXPECT_NEAR(wrap.parallel_dot(xv, yv),  weighted, tol) << "wrapper lost the weights";
+    EXPECT_NEAR(wrap2.parallel_dot(xv, yv), weighted, tol) << "weights() is not transitive";
+
+    EXPECT_EQ(wrap.weights().data_handle(),  inner.weights().data_handle());
+    EXPECT_EQ(wrap2.weights().data_handle(), inner.weights().data_handle());
 }
 
 int main(int argc, char** argv) {

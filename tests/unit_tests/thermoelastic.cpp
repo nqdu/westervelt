@@ -30,9 +30,9 @@ struct OneElement {
     explicit OneElement(Real s = 1.0)
         : conn_v(NGLLEM), jacodet_v(NGLLEM), jacomat_v(NDIM*NDIM*NGLLEM, 0.0)
     {
-        const Real A[NDIM][NDIM] = {{ 1.00 * s,  0.30 * s,  0.10 * s},
-                                    { 0.00 * s,  0.80 * s,  0.25 * s},
-                                    { 0.15 * s,  0.00 * s,  1.20 * s}};
+        const Real A[NDIM][NDIM] = {{ Real(1.00) * s, Real(0.30) * s, Real(0.10) * s},
+                                    { Real(0.00) * s, Real(0.80) * s, Real(0.25) * s},
+                                    { Real(0.15) * s, Real(0.00) * s, Real(1.20) * s}};
 
         const Real det = A[0][0]*(A[1][1]*A[2][2] - A[1][2]*A[2][1])
                        - A[0][1]*(A[1][0]*A[2][2] - A[1][2]*A[2][0])
