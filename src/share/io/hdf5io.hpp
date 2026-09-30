@@ -168,8 +168,17 @@ public:
     
 
     // inquiry functions
+    // NOTE: inquire_var RETURNS AN OPEN DATASET, which the caller must close.
+    // get_var does; a caller that only wants to know whether a dataset exists
+    // should use has_var below, which closes it. Leaking the handle keeps the
+    // file open, and the next H5Fcreate on it fails with "unable to truncate a
+    // file which is already open" -- which is what xcube2sph hit.
     hid_t inquire_var(const std::string &dataname,
                      std::vector<hsize_t> &dims) const;
+
+    /// does this dataset exist? fills `dims` if it does, and closes the handle
+    bool has_var(const std::string &dataname,
+                 std::vector<hsize_t> &dims) const;
     void inquire_grp(const std::string &groupname,
                      std::vector<std::string> &obj_names) const;
 

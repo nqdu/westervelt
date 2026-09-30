@@ -1,14 +1,14 @@
 import numpy as np
 
 
-def holland_radius_km(x_km, y_km, t_s, v_ms=10.0):
+def holland_radius_km(x_km, y_km, t_s, v_ms=10.0, x0_km=0.0, y0_km=0.0):
     """
     Compute radial distance r (km) from the moving storm center.
 
     The storm center moves along the x direction:
 
-        x_c(t) = v * t
-        y_c(t) = 0
+        x_c(t) = x0 + v * t
+        y_c(t) = y0
 
     Parameters
     ----------
@@ -24,6 +24,10 @@ def holland_radius_km(x_km, y_km, t_s, v_ms=10.0):
         v_ms > 0 : move toward +x
         v_ms < 0 : move toward -x
 
+    x0_km, y0_km : float
+        Position of the storm center at t = 0, in km. Defaults to the origin,
+        so leaving them out reproduces the original behaviour.
+
     Returns
     -------
     r_km : float or ndarray
@@ -32,8 +36,8 @@ def holland_radius_km(x_km, y_km, t_s, v_ms=10.0):
 
     v_km_s = v_ms / 1000.0
 
-    x_center_km = v_km_s * t_s
-    y_center_km = 0.0
+    x_center_km = x0_km + v_km_s * t_s
+    y_center_km = y0_km
 
     r_km = np.hypot(
         x_km - x_center_km,
@@ -55,6 +59,8 @@ def micro_seis_hpa(
     v_ms=-10.0,
     r_min_km=1e-6,
     t_grow_s=200.0,
+    x0_km=0.0,
+    y0_km=0.0,
 ):
     """
     Compute the pressure perturbation produced by a growing
@@ -181,7 +187,9 @@ def micro_seis_hpa(
         x_km,
         y_km,
         t_s,
-        v_ms=v_ms
+        v_ms=v_ms,
+        x0_km=x0_km,
+        y0_km=y0_km
     )
 
     # Avoid division by zero at the exact cyclone center.

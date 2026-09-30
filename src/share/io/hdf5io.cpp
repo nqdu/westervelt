@@ -327,6 +327,28 @@ inquire_var(const std::string &dataname,
 }
 
 /**
+ * @brief does `dataname` exist? fills `dims` if so, and closes the handle
+ *
+ * inquire_var hands back an OPEN dataset. A caller that only wants to know
+ * whether the dataset is there would otherwise leak it, and an open object keeps
+ * the whole file open -- so a later H5Fcreate on that path fails with "unable to
+ * truncate a file which is already open".
+ *
+ * In the serial-HDF5 fallback inquire_var returns a valid hid on rank 0 only,
+ * while `dims` is broadcast to everyone; both are handled here.
+ */
+bool HDF5File::
+has_var(const std::string &dataname, std::vector<hsize_t> &dims) const
+{
+    dims.clear();
+    hid_t dset = this->inquire_var(dataname, dims);
+    if(dset >= 0) {
+        H5Dclose(dset);
+    }
+    return !dims.empty();
+}
+
+/**
  * @brief inquire all object names in a group
  * 
  * @param groupname group name

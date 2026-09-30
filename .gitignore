@@ -35,6 +35,8 @@ __pycache__/
 # Build directories
 /build/
 /build_gpu/
+# -DUSE_CURVSYS=ON tree, needed by EXAMPLES/typhoon_sphere
+/build_curv/
 /bin/
 /lib/
 /CMakeFiles/

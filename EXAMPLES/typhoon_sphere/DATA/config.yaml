@@ -1,0 +1,160 @@
+# ==============================================================================
+# typhoon_sphere -- the typhoon_cart model bent onto a sphere by xcube2sph.
+# Identical to EXAMPLES/typhoon_cart/DATA/config.yaml except for the cube2sph
+# block below and the snapshot list.
+# ==============================================================================
+
+materials:
+  domain:
+    - tag: 0
+      fileorstr: "./tomo_files/ocean_prem.xyz"     # PREM sea water + Qkappa
+      type: "tomo"
+    - tag: 1
+      fileorstr: "./tomo_files/crust_prem.xyz"     # PREM rock + Qkappa, Qmu
+      type: "tomo"
+
+  pml:
+    # f0 is the frequency the C-PML profile is tuned for. The load here is the
+    # growth of the cyclone, so its dominant frequency is ~1/(2 t_grow) with
+    # t_grow = 20 s (see ../typhoon_setup.py: STORM).
+    f0: 0.025
+    order: 2
+    k0: 1.0
+    k1: 0.0
+
+  sponge:
+    f0: 0.025
+    order: 2
+
+  attenuation:
+    freq_ref: 1.        # PREM velocities are quoted at 1 Hz
+
+    # Fit the reference SLS model automatically: the absorption band is then
+    # derived from what the mesh resolves, which is the right thing here since
+    # the forcing sits four decades below 1 Hz.
+    user_att: false
+    freq_range: [0.001, 1.]
+    solid:
+      nsls: 5
+    fluid:
+      nsls: 5
+
+# The box above is the CUBE coordinate system; xcube2sph bends it onto a sphere
+# of this radius, centred on (central_lat, central_lon), after xgen_database has
+# interpolated the materials. Requires a -DUSE_CURVSYS=ON build (which also
+# forces the 27-node quadratic elements xcube2sph needs).
+#
+# `enabled` is not read by the solver -- running xcube2sph is what makes the
+# mesh spherical. It is read by the example's own scripts, which use it to place
+# the receivers and to invert the map when writing the boundary fields.
+cube2sph:
+  enabled: true
+  central_lat: 22.0          # Philippine Sea, a real typhoon basin
+  central_lon: 125.0
+  radius: 6371.0
+  rot_angle: 0.0
+  i_am_earth: true
+  enable_ellipticity: false
+
+# ==============================================================================
+# Unit Scaling (Nondimensionalization)
+# ==============================================================================
+# All 1: the solver works directly in km, g/cm^3, km/s, s. The natural unit of
+# pressure is then km^2 (g/cm^3) / s^2 = 1 GPa, which is why make_bc_fields.py
+# multiplies the Holland pressure (Pa) by 1e-9.
+scaling:
+  density: 1.
+  modulus: 1.
+  force: 1.0
+  cv: 650
+  k: 3.0
+  G: 6.67430e-11
+
+source:
+  format: "ascii"
+  filename: "source.in"     # zero point sources: the boundary drives everything
+  use_external_stf: false
+  stf_file: "stf.h5"
+
+receivers:
+  format: "ascii"
+  filename: "receivers.in"
+
+# ==============================================================================
+# General Simulation Control
+# ==============================================================================
+simulation:
+  # xgen_database reports "Recommended Time Step 0.0212937 with CFL = 0.5" for
+  # this mesh -- the 2 km-thick land elements at vp = 5.8 km/s are the limit,
+  # not the water. 5000 steps is 100 s, five times the cyclone's growth time.
+  dt: 0.02
+  nstep: 5000
+
+  time_scheme: "Newmark"
+
+  RK:
+    stages: 6
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+    beta: [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+
+  stability_check_interval: 200
+  print_source_time_func: false
+
+  boundary_conditions:
+    # how many steps of the prescribed surface fields to prefetch per transfer.
+    # Purely an I/O device -- it does not enter the BC_FIELD file layout.
+    nt_dump: 20
+    disabled_bcs: []
+
+# ==============================================================================
+# Adjoint / Inversion Settings
+# ==============================================================================
+adjoint:
+  save_state:
+    type: "none"
+    points_per_period: 8
+    kernel_f0: 5.0
+    nt_dump: 10
+
+  adj_sources:
+    filename: "adj_sources.h5"
+
+# ==============================================================================
+# Output: Point Receivers (Seismograms)
+# ==============================================================================
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+
+  fields:
+    displacement: true
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: true          # the hydrophones in the water column
+
+# ==============================================================================
+# Output: Full Field (Snapshots)
+# ==============================================================================
+snapshots:
+  enabled: true
+  save_type: "h5"
+  interval: 400
+  high_resolution: false
+
+  fields: ["displ_z", "displ_norm", "pressure"]
+
+# ==============================================================================
+# Output: Green's Tensor/Functions Database
+# ==============================================================================
+green_db:
+  enabled: false
+  type: "strain"
+
+# =============================================================================
+# Output: File system to work on
+# =============================================================================
+node_local_io:
+  enabled: false
+  path: "/tmp"

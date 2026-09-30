@@ -308,8 +308,11 @@ read()
     // hid only on rank 0 in the serial-HDF5 fallback.
     {
         std::vector<hsize_t> dims;
-        fs.inquire_var("is_inf_elem", dims);
-        if(!dims.empty()) {
+        // has_var, not inquire_var: the latter hands back an OPEN dataset, and
+        // dropping it on the floor here kept mesh.h5 open for the rest of the
+        // run. Harmless in the usual pipeline, but xcube2sph reads the mesh and
+        // then rewrites it, and H5Fcreate refuses to truncate an open file.
+        if(fs.has_var("is_inf_elem", dims)) {
             fs.get_var("is_inf_elem", is_inf_elem.data(), {nelmnts});
             fs.get_attr("inf_inner_radius", &inf_inner_radius, 1);
         }

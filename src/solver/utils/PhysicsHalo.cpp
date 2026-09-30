@@ -49,21 +49,75 @@ build(
     ndim          = ndim_in;
     num_nbrs = num_neighbors_in;
 
-    // get filtered neighbor indices and ptr based on ig2local_in mapping
+    // Store neighbor ranks on host (only ever consumed by host-side MPI calls).
+    nbr_ranks.assign(neighbor_ranks_in,
+                     neighbor_ranks_in + num_nbrs);
+
+    // create MPI communicator with neighbors (for simplicity we use MPI_COMM_WORLD and rely on tags to disambiguate different patterns).
+    // Done before the filtering below, which already needs to talk to the peers.
+    if(comm_ != MPI_COMM_NULL) {
+        MPI_Comm_free(&comm_); // in case build is called multiple times
+    }
+    MPI_Comm_dup(MPI_COMM_WORLD, &comm_);
+
+    // -------------------------------------------------------------
+    // Which entries of the shared-node list are degrees of freedom of THIS
+    // physics on THIS rank.
+    // -------------------------------------------------------------
+    const int ntot = num_nbrs > 0 ? neighbor_ptr_in[num_nbrs] : 0;
+    std::vector<int> keep(ntot);
+    for(int index = 0; index < ntot; index++) {
+        const int ig = neighbor_indices_in[index];
+        // if ig2local_in is null, assume global ids are already local
+        const int inode = ig2local_in ? ig2local_in[ig] : ig;
+        keep[index] = (inode >= 0);
+    }
+
+    // A shared node may carry this physics on only ONE of the two ranks: the
+    // lateral edge of a fluid region (an ocean that stops at a coastline), or a
+    // fluid-solid interface the partition cuts. The rank that has it then
+    // already owns every contribution the other could add, so there is nothing
+    // to exchange for it -- but both sides have to agree on that, otherwise they
+    // filter different subsets, pack different numbers of values into the same
+    // CSR slots and the exchange desyncs. Intersect the two masks.
+    //
+    // Entry `index` denotes the same node on both ranks: the mesher builds the
+    // lists symmetrically (mpi_boundary.cpp checks the per-pair sizes, and
+    // xmesh3D's halo consistency check verifies the ordering point by point), so
+    // the two mask arrays line up entry for entry.
+    if(num_nbrs > 0) {
+        std::vector<int> peer_keep(ntot);
+        std::vector<MPI_Request> mask_sd(num_nbrs, MPI_REQUEST_NULL);
+        std::vector<MPI_Request> mask_rv(num_nbrs, MPI_REQUEST_NULL);
+        const int mask_tag = 12043;
+        for(int ineigh = 0; ineigh < num_nbrs; ineigh++) {
+            const int istart = neighbor_ptr_in[ineigh];
+            const int count = neighbor_ptr_in[ineigh + 1] - istart;
+            mpi::isend(keep.data() + istart, count, nbr_ranks[ineigh],
+                       mask_tag, &mask_sd[ineigh], comm_);
+            mpi::irecv(peer_keep.data() + istart, count, nbr_ranks[ineigh],
+                       mask_tag, &mask_rv[ineigh], comm_);
+        }
+        MPI_Waitall(num_nbrs, mask_rv.data(), MPI_STATUSES_IGNORE);
+        MPI_Waitall(num_nbrs, mask_sd.data(), MPI_STATUSES_IGNORE);
+        for(int index = 0; index < ntot; index++) {
+            keep[index] &= peer_keep[index];
+        }
+    }
+
+    // get filtered neighbor indices and ptr
     nbr_ptr.resize(num_nbrs + 1);
-    std::vector<int> filter_indices(neighbor_ptr_in[num_nbrs]);
+    std::vector<int> filter_indices(ntot);
     comm_size = 0;
     nbr_ptr[0] = 0;
     for (int ineigh = 0; ineigh < num_nbrs; ineigh++) {
         int istart = neighbor_ptr_in[ineigh];
         int iend = neighbor_ptr_in[ineigh + 1];
         for (int index = istart; index < iend; index++) {
+            if(!keep[index]) continue;
             int ig = neighbor_indices_in[index];
-            int inode = ig2local_in ? ig2local_in[ig] : ig;  // if ig2local_in is null, assume global ids are already local
-            if (inode >= 0) {
-                filter_indices[comm_size] = inode;
-                comm_size++;
-            }
+            filter_indices[comm_size] = ig2local_in ? ig2local_in[ig] : ig;
+            comm_size++;
         }
         nbr_ptr[ineigh + 1] = comm_size;
     }
@@ -77,27 +131,18 @@ build(
         nbr_indices_vec[i] = filter_indices[i];
     }
 
-    // Store neighbor ranks on host (only ever consumed by host-side MPI calls).
-    nbr_ranks.assign(neighbor_ranks_in,
-                     neighbor_ranks_in + num_nbrs);
-
     // MPI request slots
     req_sd.assign(num_nbrs, MPI_REQUEST_NULL);
     req_rv.assign(num_nbrs, MPI_REQUEST_NULL);
 
-    // create MPI communicator with neighbors (for simplicity we use MPI_COMM_WORLD and rely on tags to disambiguate different patterns)
-    if(comm_ != MPI_COMM_NULL) {
-        MPI_Comm_free(&comm_); // in case build is called multiple times
-    }
-    MPI_Comm_dup(MPI_COMM_WORLD, &comm_);
-
     // -------------------------------------------------------------
     // Sanity check: each neighbor's filtered send count on this rank must equal
     // the peer's filtered count for the reverse direction. Both sides pack/unpack
-    // by the same CSR offsets, so if a shared interface is split across MPI ranks
-    // for this physics (e.g. a fluid-solid interface cut between ranks), the two
-    // sides filter different node subsets and the buffers desync -> deadlock or
-    // silent corruption at exchange time. Catch it here with a clear error.
+    // by the same CSR offsets, so filtering different node subsets would desync
+    // the buffers -> deadlock or silent corruption at exchange time. The mask
+    // intersection above is what makes the two sides agree; this asserts it,
+    // and would also catch a mesher that built the two lists in different
+    // orders, which the intersection assumes it does not.
     // -------------------------------------------------------------
     if(num_nbrs > 0) {
         std::vector<int> my_counts(num_nbrs), peer_counts(num_nbrs);

@@ -261,10 +261,12 @@ no face is claimed twice. Faces of any other physics stay on `"free"`.
 All three surfaces are driven ones, so they need the per-step field files of
 [Boundary field files](#boundary-field-files-dirichlet-neumann-discontinuity) at
 run time — named after the surface, e.g.
-`DATA/neumann_traction_el.bin.rank.<id>` and
-`DATA/dirichlet_pressure_ac.bin.rank.<id>`.
+`BC_FIELD/neumann_traction_el.bin.rank.<id>` and
+`BC_FIELD/dirichlet_pressure_ac.bin.rank.<id>`.
 [Which faces belong to a rank and a physics](#which-faces-belong-to-a-rank-and-a-physics)
 shows how to pull each rank's faces out of `mesh.h5` to build them.
+`EXAMPLES/typhoon_cart` is a worked example of exactly this: it drives its free
+surface with a tropical-cyclone pressure field, acoustic side and solid side.
 
 ## External mesh (`external: true`)
 
@@ -427,11 +429,11 @@ surfaces overlap.
 
 `free` and `fixed` surfaces need nothing beyond the geometry above. The three
 *driven* kinds — `dirichlet`, `neumann` and `discontinuity` — also read a time
-series per face, which the solver expects in `DATA/` at run time, one file per
-surface *and* physics:
+series per face, which the solver expects in `BC_FIELD/` at run time
+(`IO::BCFIELD_DIR`), one file per surface *and* physics:
 
 ```text
-DATA/<surface_name>_<physics>.bin.rank.<mpi_rank>
+BC_FIELD/<surface_name>_<physics>.bin.rank.<mpi_rank>
 ```
 
 `<surface_name>` is the name derived above (e.g. `dirichlet_top`) and
@@ -539,7 +541,7 @@ for rank in range(nproc):
     ielem, gll, nfaces_local = faces_of("dirichlet_top", rank, "el")
     xyz = coords(rank, ielem, gll)               # where to evaluate the field
     # ... build u/v/a of shape (nstep, nfaces_local, NGLLSF, ncomp) here ...
-    # and write them to DATA/dirichlet_top_el.bin.rank.%05d % rank
+    # and write them to BC_FIELD/dirichlet_top_el.bin.rank.%05d % rank
 ```
 
 Within one record the face axis is the slice order above and the point axis is
