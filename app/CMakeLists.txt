@@ -47,3 +47,11 @@ target_link_libraries(xtasi solver kernels database mesh shared ${EXTERNAL_LIBS}
 # xasi: ASI modeling
 add_executable(xasi xasi.cpp)
 target_link_libraries(xasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
+# xgasi: gravitational-acoustic-solid (GASI) modeling, Elasto_Gravity.pdf section 7
+add_executable(xgasi xgasi.cpp)
+target_link_libraries(xgasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
+# xfwd_grav0: reference (0-th order) gravity field solver
+add_executable(xfwd_grav0 xfwd_grav0.cpp)
+target_link_libraries(xfwd_grav0 solver kernels database mesh shared ${EXTERNAL_LIBS} )

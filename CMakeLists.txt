@@ -64,7 +64,12 @@ endif()
 
 # compiler 
 set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g  -DUSE_MPI")
-set(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/bin)
+# Shared by default so the usual `bin/xfwd_*` paths keep working. Overridable
+# with -DEXECUTABLE_OUTPUT_PATH=... because a second build tree with different
+# settings (USE_DOUBLE, ENABLE_GPU) otherwise overwrites the first's binaries in
+# place, and an incremental `make` in the first tree then sees them as newer and
+# skips relinking -- silently mixing the two configurations.
+setDefault(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/bin)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   set(CMAKE_CXX_FLAGS_RELEASE  "${CMAKE_CXX_FLAGS_RELEASE} -march=native") 
 elseif (CMAKE_CXX_COMPILER_ID MATCHES "Intel")
@@ -113,6 +118,10 @@ endif()
 # mpi
 find_package(MPI REQUIRED COMPONENTS C)
 include_directories(${MPI_C_INCLUDE_DIRS})
+# OpenMPI 4.x no longer ships the deprecated C++ bindings, but mpi.h still
+# declares them unless these are defined. Without them the MPI::* vtables are
+# emitted into C++ TUs and fail to link. Portable: MPICH ignores the second.
+add_definitions(-DOMPI_SKIP_MPICXX -DMPICH_SKIP_MPICXX)
 
 # hdf5
 set(HDF5_PREFER_PARALLEL TRUE)
