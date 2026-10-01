@@ -438,3 +438,42 @@ The coupled weak form is now Eqs. (93)-(97) and the Newmark time loop is §7.3
    solid-fluid interface kernels; new kernels are needed for `Gamma_p,S` (Eq.
    77), `Gamma_F` (Eq. 86), the interface `chi.. n + n.Gamma_F` term (Eq. 94)
    and the `Kuu`/`Ku-chi` blocks (Eq. 96).
+
+## 11. Driven free surface + shared-infrastructure fixes (2026-09-30)
+
+`EXAMPLES/typhoon_cart` and `EXAMPLES/typhoon_sphere` are the first cases in the
+tree to use `physical_groups.prescribed_free_surface`, which splits the free
+surface into `neumann_traction` (solid) and `dirichlet_pressure` (acoustic) and
+drives both from a Holland tropical-cyclone pressure field. The spherical one
+adds `xcube2sph` on a `-DUSE_CURVSYS=ON` build. See their READMEs; the geometry,
+the PREM+Q model, the Q taper and the storm live once in
+`EXAMPLES/typhoon_cart/typhoon_setup.py` and the sphere symlinks to it.
+
+Three defects in **shared** infrastructure surfaced there and are fixed. The
+first in particular can bite GASI, which also carries a fluid and a solid domain:
+
+1. `PhysicsHalo::build` filtered the shared-node list with each rank's own
+   `ig2local`, so a node carrying a physics on only ONE side of an MPI boundary
+   — the lateral edge of a fluid region, or a fluid-solid interface the partition
+   cuts — left the two ranks packing different subsets into the same CSR slots.
+   Its own count assertion caught this and aborted. The masks are now intersected
+   across each neighbour pair (a node only one rank owns needs no exchange, and
+   now both sides agree on that); the assertion remains as the post-condition.
+2. `BCManager::apply_dirichlet` passed the HOST `bdry.face_ielem`/`gll_nodes`
+   where `apply_neumann` and `apply_discontinuity_force` pass the `d_*` device
+   mirrors, so under `--gpu_mode` the kernel dereferenced host pointers
+   (`cudaErrorIllegalAddress`). No example had run a Dirichlet surface on GPU.
+3. `Mesh::read` probed the optional `is_inf_elem` dataset with
+   `HDF5File::inquire_var`, which RETURNS AN OPEN DATASET, and dropped the
+   handle. That kept `mesh.h5` open for the whole run (the
+   `[HDF5] Before closing file: open object count = 2` line every run printed)
+   and made `xcube2sph` fail to rewrite it — `H5Fcreate` will not truncate an
+   open file. Added `HDF5File::has_var`, which closes it.
+
+**Float-build divergence, measured.** This case amplifies round-off strongly:
+two runs differing only in reduction order (CPU vs GPU, or NP=4 vs NP=2) start
+bit-identical and drift to ~1e-2 of peak on displacement and ~3e-1 on `chi..`
+over 5000 steps, growing smoothly from 1e-19. `chi..` drifts ~100x further than
+displacement because it is a second time derivative. Compare such runs EARLY
+(`check_typhoon.py` uses 1.5x the storm growth time) and treat the end-of-run
+number as information, not a tolerance — or build `USE_DOUBLE=ON`.
