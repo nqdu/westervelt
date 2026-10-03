@@ -18,18 +18,21 @@ int main(int argc, char **argv) {
     mpi::initialize(&argc,&argv);
     int myrank = mpi::rank();
 
-    // parse input arguments. There is deliberately no --gpu_mode here: the
-    // thermoelastic coupling kernels have no device implementation yet, and a
-    // GPU run would otherwise solve the uncoupled problem.
+    // parse input arguments
+    bool gpu_mode = false;
     for(int i = 1; i < argc; i++) {
         if(std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             if(myrank == 0) {
                 fmt::print("Usage: {} [options]\n", argv[0]);
                 fmt::print("Options:\n");
+                fmt::print("  --gpu_mode   run the simulation on GPU\n");
                 fmt::print("  -h, --help   show this help message and exit\n");
             }
             mpi::finalize();
             return 0;
+        }
+        else if(std::strcmp(argv[i], "--gpu_mode") == 0) {
+            gpu_mode = true;
         }
         else {
             if(myrank == 0) {
@@ -43,7 +46,7 @@ int main(int argc, char **argv) {
 
     {
         // initialize GPU resources
-        wsem::gpu::initialize(false);
+        wsem::gpu::initialize(gpu_mode);
 
         // create OUTPUT_FILES
         if(myrank == 0) IO::sys_mkdir(IO::OUTPUT_DIR);

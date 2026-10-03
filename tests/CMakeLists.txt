@@ -69,9 +69,12 @@ add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
 target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)
 add_test(NAME unit_gravity_poisson COMMAND unit_gravity_poisson)
 
-# unit_thermoelastic : TASI coupling operators of heat.pdf (24)
+# unit_thermoelastic : TASI coupling operators of heat.pdf (24), host and device.
+# Own main (GTest::gtest, not gtest_main) + MPI: the device cases call
+# gpu::initialize(), which picks a device by mpi::rank().
 add_executable(unit_thermoelastic unit_tests/thermoelastic.cpp)
-target_link_libraries(unit_thermoelastic kernels shared GTest::gtest_main)
+target_link_libraries(unit_thermoelastic kernels shared
+                      ${MPI_C_LIBRARIES} fmt GTest::gtest)
 add_test(NAME unit_thermoelastic COMMAND unit_thermoelastic)
 
 # --- integration tests ---------------------------------------------------------

@@ -33,9 +33,16 @@ them:
   advance memory variables *as they form the stress*. A Krylov solver applies its
   operator many times per step on arbitrary vectors, so calling them from
   `Adotx` would march those variables on Krylov noise. Hence `abc_type: "None"`.
-* **Host only.** `src/kernels/thermoelastic.cpp` has no device kernels yet, and
-  it throws rather than silently contributing nothing — a GPU run would
-  otherwise quietly solve the *uncoupled* problem.
+* **Host only, for now.** `--gpu_mode` is accepted but refuses, with a message
+  naming what is unfinished. The thermoelastic coupling kernels themselves DO
+  run on the device (`src/kernels/gpu/thermoelastic.cu`, checked against the
+  host kernels by the `ThermoelasticKernelGpu` cases in
+  `tests/unit_tests/thermoelastic.cpp`); what is not finished is the
+  preconditioned Krylov path this solver drives. See AGENT.md section 12.
+  `benchmarks/slurm_tasi_gpu.sh` treats the refusal as a pass and turns into a
+  CPU-vs-GPU seismogram comparison the moment the guard is removed -- the whole
+  signal in this deck *is* the coupling, so agreement is exactly the check that
+  it is present on the device.
 
 The fluid block and the acoustic–elastic interface terms of eq. (25) are carried
 by `SpMatOpTASI` and covered by `tests/integration_tests/tasi_operator.cpp`, but

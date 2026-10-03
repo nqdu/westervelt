@@ -23,28 +23,37 @@ namespace {
  * Assembled through the solver's connectivity, then summed across ranks through
  * its halo -- the same two steps its force kernels take.
  *
+ * The quadrature is done on the HOST -- mesh.jacodet and the material arrays are
+ * host arrays -- so it takes the solver's HOST connectivity and accumulates into
+ * a host scratch vector, then copies the result into `out`. `out` comes from
+ * pool_.addDevice, so under gpu_mode it is device memory: writing it directly
+ * from this loop segfaults, and so does reading the device `conn`. The halo
+ * exchange runs afterwards, on `out` itself, because PhysicsHalo packs on
+ * whichever side the field lives.
+ *
  * @param density  material array, shape(nspec, NGLLEM), material-local ispec
- * @param conn     the solver's connectivity, shape(nspec, N)
+ * @param h_conn   the solver's HOST connectivity, shape(nspec, NGLLEM)
  * @param istart   mesh element the region starts at
  * @param halo     the solver's halo; may be null
- * @param out      shape(ndof_local * ncomp), zeroed here
+ * @param out      shape(ndof_local * ncomp), zeroed here; device under gpu_mode
  */
-void lumped_mass(const Mesh &mesh, View<const Real,2> density, View<const int,2> conn,
+void lumped_mass(const Mesh &mesh, View<const Real,2> density, View<const int,2> h_conn,
                  int istart, int nspec, PhysicsHalo *halo, int ncomp, View<Real,1> out)
 {
     using namespace constants;
 
     const int64_t nout = (int64_t)out.extent(0);
     const int64_t ndof = nout / ncomp;
-    for(int64_t i = 0; i < nout; ++i) out(i) = 0;
+    std::vector<Real> acc((size_t)nout, Real(0));
     for(int ispec = 0; ispec < nspec; ++ispec) {
         const int ielem = ispec + istart;
         for(int q = 0; q < NGLLEM; ++q) {
-            const int64_t id = conn(ispec, q);
+            const int64_t id = h_conn(ispec, q);
             const Real v = mesh.jacodet(ielem, q) * libgll::wgll_elem[q] * density(ispec, q);
-            for(int c = 0; c < ncomp; ++c) out(id * ncomp + c) += v;
+            for(int c = 0; c < ncomp; ++c) acc[(size_t)(id * ncomp + c)] += v;
         }
     }
+    detail::deep_copy(out, View<const Real,1>(acc.data(), nout));
     if(halo != nullptr) halo->sync_data(View<Real,2>(out.data_handle(), ndof, ncomp));
 }
 
@@ -70,11 +79,26 @@ void TASISolver::build(
             param_in.time_scheme_name() + "\", but the TASI system of heat.pdf (29) "
             "is solved implicitly. Set time_scheme: \"NewmarkImplicit\".");
     }
+    // The thermoelastic COUPLING kernels now have device implementations
+    // (src/kernels/gpu/thermoelastic.cu, verified against the host ones by the
+    // ThermoelasticKernelGpu cases), and six host-side defects behind the old
+    // gate are fixed -- see AGENT.md section 12. What is still not finished is
+    // the PRECONDITIONED KRYLOV path this solver drives: a run reaches the time
+    // loop and then dies with an illegal device access inside
+    // BlockJacobiPrec::apply -> SpMatOpBase::cg -> SpMatOpElasticBlock::Adotx.
+    //
+    // Refuse rather than crash. The guard is narrow and deliberately names what
+    // is left, so that finishing it is a matter of fixing that path and deleting
+    // these lines; benchmarks/slurm_tasi_gpu_debug.sh is set up to localise it
+    // with compute-sanitizer.
     if(gpu::GPU_MODE) {
         throw std::runtime_error(
-            "TASISolver error: the thermoelastic coupling kernels have no device "
-            "implementation yet (see src/kernels/thermoelastic.cpp), so a GPU run "
-            "would silently solve the uncoupled problem. Run without --gpu_mode.");
+            "TASISolver error: --gpu_mode is not finished. The thermoelastic coupling "
+            "kernels do run on the device now, but the preconditioned GMRES path "
+            "(solver/spmat/preconditioner.cpp -> BlockJacobiPrec::apply -> cg) still "
+            "hits an illegal device access, so a GPU run would abort mid-step rather "
+            "than give a wrong answer. Run without --gpu_mode; see AGENT.md section 12 "
+            "and benchmarks/slurm_tasi_gpu_debug.sh.");
     }
     if(mesh_->ENABLE_PML || mesh_->ENABLE_SPONGE) {
         throw std::runtime_error(
@@ -155,7 +179,7 @@ void TASISolver::build_masses_()
     using namespace constants;
 
     mass_u_ = pool_.addDevice<Real>("TASISolver/mass_u", elsol->ndof, NDIM);
-    lumped_mass(*mesh_, mat_solid_->xrho, elsol->conn, offset_el_, nspec_el_,
+    lumped_mass(*mesh_, mat_solid_->xrho, elsol->h_conn, offset_el_, nspec_el_,
                 elsol->halo_ptr.get(), NDIM,
                 View<Real,1>(mass_u_.data_handle(), (int64_t)elsol->ndof * NDIM));
 
@@ -171,7 +195,7 @@ void TASISolver::build_masses_()
         }
         mass_x_ = pool_.addDevice<Real>("TASISolver/mass_x", acsol->ndof);
         lumped_mass(*mesh_, View<const Real,2>(inv_kappa.data(), nspec_ac_, NGLLEM),
-                    acsol->conn, offset_ac_, nspec_ac_, acsol->halo_ptr.get(), 1, mass_x_);
+                    acsol->h_conn, offset_ac_, nspec_ac_, acsol->halo_ptr.get(), 1, mass_x_);
     }
 }
 

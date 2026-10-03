@@ -1,4 +1,7 @@
 #include "solver/spmat/preconditioner.hpp"
+#include "kernels/spmat_blas.hpp"
+#include "MemoryPool.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -52,7 +55,10 @@ void BlockJacobiPrec::apply(View<const Real,1> v, View<Real,1> y)
         // residual, so the previous block solution is not a useful guess and
         // reusing it would make the preconditioner non-linear -- which GMRES,
         // built on a fixed operator, cannot tolerate.
-        for(int64_t i = 0; i < n; ++i) yb(i) = 0;
+        //
+        // detail::fill, not a host loop: yb is a slice of the caller's Krylov
+        // vector, which is device memory under gpu_mode.
+        detail::fill(yb, Real(0));
 
         SpMatOpBase &A = *blocks_[ib];
         last_iters_[ib] = A.is_symmetric() ? A.cg(vb, yb, rtol, maxiter)
@@ -95,11 +101,28 @@ int gmres_preconditioned(const SpMatOpBase &A, PreconditionerBase &M,
     // right preconditioning solves (A M^-1) u = rhs and recovers x = M^-1 u, which
     // would need M (not M^-1) to translate an incoming guess. Working on
     // r0 = b - A x0 sidesteps that -- the correction always starts from zero.
-    std::vector<Real> r0(n), u(n, 0), dx(n);
+    //
+    // These three large vectors are handed straight to A.Adotx, AM.gmres and
+    // M.apply, every one of which runs CUDA kernels under gpu_mode -- so they
+    // have to live where the operator's own arrays live. Host std::vectors were
+    // fine only while every caller of this function was CPU-only, and a GPU
+    // caller faulted inside the operator rather than here. Same reason gmres()
+    // itself puts its Krylov basis in a pool.
+    //
+    // A pool per call so RAII frees it; this is once per solve, against maxiter
+    // operator applications inside, so the two cudaMallocs do not matter.
+    MemoryPool pool;
+    auto r0 = pool.addDevice<Real>("gmres_pre/r0", n);
+    auto u  = pool.addDevice<Real>("gmres_pre/u", n);
+    auto dx = pool.addDevice<Real>("gmres_pre/dx", n);
+    detail::fill(u, Real(0));
 
-    View<Real,1> r0v(r0.data(), n);
-    A.Adotx(View<const Real,1>(x.data_handle(), n), r0v);
-    for(int64_t i = 0; i < n; ++i) r0[i] = b(i) - r0[i];
+    View<const Real,1> r0c(r0.data_handle(), n);
+
+    A.Adotx(View<const Real,1>(x.data_handle(), n), r0);
+    // r0 = b - A x0, through the BLAS kernels rather than a host element loop
+    kernels::spmat_scal(Real(-1), r0, gpu::GPU_MODE);
+    kernels::spmat_axpy(Real(1), b, r0, gpu::GPU_MODE);
 
     RightPreconditionedOp AM(&A, &M);
 
@@ -108,18 +131,16 @@ int gmres_preconditioned(const SpMatOpBase &A, PreconditionerBase &M,
     // "relative to b" as the caller expects -- otherwise a warm start (small r0)
     // would silently demand a far tighter solve than was asked for.
     const double bnorm  = std::sqrt(A.parallel_dot(b, b));
-    const double r0norm = std::sqrt(AM.parallel_dot(View<const Real,1>(r0.data(), n),
-                                                    View<const Real,1>(r0.data(), n)));
+    const double r0norm = std::sqrt(AM.parallel_dot(r0c, r0c));
     if(r0norm <= 0) return 0;   // the initial guess already solves it
     const Real rtol_eff = (bnorm > 0) ? Real(rtol * bnorm / r0norm) : rtol;
 
-    const int iters = AM.gmres(View<const Real,1>(r0.data(), n),
-                               View<Real,1>(u.data(), n),
-                               rtol_eff, maxiter, restart, verbose);
+    const int iters = AM.gmres(r0c, u, rtol_eff, maxiter, restart, verbose);
 
     // x = x0 + M^-1 u
-    M.apply(View<const Real,1>(u.data(), n), View<Real,1>(dx.data(), n));
-    for(int64_t i = 0; i < n; ++i) x(i) += dx[i];
+    M.apply(View<const Real,1>(u.data_handle(), n), dx);
+    kernels::spmat_axpy(Real(1), View<const Real,1>(dx.data_handle(), n), x,
+                        gpu::GPU_MODE);
 
     return iters;
 }

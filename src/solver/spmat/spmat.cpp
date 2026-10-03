@@ -19,6 +19,11 @@ namespace WaveSem3D
 //  Krylov solvers built on SpMatOpBase::Adotx and SpMatOpBase::parallel_dot
 // ============================================================================
 
+SpMatOpBase::SpMatOpBase()
+    : gpu_mode_(gpu::GPU_MODE)
+{}
+
+
 void SpMatOpBase::init_workspace_()
 {
     gpu_mode_ = gpu::GPU_MODE;

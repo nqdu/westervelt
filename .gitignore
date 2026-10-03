@@ -44,8 +44,12 @@ __pycache__/
 tools/**/build/
 
 /EXAMPLES/*/OUTPUT_FILES/
+# a CPU reference set, saved aside by the CPU-vs-GPU slurm validations
+/EXAMPLES/*/OUTPUT_FILES_CPU/
 /EXAMPLES/*/BC_FIELD
 /EXAMPLES/*/external_*.dat
+# core dumps, e.g. from a crashed GPU run under slurm
+core.*
 
 # CMake generated files
 CMakeCache.txt

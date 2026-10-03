@@ -38,8 +38,9 @@ The script uses `--partition=debug`, `--nodes=1 --ntasks-per-node=192`,
 `--time=00:08:00`, `--mem=0`, `--account=rrg-liuqy`. Last run: 18/18 ctest and
 all regressions OK.
 
-GPU is out of scope for the new physics: new kernels abort under `gpu_mode`
-(same policy as thermoelastic). CPU-only validation is the contract.
+GPU is out of scope for the new elasto-gravity physics: those kernels abort
+under `gpu_mode`, and CPU-only validation is the contract for them. This is no
+longer true of thermoelastic/TASI -- see section 12.
 
 ## 3. Theory → code map (Eq. 119)
 
@@ -477,3 +478,128 @@ over 5000 steps, growing smoothly from 1e-19. `chi..` drifts ~100x further than
 displacement because it is a second time derivative. Compare such runs EARLY
 (`check_typhoon.py` uses 1.5x the storm growth time) and treat the end-of-run
 number as information, not a tolerance — or build `USE_DOUBLE=ON`.
+
+## 12. TASI on GPU (2026-10-03) -- PARTIAL
+
+`xtasi --gpu_mode` is accepted but still REFUSES, from a narrow guard in
+`TASISolver::initialize` that names what is left. The coupling kernels are done;
+the preconditioned Krylov path this solver drives is not. Read the end of this
+section before picking it up. `src/kernels/gpu/thermoelastic.cu` implements the six
+coupling operators of heat.pdf (24)-(25) that previously had no device kernel,
+and the three gates that existed because of that are gone: the `gpu::GPU_MODE`
+throw in `solver/TASI/init.cpp`, the `gpu_not_implemented()` dispatch in
+`kernels/thermoelastic.cpp`, and the missing `--gpu_mode` flag on `app/xtasi.cpp`.
+
+Almost nothing else had to move: every other kernel the TASI path uses already
+had a `_gpu` variant, and the call sites in
+`solver/TASI/{spmat,blocks,time_evolution}.cpp` already passed the device views
+(`mesh->d_jacodet`, the coupling surface's `d_face_ielem1` etc.,
+`mat_heat_->d_xalpha_T`) and already forwarded `gpu::GPU_MODE`. The remaining
+TASI restrictions -- `NewmarkImplicit`, and no absorbing layer -- are unrelated
+to the device and still apply.
+
+The exceptions, and the reason the kernel tests alone were nowhere near enough.
+Unlocking a GPU gate exposes everything behind it that had only ever run with
+`GPU_MODE` off, and none of it is kernel-level:
+
+1. `lumped_mass` (`TASI/init.cpp`) is a HOST quadrature loop -- it reads
+   `mesh.jacodet` and the material arrays, both host -- that wrote straight into
+   a `pool_.addDevice` array and read the solver's DEVICE `conn`. Segfaulted in
+   `build_masses_`. Now accumulates into a host vector, `deep_copy`s to the
+   device, then runs the halo, which is what
+   `HeatSolver::initialize_mass_matrix_` already did.
+2. `build_inv_count` (`TASI/blocks.cpp`) handed a host `std::vector`'s pointer
+   to `PhysicsHalo::sync_data`, which packs with a CUDA kernel under `gpu_mode`.
+   Invalid device read. Only fires with a halo, so NP>=2 only -- NP=1 sailed
+   past it. Now exchanges on the device array it is about to fill.
+3. `SpMatOpElasticBlock::strain_` and `SpMatOpAcousticBlock::displ_` were
+   allocated `(nspec, *, constants::NGLLEM)`. An ELEMENT-shaped device array
+   must be padded to `gpu::NGLL3PAD`, because the kernels index it with the
+   padded stride; `ElasticSolver::prepare_arrays` gets this right with its `N`.
+   compute-sanitizer caught `compute_strain_el_kernel` writing one byte past a
+   1000*6*125 buffer.
+
+4. `gmres_preconditioned` (`spmat/preconditioner.cpp`) kept its three large
+   vectors -- `r0`, `u`, `dx` -- in host `std::vector`s and handed them to
+   `A.Adotx`, `AM.gmres` and `M.apply`, all of which run CUDA kernels under
+   `gpu_mode`. `gmres()` itself was already right (Krylov basis in a pool, only
+   the small Hessenberg on the host), so the PRECONDITIONED path had simply
+   never been run on a device by any caller. Now allocated from a local
+   `MemoryPool`, with `spmat_scal`/`spmat_axpy` replacing the host element loops.
+5. `SpMatOpBase::gpu_mode_` was only set in `init_workspace_()`, which runs at
+   the start of a SOLVE -- but `parallel_dot()` dispatches on it and is called
+   *before* any solve, because `gmres_preconditioned` needs the norm of its
+   residual through the operator first. So `RightPreconditionedOp` ran the HOST
+   `spmat_wdot` over device pointers. It is now set in the `SpMatOpBase`
+   constructor, which adds no new ordering constraint: the class already had to
+   be constructed after `gpu::initialize()` for its `MemoryPool` member.
+
+Three of those five present as something far from the cause: (2) as a
+`std::bad_alloc` out of the *next* `cudaMalloc` (the CUDA error is sticky),
+(3) as an "illegal memory access" at an unrelated `deep_copy`, and (5) as a host
+segfault inside a BLAS kernel rather than anywhere near the operator. For these,
+`compute-sanitizer` under `benchmarks/slurm_tasi_gpu_debug.sh` names the kernel
+and the allocation directly -- reach for it early rather than reasoning about
+the backtrace. Capture its output to a file and filter afterwards: UCX probes
+CUDA before any context exists, and inline filtering drowns the real finding in
+that noise (`OMPI_MCA_pml=ob1` suppresses it).
+
+`tests/unit_tests/thermoelastic.cpp` also needed its own `main` calling
+`mpi::initialize` (so `GTest::gtest`, not `gtest_main`, plus the MPI libs):
+`gpu::initialize()` picks this rank's device via `mpi::rank()`, so without MPI up
+the device cases abort with "MPI_Comm_rank() was called before MPI_INIT". Same
+shape as `unit_tests/heat_solver.cpp`.
+
+Three things in the device code are worth knowing before editing it:
+
+- **two element indices.** `alpha_T` is mesh-indexed (`ielem`); `kappa` and `rho`
+  are material-local (`ispec`), with `ielem = ispec + offset`. `gamma_at()`
+  keeps them apart on both sides.
+- **`libgll::d_hprime`/`d_hprimeT`/`d_wgll_elem` are HOST objects** holding
+  device pointers, so they cannot be named from device code -- each launcher
+  passes the raw pointers in, as `gpu/heat_eq.cu` does. Also `d_wgll_elem` is
+  `NGLLEM` wide and *not* padded, so every read of it sits inside a
+  `q < NGLLEM` guard (`gpu/heat_eq.cu` reads it unguarded to `NGLL3PAD`, which
+  is a 3-element overrun of a `__constant__`-backed array whose value is then
+  discarded -- latent, not fixed here).
+- **an empty `kappa` means a unit coefficient** for the two interface
+  operators (`Q_uchi` passes one, `Q_theta_u` does not), so the device branches
+  on `kappa.extent(0) == 0` without ever indexing it.
+
+Validation: `benchmarks/slurm_tasi_gpu.sh`. It runs the CPU-vs-GPU comparison of
+all six operators (the `ThermoelasticKernelGpu.*` cases in
+`tests/unit_tests/thermoelastic.cpp`, which `GTEST_SKIP` on a GPU-less machine
+and so only execute there), full `ctest` on the GPU build, and
+`EXAMPLES/thermoelastic` on CPU and GPU with the seismograms compared field by
+field. Field by field matters: `check_gasi.py` normalises by one peak over
+everything it loads, and this deck's temperature is O(1e2) against a
+displacement of O(1e-6), so comparing them together would normalise the
+displacement by the temperature and pass for free -- hence its new optional
+`pattern` argument.
+
+Coverage gap: the deck is solid+heat, so end to end only the two SOLID operators
+run on the device. The two fluid-volume and two interface operators are covered
+at kernel level only, and the coupled assembly on GPU (correct block rows, and
+the halo exchange carrying the batch-0 interface contribution at NP>1) is not
+covered end to end. A solid+fluid+heat example would close that.
+
+### What is left
+
+A `--gpu_mode` run now reaches the time loop and dies with an illegal device
+access reported by thrust (which mislabels sticky CUDA errors -- see section 11)
+inside `BlockJacobiPrec::apply` -> `SpMatOpBase::cg` ->
+`SpMatOpElasticBlock::Adotx`. Six host/device defects on the way there are fixed
+(above); this is the seventh and it is in the same family, in the shared Krylov
+layer rather than in TASI.
+
+Worth knowing before resuming: fixes 4-6 mean the PRECONDITIONED Krylov path had
+never been executed on a device by any caller, so the remaining work is better
+described as "finish porting solver/spmat to the device" than as anything
+TASI-specific -- and it will benefit the heat and gravity solvers too. Reach for
+`benchmarks/slurm_tasi_gpu_debug.sh` (compute-sanitizer, NP=1) first: every one
+of the six was found that way in one cycle, and none of them was found by reading
+the backtrace.
+
+`benchmarks/slurm_tasi_gpu.sh` treats the refusal as a PASS and says so, so it
+stays a useful regression now and becomes the CPU-vs-GPU check the moment the
+guard goes. Delete the guard and the `if` around the GPU run together.

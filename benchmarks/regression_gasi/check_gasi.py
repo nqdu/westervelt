@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-"""Compare two GASI seismogram sets.
+"""Compare two seismogram sets.
 
-Usage: check_gasi.py <dirA> <dirB> <label> <rtol>
+Usage: check_gasi.py <dirA> <dirB> <label> <rtol> [pattern]
+
+`pattern` restricts which files are loaded (default "seismograms_*.h5"). It
+matters whenever a run writes fields of wildly different magnitude: the
+tolerance below is relative to ONE peak taken over everything loaded, so
+comparing a TASI run's temperature (O(1e2)) together with its displacement
+(O(1e-6)) would normalise the displacement by the temperature and pass for free.
+Point it at one file at a time in that case.
 
 Both runs record the same receivers for the same number of steps, so the
 comparison is element-wise on every dataset the two have in common. The
@@ -17,9 +24,9 @@ import h5py
 import numpy as np
 
 
-def load(d):
+def load(d, pattern="seismograms_*.h5"):
     out = {}
-    for f in sorted(glob.glob(os.path.join(d, "seismograms_*.h5"))):
+    for f in sorted(glob.glob(os.path.join(d, pattern))):
         base = os.path.basename(f)
         with h5py.File(f, "r") as h:
             def visit(name, obj):
@@ -31,7 +38,8 @@ def load(d):
 
 def main():
     da, db, label, rtol = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-    A, B = load(da), load(db)
+    pattern = sys.argv[5] if len(sys.argv) > 5 else "seismograms_*.h5"
+    A, B = load(da, pattern), load(db, pattern)
 
     shared = sorted(set(A) & set(B))
     if not shared:
