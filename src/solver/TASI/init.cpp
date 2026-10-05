@@ -79,27 +79,6 @@ void TASISolver::build(
             param_in.time_scheme_name() + "\", but the TASI system of heat.pdf (29) "
             "is solved implicitly. Set time_scheme: \"NewmarkImplicit\".");
     }
-    // The thermoelastic COUPLING kernels now have device implementations
-    // (src/kernels/gpu/thermoelastic.cu, verified against the host ones by the
-    // ThermoelasticKernelGpu cases), and six host-side defects behind the old
-    // gate are fixed -- see AGENT.md section 12. What is still not finished is
-    // the PRECONDITIONED KRYLOV path this solver drives: a run reaches the time
-    // loop and then dies with an illegal device access inside
-    // BlockJacobiPrec::apply -> SpMatOpBase::cg -> SpMatOpElasticBlock::Adotx.
-    //
-    // Refuse rather than crash. The guard is narrow and deliberately names what
-    // is left, so that finishing it is a matter of fixing that path and deleting
-    // these lines; benchmarks/slurm_tasi_gpu_debug.sh is set up to localise it
-    // with compute-sanitizer.
-    if(gpu::GPU_MODE) {
-        throw std::runtime_error(
-            "TASISolver error: --gpu_mode is not finished. The thermoelastic coupling "
-            "kernels do run on the device now, but the preconditioned GMRES path "
-            "(solver/spmat/preconditioner.cpp -> BlockJacobiPrec::apply -> cg) still "
-            "hits an illegal device access, so a GPU run would abort mid-step rather "
-            "than give a wrong answer. Run without --gpu_mode; see AGENT.md section 12 "
-            "and benchmarks/slurm_tasi_gpu_debug.sh.");
-    }
     if(mesh_->ENABLE_PML || mesh_->ENABLE_SPONGE) {
         throw std::runtime_error(
             "TASISolver error: the mesh has an absorbing layer. The PML force kernels "

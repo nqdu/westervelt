@@ -94,8 +94,14 @@ private:
     const SpMatOpBase *A_;
     PreconditionerBase *M_;
 
-    // workspace for M^-1 x; mutable because Adotx is const by contract
-    mutable std::vector<Real> tmp_;
+    // Workspace for M^-1 x. From the base class's pool_, NOT a std::vector: it
+    // is handed to M_->apply() and A_->Adotx(), both of which run CUDA kernels
+    // under gpu_mode, so a host buffer here is an invalid device access. It
+    // showed up a long way from the cause -- as an invalid read inside
+    // spmat_copy_scaled, where cg() promotes the caller's Real vector into its
+    // double workspace. The pool key is distinct from the Krylov ones, which
+    // init_workspace_() erases per solve, so this survives.
+    View<Real,1> tmp_;
 };
 
 /**

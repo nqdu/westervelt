@@ -81,13 +81,10 @@ run_solver cpu "$CPU_BIN/xtasi"
 rm -rf OUTPUT_FILES_CPU && mkdir -p OUTPUT_FILES_CPU
 cp OUTPUT_FILES/seismograms_*.h5 OUTPUT_FILES_CPU/
 
-# Expected to REFUSE at the moment: the coupling kernels run on the device, but
-# the preconditioned Krylov path does not (AGENT.md section 12). The refusal is
-# the point -- it must be a clean message, not a crash. Delete the `|| true` and
-# the guard in TASI/init.cpp together when that path is finished.
-if run_solver gpu "$GPU_BIN/xtasi" --gpu_mode; then
-    echo
-    echo "--- CPU vs GPU ---"
+run_solver gpu "$GPU_BIN/xtasi" --gpu_mode
+
+echo
+echo "--- CPU vs GPU ---"
 # One field at a time. check_gasi.py normalises by a single peak over everything
 # it loads, and here the temperature is O(1e2) while the displacement is O(1e-6):
 # comparing them together would normalise the displacement by the temperature
@@ -95,14 +92,9 @@ if run_solver gpu "$GPU_BIN/xtasi" --gpu_mode; then
 #
 # 1e-3 of peak: 40 implicit steps in a float build, so the two runs differ by
 # round-off accumulated through the Krylov solve, not by nothing.
-    CHK="$ROOT/benchmarks/regression_gasi/check_gasi.py"
-    python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "displacement" 1e-3 "seismograms_el.h5"
-    python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "temperature"  1e-3 "seismograms_heat.h5"
-else
-    echo "xtasi --gpu_mode refused, as expected while the Krylov path is unfinished."
-    echo "A clean refusal here is a PASS; a crash or a wrong answer is not."
-    tail -n 4 OUTPUT_FILES/run_gpu.log
-fi
+CHK="$ROOT/benchmarks/regression_gasi/check_gasi.py"
+python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "displacement" 1e-3 "seismograms_el.h5"
+python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "temperature"  1e-3 "seismograms_heat.h5"
 
 echo
 echo "DONE"

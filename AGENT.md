@@ -479,12 +479,11 @@ displacement because it is a second time derivative. Compare such runs EARLY
 (`check_typhoon.py` uses 1.5x the storm growth time) and treat the end-of-run
 number as information, not a tolerance — or build `USE_DOUBLE=ON`.
 
-## 12. TASI on GPU (2026-10-03) -- PARTIAL
+## 12. TASI on GPU (2026-10-04)
 
-`xtasi --gpu_mode` is accepted but still REFUSES, from a narrow guard in
-`TASISolver::initialize` that names what is left. The coupling kernels are done;
-the preconditioned Krylov path this solver drives is not. Read the end of this
-section before picking it up. `src/kernels/gpu/thermoelastic.cu` implements the six
+`xtasi --gpu_mode` works. On `EXAMPLES/thermoelastic` at NP=4, CPU and GPU agree
+to 2.8e-06 of peak on displacement and bit-for-bit on temperature, with the same
+GMRES iteration count per step. `src/kernels/gpu/thermoelastic.cu` implements the six
 coupling operators of heat.pdf (24)-(25) that previously had no device kernel,
 and the three gates that existed because of that are gone: the `gpu::GPU_MODE`
 throw in `solver/TASI/init.cpp`, the `gpu_not_implemented()` dispatch in
@@ -583,23 +582,38 @@ at kernel level only, and the coupled assembly on GPU (correct block rows, and
 the halo exchange carrying the batch-0 interface contribution at NP>1) is not
 covered end to end. A solid+fluid+heat example would close that.
 
-### What is left
+### How it was finished, and the tests that keep it working
 
-A `--gpu_mode` run now reaches the time loop and dies with an illegal device
-access reported by thrust (which mislabels sticky CUDA errors -- see section 11)
-inside `BlockJacobiPrec::apply` -> `SpMatOpBase::cg` ->
-`SpMatOpElasticBlock::Adotx`. Six host/device defects on the way there are fixed
-(above); this is the seventh and it is in the same family, in the shared Krylov
-layer rather than in TASI.
+The last defect was `RightPreconditionedOp::tmp_`, the workspace for `M^-1 x`: a
+host `mutable std::vector<Real>` handed to `M_->apply()` and `A_->Adotx()`, both
+of which run CUDA kernels on it. Now taken from the base class's `pool_`. It is
+the seventh of seven in the same family, and like three of the others it
+surfaced nowhere near its cause -- as an invalid read inside
+`spmat_copy_scaled<float,double>`, where `cg()` promotes the caller's `Real`
+vector into its `double` workspace.
 
-Worth knowing before resuming: fixes 4-6 mean the PRECONDITIONED Krylov path had
-never been executed on a device by any caller, so the remaining work is better
-described as "finish porting solver/spmat to the device" than as anything
-TASI-specific -- and it will benefit the heat and gravity solvers too. Reach for
-`benchmarks/slurm_tasi_gpu_debug.sh` (compute-sanitizer, NP=1) first: every one
-of the six was found that way in one cycle, and none of them was found by reading
-the backtrace.
+Fixes 4-7 were all in `solver/spmat`, not in TASI: the PRECONDITIONED Krylov path
+had never been executed on a device by any caller. Anything else that wants to
+use `gmres_preconditioned` on GPU is now able to.
 
-`benchmarks/slurm_tasi_gpu.sh` treats the refusal as a PASS and says so, so it
-stays a useful regression now and becomes the CPU-vs-GPU check the moment the
-guard goes. Delete the guard and the `if` around the GPU run together.
+Two tests exist specifically so this cannot rot, and they are the only places
+the CUDA path in these classes runs (`integration_tasi_blocks` and
+`integration_tasi_operator` otherwise run entirely with `GPU_MODE` false):
+
+- `TASIBlocksGpu.ElasticBlockAdotxAndCgMatchHost` -- the diagonal block's
+  `Adotx` and `cg`, device vs host on one element.
+- `TASIOperatorGpu.PreconditionedGmresMatchesHost` -- `SpMatOpTASI` with the
+  real coupling kernels, `BlockJacobiPrec` and `gmres_preconditioned`, device vs
+  host. This is nearly a whole TASI step.
+
+Both `GTEST_SKIP` without a device, so the CUDA CI job stays green, and
+`benchmarks/slurm_tasi_blocks_gpu.sh` runs them under compute-sanitizer (0
+errors). Building those reproducers was what actually found the bug; reasoning
+from the solver's backtrace sent me to the wrong class twice.
+
+Two things about compute-sanitizer here, both of which cost a cycle to learn:
+UCX probes CUDA before any context exists from BOTH the `pml` and the `osc`
+components, and those probe errors consume `--print-limit`, so a 378-error run
+printed nothing useful until `OMPI_MCA_osc=^ucx` and a larger limit were set.
+And `addr2line` over a `sort -u` list of addresses is NOT a stack -- reading one
+as if it were pointed the investigation at a class that turned out to be clean.

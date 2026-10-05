@@ -76,7 +76,7 @@ RightPreconditionedOp::RightPreconditionedOp(const SpMatOpBase *A, Preconditione
     nrows = A_->nrows;
     ncols = A_->ncols;
     is_symmetric_ = false;   // A*M^-1 is not symmetric even when A is
-    tmp_.resize(static_cast<size_t>(ncols));
+    tmp_ = pool_.addDevice<Real>("precond/tmp", ncols);
 
     // the real operator owns the assembly weights (inv_count), and the
     // preconditioned system lives in the same space, so use its inner product
@@ -85,9 +85,9 @@ RightPreconditionedOp::RightPreconditionedOp(const SpMatOpBase *A, Preconditione
 
 void RightPreconditionedOp::Adotx(View<const Real,1> x, View<Real,1> y) const
 {
-    View<Real,1> t(tmp_.data(), ncols);
-    M_->apply(x, t);                                  // t = M^-1 x
-    A_->Adotx(View<const Real,1>(tmp_.data(), ncols), y);  // y = A t
+    View<Real,1> t(tmp_.data_handle(), ncols);
+    M_->apply(x, t);                                             // t = M^-1 x
+    A_->Adotx(View<const Real,1>(tmp_.data_handle(), ncols), y); // y = A t
 }
 
 
