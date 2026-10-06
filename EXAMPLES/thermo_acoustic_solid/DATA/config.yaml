@@ -147,7 +147,11 @@ snapshots:
   save_type: "h5"
   interval: 50
   high_resolution: false
-  fields: ["displ_x","displ_y","displ_z","displ_norm"]
+  # benchmark.py's budget check integrates these over the mesh, so the deck
+  # carries them by default: the strain is how it reads div(u) in the solid
+  # (the fluid's own div u is not an output field -- see check G in the README),
+  # and `pressure` is the fluid's chi''.
+  fields: ["displ_z","displ_norm","strain_xx","strain_yy","strain_zz","pressure"]
 
 green_db:
   enabled: false

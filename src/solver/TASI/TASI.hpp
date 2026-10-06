@@ -481,6 +481,9 @@ public:
     //IO
     void write_snapshot(int it);
     void sync_snapshot();
+
+    /// true when any configured snapshot field needs the elastic strain
+    bool strain_requested_() const;
     void write_seismograms(int it) const;
     void read_adj_source();
 

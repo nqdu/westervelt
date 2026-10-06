@@ -42,6 +42,31 @@ are chosen so that each one is pinned by something with a known answer.
      rarefaction cools -- and at alpha = 1e-2 the largest excursion there is a
      COOLING one. "Warmer" would be the wrong word; "louder" is the right one.
 
+  G  BUDGET. Everything above is a ratio, a sign, or a comparison against
+     another run, so none of it fixes a SCALE. This one does, by integrating
+     over the mesh against the solver's own quadrature:
+
+       int rho*cv*theta dV  +  T0 int gamma*div(u) dV  =  Q_injected
+
+     which is the thermal equation integrated over an insulated domain and then
+     over time. At alpha = 0 it reduces to "the heat that came out is the heat
+     that went in". With alpha in the solid it also fixes the T0*C^T pairing:
+     the two blocks must be exact transpose partners with that factor, or the
+     mechanical term does not pay for the heat the thermal row lost.
+
+     What it does NOT fix is the constant in gamma = 3*kappa*alpha, because the
+     identity is a property of the equations and holds for any gamma used
+     consistently. That constant is pinned instead by two unit tests --
+     ThermoelasticKernel.SolidCouplingMagnitudeMatchesVolumeIntegral and
+     .ThermoAcousticCouplingIsDiagonal -- which check it against a closed form
+     on one element.
+
+  H  the interface surface: its quadrature integrates to the exact area, and the
+     normal displacement agrees across it. The second is a WEAK condition -- the
+     coupling enforces it through the equations, not pointwise -- so it bounds
+     rather than pins; what it excludes is an interface that is decoupled,
+     mis-paired or wrongly signed.
+
   F  path isolation: run with alpha in the SOLID only, then in the FLUID only.
      The water must move in both cases, and for different reasons -- through the
      interface in the first, through C_thetachi in the second. Checks C/D/E all
@@ -53,6 +78,7 @@ Everything is re-meshed and re-interpolated here, so it does not depend on
 run.sh having been run first; alpha lives in the material database, so each
 value re-runs xgen_database.
 """
+import glob
 import re
 import subprocess
 import sys
@@ -102,6 +128,29 @@ ALPHA_WEAK = 1e-4
 # in the FLUID the run diverges outright (max |p| reached 2.6e+14). 1e-2 is
 # strongly coupled -- GMRES goes from 2.8 to 5.3 iterations per step -- and stable.
 ALPHA_STRONG = 1e-2
+
+# Check G's strong case puts alpha in the SOLID only, on purpose. div(u) there
+# is read straight from the strain snapshot; the FLUID has no div(u) output, and
+# reconstructing it from the pressure as chi''/kappa is only a first-order
+# relation -- at alpha = 1e-2 in the water the budget evaluated that way misses
+# by 4.4%, which is the reconstruction failing, not the solver. With the fluid's
+# alpha zeroed the budget closes to 0.1% even at 5e-2, where the mechanical term
+# reaches 165% of the injected heat and the thermal content goes NEGATIVE.
+ALPHA_BUDGET = 5e-2
+
+# source.in: factor 1.0 x heat rate 1.0, with a unit-area source time function
+Q_INJECTED = 1.0
+
+# GLL quadrature, NGLL = 5. Verified against the mesh: these weights times
+# jacodet integrate the domain to 3071.99993 against an exact 3072.
+GLL_W = np.array([1 / 10, 49 / 90, 32 / 45, 49 / 90, 1 / 10])
+
+# bulk modulus of the solid, rho*(vp^2 - 4/3 vs^2) = 2*(9 - 3), from config.yaml
+KAPPA_SOLID = 12.0
+T0 = 300.0
+
+DOMAIN_VOLUME = 16.0 * 16.0 * 12.0
+INTERFACE_AREA = 16.0 * 16.0
 
 RECV_SOLID = "TE.S002"      # (2, 0, -2), level with the source: BHX is radial
 RECV_SEAFLOOR = "TE.S000"   # (0, 0, -0.5), just under the seafloor
@@ -217,10 +266,111 @@ def compare(a, b, keys, label, tol, dt, fc=FC):
     return ok
 
 
+
+# ---------------------------------------------------------------- volume integrals
+def _h5(path, keys):
+    """Read datasets and CLOSE the file.
+
+    Non-negotiable: an h5py handle left open on OUTPUT_FILES makes the next
+    solver run fail with `H5FD__sec2_lock(): unable to lock file, errno = 11`
+    and exit 255, which reads like a solver crash.
+    """
+    with h5py.File(path, "r") as f:
+        return {k: f[k][:] for k in keys}
+
+
+def _last_snapshot():
+    """(mechanical, thermal) file names of the final snapshot written."""
+    mech = sorted(glob.glob("OUTPUT_FILES/snap_it*.h5"))
+    heat = sorted(glob.glob("OUTPUT_FILES/snap_heat_it*.h5"))
+    if not mech or not heat:
+        raise RuntimeError("no snapshots in OUTPUT_FILES; is snapshots.enabled true?")
+    return mech[-1], heat[-1]
+
+
+def quadrature():
+    """(w*J per point, material type per element) -- the solver's own quadrature."""
+    g = _h5("OUTPUT_FILES/mesh.h5", ["jacodet", "elem_mat_type"])
+    w1 = GLL_W
+    w3 = (w1[None, None, :] * w1[None, :, None] * w1[:, None, None]).ravel()
+    return w3[None, :] * g["jacodet"], g["elem_mat_type"]
+
+
+def budget(alpha_solid, alpha_fluid):
+    """int rho*cv*theta dV and T0*int gamma*div(u) dV from the last snapshot."""
+    wJ, mt = quadrature()
+    mech_f, heat_f = _last_snapshot()
+    theta = _h5(heat_f, ["temperature"])["temperature"] - T0
+    heat = float((wJ * theta).sum())
+
+    gdiv = np.zeros_like(theta)
+    if alpha_solid != 0.0:
+        s = _h5(mech_f, ["strain_xx", "strain_yy", "strain_zz"])
+        div = s["strain_xx"] + s["strain_yy"] + s["strain_zz"]
+        gdiv[mt == 1] = 3.0 * KAPPA_SOLID * alpha_solid * div[mt == 1]
+    if alpha_fluid != 0.0:
+        # gamma_f*div u = 3*alpha*chi'' , and the snapshot's "pressure" is -chi''.
+        # First order in alpha only -- see ALPHA_BUDGET.
+        p = _h5(mech_f, ["pressure"])["pressure"]
+        gdiv[mt == 0] = -3.0 * alpha_fluid * p[mt == 0]
+    return heat, float(T0 * (wJ * gdiv).sum())
+
+
+def interface():
+    """Coupling-surface geometry and the normal displacement on either side.
+
+    mesh.h5 concatenates PER-RANK blocks: `connectivity` rows are in rank order
+    but their entries are rank-local node ids, and the coupling surface's
+    `face_ielem*` are rank-local element ids. So both need their rank's offset
+    before they can index `globcoord`, and which rank a face belongs to comes
+    from the per-rank `nfaces`. Indexing them flat happens to work at one rank
+    and silently reads the wrong nodes at any other.
+    """
+    base = "coupling_surfaces/acoustic_elastic/"
+    m = _h5("OUTPUT_FILES/mesh.h5",
+            [base + k for k in ("face_ielem1", "gll_nodes1", "face_ielem2",
+                                "gll_nodes2", "jacoSFw", "nfaces")] +
+            ["connectivity", "globcoord", "nelmnts", "ndof"])
+
+    nfaces = m[base + "nfaces"]
+    elem_off = np.concatenate(([0], np.cumsum(m["nelmnts"])[:-1]))
+    node_off = np.concatenate(([0], np.cumsum(m["ndof"])[:-1]))
+    face_rank = np.repeat(np.arange(len(nfaces)), nfaces)   # rank owning each face
+
+    conn, xyz = m["connectivity"], m["globcoord"]
+
+    def nodes(ielem_local, gll):
+        erow = elem_off[face_rank] + ielem_local          # row in `connectivity`
+        return conn[erow[:, None], gll] + node_off[face_rank][:, None]
+
+    n1 = nodes(m[base + "face_ielem1"], m[base + "gll_nodes1"])
+    n2 = nodes(m[base + "face_ielem2"], m[base + "gll_nodes2"])
+    gap = np.abs(xyz[n1] - xyz[n2]).max()
+
+    # the snapshot is indexed by the same concatenated element rows
+    uz = _h5(_last_snapshot()[0], ["displ_z"])["displ_z"]
+    e1 = elem_off[face_rank] + m[base + "face_ielem1"]
+    e2 = elem_off[face_rank] + m[base + "face_ielem2"]
+    u1 = uz[e1[:, None], m[base + "gll_nodes1"]]
+    u2 = uz[e2[:, None], m[base + "gll_nodes2"]]
+    w = m[base + "jacoSFw"]
+    return float(w.sum()), float(gap), float((w * u1).sum()), float((w * u2).sum())
+
+
 def main():
     np_ = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with open(CONFIG) as f:
         original = f.read()
+
+    # The deck's own alpha is never used below -- every run sets it explicitly --
+    # so a deck left at alpha = 0 would sail through all eight checks while
+    # run.sh produced an inert simulation. Catch that here rather than in a
+    # slurm job three hours later, which is how it was caught the first time.
+    if re.search(r'^\s*heat:\s*"3\s+\S+\s+\S+\s+\S+\s+0(\.0*)?"\s*(#|$)',
+                 original, flags=re.M):
+        print(f"FAIL  {CONFIG} ships with alpha = 0: the deck is uncoupled, and "
+              f"run.sh would produce no motion at all")
+        return 1
 
     ok = True
     try:
@@ -254,6 +404,7 @@ def main():
         else:
             print(f"  pass  all {len(el0) + len(ac0)} mechanical channels are "
                   f"identically zero at every sample")
+        heat0, _ = budget(0.0, 0.0)
 
         # ---- C. linearity in alpha ----------------------------------------
         print(f"\nC  weak coupling is linear in alpha (alpha = {ALPHA_WEAK:g})")
@@ -321,6 +472,54 @@ def main():
             good = pk > 0.0
             ok &= good
             print(f"  {'pass' if good else 'FAIL'}  {label}: max |p| = {pk:.4e}")
+
+        # ---- G. the budget, which is the only check that fixes a scale -----
+        print("\nG  the heat that came out is the heat that went in")
+        wJ, mt = quadrature()
+        vol = float(wJ.sum())
+        good = abs(vol - DOMAIN_VOLUME) < 1e-4 * DOMAIN_VOLUME
+        ok &= good
+        print(f"  {'pass' if good else 'FAIL'}  quadrature: sum(w*J) = {vol:.5f} vs "
+              f"the exact volume {DOMAIN_VOLUME:g}")
+
+        good = abs(heat0 - Q_INJECTED) < 0.01 * Q_INJECTED
+        ok &= good
+        print(f"  {'pass' if good else 'FAIL'}  alpha = 0: int rho*cv*theta dV = "
+              f"{heat0:.6f} vs the injected {Q_INJECTED:g} "
+              f"({100 * (heat0 / Q_INJECTED - 1):+.2f}%)")
+
+        # strongly coupled, and in the solid only so that div(u) is read rather
+        # than reconstructed. The mechanical term then dominates the budget.
+        run_tasi(np_, 0.0, ALPHA_BUDGET)
+        heat_b, mech_b = budget(ALPHA_BUDGET, 0.0)
+        total = heat_b + mech_b
+        good = abs(total - Q_INJECTED) < 0.015 * Q_INJECTED
+        ok &= good
+        print(f"  {'pass' if good else 'FAIL'}  alpha_solid = {ALPHA_BUDGET:g}: heat "
+              f"{heat_b:+.6f} + T0*int(gamma div u) {mech_b:+.6f} = {total:.6f} "
+              f"({100 * (total / Q_INJECTED - 1):+.2f}%); the mechanical term is "
+              f"{100 * mech_b / Q_INJECTED:.0f}% of the budget")
+
+        # ---- H. the interface ---------------------------------------------
+        print("\nH  the coupling surface")
+        area, gap, iu1, iu2 = interface()
+        good = abs(area - INTERFACE_AREA) < 1e-6 * INTERFACE_AREA
+        ok &= good
+        print(f"  {'pass' if good else 'FAIL'}  jacoSFw integrates to {area:.6f} vs "
+              f"the exact area {INTERFACE_AREA:g}")
+
+        good = gap == 0.0
+        ok &= good
+        print(f"  {'pass' if good else 'FAIL'}  the paired points coincide: worst "
+              f"|x_fluid - x_solid| = {gap:.3e}")
+
+        rel = abs(iu1 - iu2) / max(abs(iu1), abs(iu2))
+        good = rel < 0.10
+        ok &= good
+        print(f"  {'pass' if good else 'FAIL'}  normal displacement across it: "
+              f"int u_z dS = {iu1:.6e} (fluid) vs {iu2:.6e} (solid), {rel:.2%} apart "
+              f"[weak condition, bound 10%; read from the alpha = "
+              f"{ALPHA_BUDGET:g} run above]")
 
         # ---- figure ---------------------------------------------------------
         try:

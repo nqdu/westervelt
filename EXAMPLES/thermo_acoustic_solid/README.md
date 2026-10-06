@@ -69,8 +69,8 @@ deck through the **explicit** `xasi`, which does.
 ## What the benchmark checks
 
 No closed form exists for a heat pulse under a water layer, so `benchmark.py` does
-not compare against one. It leans on six things that do have known answers, and
-each is chosen so that some specific part of the assembly is what fails it.
+not compare against one. It leans on eight things that do have known answers,
+and each is chosen so that some specific part of the assembly is what fails it.
 
 ```
 $ python3 benchmark.py 4
@@ -98,6 +98,16 @@ F  each path into the water carries the signal on its own
   pass  solid alpha only (interface Q_uchi): max |p| = 2.3753e-03
   pass  fluid alpha only (volume C_thetachi): max |p| = 2.6676e-04
 
+G  the heat that came out is the heat that went in
+  pass  quadrature: sum(w*J) = 3071.99993 vs the exact volume 3072
+  pass  alpha = 0: int rho*cv*theta dV = 0.996692 vs the injected 1 (-0.33%)
+  pass  alpha_solid = 0.05: heat -0.650483 + T0*int(gamma div u) +1.649451 = 0.998968 (-0.10%); the mechanical term is 165% of the budget
+
+H  the coupling surface
+  pass  jacoSFw integrates to 256.000000 vs the exact area 256
+  pass  the paired points coincide: worst |x_fluid - x_solid| = 0.000e+00
+  pass  normal displacement across it: int u_z dS = 4.436968e-04 (fluid) vs 4.415962e-04 (solid), 0.47% apart [weak condition, bound 10%; read from the alpha = 0.05 run above]
+
 thermo_acoustic_solid: OK
 ```
 
@@ -114,6 +124,41 @@ precision instead of as a small discrepancy.
 
 **F** exists because C, D and E all have both routes into the water open at
 once, and would pass with either one dead.
+
+**G is the only check that fixes a scale.** A to F are ratios, signs, and a
+comparison against another run at `alpha = 0` — between them they would accept
+any consistent rescaling of the coupling. G integrates over the mesh with the
+solver's own quadrature and compares against a number that is known in advance:
+
+```
+int rho*cv*theta dV  +  T0 int gamma*div(u) dV  =  Q_injected
+```
+
+the thermal equation integrated over an insulated domain and then over time. At
+`alpha = 0` it reduces to *the heat that came out is the heat that went in*, and
+fixes the source magnitude, the thermal mass and the zero-flux boundary across
+two materials at once. At `alpha_solid = 5e-2` the mechanical term reaches
+**165%** of the injected heat — the thermal content has gone *negative*, the
+mechanics having taken more than everything that was put in — and the budget
+still closes to 0.10%. That is what pins the `T0 C^T` pairing: the two coupling
+blocks have to be exact transpose partners with that factor, or the mechanical
+term cannot pay for the heat the thermal row lost.
+
+**What G cannot do** is fix the constant in `gamma = 3 kappa alpha`, because the
+identity is a property of the equations and holds for any gamma used
+consistently. That constant is pinned instead on one element, against a closed
+form, by two unit tests in `tests/unit_tests/thermoelastic.cpp`:
+`ThermoelasticKernel.SolidCouplingMagnitudeMatchesVolumeIntegral` and
+`.ThermoAcousticCouplingIsDiagonal`. Before the first of those existed, changing
+`3*kappa*alpha` to `1*kappa*alpha` left seven of the nine solid kernel tests
+passing and every check in this file passing.
+
+**H** checks the surface the interface operators integrate over: its quadrature
+weights sum to the exact area, and the two sides' node lists refer to the same
+physical points. The displacement comparison is a *weak* condition — the
+coupling enforces it through the equations, not pointwise — so it bounds rather
+than pins; what a 10% bound excludes is an interface that is decoupled,
+mis-paired, or wrongly signed.
 
 ### Two things the numbers say about the solver
 
@@ -168,7 +213,7 @@ DATA/source.in                  the heat pulse -- the deck's own driver
 DATA/source_mech.in             an explosion, for benchmark.py's check A only
 DATA/receivers.in               3 in the solid, 3 in the water
 run.sh                          mesh -> database -> xtasi
-benchmark.py                    the six checks (+ benchmark.png)
+benchmark.py                    the eight checks (+ benchmark.png)
 ```
 
 ## On GPU
@@ -179,12 +224,12 @@ interface kernels of `src/kernels/gpu/thermoelastic.cu` from kernel-level tests
 to end-to-end ones — `../thermoelastic` has no fluid, so before this deck
 existed those four kernels had never run on a device inside a real solve.
 
-Last run (job 1041449, 4 ranks on 4 GPUs):
+Last run (job 1043809, 4 ranks on 4 GPUs):
 
 | file | worst CPU-vs-GPU difference |
 |---|---|
-| `seismograms_el.h5` (displacement) | 2.9e-05 of peak |
-| `seismograms_ac.h5` (displacement + pressure) | 2.0e-04 of peak |
+| `seismograms_el.h5` (displacement) | 3.4e-05 of peak |
+| `seismograms_ac.h5` (displacement + pressure) | 2.5e-04 of peak |
 | `seismograms_heat.h5` (temperature) | 0, bit-identical |
 
 GMRES averaged 3.5 iterations per step on both, and `max norm displacement`
@@ -193,7 +238,8 @@ implicit steps in 13.1 s against 31.1 s — a modest 2.4x, because at 1200
 elements the per-step Krylov work is small enough that the launch overhead of a
 GMRES iteration is a real fraction of it.
 
-The acoustic file's figure moves between runs — 3.7e-04 on the previous
-submission, 2.0e-04 here — because the GPU's reduction order is not fixed, and
-`chi''` amplifies a round-off perturbation faster than anything else in the
-system. The tolerance in the slurm script is set with that in mind.
+The acoustic file's figure moves between runs — 3.7e-04, 2.0e-04, 2.5e-04 over
+three submissions of the same deck — because the GPU's reduction order is not
+fixed and `chi''` amplifies a round-off perturbation faster than anything else
+in the system. The tolerance in the slurm script is set with that in mind, and
+a single run's number should not be read as a fixed property.

@@ -24,14 +24,16 @@ namespace {
 // and jacodet = det(A).
 struct OneElement {
     std::vector<int> conn_v;
-    std::vector<Real> jacodet_v, jacomat_v;
+    std::vector<Real> jacodet_v, jacomat_v, xyz_v;
 
     View<const int,2> conn;
     View<const Real,2> jacodet;
     View<const Real,4> jacomat;
+    View<const Real,2> xyz;      // physical coordinates of each node, (NGLLEM, NDIM)
 
     explicit OneElement(Real s = 1.0)
-        : conn_v(NGLLEM), jacodet_v(NGLLEM), jacomat_v(NDIM*NDIM*NGLLEM, 0.0)
+        : conn_v(NGLLEM), jacodet_v(NGLLEM), jacomat_v(NDIM*NDIM*NGLLEM, 0.0),
+          xyz_v(NGLLEM*NDIM, 0.0)
     {
         const Real A[NDIM][NDIM] = {{ Real(1.00) * s, Real(0.30) * s, Real(0.10) * s},
                                     { Real(0.00) * s, Real(0.80) * s, Real(0.25) * s},
@@ -61,9 +63,25 @@ struct OneElement {
                 for(int i = 0; i < NDIM; ++i) jm(0, a, i, q) = Ainv[a][i];
             }
         }
+        // x = A xi at the GLL points, which the element basis represents EXACTLY:
+        // the map is affine, so each cartesian coordinate is a degree-1
+        // polynomial and sits inside the degree-4 tensor space.
+        auto xy = View<Real,2>(xyz_v.data(), NGLLEM, NDIM);
+        for(int k = 0; k < NGLL; ++k) {
+        for(int j = 0; j < NGLL; ++j) {
+        for(int i = 0; i < NGLL; ++i) {
+            const int q = i + NGLL * (j + NGLL * k);
+            const Real xi[NDIM] = {Real(libgll::knots[i]), Real(libgll::knots[j]),
+                                   Real(libgll::knots[k])};
+            for(int d = 0; d < NDIM; ++d) {
+                xy(q, d) = A[d][0]*xi[0] + A[d][1]*xi[1] + A[d][2]*xi[2];
+            }
+        }}}
+
         conn    = View<const int,2>(conn_v.data(), 1, NGLLEM);
         jacodet = View<const Real,2>(jacodet_v.data(), 1, NGLLEM);
         jacomat = View<const Real,4>(jacomat_v.data(), 1, NDIM, NDIM, NGLLEM);
+        xyz     = View<const Real,2>(xyz_v.data(), NGLLEM, NDIM);
     }
 };
 
@@ -158,6 +176,65 @@ TEST(ThermoelasticKernel, ConstantThetaLoadsOnlyTheBoundary)
             EXPECT_NEAR(f(q, d), 0.0, kAdjointTol) << "interior node " << q << " comp " << d;
         }
     }}}
+}
+
+// The MAGNITUDE of the solid coupling, which nothing else pins.
+//
+// Every other solid test here is relative: self-adjointness holds for any gamma,
+// "constant theta loads only the boundary" holds for any gamma, and the CPU/GPU
+// comparison only says the two agree. So gamma = 3*kappa*alpha could carry any
+// constant -- kappa*alpha, 2*kappa*alpha -- and the whole file would still pass,
+// as would every ratio-and-sign check in EXAMPLES/thermo_acoustic_solid. The
+// fluid's constant IS pinned, by ThermoAcousticCouplingIsDiagonal above; this is
+// the solid's counterpart.
+//
+// Contract the nodal force with the nodal COORDINATES. The element map is affine,
+// so x_i is represented exactly by the basis and sum_a phi_a x_a^i = x_i, giving
+//
+//   sum_{a,i} f_a^i x_a^i = scale * sum_i int gamma*theta d(x_i)/d(x_i)
+//                         = scale * 3 * int gamma*theta dV ,
+//
+// an identity in which 3*kappa*alpha appears explicitly and nothing cancels. It
+// needs no reference implementation of the operator: the right-hand side is a
+// plain quadrature sum, and div(x) = 3 is the only fact used.
+TEST(ThermoelasticKernel, SolidCouplingMagnitudeMatchesVolumeIntegral)
+{
+    libgll::initialize();
+    OneElement el(0.7);
+
+    std::vector<Real> kappa(NGLLEM), alpha(NGLLEM), theta(NGLLEM);
+    for(int q = 0; q < NGLLEM; ++q) {
+        kappa[q] = 2.0 + 0.03 * q;         // all three vary, so a constant pulled
+        alpha[q] = 0.11 + 0.002 * q;       // out of the integral would not match
+        theta[q] = 1.5 - 0.01 * q;
+    }
+    const Real scale = -0.6;
+
+    std::vector<Real> force(NGLLEM * NDIM, 0.0);
+    kernels::add_thermal_stress_force(
+        View<const Real,1>(theta.data(), NGLLEM),
+        el.conn, el.conn, el.jacodet, el.jacomat,
+        View<const Real,2>(kappa.data(), 1, NGLLEM),
+        View<const Real,2>(alpha.data(), 1, NGLLEM),
+        scale, 0, 1, 0,
+        View<Real,2>(force.data(), NGLLEM, NDIM));
+
+    auto f = View<const Real,2>(force.data(), NGLLEM, NDIM);
+    Real lhs = 0.0;
+    for(int q = 0; q < NGLLEM; ++q) {
+        for(int d = 0; d < NDIM; ++d) lhs += f(q, d) * el.xyz(q, d);
+    }
+
+    Real rhs = 0.0;
+    for(int q = 0; q < NGLLEM; ++q) {
+        const Real gamma = 3.0 * kappa[q] * alpha[q];
+        rhs += libgll::wgll_elem[q] * el.jacodet(0, q) * gamma * theta[q];
+    }
+    rhs *= scale * NDIM;
+
+    EXPECT_NEAR(lhs, rhs, kAdjointTol * std::max<Real>(1.0, std::abs(rhs)))
+        << "thermal stress force does not integrate to scale*3*int(gamma*theta)dV; "
+           "lhs " << lhs << " rhs " << rhs << " ratio " << lhs / rhs;
 }
 
 // C_chitheta is diagonal under GLL collocation, so it is trivially symmetric.

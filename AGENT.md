@@ -667,6 +667,53 @@ Two numbers from it that generalise beyond this deck:
   out at `alpha = 1e-4`: 1.869 at 1e-6, 1.9973 at 1e-4, 1.830 at 1e-3. Below the
   bottom it is the Krylov floor; above it, real two-way feedback.
 
+A third instance of the same family turned up when the validation was extended:
+**TASI never filled the solid's `strain` either**, for exactly the reason it
+never filled the fluid's `displ` -- `SpMatOpElasticBlock` forms it on its own
+scratch inside `Adotx`. So `strain_*` snapshots and strain seismograms were
+identically zero under `xtasi` while `displ_z` and `pressure` beside them were
+right. Confirmed by running the pre-fix binary against the post-fix one on the
+same deck: `strain_xx` 0 vs 2.79e-06, the other fields bit-identical.
+`TASISolver::sync_snapshot`/`::compute_seismograms` now call
+`elsol->compute_strain()`, guarded so the cost is only paid when a strain field
+was actually asked for. **The pattern to remember: any field the explicit solver
+produces as a by-product of its force evaluation is NOT produced by a monolithic
+implicit step, and the symptom is a silent zero rather than a crash.** `displ`
+(fluid), `strain` (solid) -- check anything else of that shape before trusting
+it out of `xtasi`.
+
+On validation strength, which is worth stating because it was not obvious: checks
+A-F of that deck are all RATIOS, SIGNS, or comparisons against another run, and
+between them they accept any consistent rescaling of the coupling. Changing
+`gamma = 3*kappa*alpha` to `1*kappa*alpha` left **seven of the nine** solid
+kernel unit tests passing and every example check passing. Two things were added
+to close that:
+
+- `ThermoelasticKernel.SolidCouplingMagnitudeMatchesVolumeIntegral` contracts the
+  nodal thermal force with the nodal COORDINATES. The element map is affine, so
+  `sum_a phi_a x_a = x` exactly and `sum_{a,i} f_a^i x_a^i = scale*3*int(gamma
+  theta)dV` -- an identity needing no reference implementation, in which the
+  constant appears explicitly. It catches the `3 -> 1` mutation; the fluid's
+  constant was already pinned by `ThermoAcousticCouplingIsDiagonal`.
+- Example check G integrates the thermal equation over the insulated domain:
+  `int rho*cv*theta dV + T0*int(gamma div u)dV = Q_injected`. At `alpha = 0` it
+  closes to 0.33%; at `alpha_solid = 5e-2` the mechanical term reaches 165% of
+  the injected heat (the thermal content goes negative) and it still closes to
+  0.10%. That pins the `T0 C^T` pairing in the assembled solve. It does NOT pin
+  gamma's constant -- the identity holds for any gamma used consistently, which
+  is why the unit test is the one that does.
+
+Two things the diagnostic itself taught, both of which cost a cycle: the fluid's
+`div u` has no output field, and reconstructing it from the pressure snapshot as
+`chi''/kappa` is only a first-order relation -- the budget evaluated that way
+misses by 4.4% at `alpha_fluid = 1e-2`, which is the reconstruction failing and
+not the solver (putting the same alpha in the solid only, where `div u` is read
+from the strain, closes to 0.23%). And `mesh.h5` concatenates PER-RANK blocks:
+`connectivity` entries and the coupling surface's `face_ielem*` are rank-local,
+so they need their rank's offset before indexing `globcoord`. Indexing them flat
+works at one rank and silently reads the wrong nodes at any other -- it reported
+the interface displacement as 24.7% discontinuous at NP=4 and 0.47% at NP=1.
+
 Also: this deck's `alpha` cannot be pushed to the `5e-2` the solid-only deck
 uses. `kappa` is larger here, and a large `alpha` in the FLUID diverges outright
 (`max |p|` reached 2.6e+14). `1e-2` is strongly coupled and stable.

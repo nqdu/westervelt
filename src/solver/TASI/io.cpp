@@ -12,10 +12,26 @@
 namespace WaveSem3D {
 
 /**
+ * @brief does any configured snapshot field need the elastic strain?
+ */
+bool TASISolver::strain_requested_() const
+{
+    for(const auto &name : elsol->param.SNAPSHOT_FIELDS) {
+        if(name.find("strain") != std::string::npos) return true;
+    }
+    return false;
+}
+
+/**
  * @brief sync the snapshot fields from device to host mirrors, for every sub-solver
  */
 void TASISolver::sync_snapshot()
 {
+    // Same story as the fluid's `displ` below, for the solid: SpMatOpElasticBlock
+    // forms the strain on its own scratch inside Adotx, so elsol->strain is never
+    // written by a TASI step and a strain_* snapshot would come out zero. Only
+    // when one was asked for -- this is a full gradient over every solid element.
+    if(strain_requested_()) elsol->compute_strain();
     elsol->sync_snapshot();
     if(acsol) {
         // The fluid's `displ` is grad(chi)/rho, which the explicit solver forms
@@ -117,6 +133,7 @@ void TASISolver::read_adj_source()
 
 void TASISolver::compute_seismograms(int it)
 {
+    if(elsol->param.SAVE_SEISMO_STRAIN) elsol->compute_strain();
     elsol->compute_seismograms(it);
     htsol->compute_seismograms(it);
     if(acsol) {
