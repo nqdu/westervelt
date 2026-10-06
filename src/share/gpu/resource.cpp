@@ -5,7 +5,7 @@
 #include <cuda_runtime.h>
 #endif
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D
 {

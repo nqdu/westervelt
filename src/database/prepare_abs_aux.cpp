@@ -7,7 +7,7 @@
 #include "yaml-cpp/yaml.h"
 
 #include <cmath>
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D
 {

@@ -6,7 +6,7 @@
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
 
-#include <fmt/core.h>
+#include <fmt/format.h>
 #include <yaml-cpp/yaml.h>
 
 namespace WaveSem3D {

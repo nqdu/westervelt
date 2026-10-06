@@ -5,7 +5,7 @@
 #include "kernels/spmat_blas.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <chrono>
 #include <vector>

@@ -1,6 +1,6 @@
 #include "cube2sph/cube2sph.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cmath>
 #include <vector>

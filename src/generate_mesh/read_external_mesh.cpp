@@ -6,7 +6,7 @@
 
 #include "yaml-cpp/yaml.h"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 #include <iostream>
 #include <fstream>
 #include <limits>

@@ -4,7 +4,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cmath>
 #include <limits>

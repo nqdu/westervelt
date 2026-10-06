@@ -3,7 +3,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/gpu/gpu.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <chrono>
 #include <cstring>

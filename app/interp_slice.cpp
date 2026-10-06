@@ -4,7 +4,6 @@
 #include "tensor.hpp"
 #include "mesh/MaterialType.hpp"
 
-#include <fmt/core.h>
 #include <fmt/format.h>
 
 #include <iostream>

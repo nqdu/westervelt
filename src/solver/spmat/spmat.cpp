@@ -5,7 +5,7 @@
 #include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / CUDA dispatch)
 #include "share/gpu/gpu.hpp"          // gpu::GPU_MODE
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <algorithm>
 #include <cmath>

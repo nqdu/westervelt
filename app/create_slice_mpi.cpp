@@ -5,7 +5,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "mesh/MaterialType.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 #include <fstream>
 
 /**

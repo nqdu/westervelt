@@ -7,7 +7,7 @@
 #include "share/gpu/gpu.hpp"
 
 #include <yaml-cpp/yaml.h>
-#include <fmt/core.h>
+#include <fmt/format.h>
 #include <filesystem>
 #include <algorithm>
 #include <unordered_set>

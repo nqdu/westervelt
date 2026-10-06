@@ -5,8 +5,6 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
-#include <fmt/core.h>
-
 #include <vector>
 
 namespace WaveSem3D

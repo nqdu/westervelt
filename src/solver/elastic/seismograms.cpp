@@ -3,7 +3,6 @@
 #include "kernels/seismograms.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
-#include <fmt/core.h>
 #include "constants.hpp"
 
 

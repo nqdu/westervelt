@@ -4,7 +4,7 @@
 #include "share/io/IO.hpp"
 
 #include <yaml-cpp/yaml.h>
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D
 {

@@ -2,7 +2,7 @@
 
 #include "kernels/coupling_impl.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 #include <chrono>
 
 namespace WaveSem3D

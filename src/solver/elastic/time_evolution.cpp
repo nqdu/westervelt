@@ -2,7 +2,7 @@
 #include "share/gpu/gpu.hpp"
 #include "kernels/utils.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D
 {

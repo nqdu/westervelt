@@ -9,7 +9,7 @@
 #include <iostream>
 #include <fstream>
 #include <limits>
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D {
 

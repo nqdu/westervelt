@@ -7,7 +7,7 @@
 #include "share/gpu/gpu.hpp"
 #include "share/io/VTKWriter.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cmath>
 #include <limits>

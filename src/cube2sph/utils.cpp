@@ -1,7 +1,7 @@
 #include "cube2sph/cube2sph.hpp"
 #include "share/misc/transform.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D {
 // 3x3 rotation matrix stored row-major: R(i,j) = R[i*3+j]

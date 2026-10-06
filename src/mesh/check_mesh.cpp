@@ -3,10 +3,11 @@
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <vector>

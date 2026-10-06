@@ -3,7 +3,7 @@
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
 #include "share/io/VTKWriter.hpp"
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 // macros for writing
 #define NAME(var) group_name + # var

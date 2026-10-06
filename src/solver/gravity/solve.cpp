@@ -7,7 +7,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cstdlib>
 #include <cmath>
