@@ -617,3 +617,64 @@ components, and those probe errors consume `--print-limit`, so a 378-error run
 printed nothing useful until `OMPI_MCA_osc=^ucx` and a larger limit were set.
 And `addr2line` over a `sort -u` list of addresses is NOT a stack -- reading one
 as if it were pointed the investigation at a class that turned out to be clean.
+
+## 13. TASI with a fluid: EXAMPLES/thermo_acoustic_solid (2026-10-06)
+
+`EXAMPLES/thermoelastic` is a solid cube, so of the six coupling kernels of
+heat.pdf (24)-(25) it reaches two end to end. The other four -- the fluid-volume
+pair and the two interface operators -- were covered only by kernel-level tests.
+`EXAMPLES/thermo_acoustic_solid` closes that: 4 units of water over an 8-unit solid, a heat
+pulse 2 under the seafloor, all six live.
+
+Writing it found two pre-existing bugs, both of which required a fluid to hit:
+
+1. **`AcousticSolver::prepare_arrays` sent `NEWMARK_IMPLICIT` down the RK path.**
+   It tested `TIME_SCHEME == NEWMARK` where the elastic solver tests
+   `!= RK`, so the first `xtasi` run with water in it aborted in
+   `RKTimeScheme::get_coefs`. Not a subtle failure -- but nothing had ever asked
+   the acoustic solver for an implicit scheme, because `TASISolver` is its only
+   implicit caller and no deck had given it a fluid.
+
+2. **TASI never filled the fluid's `displ`.** `displ` is `grad(chi)/rho`, which
+   the explicit solver forms on the way to its internal force; the monolithic
+   step computes that gradient on `SpMatOpAcousticBlock`'s own scratch inside
+   `Adotx` and never touches `acsol->displ`. Both the fluid displacement
+   seismograms and the fluid half of every `displ_*` snapshot read it, so the
+   water came out identically zero while the solid was right -- a silent wrong
+   answer, not a crash. `TASISolver::sync_snapshot` and `::compute_seismograms`
+   now call `acsol->compute_displ()` first.
+
+`benchmark.py` runs six checks; the load-bearing one is **A**, which runs the
+deck at `alpha = 0` with an explosion source through BOTH `xtasi` and `xasi`.
+At `alpha = 0` the thermal row decouples and the two must solve the same
+problem, so it tests the fluid block and `Q_uchi` against an implementation
+that shares none of their code. In the resolved band they agree to 0.18% (solid
+displacement), 0.39% (fluid displacement) and 2.06% (pressure).
+
+Two numbers from it that generalise beyond this deck:
+
+- **A pressure channel cannot be compared raw.** `BXP` is `chi''`, so the second
+  time derivative weights the unresolved grid-scale content of a point source by
+  `omega^2`. Raw, the two solvers' pressure traces differ by 118% of peak and
+  correlate at 0.06; below 0.5 Hz, 2.1% and 0.996. The displacement channels
+  carry the same content at a few percent. Filter, and print the raw number
+  beside it.
+- **A weakly coupled TASI run has a noise floor set by the thermal row.**
+  `gmres_rtol` is relative to the whole residual; the thermal row is `O(theta)`
+  whatever `alpha` is while the mechanical rows are `O(alpha)`, so the mechanical
+  response is resolved only to `gmres_rtol` relative to the THERMAL scale. The
+  linearity ratio `max|u(2a)|/max|u(a)|` is spoiled from both sides and bottoms
+  out at `alpha = 1e-4`: 1.869 at 1e-6, 1.9973 at 1e-4, 1.830 at 1e-3. Below the
+  bottom it is the Krylov floor; above it, real two-way feedback.
+
+Also: this deck's `alpha` cannot be pushed to the `5e-2` the solid-only deck
+uses. `kappa` is larger here, and a large `alpha` in the FLUID diverges outright
+(`max |p|` reached 2.6e+14). `1e-2` is strongly coupled and stable.
+
+One documentation trap fixed along the way: the moment-tensor line of a
+`source.in` is read as **`Mxx Myy Mzz Myz Mxz Mxy`**
+(`SeisOBS.cpp read_file_param`), which is neither the order the solver PRINTS
+them in nor the order the commented example in
+`EXAMPLES/coupling_ac_el/DATA/source.in` claimed. An isotropic source written in
+the claimed order comes out as a double couple, and the only sign of it is that
+the radiation pattern is wrong.

@@ -17,7 +17,17 @@ namespace WaveSem3D {
 void TASISolver::sync_snapshot()
 {
     elsol->sync_snapshot();
-    if(acsol) acsol->sync_snapshot();
+    if(acsol) {
+        // The fluid's `displ` is grad(chi)/rho, which the explicit solver forms
+        // on its way to the internal force. The monolithic step never takes that
+        // route -- SpMatOpAcousticBlock computes the gradient on its OWN scratch
+        // inside Adotx -- so nothing has written acsol->displ since the last
+        // call. Both the snapshot assembly and the fluid displacement
+        // seismograms read it, so without this the water half of a displ_* field
+        // is identically zero while the solid half is right.
+        acsol->compute_displ();
+        acsol->sync_snapshot();
+    }
 }
 
 /**
@@ -109,7 +119,13 @@ void TASISolver::compute_seismograms(int it)
 {
     elsol->compute_seismograms(it);
     htsol->compute_seismograms(it);
-    if(acsol) acsol->compute_seismograms(it);
+    if(acsol) {
+        // same reason as in sync_snapshot(): the fluid displacement channel
+        // reads acsol->displ, which the monolithic step does not fill. Only
+        // when it is actually being recorded -- this runs every step.
+        if(elsol->param.SAVE_SEISMO_DISPL) acsol->compute_displ();
+        acsol->compute_seismograms(it);
+    }
 }
 
 void TASISolver::finalize()

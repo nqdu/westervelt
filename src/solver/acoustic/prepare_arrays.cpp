@@ -267,7 +267,13 @@ void AcousticSolver::prepare_arrays()
         N = gpu::NGLL3PAD;
     }
 
-    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+    // Anything that is not RK carries chi/dchi/ddchi as Newmark variables --
+    // NEWMARK_IMPLICIT included, which is how TASISolver drives this solver as a
+    // state container. Testing for NEWMARK alone sent that scheme into the RK
+    // branch below, where get_coefs() aborts. ElasticSolver::prepare_arrays
+    // takes the same !is_rk form, and the two must agree: TASI maps both fields
+    // out of their nk_ptr.
+    if(param.TIME_SCHEME != TimeSchemeOption::RK) {
         // set unique_ptr for newmark data and map chi/dchi/ddchi onto its vectors
         nk_ptr = std::make_unique<NewmarkTimeScheme>(ndof);
         chi = View(nk_ptr->u.data_handle(), ndof);

@@ -1,0 +1,158 @@
+# ==============================================================================
+# Thermo-acoustic-solid demo -- xtasi, docs/theory/heat.pdf
+#
+# A heat pulse 2 units below the seafloor. The temperature diffuses; the thermal
+# stress -gamma*theta lifts the seafloor; the seafloor radiates into the water
+# through the interface operator Q_uchi; and the water's own dilatation rate
+# feeds back into the thermal field through C_thetachi. All three fields --
+# displacement, acoustic potential, temperature -- are solved together each step
+# as the monolithic system of heat.pdf (29).
+#
+# Every number reads literally: all scaling.* are 1.
+#
+#   solid   rho = 2, vp = 3, vs = 1.5     rho*cv = 1, k = 1
+#   water   rho = 1, vp = 2               rho*cv = 1, k = 1
+# ==============================================================================
+
+materials:
+  # `fileorstr` takes either form:
+  #   a tomography file   - "./tomo_files/model.xyz"
+  #   a property string   - "tag_mat tag_att p1 p2 ...", one constant material
+  #                         for every element carrying this tag
+  #     tag_mat: 0 acoustic "rho vp", 1 isotropic "rho vp vs",
+  #              2 anisotropic "rho c11..c66"
+  #     tag_att: 1 appends "Qk" for tag_mat 0, "Qk Qmu" for tag_mat 1 and 2
+  # Every region heat.physics selects must also give `heat` + `heat_type`:
+  # "3 aniso_k rhocv k alpha", alpha being the thermal expansion coefficient.
+  # BOTH regions carry one here, because heat.physics names both -- the fluid's
+  # alpha is what drives C_thetachi, the thermo-acoustic volume term.
+  domain:
+    - tag: 0
+      fileorstr: "0 0 1.0 2.0"            # water: rho vp
+      type: "str"
+      heat: "3 0 1.0 1.0 3.0e-5"          # rhocv k alpha
+      heat_type: "str"
+    - tag: 1
+      fileorstr: "1 0 2.0 3.0 1.5"        # solid: rho vp vs
+      type: "str"
+      heat: "3 0 1.0 1.0 3.0e-5"          # rhocv k alpha
+      heat_type: "str"
+
+  heat:
+    # T0 multiplies the thermal row's coupling back to the mechanics, heat.pdf
+    # (21) row 3. Non-zero so the demo runs the two-way system.
+    T0: 300.
+
+  pml:
+    f0: 2
+    order: 2
+    k0: 1.0
+    k1: 0.0
+  sponge:
+    f0: 0.4
+    order: 2
+
+# ==============================================================================
+# Heat
+# ==============================================================================
+# BOTH regions, which is the difference from the thermoelastic deck. Heat owns
+# no elements of its own, so this selection is what gives the thermal field a
+# domain -- and naming "fluid" is what makes the thermo-acoustic coupling term
+# non-trivial instead of a kernel that is called over zero elements.
+heat:
+  physics: ["solid", "fluid"]
+
+cube2sph:
+  enabled: false
+  central_lat: 0.0
+  central_lon: 0.0
+  radius: 6371.0
+  rot_angle: 0.0
+  i_am_earth: true
+  enable_ellipticity: false
+
+# ==============================================================================
+# Unit Scaling (Nondimensionalization)
+# ==============================================================================
+scaling:
+  density: 1.
+  modulus: 1.
+  force: 1.0
+  cv: 1.
+  temperature: 1.  # temperature scale Theta [K]; 1 => theta is in K
+  k: 1.
+  G: 6.67430e-11
+
+source:
+  format: "ascii"
+  filename: "source.in"
+  use_external_stf: false
+  stf_file: "stf.h5"
+
+receivers:
+  format: "ascii"
+  filename: "receivers.in"
+
+# ==============================================================================
+# General Simulation Control
+# ==============================================================================
+simulation:
+  # t in [0, 3]. The acoustic transit of the 4-unit water column at vp = 2 is
+  # exactly 2, so the water receivers see the seafloor radiate and the first
+  # return from the free surface. dt is well under xgen_database's recommended
+  # 0.0288 because benchmark.py also runs this deck through the EXPLICIT xasi,
+  # which does have a CFL limit; the implicit step itself has none.
+  dt: 0.02
+  nstep: 150
+  # REQUIRED by xtasi. It names the whole coupled scheme of heat.pdf section 5:
+  # Newmark-beta for the displacement AND for the acoustic potential, Crank-
+  # Nicolson for the temperature, solved together. benchmark.py's cross-check
+  # against xasi flips this to "Newmark" and runs the same mesh explicitly.
+  time_scheme: "NewmarkImplicit"
+
+  RK:
+    stages: 6
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+    beta: [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+
+  stability_check_interval: 50
+  print_source_time_func: true
+
+  boundary_conditions:
+    nt_dump: 5
+    disabled_bcs: []
+
+adjoint:
+  save_state:
+    type: "none"
+    points_per_period: 8
+    kernel_f0: 5.0
+    nt_dump: 10
+  adj_sources:
+    filename: "adj_sources.h5"
+
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields:
+    displacement: true
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: true     # the water receivers; the solid ones get BH[XYZ]
+  
+snapshots:
+  enabled: true
+  save_type: "h5"
+  interval: 50
+  high_resolution: false
+  fields: ["displ_x","displ_y","displ_z","displ_norm"]
+
+green_db:
+  enabled: false
+  type: "strain"
+
+node_local_io:
+  enabled: false
+  path: "/tmp"

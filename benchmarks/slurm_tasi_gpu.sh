@@ -25,11 +25,13 @@
 #      pushing the solid outwards -- so agreement with the CPU run is a direct
 #      check that the coupling is present on the device, which is exactly what
 #      the old guard existed to protect.
+#   4. EXAMPLES/thermo_acoustic_solid, the same way. That deck is solid+fluid+heat, so it
+#      is the one that reaches the other four kernels -- the fluid-volume pair
+#      and the two interface operators -- end to end, including the halo
+#      exchange that carries the batch-0 interface contribution at NP>1.
 #
-# Coverage, stated honestly: the example is solid+heat, so end to end this
-# exercises the two SOLID operators only. The fluid-volume and interface
-# operators are covered by step 1 alone, at kernel level. A solid+fluid+heat
-# example would close that gap.
+# Coverage: step 3 reaches the two SOLID operators, step 4 the remaining four.
+# Together with step 1 at kernel level, that is all six on a real device.
 set -euo pipefail   # pipefail: a solver piped into `tail` would otherwise report
                     # tail's status, so a crash would sail past set -e and the
                     # comparison would run on the PREVIOUS run's seismograms.
@@ -95,6 +97,37 @@ echo "--- CPU vs GPU ---"
 CHK="$ROOT/benchmarks/regression_gasi/check_gasi.py"
 python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "displacement" 1e-3 "seismograms_el.h5"
 python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "temperature"  1e-3 "seismograms_heat.h5"
+
+echo
+echo "===================== 4. EXAMPLES/thermo_acoustic_solid, CPU vs GPU ====================="
+# The solid+fluid+heat deck: this is the one that exercises the fluid-volume and
+# interface coupling kernels end to end. Its own benchmark.py checks the physics
+# on the CPU; what this step adds is that the DEVICE reproduces it.
+cd "$ROOT/EXAMPLES/thermo_acoustic_solid"
+mkdir -p OUTPUT_FILES
+
+mpirun -np $NP "$CPU_BIN/xmesh3D"       | tail -n 5
+mpirun -np $NP "$CPU_BIN/xgen_database" | tail -n 5
+
+run_solver cpu "$CPU_BIN/xtasi"
+rm -rf OUTPUT_FILES_CPU && mkdir -p OUTPUT_FILES_CPU
+cp OUTPUT_FILES/seismograms_*.h5 OUTPUT_FILES_CPU/
+
+run_solver gpu "$GPU_BIN/xtasi" --gpu_mode
+
+echo
+echo "--- CPU vs GPU ---"
+# One file at a time, for the reason in check_gasi.py's docstring: the
+# temperature is O(1e2) and the displacement O(1e-6), so comparing them together
+# would normalise the displacement by the temperature and pass for free.
+#
+# The acoustic file is the point of this step. Its pressure channel is chi'', the
+# least smooth quantity in the system and the one that amplifies a round-off
+# perturbation fastest, so it gets the looser bound -- see the CPU-vs-GPU section
+# of EXAMPLES/typhoon_cart/README.md for the same effect measured over time.
+python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "tas displacement"   1e-3 "seismograms_el.h5"
+python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "tas fluid"          5e-3 "seismograms_ac.h5"
+python3 "$CHK" OUTPUT_FILES_CPU OUTPUT_FILES "tas temperature"    1e-3 "seismograms_heat.h5"
 
 echo
 echo "DONE"

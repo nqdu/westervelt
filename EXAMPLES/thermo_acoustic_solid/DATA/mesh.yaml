@@ -1,0 +1,88 @@
+# ==============================================================================
+# Thermo-acoustic-solid (TASI with a fluid): 4 units of water over an 8-unit
+# elastic half-box.
+#
+#   z = +4   free surface (water)
+#   z =  0   seafloor -- the mesher's "acoustic_elastic" coupling surface, which
+#            is what SpMatOpTASI resolves as Gamma_I
+#   z = -8   bottom
+#
+# Unlike EXAMPLES/thermoelastic this deck HAS a fluid, so the fluid block
+# A_chichi and both interface operators Q_uchi / Q_theta_u of heat.pdf (25) are
+# live. That is the whole point of it: the solid-only deck exercises two of the
+# six coupling kernels end to end, this one exercises all six.
+#
+# No absorbing layer: the TASI operator forbids it (the PML kernels advance
+# memory variables as they form the stress, which cannot happen inside a Krylov
+# solve), so the box is closed and the run stops before the reflections from the
+# sides matter. See TASISolver::build.
+# ==============================================================================
+
+external: false
+
+grid:
+  scaling_length: 1.0
+
+  bounds:
+    x_min: -8.0
+    x_max:  8.0
+    y_min: -8.0
+    y_max:  8.0
+    z_min: -8.0         # the two interface files below carry z = 0 and z = +4
+
+  elements:
+    nx: 10
+    ny: 10
+
+layers:
+  # bottom to top. The seafloor is an element boundary by construction, which is
+  # what makes it a clean material discontinuity for the mesher to detect.
+  list:
+    - interface_file: "./DATA/mesh_files/interface_seafloor.dat"
+      nz: 8             # solid, z in [-8, 0], 1 unit per element
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 4             # water, z in [0, +4], 1 unit per element
+  enable_doubling: false
+
+# ==============================================================================
+# Material Definitions
+# ==============================================================================
+# Index in this list IS the material_tag used below and the `tag:` of
+# config.yaml materials.domain.
+materials:
+  - type: 0         # tag 0: acoustic   (ac=0, solid=1, poro=2)
+  - type: 1         # tag 1: elastic
+
+domain:
+  - material_tag: 1
+    index_range:
+      x: [0, 9]
+      y: [0, 9]
+      z: [0, 7]       # the eight solid rows
+  - material_tag: 0
+    index_range:
+      x: [0, 9]
+      y: [0, 9]
+      z: [8, 11]      # the four water rows
+
+# ==============================================================================
+# Absorbing Boundary Conditions
+# ==============================================================================
+boundaries:
+  abc_type: "None"
+
+  abs_thickness:
+    x: [0, 0]
+    y: [0, 0]
+    z: [0, 0]
+
+physical_groups:
+  discontinuity:
+    enabled: false
+    location:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: false

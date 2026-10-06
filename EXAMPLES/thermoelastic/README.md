@@ -40,8 +40,11 @@ here *is* the coupling, so agreement is the check that it is present on the
 device. Last run: displacement within 2.8e-06 of peak, temperature bit-identical.
 
 The fluid block and the acoustic–elastic interface terms of eq. (25) are carried
-by `SpMatOpTASI` and covered by `tests/integration_tests/tasi_operator.cpp`, but
-this deck has no acoustic region, so it exercises the solid + temperature system.
+by `SpMatOpTASI`, but this deck has no acoustic region, so it exercises the
+solid + temperature system. For those, see
+[`../thermo_acoustic_solid`](../thermo_acoustic_solid) — water over a heated solid, which reaches all
+six coupling kernels end to end and cross-checks the uncoupled limit against
+`xasi`.
 
 ## What the benchmark checks
 
