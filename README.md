@@ -10,7 +10,7 @@ Wave equation solver using the spectral element method with mdspan-based data st
 | CMake | >= 3.25 | Yes |
 | C++17 compiler (GCC, Intel, Clang) | | Yes |
 | MPI | | Yes |
-| HDF5 | | Yes |
+| HDF5 (serial) | | Yes |
 | Git | | Yes |
 | CUDA | | Only if `WSEM_ENABLE_GPU=ON` |
 | BLAS | | Only if `WSEM_USE_BLAS=ON` |
@@ -18,8 +18,12 @@ Wave equation solver using the spectral element method with mdspan-based data st
 ### Ubuntu/Debian
 
 ```bash
-sudo apt install cmake g++ libopenmpi-dev libhdf5-openmpi-dev git
+sudo apt install cmake g++ libopenmpi-dev libhdf5-dev git
 ```
+
+`libhdf5-dev` is the serial HDF5, which is what the code uses: rank 0 does the
+file I/O and the other ranks send it their data over MPI. A parallel HDF5 build
+is not needed.
 
 For GPU support, also install the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads).
 
