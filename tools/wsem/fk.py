@@ -55,7 +55,8 @@ def _load_extension():
     raise ImportError(
         "no compiled FK core module (libfk*.so) found in "
         + " or ".join(tried)
-        + "; build it with tools/fk/CMakeLists.txt")
+        + "; build it with tools/wsem/_internal/CMakeLists.txt (see the README "
+        "there), using the same python that imports wsem")
 
 
 _CORE = _load_extension()

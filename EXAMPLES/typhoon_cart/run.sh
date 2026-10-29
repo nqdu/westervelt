@@ -50,7 +50,7 @@ fi
 
 echo
 echo "=== 5/5  xasi ${SOLVER_ARGS[*]:-} ==="
-mpirun -np "$NPROC" ./bin/xasi "${SOLVER_ARGS[@]:-}"
+mpirun -np "$NPROC" ./bin/xasi ${SOLVER_ARGS[@]+"${SOLVER_ARGS[@]}"}
 
 echo
 echo "=== checks ==="

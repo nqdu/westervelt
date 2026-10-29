@@ -64,7 +64,7 @@ fi
 echo
 echo "=== 6/6  xasi ${SOLVER_ARGS[*]:-} ==="
 rm -f OUTPUT_FILES/seismograms_*.h5
-mpirun -np "$NPROC" "$BIN/xasi" "${SOLVER_ARGS[@]:-}"
+mpirun -np "$NPROC" "$BIN/xasi" ${SOLVER_ARGS[@]+"${SOLVER_ARGS[@]}"}
 
 echo
 echo "=== checks ==="
