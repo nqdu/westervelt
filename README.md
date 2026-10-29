@@ -43,7 +43,6 @@ overwrite each other's binaries.
 | Option | Default | Description |
 |---|---|---|
 | `CMAKE_BUILD_TYPE` | `RELEASE` | Release or Debug build type |
-| `WSEM_DIM` | `3` | Problem dimension (2 or 3) |
 | `WSEM_CUDA_ARCH` | `native` | CUDA compute architecture, e.g. `90` for H100 |
 | `WSEM_USE_DOUBLE` | `OFF` | Enable double precision |
 | `WSEM_USE_BLAS` | `OFF` | Locate a BLAS library (currently no code calls BLAS, so this has no effect) |
@@ -61,9 +60,9 @@ error naming the new one; in an existing build directory, reconfigure with
 
 ### Examples
 
-**2D double-precision build with BLAS:**
+**Double-precision build:**
 ```bash
-cmake .. -DWSEM_DIM=2 -DWSEM_USE_DOUBLE=ON -DWSEM_USE_BLAS=ON
+cmake .. -DWSEM_USE_DOUBLE=ON
 ```
 
 **GPU-accelerated build:**
