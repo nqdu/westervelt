@@ -136,8 +136,7 @@ void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     View<Real,1> mass_flat(mass_ws_.data_handle(), ncols);
     kernels::apply_massinv(mass_flat, View<const Real,1>(rmass_.data_handle(), ncols),
                            gpu::GPU_MODE);
-    kernels::spmat_axpy(a0_, View<const Real,1>(mass_ws_.data_handle(), ncols), y,
-                        gpu::GPU_MODE);
+    kernels::spmat_axpy(a0_, mass_flat, y, gpu::GPU_MODE);
 }
 
 
@@ -207,8 +206,7 @@ void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
 
     detail::deep_copy(mass_ws_, x, gpu::stream_compute);
     kernels::apply_massinv(mass_ws_, rmass_, gpu::GPU_MODE);
-    kernels::spmat_axpy(a0_, View<const Real,1>(mass_ws_.data_handle(), ncols), y,
-                        gpu::GPU_MODE);
+    kernels::spmat_axpy(a0_, mass_ws_, y, gpu::GPU_MODE);
 }
 
 
@@ -256,8 +254,7 @@ void SpMatOpHeatBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     // ... then add b0*C theta, with the lumped (diagonal) heat capacity
     detail::deep_copy(mass_ws_, x, gpu::stream_compute);
     kernels::apply_massinv(mass_ws_, rmass_, gpu::GPU_MODE);
-    kernels::spmat_axpy(b0_, View<const Real,1>(mass_ws_.data_handle(), ncols), y,
-                        gpu::GPU_MODE);
+    kernels::spmat_axpy(b0_, mass_ws_, y, gpu::GPU_MODE);
 }
 
 } // namespace WaveSem3D

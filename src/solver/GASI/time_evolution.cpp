@@ -45,9 +45,7 @@ void GASISolver::solve_dynamic_potential()
 
     detail::fill(gravsol->rhs, 0.0);
     kernels::assemble_poisson_grad_source(
-        View<const Real,3>(v_src_.data_handle(), v_src_.extent(0), v_src_.extent(1),
-                           v_src_.extent(2)),
-        gravsol->four_pi_G(), mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
+        v_src_, gravsol->four_pi_G(), mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
         mesh_->d_is_inf_elem, gravsol->rhs, 0, mesh_->nelmnts, gpu::GPU_MODE);
     gravsol->assemble_rhs();
 

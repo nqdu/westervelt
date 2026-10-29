@@ -185,14 +185,14 @@ void TASISolver::build_operator_()
 
     block_u_ = std::make_unique<SpMatOpElasticBlock>(
         mesh_, mat_solid_, elsol->conn,
-        View<const Real,2>(mass_u_.data_handle(), elsol->ndof, NDIM),
+        mass_u_,
         offset_el_, nspec_el_mpi_, nspec_el_ - nspec_el_mpi_, nk_.a0,
         elsol->halo_ptr.get());
 
     if(acsol) {
         block_x_ = std::make_unique<SpMatOpAcousticBlock>(
             mesh_, mat_fluid_, acsol->conn,
-            View<const Real,1>(mass_x_.data_handle(), acsol->ndof),
+            mass_x_,
             offset_ac_, nspec_ac_mpi_, nspec_ac_ - nspec_ac_mpi_, nk_.a0,
             acsol->halo_ptr.get());
     }

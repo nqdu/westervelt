@@ -169,8 +169,7 @@ precondition(View<const Real,1> r, View<Real,1> z) const
 {
     // z_i = r_i / diag_i, with inv_diag_ holding the reciprocal. Runs once per
     // CG iteration on whichever memory space the vectors live in.
-    kernels::spmat_hadamard(r, View<const Real,1>(inv_diag_.data_handle(), nrows),
-                            z, gpu_mode_);
+    kernels::spmat_hadamard(r, inv_diag_, z, gpu_mode_);
 }
 
 void GravitySolver::
@@ -265,9 +264,7 @@ build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
     if(gpu::GPU_MODE) {
         d_globcoord = pool_.addDevice<Real>("GravitySolver/globcoord",
                                             ndof_, constants::NDIM);
-        detail::deep_copy(d_globcoord,
-                          View<const Real,2>(mesh_->globcoord.data_handle(),
-                                             ndof_, constants::NDIM));
+        detail::deep_copy(d_globcoord, mesh_->globcoord);
     }
     else {
         d_globcoord = mesh_->globcoord;

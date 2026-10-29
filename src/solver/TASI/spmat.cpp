@@ -191,7 +191,7 @@ void SpMatOpConstrainedBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     // y = P A P x + (I - P) x
     detail::deep_copy(xp_, x, gpu::stream_compute);
     bc_->apply_constrained_zero(View<Real,2>(xp_.data_handle(), ndof, ncomp_));
-    inner_->Adotx(View<const Real,1>(xp_.data_handle(), ncols), y);
+    inner_->Adotx(xp_, y);
     bc_->apply_identity(View<const Real,2>(x.data_handle(), ndof, ncomp_),
                         View<Real,2>(y.data_handle(), ndof, ncomp_));
 }
@@ -244,8 +244,7 @@ void SpMatOpTASI::Adotx(View<const Real,1> x, View<Real,1> y) const
 
     if(needs_assembly_) {
         this -> exchange_recv_(coupl_ws_);
-        kernels::spmat_axpy(Real(1), View<const Real,1>(coupl_ws_.data_handle(), nrows),
-                            y, gpu::GPU_MODE);
+        kernels::spmat_axpy(Real(1), coupl_ws_, y, gpu::GPU_MODE);
     }
 
     // --- constrained dofs: identity rows, columns kept ------------------------
