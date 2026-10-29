@@ -9,18 +9,6 @@ namespace kernels
 
 namespace {
 
-/** @brief portable double atomicAdd via CAS loop (hardware atomicAdd(double*) needs SM 6.0+) */
-__device__ double atomicAddDouble(double* address, double val) {
-    unsigned long long* addr = reinterpret_cast<unsigned long long*>(address);
-    unsigned long long old = *addr, assumed;
-    do {
-        assumed = old;
-        old = atomicCAS(addr, assumed,
-                        __double_as_longlong(val + __longlong_as_double(assumed)));
-    } while(assumed != old);
-    return __longlong_as_double(old);
-}
-
 /** @brief y += a*x, grid-stride over n; accumulates in double, stores in Ty */
 template<typename Tx, typename Ty>
 __global__ void axpy_kernel(double a, const Tx* __restrict__ x,
@@ -62,10 +50,25 @@ __global__ void xpby_kernel(const Real* __restrict__ x, Real b,
         y[i] = x[i] + b * y[i];
 }
 
-/** @brief block-reduce sum(w_i * x_i * y_i) in double precision, atomically added into *result */
+// The dot product is reduced in TWO launches, with no atomics.
+//
+// It used to be one: every block finished by adding its partial sum into a
+// single double through a compare-and-swap retry loop. All blocks do the same
+// small amount of work, so they reached that add together, one CAS won per
+// round and the rest retried on the same word. The cost followed the BLOCK
+// count, not the data: 14.8 ms per dot at 2.6M entries (10181 blocks) against
+// 0.03 ms for the reduction below, which made the dot 99% of the device time
+// of the gravity CG and one H100 no faster than two CPU cores. Measured in
+// benchmarks/scaling_gasi (README, wdot_bench/).
+//
+// Fixed slots also fix the summation order, so on a given rank count the
+// result no longer depends on which block happened to land first.
+
+/** @brief stage 1: block-reduce sum(w_i * x_i * y_i) in double precision into partial[blockIdx.x] */
 template<typename Tx, typename Ty>
 __global__ void wdot_kernel(const Tx* __restrict__ x, const Ty* __restrict__ y,
-                            const Real* __restrict__ w, int64_t n, double* result) {
+                            const Real* __restrict__ w, int64_t n,
+                            double* __restrict__ partial) {
     double s = 0.0;
     for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
         i < n; i += (int64_t)blockDim.x * gridDim.x) {
@@ -88,17 +91,79 @@ __global__ void wdot_kernel(const Tx* __restrict__ x, const Ty* __restrict__ y,
         s = (lane < nWarps) ? warpSum[lane] : 0.0;
         for(int offset = 16; offset > 0; offset >>= 1)
             s += __shfl_down_sync(0xffffffff, s, offset);
-        if(lane == 0) atomicAddDouble(result, s);
+        if(lane == 0) partial[blockIdx.x] = s;
     }
 }
+
+/** @brief stage 2: sum the m block partials into *result; launched on ONE block */
+__global__ void wdot_sum_kernel(const double* __restrict__ partial, int m, double* result) {
+    double s = 0.0;
+    for(int i = threadIdx.x; i < m; i += blockDim.x) s += partial[i];
+
+    // warp reduction
+    for(int offset = 16; offset > 0; offset >>= 1)
+        s += __shfl_down_sync(0xffffffff, s, offset);
+
+    __shared__ double warpSum[32];
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    if(lane == 0) warpSum[warp] = s;
+    __syncthreads();
+
+    if(warp == 0) {
+        int nWarps = (blockDim.x + 31) >> 5;
+        s = (lane < nWarps) ? warpSum[lane] : 0.0;
+        for(int offset = 16; offset > 0; offset >>= 1)
+            s += __shfl_down_sync(0xffffffff, s, offset);
+        if(lane == 0) *result = s;
+    }
+}
+
+// launch_config() never returns more blocks than this
+constexpr int MAX_BLOCKS = 65535;
 
 /** @brief pick a fixed 256-thread block size and a grid-stride-capped block count for n items */
 inline void launch_config(int64_t n, int& blocks, int& threads) {
     threads = 256;
     int64_t nb = (n + threads - 1) / threads;
-    if(nb > 65535) nb = 65535;      // grid-stride loop handles the remainder
+    if(nb > MAX_BLOCKS) nb = MAX_BLOCKS;   // grid-stride loop handles the remainder
     if(nb < 1) nb = 1;
     blocks = (int)nb;
+}
+
+// The dot product runs on a short grid of its own: at most WDOT_MAX_BLOCKS
+// blocks, and at least WDOT_MIN_PER_THREAD entries per thread. Every block ends
+// in a reduction and a write, so unlike the element-wise kernels above it pays
+// per block: on an H100, 1024 blocks against launch_config()'s one block per
+// 256 entries is 21 vs 38 us per dot at 2.6M entries and 98 vs 208 us at 20.7M
+// (benchmarks/scaling_gasi/wdot_bench/wdot_host.cu). Anything from 4 to 16
+// blocks per SM measured the same there. The cap is a constant rather than a
+// device query so that the summation order depends on n alone.
+constexpr int WDOT_MAX_BLOCKS = 1024;
+constexpr int WDOT_MIN_PER_THREAD = 8;
+
+/** @brief block count of the dot product for n > 0 items on 256-thread blocks */
+inline int wdot_blocks(int64_t n, int threads) {
+    const int64_t per_block = (int64_t)threads * WDOT_MIN_PER_THREAD;
+    int64_t nb = (n + per_block - 1) / per_block;
+    if(nb > WDOT_MAX_BLOCKS) nb = WDOT_MAX_BLOCKS;   // grid-stride loop handles the rest
+    return (int)nb;
+}
+
+/**
+ * @brief device scratch of the dot product: WDOT_MAX_BLOCKS partials, then the result
+ *
+ * Allocated on first use and kept for the life of the process, on whatever
+ * device is current -- a rank selects its device once, in
+ * gpuResourceManager::init(), before any solver runs. It used to be a
+ * cudaMalloc/cudaFree pair per dot, three times per CG iteration.
+ */
+inline double* wdot_scratch() {
+    static double* d_buf = nullptr;
+    if(d_buf == nullptr) {
+        gpuErrchk(cudaMalloc(&d_buf, (WDOT_MAX_BLOCKS + 1) * sizeof(double)));
+    }
+    return d_buf;
 }
 
 } // namespace
@@ -185,21 +250,23 @@ double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1>
     if(n == 0) return 0.0;
     cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
 
-    double result = 0.0;
-    double* d_result;
-    gpuErrchk(cudaMalloc(&d_result, sizeof(double)));
-    gpuErrchk(cudaMemcpyAsync(d_result, &result, sizeof(double),
-                              cudaMemcpyHostToDevice, stream));
+    double* d_partial = wdot_scratch();
+    double* d_result = d_partial + WDOT_MAX_BLOCKS;
 
-    int blocks, threads; launch_config(n, blocks, threads);
+    // n > 0 here, so blocks >= 1 and neither launch has an empty grid
+    const int threads = 256;
+    const int blocks = wdot_blocks(n, threads);
     const Real* wp = (w.extent(0) == (size_t)n) ? w.data_handle() : nullptr;
     wdot_kernel<Tx,Ty><<<blocks, threads, 0, stream>>>(x.data_handle(), y.data_handle(),
-                                                       wp, n, d_result);
+                                                       wp, n, d_partial);
+    // every block writes its slot and stage 2 overwrites the result, so nothing
+    // has to be zeroed first
+    wdot_sum_kernel<<<1, threads, 0, stream>>>(d_partial, blocks, d_result);
 
+    double result = 0.0;
     gpuErrchk(cudaMemcpyAsync(&result, d_result, sizeof(double),
                               cudaMemcpyDeviceToHost, stream));
     gpuErrchk(cudaStreamSynchronize(stream));
-    gpuErrchk(cudaFree(d_result));
     return result;
 }
 
