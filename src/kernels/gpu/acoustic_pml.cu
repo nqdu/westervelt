@@ -129,7 +129,7 @@ compute_pml_force_ac_gpu_kernel(
     for(int ic = 0; ic < NDIM; ic ++) {
         for(int a = 0; a < NDIM; a ++) {
             if(q < NGLLEM) {
-                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ispec_pml,ic,a,q);
+                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ielem,ic,a,q);
                 sh_force(a, q) = u[a] * BT;
             }
             else {

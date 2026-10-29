@@ -140,8 +140,8 @@ void update_M_rhs_and_force(
  *                      Newmark; shape(nspec_pml,1,NDIM,NGLLEM) holding beta_l for rk
  * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
- * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLLEM)
- * @param jacomat inverse jacobian matrix, shape(nspec_pml,NDIM,NDIM,NGLLEM)
+ * @param jacodet jacobian determinant at quadrature points, shape(nelmnts,NGLLEM), indexed by the mesh element ielem
+ * @param jacomat inverse jacobian matrix, shape(nelmnts,NDIM,NDIM,NGLLEM), indexed by ielem
  * @param conn connectivity of the mesh, shape(nspec,NGLLEM)
  * @param displ fluid displacement, shape(nspec,NDIM,NGLLEM)
  * @param pml_M M memory variable, shape(nspec_pml,NDIM,NGLLEM) -- see the note above
@@ -230,7 +230,7 @@ void compute_pml_force_ac(
         for(int ic = 0; ic < NDIM; ic ++) {
             for(int a = 0; a < NDIM; a ++) {
                 for(int q = 0; q < NGLLEM; ++q) {
-                    sh_force[a][q] = u[a][q] * jacomat(ispec_pml,ic,a,q) * wj[q];
+                    sh_force[a][q] = u[a][q] * jacomat(ielem,ic,a,q) * wj[q];
                 }
             }
 
@@ -265,9 +265,9 @@ void compute_pml_force_ac(
             temp_f[q] = - temp_f[q];
         }
 #else
-        // BTc[ic][b][q] = wj * jacomat(ispec_pml,ic,b,q); depends on (ic,b) — not a —
+        // BTc[ic][b][q] = wj * jacomat(ielem,ic,b,q); depends on (ic,b) — not a —
         // so build it once per element instead of 3x inside the a loop.
-        const Real* __restrict Jm = &jacomat(ispec_pml, 0, 0, 0);
+        const Real* __restrict Jm = &jacomat(ielem, 0, 0, 0);
         for(int ic = 0; ic < NDIM; ++ic)
         for(int b = 0; b < NDIM; ++b) {
             const Real* __restrict jb = Jm + (ic*NDIM+b)*NGLLEM;

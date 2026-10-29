@@ -334,7 +334,17 @@ compute_pml_displ_ac_kernel(
     }
 }
 
-/** @brief one block per element: contract the weighted displacement gradient with hprimeT/jacomat to accumulate -div(displ)*J*wgll3d into force */
+/**
+ * @brief one block per element: f_p = -sum_q sum_a h'_a(p,q) u_a(q), the weak
+ *        form -int grad(phi).s dV, accumulated into force
+ *
+ * u_a(q) = J(q) w(q) sum_b s_b(q) dxi_a/dx_b(q) is formed at the QUADRATURE
+ * point, jacomat included, before the transposed derivative sums over q --
+ * exactly as compute_internal_force_ac() in acoustic.cpp. Applying jacomat
+ * after that sum, at the output node p, is only the same when jacomat is
+ * constant over the element (a regular Cartesian grid); on a tilted or curved
+ * mesh it made the GPU fluid force differ from the CPU one by several percent.
+ */
 __global__ void compute_internal_force_ac_kernel(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
@@ -351,15 +361,23 @@ __global__ void compute_internal_force_ac_kernel(
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
 
     extern __shared__ Real shmem[];
-    auto sh_displ = ViewFixed<Real, NDIM, NGLL3PAD>(shmem);
-    auto sh_hpT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_displ.size());
+    auto sh_u = ViewFixed<Real, NDIM, NGLL3PAD>(shmem);
+    auto sh_hpT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size());
 
-    // fill shared memory with displacements and hprime transpose
+    // fill shared memory with the weighted flux u_a(q) and hprime transpose
     if (q < NGLLEM) {
-        Real J = jacodet(ispec, q) * wgll3d[q];
-        sh_displ(0, q) = displ(ispec, 0, q) * J;
-        sh_displ(1, q) = displ(ispec, 1, q) * J;
-        sh_displ(2, q) = displ(ispec, 2, q) * J;
+        const Real J = jacodet(ielem, q) * wgll3d[q];
+        const Real u0 = displ(ispec, 0, q);
+        const Real u1 = displ(ispec, 1, q);
+        const Real u2 = displ(ispec, 2, q);
+        for(int a = 0; a < NDIM; ++a) {
+            sh_u(a, q) = J * (u0 * jacomat(ielem, a, 0, q) +
+                              u1 * jacomat(ielem, a, 1, q) +
+                              u2 * jacomat(ielem, a, 2, q));
+        }
+    }
+    else {
+        sh_u(0, q) = sh_u(1, q) = sh_u(2, q) = Real(0);
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
@@ -368,25 +386,18 @@ __global__ void compute_internal_force_ac_kernel(
     }
     __syncthreads();
 
-    // set force to zero
     int k = igll3 / NGLL2;
     int ij = igll3 - k * NGLL2;
     int j = ij / NGLL;
     int i = ij - j * NGLL;
-    Real force0[NDIM] = {0.0, 0.0, 0.0};
+
+    // f0 = -sum_a (transposed d/dxi_a of u_a)
     Real f0 = 0.;
     for(int a = 0; a < NDIM; ++a) {
-        detail::compute_dudxi_single(
-            &sh_displ(0,0), &sh_displ(1,0), &sh_displ(2,0),
-            sh_hpT.data_handle(), i,j,k,a,
-            force0[0], force0[1], force0[2]
-        );
-
-        // sum
-        Real df = force0[0] * jacomat(ielem,a,0,igll3) +
-                  force0[1] * jacomat(ielem,a,1,igll3) +
-                  force0[2] * jacomat(ielem,a,2,igll3);
-        f0 -= df;
+        Real part;
+        detail::compute_dchidxi_single(
+            &sh_u(a,0), sh_hpT.data_handle(), i,j,k,a, part);
+        f0 -= part;
     }
 
     // scatter to global force array
