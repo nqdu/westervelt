@@ -1,5 +1,6 @@
 #include "constants.hpp"
 #include "database/database.hpp"
+#include <cmath>
 
 namespace WaveSem3D {
 

@@ -4,6 +4,7 @@
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
 #include "constants.hpp"
+#include <cmath>
 
 
 namespace WaveSem3D {

@@ -2,6 +2,7 @@
 #include "share/misc/transform.hpp"
 
 #include <fmt/base.h>
+#include <cmath>
 
 namespace WaveSem3D {
 // 3x3 rotation matrix stored row-major: R(i,j) = R[i*3+j]

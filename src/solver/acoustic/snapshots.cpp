@@ -7,6 +7,7 @@
 #include "constants.hpp"
 
 #include <fmt/base.h>
+#include <cmath>
 
 namespace WaveSem3D {
 

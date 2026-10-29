@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <cmath>
 
 namespace WaveSem3D {
 

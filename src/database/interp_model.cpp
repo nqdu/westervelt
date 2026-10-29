@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <fmt/base.h>
+#include <cmath>
 
 namespace WaveSem3D {
 

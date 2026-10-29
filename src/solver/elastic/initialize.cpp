@@ -10,6 +10,7 @@
 #include "solver/utils/memory_variables.hpp"
 
 #include <fmt/format.h>
+#include <cmath>
 
 namespace WaveSem3D {
 

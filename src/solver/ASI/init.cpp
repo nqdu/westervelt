@@ -1,5 +1,6 @@
 #include "solver/ASI/ASI.hpp"
 #include "solver/utils/memory_variables.hpp"
+#include <cmath>
 
 namespace WaveSem3D
 {

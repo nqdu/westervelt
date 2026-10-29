@@ -7,6 +7,7 @@
 #include <fmt/base.h>
 
 #include <set>
+#include <cmath>
 
 namespace WaveSem3D {
 

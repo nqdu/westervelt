@@ -5,6 +5,7 @@
 #include "share/mpi/mpi.hpp"
 
 #include <iostream>
+#include <cmath>
 
 namespace WaveSem3D {
 
