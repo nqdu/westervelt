@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """6-chunk cubed-sphere hex mesh for westervelt-global.
 
-Writes the four files `xmesh3D` reads in external mode:
+Writes the four files `xmesh3D` reads in external mode, from MESH/ in its
+working directory (the default --out):
 
     external_mesh.dat              nelmnts npts / nodes / GMSH hex8 connectivity
     external_material.dat          nmaterial / types / per-element material id
@@ -34,7 +35,7 @@ central-cube topology, which is deferred.
 
 Example
 -------
-    python3 global_mesh.py --out . --radius 6371 --inner-radius 3471 \\
+    python3 global_mesh.py --out MESH --radius 6371 --inner-radius 3471 \\
         --lateral-elements 6 --vacuum-height 6371 --vacuum-elements 6 \\
         --layers 3471:6371:1:8
 """
@@ -126,7 +127,7 @@ def parse_layer(text: str):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default=".", help="output directory (default: .)")
+    ap.add_argument("--out", default="MESH", help="output directory; xmesh3D reads its external_*.dat from MESH/ (default: MESH)")
     ap.add_argument("--radius", type=float, required=True, help="outer radius R")
     ap.add_argument("--inner-radius", type=float, required=True,
                     help="inner radius of the shell (> 0)")

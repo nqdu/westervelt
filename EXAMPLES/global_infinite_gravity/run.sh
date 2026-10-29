@@ -39,7 +39,7 @@ mkdir -p OUTPUT_FILES
 # free surface, and one infinite radial cell anchored at R_IN whose second
 # skeleton plane sits at R_out = 2 R_IN; the outermost faces are the
 # fixed_gravity Dirichlet far-field surface.
-python3 ${GEN} --out . --radius 6371 --core-half-size 566.958 \
+python3 ${GEN} --out MESH --radius 6371 --core-half-size 566.958 \
     --lateral-elements ${NE} --cube-material 1 \
     --layers 1221.5:1:2 3480:0:6 6371:1:10 \
     --inf-inner-radius ${R_IN} --inf-outer-factor ${R_OUT_FACTOR} \

@@ -16,10 +16,31 @@
 
 namespace WaveSem3D {
 
-
+namespace {
 
 /**
- * @brief Load every boundary surface listed in external_boundary_groups.dat
+ * @brief path of one external mesh file, IO::EXTERNAL_MESH_DIR + name
+ *
+ * The files used to sit in the working directory. One that is missing from
+ * MESH/ but still present there aborts with a message saying so, rather than
+ * being read from either place or, for the optional ones, silently skipped: a
+ * stale mesh left beside DATA/ must not be picked up, nor half of one dropped.
+ */
+std::string mesh_path(const std::string &name)
+{
+    const std::string path = IO::EXTERNAL_MESH_DIR + name;
+    if(!IO::sys_inquire(path) && IO::sys_inquire(name)) {
+        mpi::abort("external mesh file " + name + " is in the working directory; "
+                   "it must now be in " + IO::EXTERNAL_MESH_DIR + " (move every "
+                   "external_*.dat there)\n");
+    }
+    return path;
+}
+
+} // namespace
+
+/**
+ * @brief Load every boundary surface listed in MESH/external_boundary_groups.dat
  *
  * The mesher does not guess surface file names: the group file lists them, one
  * per line (a leading count line, as in the other external files, is optional;
@@ -37,6 +58,9 @@ namespace WaveSem3D {
  * (BCManager) picks up "<kind>" and every "<kind>_*" as separate boundary
  * conditions of that kind.
  *
+ * The entries are bare file names; they are read from MESH/ like the group
+ * file itself.
+ *
  * Without a group file nothing is loaded, and the mesh simply has no boundary
  * surface.
  *
@@ -52,7 +76,7 @@ void MeshParams::
 read_boundary_surfaces_()
 {
     const int myrank = mpi::rank();
-    const std::string group_file = "external_boundary_groups.dat";
+    const std::string group_file = mesh_path("external_boundary_groups.dat");
 
     if(!IO::sys_inquire(group_file)) {
         if(myrank == 0) {
@@ -128,14 +152,15 @@ read_boundary_surfaces_()
         }
 
         // the group file asked for this surface, so it must be there
-        if(!IO::sys_inquire(sf_file)) {
-            mpi::abort("Cannot find boundary surface file " + sf_file +
+        const std::string sf_path = IO::EXTERNAL_MESH_DIR + sf_file;
+        if(!IO::sys_inquire(sf_path)) {
+            mpi::abort("Cannot find boundary surface file " + sf_path +
                        " listed in " + group_file + "!\n");
         }
 
         // read the (ielem,iside) pairs
         std::vector<std::tuple<int, int>> surface;
-        std::ifstream fio(sf_file);
+        std::ifstream fio(sf_path);
         if(!fio.is_open()) {
             mpi::abort("Cannot open boundary surface file: " + sf_file + "\n");
         }
@@ -165,7 +190,7 @@ read_boundary_surfaces_()
         fio.close();
 
         if(myrank == 0) {
-            fmt::print("find external surface file: {}\n", sf_file);
+            fmt::print("find external surface file: {}\n", sf_path);
             fmt::print("surface name = {}, number of faces on this surface = {}\n",
                        surface_name, surface.size());
         }
@@ -203,7 +228,7 @@ read_external_mesh()
     int myrank = mpi::rank();
 
     // open to read nelments and npts
-    std::string filename = "external_mesh.dat";
+    std::string filename = mesh_path("external_mesh.dat");
     std::ifstream fio(filename);
     if(!fio.is_open()) {
         if(myrank == 0) {
@@ -265,7 +290,7 @@ read_external_mesh()
     mpi::barrier_all();
 
     // read material flags
-    filename = "external_material.dat";
+    filename = mesh_path("external_material.dat");
     fio.open(filename);
     if(!fio.is_open()) {
         if(myrank == 0) {
@@ -336,7 +361,7 @@ read_external_mesh()
     }
 
     // read PML flags
-    filename = "external_abs.dat";
+    filename = mesh_path("external_abs.dat");
     if(IO::sys_inquire(filename) == false) {
         if(myrank == 0) {
             fmt::print("No external ABS file: {}\n",filename);

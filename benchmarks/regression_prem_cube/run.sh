@@ -18,7 +18,7 @@ GEN=../../tools/wsem/global_mesh_cube.py
 # The vacuum cap is a finite buffer up to R_in = 2 R_earth (above the free
 # surface) capped by a single mapped infinite element anchored at R_in, whose
 # second skeleton plane sits at R_out = 2 R_in and which reaches r = infinity.
-python3 ${GEN} --out . --radius 6371 --core-half-size 566.958 \
+python3 ${GEN} --out MESH --radius 6371 --core-half-size 566.958 \
     --lateral-elements 6 --cube-material 1 \
     --layers 1221.5:1:2 3480:0:6 6371:1:10 \
     --inf-inner-radius 12742 --inf-outer-factor 2 --vacuum-elements 4

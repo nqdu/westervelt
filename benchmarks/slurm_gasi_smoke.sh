@@ -80,7 +80,7 @@ XX R2 0.0 6370.0 0.0
 EOF
 
 echo "-- mesh gen $(date +%T)"
-python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out . --radius 6371 --core-half-size 566.958 \
+python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out MESH --radius 6371 --core-half-size 566.958 \
     --lateral-elements 6 --cube-material 1 \
     --layers 1221.5:1:2 3480:0:6 6371:1:10 \
     --inf-inner-radius 12742 --inf-outer-factor 2 --vacuum-elements 4

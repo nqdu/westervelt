@@ -27,12 +27,13 @@ interval the radius is interpolated from its inner value to R_k, and the inner
 value of every layer above the first is spherical, so all interfaces above the
 cube are exact spheres.
 
-Files written are the ones xmesh3D reads in external mode; see global_mesh.py.
+Files written are the ones xmesh3D reads in external mode, from MESH/ in its
+working directory; see global_mesh.py.
 
 Example
 -------
     # R_CENTRAL_CUBE = 982 km (SPECFEM3D_GLOBE Earth default) -> c = 982/sqrt(3)
-    python3 global_mesh_cube.py --out . --radius 6371 --core-half-size 566.958 \
+    python3 global_mesh_cube.py --out MESH --radius 6371 --core-half-size 566.958 \
         --lateral-elements 6 --cube-material 1 \
         --layers 1221.5:1:2 3480:0:6 6371:1:10 \
         --inf-inner-radius 12742 --inf-outer-factor 2 --vacuum-elements 4
@@ -102,7 +103,7 @@ def parse_layer(text):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default=".")
+    ap.add_argument("--out", default="MESH", help="output directory; xmesh3D reads its external_*.dat from MESH/ (default: MESH)")
     ap.add_argument("--radius", type=float, required=True)
     ap.add_argument("--core-half-size", type=float, required=True,
                     help="SPECFEM3D_GLOBE central-cube radius_cube = "

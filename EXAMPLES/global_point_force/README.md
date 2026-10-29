@@ -37,7 +37,7 @@ cmake -S . -B build_gpu_quad -DWSEM_USE_LINEAR_ELEMENT=OFF -DWSEM_ENABLE_GPU=ON 
 
    ```bash
    python3 ../../tools/wsem/specfem_globe_mesh.py --databases <run>/DATABASES_MPI \
-       --out . --order 2 --inf-inner-radius 12742 --vacuum-elements 4
+       --out MESH --order 2 --inf-inner-radius 12742 --vacuum-elements 4
    python3 ../../tools/wsem/iasp91_profile.py DATA/iasp91.dat
    python3 ../../tools/wsem/iasp91_profile.py DATA/iasp91_elastic.dat --elastic
    ln -s <specfem3d_globe>/EXAMPLES/point_force/REF_SEIS REF_SEIS

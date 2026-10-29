@@ -274,14 +274,31 @@ Use this mode to import a mesh built by an external mesher/generator (e.g. Gmsh,
 or a custom Python script) as a set of hexahedral elements. Only
 `grid.scaling_length` is still read from `mesh.yaml`
 (`MeshParams::read_external_mesh`); everything else is provided via plain-text
-files that `xmesh3D` must find in its working directory. All are read only on
-rank 0 in serial fashion, so there is no need to pre-partition them.
+files that `xmesh3D` reads from the `MESH/` directory of its working directory,
+beside `DATA/` and `OUTPUT_FILES/` (`IO::EXTERNAL_MESH_DIR`). All are read only
+on rank 0 in serial fashion, so there is no need to pre-partition them.
 
 ```yaml
 external: true
 grid:
   scaling_length: 1.0   # or <= 0 to auto-compute from the mesh's own extent
 ```
+
+A case directory then looks like:
+
+```text
+DATA/            mesh.yaml, config.yaml, models, sources, receivers
+MESH/            external_mesh.dat, external_material.dat, and the optional
+                 external_abs.dat, external_boundary_groups.dat and the
+                 surface files it lists
+OUTPUT_FILES/    written by xmesh3D and the later stages
+```
+
+The mesh generators in `tools/wsem/` (`global_mesh.py`, `global_mesh_cube.py`,
+`specfem_globe_mesh.py`) write to `MESH/` by default (`--out`). The files used to
+sit in the working directory itself; any `external_*.dat` the mesher still finds
+there in place of the one in `MESH/` aborts the run with a message to move it,
+rather than being read or, for the optional files, silently ignored.
 
 ### `external_mesh.dat` (required)
 
@@ -306,8 +323,8 @@ indices (into the point list above) of its corner control points, in **GMSH
 hexahedron ordering**. Internally these are remapped to this code's own anchor
 ordering via a fixed lookup table (`HEX_GMSH_TABLE` in
 `src/generate_mesh/hex_gmsh_table.hpp`), which also supports 27-node
-(quadratic, `WSEM_USE_QUADRATIC_ELEMENT`) hexahedra when that build option is
-enabled. The 27-node order is GMSH's too (corners, mid-edge nodes by corner
+(quadratic) hexahedra in a build configured with `-DWSEM_USE_LINEAR_ELEMENT=OFF`
+(or `-DWSEM_USE_CURVSYS=ON`, which implies it). The 27-node order is GMSH's too (corners, mid-edge nodes by corner
 pair, face centres, volume centre), which is not the VTK triquadratic order. Coincident corner points shared between elements should reuse the same
 point index — that is how element adjacency (and hence coupling/MPI faces) is
 discovered.
@@ -354,7 +371,9 @@ element). Elements not listed are left non-absorbing.
 ### `external_boundary_groups.dat` and the boundary surface files (optional)
 
 Boundary surfaces are *not* auto-discovered: `xmesh3D` loads exactly the files
-you list in `external_boundary_groups.dat`, one file name per line. Blank lines
+you list in `external_boundary_groups.dat`, one file name per line. The names
+are bare (no directory) and are looked up in `MESH/`, like the group file
+itself. Blank lines
 and everything after a `#` are ignored, and a leading count line (as used by the
 other external files) is accepted but not required:
 
@@ -379,8 +398,8 @@ A listed file that is missing, misnamed, of an unknown kind, or claiming a
 surface name already taken aborts the run.
 
 Omitting `external_boundary_groups.dat` is legal and simply means the mesh has no
-boundary surface (a message is printed). Note that a file merely sitting in the
-working directory is never picked up on its own — if a surface is not listed in
+boundary surface (a message is printed). Note that a file merely sitting in
+`MESH/` is never picked up on its own — if a surface is not listed in
 the group file, it does not exist as far as the mesher is concerned.
 
 Each surface file itself holds the faces of that surface:
@@ -997,10 +1016,9 @@ mpirun -np $NPROC ./bin/xgen_database
 mpirun -np $NPROC ./bin/xasi        # or the relevant solver binary
 ```
 
-`xmesh3D` (`app/gen_mesh.cpp`) reads `mesh.yaml` (and, for external mode, the
-`external_*.dat` files) from the working directory, builds the skeleton,
-partitions it with METIS, derives coupling / boundary / MPI-halo /
-absorbing-layer tables, and writes everything to `OUTPUT_FILES/DATABASES_MPI/`
+`xmesh3D` (`app/gen_mesh.cpp`) reads `DATA/mesh.yaml` (and, for external mode,
+the `external_*.dat` files in `MESH/`), builds the skeleton, partitions it with
+METIS, derives coupling / boundary / MPI-halo / absorbing-layer tables, and writes everything to `OUTPUT_FILES/DATABASES_MPI/`
 for the later stages to consume. Both modes converge on exactly the same
 in-memory `Mesh` representation, so nothing downstream (material database
 generation, solvers) needs to know which mesh mode was used.

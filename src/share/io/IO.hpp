@@ -23,8 +23,9 @@ inline const std::string DATA_DIR = "./DATA/";
 inline const std::string MESH_PAR_FILE = DATA_DIR + "/mesh.yaml";
 inline const std::string CONFIG_PAR_FILE = DATA_DIR + "/config.yaml";
 
-// external mesh locations
-inline const std::string EXTERNAL_MESH_DIR = DATA_DIR + "/MESH/";
+// external mesh: every external_*.dat file (MeshParams::read_external_mesh)
+// lives here, beside DATA/ and OUTPUT_FILES/
+inline const std::string EXTERNAL_MESH_DIR = "./MESH/";
 
 // database filenames
 inline const std::string DATABASE_FILE = OUTPUT_DIR + "/database.h5";

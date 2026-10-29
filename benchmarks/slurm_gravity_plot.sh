@@ -90,7 +90,7 @@ EOF
 
 # ---------------------------------------------------------------- helpers ----
 gen_mesh() {   # $1 = ne, $2..$5 = radial divisions
-    python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out . --radius 6371 \
+    python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out MESH --radius 6371 \
         --core-half-size 566.958 --lateral-elements "$1" --cube-material 1 \
         --layers "1221.5:1:$2" "3480:0:$3" "6371:1:$4" \
         --inf-inner-radius 12742 --inf-outer-factor 2 --vacuum-elements "$5" > /dev/null

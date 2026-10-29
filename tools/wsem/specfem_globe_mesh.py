@@ -25,7 +25,7 @@ Files written are the ones xmesh3D reads in external mode; see global_mesh.py.
 
 Example
 -------
-    python3 specfem_globe_mesh.py --databases <run>/DATABASES_MPI --out . \
+    python3 specfem_globe_mesh.py --databases <run>/DATABASES_MPI --out MESH \
         --inf-inner-radius 12742 --vacuum-elements 4
 """
 
@@ -99,7 +99,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--databases", required=True,
                     help="SPECFEM3D_GLOBE LOCAL_PATH (DATABASES_MPI)")
-    ap.add_argument("--out", default=".")
+    ap.add_argument("--out", default="MESH", help="output directory; xmesh3D reads its external_*.dat from MESH/ (default: MESH)")
     ap.add_argument("--radius", type=float, default=6371.0,
                     help="R_EARTH in km; SPECFEM coordinates are scaled by it")
     ap.add_argument("--order", type=int, choices=(1, 2), default=1,

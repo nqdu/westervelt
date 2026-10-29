@@ -41,7 +41,7 @@ source "$HERE/lib.sh"
 
 # mesh.h5/database.h5 store Real-typed arrays, so anything left behind by a
 # differently-configured build (WSEM_USE_DOUBLE) would be read back as garbage
-rm -rf OUTPUT_FILES out_* external_*.dat
+rm -rf OUTPUT_FILES out_* MESH
 
 # every file under DATA/ is generated -- config.yaml by gen_config, prem.dat and
 # mesh.yaml copied from regression_prem_cube, source.in/receivers.in written
@@ -68,7 +68,7 @@ XX R1 5200.0 0.0 0.0
 XX R2 5000.0 200.0 0.0
 EOF
 
-python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out . --radius 6371 --core-half-size 566.958 \
+python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out MESH --radius 6371 --core-half-size 566.958 \
     --lateral-elements 6 --cube-material 1 \
     --layers 1221.5:1:2 3480:0:6 6371:1:10 \
     --inf-inner-radius 12742 --inf-outer-factor 2 --vacuum-elements 4 >/dev/null

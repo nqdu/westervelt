@@ -23,7 +23,7 @@ ROOT="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 RUN=/scratch/nqdu/grav_gpudbg
 rm -rf "$RUN"; mkdir -p "$RUN"; cd "$RUN"
 cp -r "$ROOT/EXAMPLES/global_infinite_gravity/DATA" .
-cp "$ROOT/EXAMPLES/global_infinite_gravity"/external_*.dat .
+cp -r "$ROOT/EXAMPLES/global_infinite_gravity/MESH" .
 mkdir -p OUTPUT_FILES
 
 "$ROOT/bin/xmesh3D"       > mesh.log
