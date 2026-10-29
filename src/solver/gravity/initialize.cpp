@@ -193,7 +193,7 @@ build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
     fixed_surface_ = param_in.GRAVITY_FIXED_SURFACE;
     reference_file_ = param_in.GRAVITY_REFERENCE_FILE;
 
-    // nondimensionalization (see AGENT.md section 4.7):
+    // nondimensionalization (see .claude/AGENT.md section 4.7):
     //   v* = sqrt(M*/rho*),  L = SCALE_LENGTH, t* = L/v*
     //   G' = G rho*^2 L^2 / M*,  Omega' = Omega L / v*,  phi* = M*/rho*
     const MaterialScaling s = read_scaling_from_config();

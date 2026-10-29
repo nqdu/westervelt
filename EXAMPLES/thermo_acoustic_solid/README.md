@@ -35,7 +35,7 @@ them end to end. This one runs all six:
 | `Q_theta_u` | `add_interface_normal_gather` | **the seafloor** |
 
 It is also the first deck to run `xtasi` with a fluid at all, which is how the
-two solver bugs recorded in `AGENT.md` were found.
+two solver bugs recorded in `.claude/AGENT.md` were found.
 
 ## Run it
 

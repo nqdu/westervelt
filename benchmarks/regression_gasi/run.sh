@@ -8,7 +8,7 @@
 #   A. Omega = 0 and G = 0  =>  GASI == ASI, to round-off.
 #      Every gravity term is proportional to g, H, grad(phi) or Omega, all of
 #      which are identically zero here, so running with gravity ENABLED must
-#      reproduce running with it DISABLED. This is the check AGENT.md's own
+#      reproduce running with it DISABLED. This is the check .claude/AGENT.md's own
 #      validation matrix calls for. It catches a gravity term that is not
 #      actually proportional to the reference field -- e.g. the interface kernel
 #      used to add +chi_ddot n unconditionally, exactly cancelling the acoustic
