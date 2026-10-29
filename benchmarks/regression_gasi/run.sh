@@ -40,7 +40,7 @@ cd "$HERE"
 source "$HERE/lib.sh"
 
 # mesh.h5/database.h5 store Real-typed arrays, so anything left behind by a
-# differently-configured build (USE_DOUBLE) would be read back as garbage
+# differently-configured build (WSEM_USE_DOUBLE) would be read back as garbage
 rm -rf OUTPUT_FILES out_* external_*.dat
 
 # every file under DATA/ is generated -- config.yaml by gen_config, prem.dat and
@@ -100,7 +100,7 @@ python3 check_gasi.py out_off1 out_offN "gravity OFF: NP=1 == NP=$NP" 1e-1
 # So a float build cannot make g reproducible better than ~1e-3, which is the
 # same size as gravity's own share of the signal -- hence the ~6e-3 seismogram
 # spread below. It is a precision limit, not an assembly bug: the assembly is
-# exact, as the double/1e-11 row shows. Build with USE_DOUBLE=ON and a tight
+# exact, as the double/1e-11 row shows. Build with WSEM_USE_DOUBLE=ON and a tight
 # tolerance for reproducible elasto-gravity runs. The bound here is set to catch
 # a real regression in the coupled loop, not to certify reproducibility.
 echo "== C: gravity ON, NP=1 vs NP=$NP"

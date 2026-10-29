@@ -67,7 +67,7 @@ for part in M.partitions():
         #   BC_FIELD/<surface>_<phys>.bin.rank.<5-digit rank>
         fname = f"BC_FIELD/discontinuity_{name}.bin.rank.%05d" % (irank)
 
-        # Real is float in include/numerical.hpp unless built with USE_DOUBLE;
+        # Real is float in include/numerical.hpp unless built with WSEM_USE_DOUBLE;
         # check_file_() verifies the exact byte count, so this has to match.
         REAL = np.float32
         nbytes = nt * 3 * nfaces * ngll2 * ncomp * np.dtype(REAL).itemsize

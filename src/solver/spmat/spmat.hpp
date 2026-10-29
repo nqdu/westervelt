@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SPMAT_H
-#define _WAVESEM_SPMAT_H
+#ifndef _WSEM_SPMAT_H
+#define _WSEM_SPMAT_H
 
 #include "numerical.hpp"
 #include "tensor.hpp"

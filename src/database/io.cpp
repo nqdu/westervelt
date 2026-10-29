@@ -553,7 +553,7 @@ read()
         fs.get_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
 
         int dim1 = NDIM, dim2 = NDIM;
-#ifdef USE_CURVSYS
+#ifdef WSEM_USE_CURVSYS
         dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
         // read transform matrix

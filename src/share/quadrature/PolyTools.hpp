@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_POLYTOOLS_H
-#define _WAVESEM_POLYTOOLS_H
+#ifndef _WSEM_POLYTOOLS_H
+#define _WSEM_POLYTOOLS_H
 
 #include "numerical.hpp"
 

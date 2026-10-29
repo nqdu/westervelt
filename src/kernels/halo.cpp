@@ -5,7 +5,7 @@ namespace WaveSem3D {
 namespace kernels {
 
 // Device counterparts of the routines below; the real kernels live in gpu/halo.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 void halo_pack_buffer_gpu(
@@ -88,7 +88,7 @@ void halo_unpack_buffer(
     }
 }
 
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 // stub implementations for GPU versions of the halo pack/unpack functions when GPU support is not enabled
 void halo_pack_buffer_gpu(
     View<int, 1> nbr_indices,
@@ -102,7 +102,7 @@ void halo_unpack_buffer_gpu(
     View<Real, 2> data
 ){}
 
-#endif // USE_GPU
+#endif // WSEM_USE_GPU
 
 }// namespace kernels
 } // namespace WaveSem3D

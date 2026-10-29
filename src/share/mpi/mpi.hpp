@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MPI_H
-#define _WAVESEM_MPI_H
+#ifndef _WSEM_MPI_H
+#define _WSEM_MPI_H
 
 #include <type_traits>
 #include <string>

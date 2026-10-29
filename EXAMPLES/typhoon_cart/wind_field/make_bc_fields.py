@@ -55,7 +55,7 @@ sys.path.insert(0, HERE)
 import typhoon_setup as ts          # noqa: E402
 from holland_model import micro_seis_hpa  # noqa: E402
 
-REAL = np.float32                  # include/numerical.hpp, unless USE_DOUBLE
+REAL = np.float32                  # include/numerical.hpp, unless WSEM_USE_DOUBLE
 NGLLSF = 25
 BCFIELD_DIR = "BC_FIELD"
 

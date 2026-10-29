@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_METIS_INTERFACE_H
-#define _WAVESEM_METIS_INTERFACE_H
+#ifndef _WSEM_METIS_INTERFACE_H
+#define _WSEM_METIS_INTERFACE_H
 
 #include "tensor.hpp"
 
@@ -21,4 +21,4 @@ void create_mesh_csr(View<const int, 2> ibool,
 } // namespace WaveSem3D
 
 
-#endif // _WAVESEM_METIS_INTERFACE_H
+#endif // _WSEM_METIS_INTERFACE_H

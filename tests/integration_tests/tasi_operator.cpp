@@ -690,7 +690,7 @@ int main(int argc, char** argv) {
 }
 
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // ---------------------------------------------------------------------------
 //  the monolithic operator, on the device
 // ---------------------------------------------------------------------------
@@ -831,4 +831,4 @@ TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
         EXPECT_NEAR(x_gpu[i], x_host[i], 1e-3 * peak) << "solution at " << i;
     }
 }
-#endif // USE_GPU
+#endif // WSEM_USE_GPU

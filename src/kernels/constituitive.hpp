@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_CONSTITUITIVE_HPP
-#define _WAVESEM_KERNELS_CONSTITUITIVE_HPP
+#ifndef _WSEM_KERNELS_CONSTITUITIVE_HPP
+#define _WSEM_KERNELS_CONSTITUITIVE_HPP
 
 #include "tensor.hpp"
 #include "share/gpu/gpu.hpp"

@@ -1,7 +1,7 @@
 #include "share/gpu/gpu.hpp"
 #include "share/mpi/mpi.hpp"
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 #include <cuda_runtime.h>
 #endif
 
@@ -24,7 +24,7 @@ gpuResourceManager manager_;
 void
 gpuResourceManager::init()
 {
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if(! GPU_MODE) return; 
 
     // Select the device FIRST. cudaStreamCreate() binds the new stream to
@@ -93,7 +93,7 @@ gpuResourceManager::init()
 
 gpuResourceManager::~gpuResourceManager()
 {
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if(! GPU_MODE) return;
     cudaStream_t stream_cpy = reinterpret_cast<cudaStream_t>(stream_copy);
     cudaStreamDestroy(stream_cpy);
@@ -117,7 +117,7 @@ gpuResourceManager::~gpuResourceManager()
  */
 int device_count()
 {
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     int count = 0;
     if(cudaGetDeviceCount(&count) != cudaSuccess) return 0;
     return count;
@@ -135,7 +135,7 @@ void initialize (bool has_gpu)
 
 void sync_copy_stream()
 {
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if(! GPU_MODE) return;
     auto stream_cpy = reinterpret_cast<cudaStream_t>(stream_copy);
     cudaStreamSynchronize(stream_cpy);
@@ -144,7 +144,7 @@ void sync_copy_stream()
 
 void sync_compute_stream()
 {
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if(! GPU_MODE) return;
     auto stream_cmp = reinterpret_cast<cudaStream_t>(stream_compute);
     cudaStreamSynchronize(stream_cmp);

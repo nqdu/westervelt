@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_FSI_SOLVER_H
-#define _WAVESEM_FSI_SOLVER_H
+#ifndef _WSEM_FSI_SOLVER_H
+#define _WSEM_FSI_SOLVER_H
 
 #include "constants.hpp"
 #include "numerical.hpp"

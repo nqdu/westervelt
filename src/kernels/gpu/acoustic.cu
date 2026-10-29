@@ -35,7 +35,7 @@ update_pml_N(
     View<Real,3> N
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     for(int i=0;i<NDIM;++i) {
         N(ie,i,q) = coef(ie,0,i,q) * N(ie,i,q) +
                     coef(ie,1,i,q) * grad_prev(ie,i,q) +
@@ -79,7 +79,7 @@ compute_N_rhs(
     View<Real,3> N_rhs
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     for(int i = 0; i < NDIM; ++i) {
         N_rhs(ie,i,q) = -coef(ie,0,i,q) * N(ie,i,q) + grad[i];
     }
@@ -104,7 +104,7 @@ compute_pml_displ(
     Real &ux, Real &uy, Real &uz
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     ux = Rsum(ie,0,q) * grad[0] + Rtrans(ie,0,q) * N(ie,0,q);
     uy = Rsum(ie,1,q) * grad[1] + Rtrans(ie,1,q) * N(ie,1,q);
     uz = Rsum(ie,2,q) * grad[2] + Rtrans(ie,2,q) * N(ie,2,q);

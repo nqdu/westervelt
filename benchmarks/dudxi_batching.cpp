@@ -20,7 +20,7 @@
 //    d0trans      DIR=0 via transpose -> batch -> transpose back
 //
 //  BUILD:
-//    g++ -DREALTYPEWIDTH=32 -DWAVESEM_DIM=3 \
+//    g++ -DREALTYPEWIDTH=32 -DWSEM_DIM=3 \
 //        -Iexternal/mdspan/include -Isrc -Iinclude \
 //        -O3 -march=native -std=gnu++17 \
 //        benchmarks/dudxi_batching.cpp -o build/dudxi_batching

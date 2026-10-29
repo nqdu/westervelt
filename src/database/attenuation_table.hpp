@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_ATTEN_MODEL_H
-#define _WAVESEM_ATTEN_MODEL_H
+#ifndef _WSEM_ATTEN_MODEL_H
+#define _WSEM_ATTEN_MODEL_H
 
 #include "numerical.hpp"
 #include "tensor.hpp"

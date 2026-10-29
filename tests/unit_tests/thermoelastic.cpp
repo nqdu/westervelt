@@ -664,7 +664,7 @@ TEST(ThermoelasticKernel, MaterialArraysUseIspecAndAlphaUsesIelem)
 }
 
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // ---------------------------------------------------------------------------
 //  device kernels vs the host kernels above
 // ---------------------------------------------------------------------------
@@ -945,7 +945,7 @@ TEST(ThermoelasticKernelGpu, InterfaceOperatorsMatchHost)
             << "add_interface_normal_gather (gamma_f) at " << q;
     }
 }
-#endif // USE_GPU
+#endif // WSEM_USE_GPU
 
 // Own main rather than gtest_main: gpu::initialize() picks this rank's device
 // with mpi::rank(), so MPI has to be up before the GPU cases run or they abort

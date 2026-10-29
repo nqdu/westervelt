@@ -6,7 +6,7 @@ namespace WaveSem3D
 namespace kernels
 {
 // Device counterparts of the routines below; the real kernels live in gpu/seismograms.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 
@@ -17,7 +17,7 @@ void compute_seismogram_dof_gpu(int it, View<Real,2> field,
                             View<int,1> recv_elemnts,
                             View<Real,2> recv_terms,
                             View<Real,3> seismo)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -28,7 +28,7 @@ void compute_seismogram_elemwise_gpu(int it, View<Real,3> field,
                                  View<int,1> recv_elemnts,
                                  View<Real,2> recv_terms,
                                  View<Real,3> seismo)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;

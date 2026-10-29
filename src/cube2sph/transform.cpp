@@ -348,7 +348,7 @@ transform_pml()
     // mpi 
     using namespace constants;
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     return;
 #endif
 

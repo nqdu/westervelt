@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_TENSOR_H
-#define _WAVESEM_TENSOR_H
+#ifndef _WSEM_TENSOR_H
+#define _WSEM_TENSOR_H
 
 #include <cstddef>
 #include <cstdint>
@@ -8,12 +8,12 @@
 // Pick the mdspan implementation based on whether C++23 <mdspan> is available.
 #if defined(__cpp_lib_mdspan) && __cpp_lib_mdspan >= 202207L
     #include <mdspan>
-    #define WAVESEM_USE_STD_MDSPAN 1
+    #define WSEM_USE_STD_MDSPAN 1
     // The standard library exposes everything directly in namespace std.
     namespace WaveSem3D { namespace mdspan_ns = std; }
 #else
     #include <mdspan/mdspan.hpp>
-    #define WAVESEM_USE_STD_MDSPAN 0
+    #define WSEM_USE_STD_MDSPAN 0
     // The reference (Kokkos) implementation exposes everything in namespace Kokkos.
     namespace WaveSem3D { namespace mdspan_ns = Kokkos; }
 #endif
@@ -23,7 +23,7 @@ namespace WaveSem3D
 namespace detail
 {
 
-#if WAVESEM_USE_STD_MDSPAN
+#if WSEM_USE_STD_MDSPAN
 
 // std::mdspan only offers the multidimensional operator[] (P0009); it has no
 // operator(). The Kokkos reference implementation does. Wrap the standard

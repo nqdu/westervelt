@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SPMAT_PRECONDITIONER_H
-#define _WAVESEM_SPMAT_PRECONDITIONER_H
+#ifndef _WSEM_SPMAT_PRECONDITIONER_H
+#define _WSEM_SPMAT_PRECONDITIONER_H
 
 #include "solver/spmat/spmat.hpp"
 

@@ -101,7 +101,7 @@ __global__ void add_coupling_forces_el2ac_kernel(
             }
         }
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
             dotprod += n[i] * u[i] * Rsum(iel_abs,i,igll3);
             dotprod += n[i] * xi_view(i,i,igll2)* Rtrans(iel_abs,i,igll3);
@@ -222,7 +222,7 @@ __global__ void add_coupling_forces_ac2el_kernel(
             }
         }
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
             force[i] = Rsum(iel_abs,i,igll3) * n[i] * chi_dotdot;
             force[i] += pml_coupl_zeta(iface1,i,igll2) * Rtrans(iel_abs,i,igll3) * n[i];

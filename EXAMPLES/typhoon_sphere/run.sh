@@ -4,10 +4,10 @@
 #
 #   ./run.sh [NPROC] [--gpu_mode]
 #
-# REQUIRES a -DUSE_CURVSYS=ON build, which xcube2sph refuses to run without (and
+# REQUIRES a -DWSEM_USE_CURVSYS=ON build, which xcube2sph refuses to run without (and
 # which forces the 27-node quadratic elements it needs):
 #
-#   cmake -S . -B build_curv -DCMAKE_BUILD_TYPE=Release -DUSE_CURVSYS=ON \
+#   cmake -S . -B build_curv -DCMAKE_BUILD_TYPE=Release -DWSEM_USE_CURVSYS=ON \
 #         -DEXECUTABLE_OUTPUT_PATH=$PWD/build_curv/bin && cmake --build build_curv -j
 #
 # ./bin points at build_curv/bin for exactly that reason. Override with BIN=...

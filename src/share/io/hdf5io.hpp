@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_HDFIO_H
-#define _WAVESEM_HDFIO_H
+#ifndef _WSEM_HDFIO_H
+#define _WSEM_HDFIO_H
 
 #include <string>
 #include <vector>
@@ -204,4 +204,4 @@ private:
 } // namespace WaveSem3D
 
 
-#endif // _WAVESEM_HDFIO_H
+#endif // _WSEM_HDFIO_H

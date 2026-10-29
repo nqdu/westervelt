@@ -9,7 +9,7 @@
 #include <string>
 #include <unordered_map>
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 #include "share/gpu/gpu.hpp"     // gpu::GPU_MODE / gpu::gpuStream_t
 #include "share/gpu/utils.cuh"   // gpu::allocate / allocateHost / deallocate / gpuErrchk
 #include <thrust/fill.h>
@@ -45,7 +45,7 @@ struct HostAllocator final : Allocator {
     }
 };
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // Allocate in byte-sized units so the arithmetic-type constraint in
 // gpu::allocate/allocateHost is satisfied. gpu::deallocate inspects the
 // pointer at runtime and frees device vs. pinned memory accordingly.
@@ -79,7 +79,7 @@ std::unique_ptr<Allocator> make_allocator(MemorySpace space)
     switch (space) {
         case MemorySpace::Host:
             return std::make_unique<HostAllocator>();
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
         case MemorySpace::Device:
             return std::make_unique<DeviceAllocator>();
         case MemorySpace::Pinned:
@@ -88,13 +88,13 @@ std::unique_ptr<Allocator> make_allocator(MemorySpace space)
         case MemorySpace::Device:
         case MemorySpace::Pinned:
             throw std::runtime_error(
-                "make_allocator — GPU support not compiled in (define USE_GPU)");
+                "make_allocator — GPU support not compiled in (define WSEM_USE_GPU)");
 #endif
     }
     throw std::runtime_error("make_allocator — unknown MemorySpace");
 }
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // True if `p` points at device memory. Pageable (unregistered) host memory makes
 // cudaPointerGetAttributes report cudaMemoryTypeUnregistered, or return an error
 // on older CUDA; either way it is not device memory, so we clear the error and
@@ -114,7 +114,7 @@ static bool is_device_ptr_(const void* p) {
 //  deep_copy_impl_ — byte-wise copy between two 1-D views, used by the
 //  detail::deep_copy<> template in tensor.hpp. Lives here (in shared) alongside
 //  the allocators so the host/device memory machinery is in one place; the CUDA
-//  path is guarded by USE_GPU and only taken when gpu::GPU_MODE is set.
+//  path is guarded by WSEM_USE_GPU and only taken when gpu::GPU_MODE is set.
 // ============================================================
 void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id) {
     if (dst.extent(0) != src.extent(0)) {
@@ -127,7 +127,7 @@ void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id
     }
 
     bool is_allocated_on_device = false;
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE) {
         // GPU implementation. Classify each pointer as device or host. Pageable
         // (unregistered) host memory — e.g. a plain std::vector — makes
@@ -175,7 +175,7 @@ void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_
         return;
     }
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE) {
         const bool dst_dev = is_device_ptr_(dst.data_handle());
         const bool src_dev = is_device_ptr_(src.data_handle());
@@ -223,7 +223,7 @@ void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
     if (n == 0) return;
     T* d = dst.data_handle();
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE && is_device_ptr_(d)) {
         thrust::device_ptr<T> p(d);
         // stream_id == -1 means run blocking on the default stream (0)

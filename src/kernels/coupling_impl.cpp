@@ -5,7 +5,7 @@ namespace WaveSem3D {
 namespace kernels {
 
 // Device counterparts; the real kernels live in gpu/coupling_impl.cu. Without
-// USE_GPU these are no-op stubs so the host dispatch below can call them
+// WSEM_USE_GPU these are no-op stubs so the host dispatch below can call them
 // unconditionally.
 void add_coupling_forces_el2ac_gpu(
     char SIMU_TYPE,
@@ -28,7 +28,7 @@ void add_coupling_forces_el2ac_gpu(
     View<Real,3> pml_displ,
     View<Real,1> force_ac,
     const bool is_rk)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -55,7 +55,7 @@ void add_coupling_forces_ac2el_gpu(
     View<Real,2> pml_ddchi,
     View<Real,2> force_el,
     const bool is_rk)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -66,7 +66,7 @@ void add_coupling_forces_ac2el_gpu(
 //     View<Real,2> pml_ddchi,
 //     View<Real,2> pml_ddchi_prev,
 //     View<Real,3> pml_coupl_xi)
-// #ifndef USE_GPU
+// #ifndef WSEM_USE_GPU
 // {}
 // #else
 // ;
@@ -77,7 +77,7 @@ void add_coupling_forces_ac2el_gpu(
 //     View<Real,3> pml_displ,
 //     View<Real,3> pml_displ_prev,
 //     View<Real,4> pml_coupl_zeta)
-// #ifndef USE_GPU
+// #ifndef WSEM_USE_GPU
 // {}
 // #else
 // ;
@@ -95,8 +95,8 @@ void add_coupling_forces_ac2el_gpu(
  * @param ig2local_ac array of shape (nglob) mapping global dof index to local dof index in the acoustic domain
  * @param is_abs array of shape (nspec) indicating whether each element is in the absorbing layer (PML)
  * @param ENABLE_PML whether PML is enabled; if true, absorbing-layer elements add contributions from the PML coupling memory variables
- * @param Rsum array of shape (nspec, NDIM [or NDIM^2 with USE_CURVSYS], NGLLEM) of precomputed coupling coefficients applied to the normal displacement in PML elements
- * @param Rtrans array of shape (nspec, NDIM [or NDIM^3 with USE_CURVSYS], NGLLEM) of precomputed coefficients applied to the PML coupling memory variables
+ * @param Rsum array of shape (nspec, NDIM [or NDIM^2 with WSEM_USE_CURVSYS], NGLLEM) of precomputed coupling coefficients applied to the normal displacement in PML elements
+ * @param Rtrans array of shape (nspec, NDIM [or NDIM^3 with WSEM_USE_CURVSYS], NGLLEM) of precomputed coefficients applied to the PML coupling memory variables
  * @param displ array of shape (ndof_el, NDIM) of displacement in the elastic domain (input)
  * @param face2pml array of shape (nfaces) mapping iface to its index iface1 in the PML arrays
  * @param coefs array of shape (nfaces_pml, NDIM, NGLLSF, NDIM) of PML coefficients for each face in the PML, where coefs(iface1, l, igll2, i) is the coefficient for coupling from elastic component l to acoustic component i
@@ -210,7 +210,7 @@ void add_coupling_forces_el2ac(
                     }
                 }
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
                 for(int i= 0; i < NDIM; i++) {
                     dotprod += n[i] * u[i] * Rsum(iel_abs,i,igll3);
                     dotprod += n[i] * pml_coupl_xi(iface1,i,i,igll2)* Rtrans(iel_abs,i,igll3);
@@ -361,7 +361,7 @@ void add_coupling_forces_ac2el(
                 }
 
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
                 // force[i] = Rs_{i} n_i chi_dotdot + Rt(i) n_i * mem_coupl(i)
                 for(int i= 0; i < NDIM; i++) {
                     force[i] = Rsum(iel_abs,i,igll3) * n[i] * chi_dotdot;

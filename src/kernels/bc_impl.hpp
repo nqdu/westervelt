@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_BC_IMPL_HPP
-#define _WAVESEM_KERNELS_BC_IMPL_HPP
+#ifndef _WSEM_KERNELS_BC_IMPL_HPP
+#define _WSEM_KERNELS_BC_IMPL_HPP
 
 #include "tensor.hpp"
 #include "numerical.hpp"   // Real

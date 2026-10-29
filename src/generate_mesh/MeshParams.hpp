@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MESHPARAMS_H
-#define _WAVESEM_MESHPARAMS_H
+#ifndef _WSEM_MESHPARAMS_H
+#define _WSEM_MESHPARAMS_H
 
 #include "tensor.hpp"
 #include "mesh/Mesh.hpp"

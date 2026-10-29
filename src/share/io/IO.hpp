@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_IO_H
-#define _WAVESEM_IO_H
+#ifndef _WSEM_IO_H
+#define _WSEM_IO_H
 
 #include <iostream>
 #include <fstream>

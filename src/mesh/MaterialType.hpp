@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_PHYSICS_TYPE_HPP
-#define _WAVESEM_PHYSICS_TYPE_HPP
+#ifndef _WSEM_PHYSICS_TYPE_HPP
+#define _WSEM_PHYSICS_TYPE_HPP
 
 namespace WaveSem3D
 {

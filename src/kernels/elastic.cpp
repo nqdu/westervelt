@@ -11,7 +11,7 @@ namespace kernels
 using constants::NGLLEM;
 using constants::NDIM;
 // Device counterparts of the routines below; the real kernels live in gpu/elastic.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 
@@ -25,7 +25,7 @@ void compute_strain_el_gpu(View<const Real,2> displ,
                        View<Real,3> strain,
                        int ispec_start, int nspec_used,
                        int offset)
-#ifndef USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
+#ifndef WSEM_USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
 {}
 #else
 ;
@@ -44,7 +44,7 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
                        int ispec_start, int nspec_used,
                        int offset, int offset_pml,
                        const bool is_rk)
-#ifndef USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
+#ifndef WSEM_USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
 {}
 #else
 ;
@@ -59,7 +59,7 @@ void compute_internal_force_el_gpu(
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset)
-#ifndef USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
+#ifndef WSEM_USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
 {}
 #else
 ;
@@ -80,7 +80,7 @@ static inline void update_pml_N(
     View<Real,4> N
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     for(int i=0;i<NDIM;++i) {
     for(int j=0;j<NDIM;++j) {
     for(int q=0;q<NGLLEM;++q) {
@@ -125,7 +125,7 @@ static inline void compute_N_rhs(
     View<Real,4> N_rhs
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // dN{ij} = -beta_j N{ij} + u_{i,j}
     // beta_j = coef(ie,0,j,q)
     for(int i=0;i<NDIM;++i) {
@@ -172,10 +172,10 @@ static inline void compute_N_rhs(
  *
  * @param ie    absorbing-element index (0..nspec_abs-1), NOT the global element id
  * @param Ne    strain-side memory tensor N, shape(nspec_abs,NDIM,dim1,N) where
- *              dim1 == NDIM in Cartesian and NDIM*NDIM under USE_CURVSYS (the second
+ *              dim1 == NDIM in Cartesian and NDIM*NDIM under WSEM_USE_CURVSYS (the second
  *              index is then the flattened pair i*NDIM+j)
  * @param Rs    instantaneous stretch R^Sigma = 1/kappa, shape(nspec_abs,NDIM,N)
- *              in Cartesian, (nspec_abs,NDIM*NDIM,N) under USE_CURVSYS
+ *              in Cartesian, (nspec_abs,NDIM*NDIM,N) under WSEM_USE_CURVSYS
  * @param Rt    convolutional stretch R^lambda = (alpha-beta)/kappa,
  *              shape(nspec_abs,NDIM,N) in Cartesian, (nspec_abs,NDIM^3,N) curvilinear
  * @param grad0 IN the raw du/dx for this element, OUT the stretched gradient,
@@ -194,7 +194,7 @@ compute_pml_grad(
     using constants::NDIM;
     using constants::NGLLEM;
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // component (i,j): grad0[i][j][q] = grad(ie,i,j,q)*Rs(ie,j,q) + Ne(ie,i,j,q)*Rt(ie,j,q)
     for(int i = 0; i < NDIM; ++i) {
     for(int j = 0; j < NDIM; ++j) {

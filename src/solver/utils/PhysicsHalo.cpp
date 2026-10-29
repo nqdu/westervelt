@@ -5,7 +5,7 @@
 #include "share/gpu/gpu.hpp"
 #include "kernels/halo.hpp"
 
-#ifdef USE_GPU  
+#ifdef WSEM_USE_GPU  
 #include "share/gpu/utils.cuh"
 #endif
 
@@ -188,7 +188,7 @@ build(
 
     // allocate pinned host buffers for staging if using GPU and not GPU-aware MPI
     if(gpu::GPU_MODE) {
-#ifndef USE_GPU_AWARE_MPI
+#ifndef WSEM_USE_GPU_AWARE_MPI
         h_buf_sd = pool_.addPinned<Real>("h_buf_sd",comm_size,ndim);
         h_buf_rv = pool_.addPinned<Real>("h_buf_rv",comm_size,ndim);
 #endif
@@ -204,7 +204,7 @@ build(
     // -------------------------------------------------------------
     mpi_buf_sd_ = buf_sd.data_handle();
     mpi_buf_rv_ = buf_rv.data_handle();
-#if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
+#if !defined(WSEM_USE_GPU_AWARE_MPI) && defined(WSEM_USE_GPU)
     if(gpu::GPU_MODE) {
         mpi_buf_sd_ = h_buf_sd.data_handle();
         mpi_buf_rv_ = h_buf_rv.data_handle();
@@ -273,7 +273,7 @@ async_send(View<const Real, 2> data)
     // requests was decided in build(); all that remains here is to fill it and
     // to ensure the pack kernel has finished before MPI reads it.
     // -------------------------------------------------------------
-#if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
+#if !defined(WSEM_USE_GPU_AWARE_MPI) && defined(WSEM_USE_GPU)
 
     if(gpu::GPU_MODE) {
         // get compute_stream
@@ -317,7 +317,7 @@ async_update(View<Real, 2> data)
     // Wait for incoming data
     MPI_Waitall(num_nbrs, req_rv.data(), MPI_STATUSES_IGNORE);
 
-#if !defined(USE_GPU_AWARE_MPI) && defined(USE_GPU)
+#if !defined(WSEM_USE_GPU_AWARE_MPI) && defined(WSEM_USE_GPU)
     // get compute_stream
     cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
 

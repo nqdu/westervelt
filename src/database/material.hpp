@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MAT_BASE_H
-#define _WAVESEM_MAT_BASE_H
+#ifndef _WSEM_MAT_BASE_H
+#define _WSEM_MAT_BASE_H
 
 #include "numerical.hpp"
 #include "MemoryPool.hpp"

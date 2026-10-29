@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_TASI_SOLVER_H
-#define _WAVESEM_TASI_SOLVER_H
+#ifndef _WSEM_TASI_SOLVER_H
+#define _WSEM_TASI_SOLVER_H
 
 #include "solver/spmat/spmat.hpp"
 #include "solver/spmat/preconditioner.hpp"

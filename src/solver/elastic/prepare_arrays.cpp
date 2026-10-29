@@ -34,7 +34,7 @@ size_t ElasticSolver::rk_npml_() const
     if(!mesh_->ENABLE_PML) return 0;
 
     const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : NGLLEM;
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     return (size_t)nspec_abs * NDIM*NDIM * N * 2;
 #else
     return (size_t)nspec_abs * NDIM*NDIM*(1+NDIM) * N;

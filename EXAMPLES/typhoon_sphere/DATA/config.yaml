@@ -41,7 +41,7 @@ materials:
 
 # The box above is the CUBE coordinate system; xcube2sph bends it onto a sphere
 # of this radius, centred on (central_lat, central_lon), after xgen_database has
-# interpolated the materials. Requires a -DUSE_CURVSYS=ON build (which also
+# interpolated the materials. Requires a -DWSEM_USE_CURVSYS=ON build (which also
 # forces the 27-node quadratic elements xcube2sph needs).
 #
 # `enabled` is not read by the solver -- running xcube2sph is what makes the

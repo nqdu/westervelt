@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_FIELDIO_MANAGER_H
-#define _WAVESEM_FIELDIO_MANAGER_H
+#ifndef _WSEM_FIELDIO_MANAGER_H
+#define _WSEM_FIELDIO_MANAGER_H
 
 #include "numerical.hpp"
 #include "tensor.hpp"

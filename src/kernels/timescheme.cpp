@@ -6,14 +6,14 @@ namespace WaveSem3D
 namespace kernels {
 
 // Device counterparts of the routines below; the real kernels live in gpu/timescheme.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 
 /**
  * @brief device (GPU) counterpart of newmark_update(); see it for semantics
  *
- * When compiled without USE_GPU this is a no-op host stub, so callers can invoke
+ * When compiled without WSEM_USE_GPU this is a no-op host stub, so callers can invoke
  * it unconditionally; the real device kernel is provided by the .cu build.
  */
 void newmark_update_gpu(
@@ -23,65 +23,65 @@ void newmark_update_gpu(
     View<Real,1> v,
     View<const Real,1> a
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
 
-/// @brief device counterpart of newmark_implicit_predict(); no-op stub without USE_GPU
+/// @brief device counterpart of newmark_implicit_predict(); no-op stub without WSEM_USE_GPU
 void newmark_implicit_predict_gpu(
     Real dt, Real beta, Real gamma,
     View<Real,1> u, View<Real,1> v, View<const Real,1> a
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
-/// @brief device counterpart of newmark_implicit_correct(); no-op stub without USE_GPU
+/// @brief device counterpart of newmark_implicit_correct(); no-op stub without WSEM_USE_GPU
 void newmark_implicit_correct_gpu(
     Real dt, Real beta, Real gamma,
     View<Real,1> u, View<Real,1> v, View<const Real,1> a
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
-/// @brief device counterpart of newmark_implicit_history(); no-op stub without USE_GPU
+/// @brief device counterpart of newmark_implicit_history(); no-op stub without WSEM_USE_GPU
 void newmark_implicit_history_gpu(
     Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
     View<const Real,1> u, View<const Real,1> v, View<const Real,1> a,
     View<Real,1> hat, View<Real,1> bar
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
-/// @brief device counterpart of newmark_implicit_advance(); no-op stub without USE_GPU
+/// @brief device counterpart of newmark_implicit_advance(); no-op stub without WSEM_USE_GPU
 void newmark_implicit_advance_gpu(
     Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
     View<const Real,1> u_new,
     View<Real,1> u, View<Real,1> v, View<Real,1> a
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
-/// @brief device counterpart of crank_nicolson_advance(); no-op stub without USE_GPU
+/// @brief device counterpart of crank_nicolson_advance(); no-op stub without WSEM_USE_GPU
 void crank_nicolson_advance_gpu(
     Real b0, View<const Real,1> y_new,
     View<Real,1> y, View<Real,1> ydot
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -90,7 +90,7 @@ void crank_nicolson_advance_gpu(
 /**
  * @brief device (GPU) counterpart of RK_update(); see it for semantics
  *
- * When compiled without USE_GPU this is a no-op host stub, so callers can invoke
+ * When compiled without WSEM_USE_GPU this is a no-op host stub, so callers can invoke
  * it unconditionally; the real device kernel is provided by the .cu build.
  */
 void RK_update_gpu(
@@ -102,7 +102,7 @@ void RK_update_gpu(
     Real alpha,
     Real beta
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;

@@ -267,7 +267,7 @@ check()  const
     }
 
     // check if NGLLX == 5 for unroll mode
-#ifdef USE_UNROLL
+#ifdef WSEM_USE_UNROLL
     using constants::NGLLX;
     if(NGLLX != 5) {
         int myrank = mpi::rank();

@@ -16,10 +16,10 @@ namespace kernels {
 
 // ---------------------------------------------------------------------------
 //  Device counterparts. The real kernels live in gpu/gravity.cu; without
-//  USE_GPU these are unreachable stubs so the dispatch below can be written
+//  WSEM_USE_GPU these are unreachable stubs so the dispatch below can be written
 //  unconditionally. Each one mirrors the host signature minus `gpu_mode`.
 // ---------------------------------------------------------------------------
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 #define WSEM_GRAV_GPU_DECL ;
 #else
 #define WSEM_GRAV_GPU_DECL {}

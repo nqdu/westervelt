@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_MXM_HPP
-#define _WAVESEM_KERNELS_MXM_HPP
+#ifndef _WSEM_KERNELS_MXM_HPP
+#define _WSEM_KERNELS_MXM_HPP
 
 #include "tensor.hpp"
 #include "constants.hpp"
@@ -226,4 +226,4 @@ compute_du_3comps(
 } // namespace kernels
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_KERNELS_MXM_HPP
+#endif // _WSEM_KERNELS_MXM_HPP

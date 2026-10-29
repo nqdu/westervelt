@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_GPU_H
-#define _WAVESEM_GPU_H
+#ifndef _WSEM_GPU_H
+#define _WSEM_GPU_H
 
 #include <cstdint>
 

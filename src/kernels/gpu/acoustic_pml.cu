@@ -124,7 +124,7 @@ compute_pml_force_ac_gpu_kernel(
     // now heavest computation for force
     for(int a = 0; a < NDIM; a ++) grad[a] = 0.0;
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // loop over 3 comps
     for(int ic = 0; ic < NDIM; ic ++) {
         for(int a = 0; a < NDIM; a ++) {

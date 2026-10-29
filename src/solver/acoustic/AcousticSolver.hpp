@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_ACOUSTIC_SOLVER_H
-#define _WAVESEM_ACOUSTIC_SOLVER_H
+#ifndef _WSEM_ACOUSTIC_SOLVER_H
+#define _WSEM_ACOUSTIC_SOLVER_H
 
 #include "mesh/Mesh.hpp"
 #include "database/database.hpp"

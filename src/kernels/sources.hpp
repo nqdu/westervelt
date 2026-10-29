@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_SOURCES_HPP
-#define _WAVESEM_KERNELS_SOURCES_HPP
+#ifndef _WSEM_KERNELS_SOURCES_HPP
+#define _WSEM_KERNELS_SOURCES_HPP
 
 #include "tensor.hpp"
 

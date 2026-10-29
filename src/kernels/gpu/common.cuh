@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_GPU_COMMON_CUH
-#define _WAVESEM_KERNELS_GPU_COMMON_CUH
+#ifndef _WSEM_KERNELS_GPU_COMMON_CUH
+#define _WSEM_KERNELS_GPU_COMMON_CUH
 
 #include "tensor.hpp"
 #include "share/gpu/gpu.hpp"

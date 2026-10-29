@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SOLVER_CONFIG_H
-#define _WAVESEM_SOLVER_CONFIG_H
+#ifndef _WSEM_SOLVER_CONFIG_H
+#define _WSEM_SOLVER_CONFIG_H
 
 #include "numerical.hpp"
 #include <vector>

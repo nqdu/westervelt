@@ -2,7 +2,7 @@
 
 `EXAMPLES/typhoon_cart` with one extra stage: `xcube2sph` bends the Cartesian box
 onto a chunk of a sphere of radius 6371 km centred on 22°N, 125°E, and the run
-uses a `USE_CURVSYS` build. Everything else — the PREM model with its Q taper,
+uses a `WSEM_USE_CURVSYS` build. Everything else — the PREM model with its Q taper,
 the Holland cyclone, the prescribed free surface, the stations — is *literally*
 the same code, reached through symlinks:
 
@@ -21,12 +21,12 @@ what the sphere adds.
 
 ## Build
 
-`xcube2sph` aborts without `USE_CURVSYS`, which also forces the 27-node
+`xcube2sph` aborts without `WSEM_USE_CURVSYS`, which also forces the 27-node
 quadratic elements it needs:
 
 ```bash
-cmake -S . -B build_curv -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-      -DUSE_CURVSYS=ON -DEXECUTABLE_OUTPUT_PATH=$PWD/build_curv/bin
+cmake -S . -B build_curv -DCMAKE_BUILD_TYPE=Release -DWSEM_BUILD_TESTING=ON \
+      -DWSEM_USE_CURVSYS=ON -DEXECUTABLE_OUTPUT_PATH=$PWD/build_curv/bin
 cmake --build build_curv -j
 ```
 

@@ -188,7 +188,7 @@ void initialize()
         int k = igll / NGLLSF, ij = igll % NGLLSF;
         int j = ij / NGLL, i = ij % NGLL;
 
-#if WAVESEM_DIM == 3
+#if WSEM_DIM == 3
         wgll_elem[igll] = wgll[i] * wgll[j] * wgll[k];
 #else
         j = k;

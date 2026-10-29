@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_LIBGRL_H
-#define _WAVESEM_LIBGRL_H
+#ifndef _WSEM_LIBGRL_H
+#define _WSEM_LIBGRL_H
 
 #include "tensor.hpp"
 
@@ -31,13 +31,13 @@ void gauss_radau_legendre(double* xgrl, double* wgrl, size_t length);
 
 void initialize();
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // Device-resident mirrors of the host GLL tables above. The CUDA kernels cannot
 // dereference the host-side libgll arrays, so these device views (backed by
 // __constant__ memory) are populated once, after initialize(), by to_device()
 // and passed into the __global__ kernels. Defined in
 // src/share/quadrature/gll_device.cu (compiled into the shared library only when
-// ENABLE_GPU is set in CMake).
+// WSEM_ENABLE_GPU is set in CMake).
 // device resident mirrors of the GRL tables
 extern ViewFixed<Real, NGLL> d_wgrl;
 extern ViewFixed<Real, NGLLSF> d_hprime, d_hprimeT;
@@ -50,11 +50,11 @@ void to_device();
 #else
 // Host-only build: no-op stub so callers can invoke to_device() unconditionally.
 inline void to_device() {}
-#endif // USE_GPU
+#endif // WSEM_USE_GPU
 
 
 } // namespace libgrl
 
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_LIBGRL_H
+#endif // _WSEM_LIBGRL_H

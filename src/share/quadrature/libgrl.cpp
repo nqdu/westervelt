@@ -12,7 +12,7 @@
 #include <vector>
 
 // check if lapacke is available
-#ifdef USE_LAPACKE
+#ifdef WSEM_USE_LAPACKE
 #include <lapacke.h>
 #endif
 
@@ -35,7 +35,7 @@ static void EigenvalueSolver(
     View<double,1> eigenvalues
 )
 {
-#ifdef USE_LAPACKE
+#ifdef WSEM_USE_LAPACKE
     // use lapacke to compute eigenvalues
     int n = A.extent(0);
     int lda = A.extent(1);

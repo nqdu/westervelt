@@ -1,5 +1,5 @@
-#ifndef _TIMER_HPP
-#define _TIMER_HPP
+#ifndef _WSEM_TIMER_HPP
+#define _WSEM_TIMER_HPP
 
 #include <chrono>
 #include <string>
@@ -85,4 +85,4 @@ public:
     void reset(const std::string& tag);
 };
 
-#endif // _TIMER_HPP
+#endif // _WSEM_TIMER_HPP

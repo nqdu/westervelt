@@ -30,14 +30,14 @@
 //
 //  BUILD (needs nothing but headers — no MPI, no HDF5, no CUDA):
 //
-//    g++ -DREALTYPEWIDTH=32 -DWAVESEM_DIM=3 \
+//    g++ -DREALTYPEWIDTH=32 -DWSEM_DIM=3 \
 //        -Iexternal/mdspan/include -Isrc -Iinclude \
 //        -O3 -march=native -std=gnu++17 \
 //        benchmarks/mdspan_overhead.cpp -o build/mdspan_overhead
 //
 //  WITH EIGEN (header-only; point -I at the Eigen source root):
 //
-//    g++ -DREALTYPEWIDTH=32 -DWAVESEM_DIM=3 -DWITH_EIGEN \
+//    g++ -DREALTYPEWIDTH=32 -DWSEM_DIM=3 -DWITH_EIGEN \
 //        -Iexternal/mdspan/include -Isrc -Iinclude \
 //        -I/home/nqdu/software/eigen-5.0.0 \
 //        -O3 -march=native -std=gnu++17 \

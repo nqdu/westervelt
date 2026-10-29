@@ -8,7 +8,7 @@ namespace kernels {
 
 
 // Device counterparts of the routines below; the real kernels live in gpu/heat_eq.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 void compute_forces_heat_gpu(
@@ -19,7 +19,7 @@ void compute_forces_heat_gpu(
     View<const Real,3> k_cond,
     int ispec_start, int nspec_used,
     View<Real,1> force)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;

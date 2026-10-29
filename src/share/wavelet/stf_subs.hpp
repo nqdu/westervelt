@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SEISSOURCE_H
-#define _WAVESEM_SEISSOURCE_H
+#ifndef _WSEM_SEISSOURCE_H
+#define _WSEM_SEISSOURCE_H
 
 #include <vector>
 #include <string>

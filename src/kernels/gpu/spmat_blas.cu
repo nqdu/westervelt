@@ -207,7 +207,7 @@ double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1>
 // Explicit instantiations. These MUST match the list at the bottom of
 // spmat_blas.cpp: that file declares these symbols and calls them, and nothing
 // else emits them. float and double are named literally rather than through
-// Real because with USE_DOUBLE=ON they would collide.
+// Real because with WSEM_USE_DOUBLE=ON they would collide.
 // ---------------------------------------------------------------------------
 #define WSEM_INSTANTIATE_SPMAT_BLAS_GPU(TX, TY)                                     \
     template void spmat_axpy_gpu<TX,TY>(double, View<const TX,1>, View<TY,1>);      \
@@ -216,7 +216,7 @@ double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1>
                                           View<const Real,1>);
 
 WSEM_INSTANTIATE_SPMAT_BLAS_GPU(double, double)
-#ifndef USE_DOUBLE
+#ifndef WSEM_USE_DOUBLE
 WSEM_INSTANTIATE_SPMAT_BLAS_GPU(float,  float)
 WSEM_INSTANTIATE_SPMAT_BLAS_GPU(float,  double)
 WSEM_INSTANTIATE_SPMAT_BLAS_GPU(double, float)

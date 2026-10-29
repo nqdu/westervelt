@@ -17,11 +17,11 @@ guarded so that `Omega = 0, G = 0` reproduces the original results exactly.
     module add fwi/work          # gcc 12.3, OpenMPI 4.1.5, HDF5 1.14.2,
                                  # CMake 3.27.7, Python 3.13 + scipy-stack
 
-Build (no `USE_CURVSYS`; the globe mesh is an external hex mesh in physical
+Build (no `WSEM_USE_CURVSYS`; the globe mesh is an external hex mesh in physical
 Cartesian coordinates, default linear 8-node elements):
 
     mkdir -p build && cd build
-    cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+    cmake .. -DCMAKE_BUILD_TYPE=Release -DWSEM_BUILD_TESTING=ON
     make -j$(nproc)
     ctest --output-on-failure
 
@@ -105,7 +105,7 @@ step; Coriolis correctors are exact local 3×3 blocks, Eq. (136).
    physical Cartesian coordinates by a Python tool, written as a standard
    external hex mesh (node-shared chunk seams, radial layers: inner core,
    outer core, mantle, vacuum), default linear 8-node elements, **no
-   `USE_CURVSYS`** and no `xcube2sph`. No PML; the outer vacuum cap ends in a
+   `WSEM_USE_CURVSYS`** and no `xcube2sph`. No PML; the outer vacuum cap ends in a
    GRL infinite element with a `fixed_gravity` Dirichlet far-field. A radial
    (`1d`) model source is added to the database interpolation.
 5. **Solver: GASI** (Gravitational–Acoustic–Solid Interaction, chosen).
@@ -144,7 +144,7 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
 - **P2 Full sphere & radial model.** `global_mesh.py` (6 chunks, shared seam
   nodes, GMSH hex order calibrated against a 1-element internal mesh, vacuum
   cap, `external_robin_surface.dat`), radial `1d` model source. Everything in
-  physical Cartesian coordinates; linear 8-node elements; no `USE_CURVSYS`.
+  physical Cartesian coordinates; linear 8-node elements; no `WSEM_USE_CURVSYS`.
   Acceptance: watertight mesh, uniform outer radius, positive Jacobians.
 - **P3 Gravity Poisson & reference gravity.** GravitySolver + K_phiphi + CG +
   Robin; solve phi0, build g,H; tests vs uniform sphere.
@@ -184,13 +184,13 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
 - Latitudinal resolution near chunk corners; no PML globally.
 - Linear hex geometry approximates the sphere: element-level geometric error
   scales as `(dx/R)^2`; refine or add curvature-aware Jacobians if needed.
-- `xcube2sph` / `USE_CURVSYS` are not used by the globe path; they remain for
+- `xcube2sph` / `WSEM_USE_CURVSYS` are not used by the globe path; they remain for
   regional cap runs of the original code.
 
 ## 9. Progress log
 
 - **P0 done**: repo copied to `/scratch/nqdu/westervelt-global`; AGENT.md
-  written; baseline configured/built (Release, no `USE_CURVSYS`) and all 17
+  written; baseline configured/built (Release, no `WSEM_USE_CURVSYS`) and all 17
   ctest cases pass. Baseline regression case `benchmarks/regression_fluid`
   (12×12×12 acoustic, 200 steps, 2 ranks), numerical digest
   `854643645c4aaafd2d98c1a4b28e7f4132d1533ad057c985a7f2b7accf6972e3`,
@@ -292,8 +292,8 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   4.8e-07, 5.8e-05; double/tol 1e-11 -> **1.0e-14, 2.4e-12**. So the assembly is
   exact and a float build simply cannot make `g` reproducible better than ~1e-3,
   which is the same size as gravity's own share of the signal. Use
-  `USE_DOUBLE=ON` with a tight tolerance for reproducible elasto-gravity runs.
-  (Note: a `USE_DOUBLE=ON` build writes into the same `bin/`, so switching back
+  `WSEM_USE_DOUBLE=ON` with a tight tolerance for reproducible elasto-gravity runs.
+  (Note: a `WSEM_USE_DOUBLE=ON` build writes into the same `bin/`, so switching back
   needs `rm -rf bin/*` before rebuilding, or the two get mixed and produce NaN.)
 - **NP>=4 gravity Poisson divergence: FIXED** (supersedes the earlier entry that
   blamed conditioning and proposed deflation). The earlier elimination work was
@@ -321,8 +321,8 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   potential / 267-268 pressure iterations, ~5 s, with `g` and `p0` errors
   identical to 4 digits. `Mesh::check_halo_consistency()` (run by `xmesh3D`)
   confirms the halo lists are bit-exact across ranks.
-  Note the surviving limit: in a `USE_DOUBLE=OFF` build no Krylov solve can beat
-  ~1e-6 relative. Build with `USE_DOUBLE=ON` if a tighter reference is needed.
+  Note the surviving limit: in a `WSEM_USE_DOUBLE=OFF` build no Krylov solve can beat
+  ~1e-6 relative. Build with `WSEM_USE_DOUBLE=ON` if a tighter reference is needed.
 - **Homogeneous-sphere initial guess** (done): `solve_reference` initialises
   `phi0` with the analytic potential of a homogeneous sphere carrying the
   model's total mass (mass and body radius integrated from `rho_elem_`), instead
@@ -446,7 +446,7 @@ The coupled weak form is now Eqs. (93)-(97) and the Newmark time loop is §7.3
 tree to use `physical_groups.prescribed_free_surface`, which splits the free
 surface into `neumann_traction` (solid) and `dirichlet_pressure` (acoustic) and
 drives both from a Holland tropical-cyclone pressure field. The spherical one
-adds `xcube2sph` on a `-DUSE_CURVSYS=ON` build. See their READMEs; the geometry,
+adds `xcube2sph` on a `-DWSEM_USE_CURVSYS=ON` build. See their READMEs; the geometry,
 the PREM+Q model, the Q taper and the storm live once in
 `EXAMPLES/typhoon_cart/typhoon_setup.py` and the sphere symlinks to it.
 
@@ -477,7 +477,7 @@ bit-identical and drift to ~1e-2 of peak on displacement and ~3e-1 on `chi..`
 over 5000 steps, growing smoothly from 1e-19. `chi..` drifts ~100x further than
 displacement because it is a second time derivative. Compare such runs EARLY
 (`check_typhoon.py` uses 1.5x the storm growth time) and treat the end-of-run
-number as information, not a tolerance — or build `USE_DOUBLE=ON`.
+number as information, not a tolerance — or build `WSEM_USE_DOUBLE=ON`.
 
 ## 12. TASI on GPU (2026-10-04)
 

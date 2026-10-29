@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_TIMESCHEME_H
-#define _WAVESEM_KERNELS_TIMESCHEME_H
+#ifndef _WSEM_KERNELS_TIMESCHEME_H
+#define _WSEM_KERNELS_TIMESCHEME_H
 
 #include "tensor.hpp"
 #include "numerical.hpp"
@@ -166,4 +166,4 @@ void crank_nicolson_advance(
 
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_KERNELS_TIMESCHEME_H
+#endif // _WSEM_KERNELS_TIMESCHEME_H

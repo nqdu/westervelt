@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_CUBE2SPH_HPP
-#define _WAVESEM_CUBE2SPH_HPP
+#ifndef _WSEM_CUBE2SPH_HPP
+#define _WSEM_CUBE2SPH_HPP
 
 #include "mesh/Mesh.hpp"
 #include "database/database.hpp"
@@ -62,4 +62,4 @@ private:
 }
 
 
-#endif // _WAVESEM_CUBE2SPH_HPP
+#endif // _WSEM_CUBE2SPH_HPP

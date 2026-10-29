@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
 }
 
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // ---------------------------------------------------------------------------
 //  the same blocks, on the device
 // ---------------------------------------------------------------------------
@@ -478,4 +478,4 @@ TEST(TASIBlocksGpu, ElasticBlockAdotxAndCgMatchHost)
         EXPECT_NEAR(cg_gpu[i], cg_host[i], kGpuTol * cg_peak) << "cg at " << i;
     }
 }
-#endif // USE_GPU
+#endif // WSEM_USE_GPU

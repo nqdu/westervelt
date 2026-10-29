@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_GRAVITY_HPP
-#define _WAVESEM_KERNELS_GRAVITY_HPP
+#ifndef _WSEM_KERNELS_GRAVITY_HPP
+#define _WSEM_KERNELS_GRAVITY_HPP
 
 #include "tensor.hpp"
 #include "numerical.hpp"

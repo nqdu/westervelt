@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_DATBASES_H
-#define _WAVESEM_DATBASES_H
+#ifndef _WSEM_DATBASES_H
+#define _WSEM_DATBASES_H
 
 
 #include "numerical.hpp"
@@ -227,4 +227,4 @@ private:
     
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_DATBASES_H
+#endif // _WSEM_DATBASES_H

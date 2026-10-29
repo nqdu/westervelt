@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_HALOSYNC_H
-#define _WAVESEM_HALOSYNC_H
+#ifndef _WSEM_HALOSYNC_H
+#define _WSEM_HALOSYNC_H
 
 #include "constants.hpp"
 #include "MemoryPool.hpp"

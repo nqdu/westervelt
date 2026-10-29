@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_TIME_SCHEME_H
-#define _WAVESEM_TIME_SCHEME_H
+#ifndef _WSEM_TIME_SCHEME_H
+#define _WSEM_TIME_SCHEME_H
 
 #include "numerical.hpp"
 #include "MemoryPool.hpp"

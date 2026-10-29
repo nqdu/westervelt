@@ -7,7 +7,7 @@ namespace WaveSem3D {
 namespace kernels {
 
 // Device counterparts of the routines below; the real kernels live in
-// gpu/thermoelastic.cu. Without USE_GPU these are no-op host stubs, so the
+// gpu/thermoelastic.cu. Without WSEM_USE_GPU these are no-op host stubs, so the
 // gpu_mode dispatch can call them unconditionally. Each one mirrors its host
 // wrapper argument for argument, minus the gpu_mode flag -- see the wrapper's
 // doc comment for shapes and physical meaning.
@@ -22,7 +22,7 @@ void add_thermal_stress_force_gpu(
     Real scale,
     int ispec_start, int nspec_used, int offset,
     View<Real,2> force)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -39,7 +39,7 @@ void add_strain_rate_heat_solid_gpu(
     Real scale,
     int ispec_start, int nspec_used, int offset,
     View<Real,1> load)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -54,7 +54,7 @@ void add_thermo_acoustic_coupling_gpu(
     Real scale,
     int ispec_start, int nspec_used, int offset,
     View<Real,1> out)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -72,7 +72,7 @@ void add_strain_rate_heat_fluid_gpu(
     Real scale,
     int ispec_start, int nspec_used, int offset,
     View<Real,1> out)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -92,7 +92,7 @@ void add_interface_normal_scatter_gpu(
     View<const Real,2> alpha_T, int offset_kappa,
     Real scale,
     View<Real,2> force)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -112,7 +112,7 @@ void add_interface_normal_gather_gpu(
     View<const Real,2> alpha_T, int offset_kappa,
     Real scale,
     View<Real,1> out)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;

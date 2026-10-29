@@ -67,12 +67,12 @@ double SpMatOpBase::parallel_dot(View<const Tx,1> x, View<const Ty,1> y) const
 // Explicit instantiations, kept in step with the list in spmat_blas.cpp. cg()
 // takes <Real,Real> for the directions and <double,double> for ||r_||; the
 // mixed pairs are here so an operator may use them without another edit.
-// float/double are named literally: with USE_DOUBLE=ON, Real IS double.
+// float/double are named literally: with WSEM_USE_DOUBLE=ON, Real IS double.
 #define WSEM_INSTANTIATE_PARALLEL_DOT(TX, TY) \
     template double SpMatOpBase::parallel_dot<TX,TY>(View<const TX,1>, View<const TY,1>) const;
 
 WSEM_INSTANTIATE_PARALLEL_DOT(double, double)
-#ifndef USE_DOUBLE
+#ifndef WSEM_USE_DOUBLE
 WSEM_INSTANTIATE_PARALLEL_DOT(float,  float)
 WSEM_INSTANTIATE_PARALLEL_DOT(float,  double)
 WSEM_INSTANTIATE_PARALLEL_DOT(double, float)
@@ -117,7 +117,7 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
             warned = true;
             fmt::print("SpMatOpBase::cg: requested rtol {:.2e} is below what this "
                        "build's precision can deliver; using {:.2e}. Build with "
-                       "USE_DOUBLE=ON for a tighter solve.\n",
+                       "WSEM_USE_DOUBLE=ON for a tighter solve.\n",
                        (double)rtol, (double)floor_tol);
         }
         rtol = floor_tol;

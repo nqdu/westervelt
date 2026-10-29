@@ -11,7 +11,7 @@ using constants::NGLLEM;
 using constants::NGLL;
 constexpr int NGLL2 = NGLL * NGLL;
 
-// Device counterparts; the real kernels live in gpu/acoustic.cu. Without USE_GPU
+// Device counterparts; the real kernels live in gpu/acoustic.cu. Without WSEM_USE_GPU
 // these are no-op stubs so the host dispatch below can call them unconditionally.
 void compute_displ_ac_gpu(
     View<const Real,1> chi,
@@ -26,7 +26,7 @@ void compute_displ_ac_gpu(
     int nspec_used,
     int offset
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -53,7 +53,7 @@ void compute_pml_displ_ac_gpu(
     int offset_pml,
     const bool is_rk
 )
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -66,7 +66,7 @@ void compute_internal_force_ac_gpu(
     View<const int,2>  conn,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -85,7 +85,7 @@ void compute_att_force_ac_gpu(
     View<const Real,3> ddchi_wd_prev,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset, bool is_rk)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -100,7 +100,7 @@ void compute_att_ddchi_rhs_ac_gpu(
     View<const int,2>  conn_wd,
     View<const Real,3> ddchi_wd,
     View<Real,3>       att_ddchi_rhs)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -116,7 +116,7 @@ void update_att_ddchi_ac_gpu(
     View<const int,2>  conn_wd,
     View<const Real,3> ddchi_wd_prev,
     View<const Real,3> ddchi_wd)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -140,7 +140,7 @@ void update_pml_N(
     View<Real,3> N
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     for(int i=0;i<NDIM;++i) {
         N(ie,i,q) = coef(ie,0,i,q) * N(ie,i,q) +
                     coef(ie,1,i,q) * grad_prev(ie,i,q) +
@@ -179,7 +179,7 @@ void compute_N_rhs(
     View<Real,3> N_rhs
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     for(int i = 0; i < NDIM; ++i) {
         N_rhs(ie,i,q) = -coef(ie,0,i,q) * N(ie,i,q) + grad[i];
     }
@@ -214,7 +214,7 @@ void compute_pml_displ(
     Real &ux, Real &uy, Real &uz
 )
 {
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     ux = Rsum(ie,0,q) * grad[0]+ Rtrans(ie,0,q) * N(ie,0,q);
     uy = Rsum(ie,1,q) * grad[1] + Rtrans(ie,1,q) * N(ie,1,q);
     uz = Rsum(ie,2,q) * grad[2] + Rtrans(ie,2,q) * N(ie,2,q);
@@ -344,7 +344,7 @@ void compute_displ_ac(
 /**
  * @brief fluid displacement inside the PML, u_i = 1/rho (Rsum_i grad_i + Rtrans_i N_i)
  *        in Cartesian coordinates, or u_i = 1/rho (Rsum_{ij} grad_j + sum_l Rtrans_{lij} N_{lj})
- *        under USE_CURVSYS (CPML.pdf 3.20/3.22).
+ *        under WSEM_USE_CURVSYS (CPML.pdf 3.20/3.22).
  *
  * Also advances the memory vector N: the analytic convolution recurrence under Newmark,
  * or dN/dt into pml_N_rhs under RK, where the integrator owns pml_N itself.

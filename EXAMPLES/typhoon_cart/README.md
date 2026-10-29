@@ -176,7 +176,7 @@ this float build.
 
 So the comparison, and check A, are applied at 1.5 × `t_grow`, where the cyclone
 is at full intensity but the drift has not taken over; the end-of-run figure is
-printed alongside as information. Build with `USE_DOUBLE=ON` if you need the two
+printed alongside as information. Build with `WSEM_USE_DOUBLE=ON` if you need the two
 to track each other over the whole run.
 
 ## Known limitations
