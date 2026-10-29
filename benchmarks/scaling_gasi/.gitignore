@@ -1,15 +1,12 @@
 cases/
 meshes/
-profile/
 logs/
-wdot_bench/wdot_bench
-__pycache__/
-wdot_bench/wdot_sweep
-cases_2026-10-06_build/
-wdot_bench/wdot_host
+# leftovers of the dot-product investigation (profiles, pre-fix binaries)
+profile/
 bin_before_cap/
+__pycache__/
+cases_2026-10-06_build/
 cases_2026-10-11_build/
 cases_2026-10-12_build/
-# results of the runs: regenerate with collect.py and plot_scaling.py
-figures/
+# result tables of the runs: regenerate with collect.py
 results*.csv

@@ -15,9 +15,7 @@ Release, single precision, both backends built from the same working tree on
 
 The tree includes the GPU dot-product fix described in "Why the GPU was slow"
 and the fluid-kernel fixes of 2026-10-18 (PML and GPU stiffness `jacomat`
-indexing). Earlier runs are kept, not plotted: `results_2026-10-06_build.csv`
-(CPU and the pre-fix GPU), `results_2026-10-11_build.csv`,
-`results_2026-10-12_build.csv`, with their cases in `cases_<date>_build/`.
+indexing).
 
 Hardware: Trillium GPU nodes, 96 cores + 4 H100 each. CPU runs use one core per
 MPI rank on one node; GPU runs use one MPI rank per GPU, 4 per node.
@@ -30,7 +28,8 @@ MPI rank on one node; GPU runs use one MPI rank per GPU, 4 per node.
 - `figures/cpu_vs_gpu.png` -- time per step of every configuration on the
   136k-element mesh
 
-The numbers behind them are in `results.csv`.
+The numbers behind them go to `results.csv` (written by `collect.py`, not
+committed).
 
 ## What was run
 
@@ -75,61 +74,15 @@ GPUs). The 96-rank CPU points are the least reliable numbers here.
 
 ## Why the GPU was slow
 
-Profiled with `nsys` on one H100 (`slurm_profile.sh`):
-
-| run | result |
-|---|---|
-| `EXAMPLES/solid_model`, elastic, 32^3 elements, no gravity | 0.72 ms/step (1 CPU core: 128 ms, 16 cores: 12.5 ms) |
-| `xgasi`, 41k globe, gravity off | milliseconds per step |
-| `xgasi`, 41k globe, gravity on | 19.5 s/step |
-
-The GPU path is healthy without gravity. With gravity on, 99.2% of the device
-time is `wdot_kernel` in `src/kernels/gpu/spmat_blas.cu`, the dot product of
-the Poisson CG solver: 7.7 ms (float) and 14.5 ms (double) per call, against
-0.054 ms for the Poisson operator itself. Three dots per CG iteration and about
-646 iterations per step account for the 19.5 s.
-
-The kernel ends with every block adding its partial sum into one address
-through a compare-and-swap retry loop. `wdot_bench/wdot_bench.cu` times a
-verbatim copy of it (`slurm_wdot_bench.sh`), at 2.6M entries:
-
-| variant | time per dot |
-|---|---|
-| as in the solver, 10,181 blocks | 14.8 ms |
-| same kernel launched on 256 blocks | 0.07-0.09 ms |
-| per-block partial sums + a second launch, no atomics | 0.026-0.033 ms |
-
-The cost follows the number of blocks, not the amount of data. This also
-explains the GPU strong scaling above 100%: more GPUs means shorter vectors per
-device and fewer contending blocks.
-
-The fix, now in `src/kernels/gpu/spmat_blas.cu`: each block writes its partial
-sum to its own slot and a second one-block kernel adds the slots; no atomics.
-The slots are one 512 KB device buffer per rank, allocated on first use and
-kept. Tested alone (a clean checkout plus this one file, `slurm_fix_check.sh`):
-21.1 -> 0.27 s per step at one GPU on the 41k mesh, seismograms equal to the old
-binary to 5e-9 of peak, and the GASI GPU regression passes. After the fix the
-Poisson operator is about half of the device time and the dot product a
-quarter.
-
-A second change (2026-10-12) shortens the grid of the dot product to
-`min(ceil(n / 2048), 1024)` blocks instead of one block per 256 entries, and
-the scratch buffer to 8 KB. `wdot_bench/wdot_host.cu` times one complete dot
-(launches, copy and stream sync) on one H100:
-
-| entries | n/256 blocks | 1024 blocks |
-|---|---|---|
-| 170k | 21 us | 21 us |
-| 2.6M | 38 us | 21 us |
-| 20.7M | 208 us | 98 us |
-
-528 to 2112 blocks measured the same; 132 is too few. The same benchmark tried
-summing the partials on the host from mapped pinned memory: faster for short
-vectors (11-15 us at 170k), no better from 2.6M up, much slower on many blocks,
-and noisier, so it was not adopted. 16-byte loads gained nothing. In `xgasi`
-(`slurm_cap_check.sh`, old and new binary back to back on one node) the cap is
-worth 10-15% per run on the 41k-321k meshes at 1 and 4 GPUs, with seismograms
-equal to 1e-7 of peak, and the GASI GPU regression passes. 
+The first runs of this study had one H100 no faster than two CPU cores. With
+gravity on, 99% of the device time was `wdot_kernel` in
+`src/kernels/gpu/spmat_blas.cu`, the dot product of the Poisson CG solver: every
+block ended by adding its partial sum into one address through a
+compare-and-swap retry loop, so the cost followed the number of blocks (14.8 ms
+per dot at 2.6M entries). It now writes per-block partial sums and adds them in
+a second one-block launch, on at most 1024 blocks: 21 us per dot, and 21.1 ->
+0.24 s per step on one GPU on the 41k mesh, with the seismograms unchanged. The
+GPU numbers above are all after that fix.
 
 ## Limitations
 
@@ -167,16 +120,11 @@ python3 collect.py && python3 plot_scaling.py
 ```
 
 Whole-node jobs must not name `--partition`; the submit filter routes them.
-Generate the meshes first: the jobs run concurrently and share `meshes/`.
-`slurm_gpufix.sh` runs both GPU halves in one 4-node job, which can wait many
-hours for 4 free nodes. `slurm_gpu_1node.sh` and `slurm_gpu_multinode.sh`
-produced the pre-fix GPU cases with the 2026-10-06 binaries; run today they
-would repeat `gpufix`.
-`slurm_rerun.sh` re-ran one case (`weak_cpu_ne19_np32`) whose first attempt
-segfaulted at MPI start-up inside a UCX helper thread; `UCX_VFS_ENABLE=n`
-avoids it. `slurm_pilot.sh` is the sizing run and is not part of the figures.
+Generate the meshes first: the jobs run concurrently and share `meshes/`. The
+GPU half is split in two jobs because a single 4-node job can wait many hours
+for 4 free nodes. `UCX_VFS_ENABLE=n` (set in the scripts) avoids a segfault at
+MPI start-up inside a UCX helper thread that hit one CPU case.
 
-Files: `lib.sh` (the harness), `collect.py`, `plot_scaling.py`, the slurm
-scripts, `wdot_bench/`. `cases/`, `meshes/`, `profile/` and `logs/` are
-generated and ignored, as are the `cases_<date>_build/` archives of earlier
-runs.
+Files: `lib.sh` (the harness), `make_meshes.sh`, `collect.py`,
+`plot_scaling.py`, the three slurm scripts and `figures/`. `cases/`, `meshes/`,
+`logs/` and `results*.csv` are generated and ignored.

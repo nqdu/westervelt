@@ -9,10 +9,8 @@
 #SBATCH --output=logs/%x-%j.out
 # no --partition: the submit filter routes whole-node jobs to compute_full_node
 #
-# The GPU half of the scaling study again, with the two-stage dot product
-# (backend "gpufix", see lib.sh). Same meshes, rank counts and step counts as
-# slurm_gpu_1node.sh + slurm_gpu_multinode.sh, so every point has a "before";
-# plus a 321k-element strong-scaling mesh that was out of reach before.
+# GPU half of the scaling study, the multi-node points: 8 GPUs on 2 nodes, 16 on 4, one MPI rank
+# per GPU (backend "gpufix" in lib.sh: the solver after the dot-product fix).
 set -uo pipefail
 module use $HOME/.modules
 module load fwi/work cuda
