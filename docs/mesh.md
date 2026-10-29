@@ -305,9 +305,10 @@ the end of loading). Remaining `nelmnts` lines: for each element, the 0-based
 indices (into the point list above) of its corner control points, in **GMSH
 hexahedron ordering**. Internally these are remapped to this code's own anchor
 ordering via a fixed lookup table (`HEX_GMSH_TABLE` in
-`src/generate_mesh/read_external_mesh.cpp`), which also supports 27-node
+`src/generate_mesh/hex_gmsh_table.hpp`), which also supports 27-node
 (quadratic, `WSEM_USE_QUADRATIC_ELEMENT`) hexahedra when that build option is
-enabled. Coincident corner points shared between elements should reuse the same
+enabled. The 27-node order is GMSH's too (corners, mid-edge nodes by corner
+pair, face centres, volume centre), which is not the VTK triquadratic order. Coincident corner points shared between elements should reuse the same
 point index — that is how element adjacency (and hence coupling/MPI faces) is
 discovered.
 

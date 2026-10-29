@@ -72,9 +72,9 @@ void hydrostatic_residual_gpu(
     int ispec_start, int nspec_used) WSEM_GRAV_GPU_DECL
 
 void add_gravity_force_el_gpu(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,2> g,
+    View<const Real,2> displ, View<const Real,2> rho,
     View<const Real,4> H, View<const Real,3> grad_phi, View<const int,2> conn,
-    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
+    View<const Real,2> jacodet, View<Real,2> force,
     int ispec_start, int nspec_used, int offset) WSEM_GRAV_GPU_DECL
 
 void add_prestress_force_el_gpu(
@@ -713,30 +713,12 @@ void gasi_add_w_to_grad_chi(
 }
 
 /**
- * @brief Solid gravity force, Eq. (115).
- *
- * The Gamma divergence is assembled exactly like the elastic stress divergence
- * (compute_internal_force_el), with the Voigt slots filled from Gamma^T so the
- * contraction of the symmetric-stress path reproduces sum_ij Gamma_ji d_j psi_i:
- *
- *   sigma[0]=Gamma_xx, sigma[1]=Gamma_yy, sigma[2]=Gamma_zz,
- *   sigma[3]=Gamma_zy, sigma[4]=Gamma_zx, sigma[5]=Gamma_yx.
- *
- * The scatter keeps that routine's minus sign, i.e. it contributes
- * -int Gamma_ji d_j psi_i, which is the term on the right of M s.. .
- *
- * This core works on one element and takes g already evaluated at the GLL
- * points, so both the nodal (gathered through conn) and the element-wise g
- * entry points share it.
- */
-/**
  * @brief Divergence of a gravity prestress tensor Gamma, into `force`.
  *
  *   Gamma_ji = diag delta_ji - rho s_j g_i      (Voigt [xx yy zz zy zx yx])
  *
- * which is the common structure of the solid gravity prestress GammaS
- * (diag = rho s.g, Eq. 78) and the reference-pressure prestress Gamma_p,S
- * (diag = s.grad(p0), Eq. 77). The weak term -int Gamma_ji d_j psi_i dV reuses
+ * with diag = s.grad(p0) for the reference-pressure prestress Gamma_p,S of
+ * Eq. (51); diag = rho s.g is its hydrostatic special case. The weak term -int Gamma_ji d_j psi_i dV reuses
  * the elastic stress-divergence contraction with sigma = Gamma^T, accumulated
  * with the elastic kernel's minus sign.
  *
@@ -820,89 +802,53 @@ static void gravity_divergence_core_(
     }
 }
 
-static void gravity_force_el_core_(
-    View<const Real,2> displ,
-    View<const Real,2> rho,
-    const Real* gxq, const Real* gyq, const Real* gzq,
-    View<const Real,4> H,
-    View<const Real,3> grad_phi,
-    View<const int,2>  conn,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<Real,2>       force,
-    int ispec, int ielem)
-{
-    using namespace constants;
-    const Real* __restrict wgll3d = libgll::wgll_elem.data();
-
-    // GammaS diagonal driver: rho * (s.g)
-    alignas(32) Real diag[NGLLEM];
-    for(int q = 0; q < NGLLEM; ++q) {
-        const int inode = conn(ispec, q);
-        diag[q] = rho(ielem,q) * (displ(inode,0)*gxq[q]
-                                + displ(inode,1)*gyq[q]
-                                + displ(inode,2)*gzq[q]);
-    }
-    gravity_divergence_core_(displ, rho, diag, gxq, gyq, gzq,
-                             conn, jacodet, jacomat, force, ispec, ielem);
-
-    // diagonal rho s.H and -rho grad(phi) loads
-    const Real* __restrict Jd = &jacodet(ielem, 0);
-    for(int q = 0; q < NGLLEM; ++q) {
-        const int inode = conn(ispec, q);
-        const Real Jw = Jd[q] * wgll3d[q];
-        const Real r = rho(ielem, q);
-        const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
-
-        for(int i = 0; i < NDIM; ++i) {
-            // H_ji = d_j g_i is stored at H(ielem, j, i, q)
-            const Real sH = sx*H(ielem, 0, i, q)
-                          + sy*H(ielem, 1, i, q)
-                          + sz*H(ielem, 2, i, q);
-            force(inode,i) += Jw * r * (sH - grad_phi(ielem, i, q));
-        }
-    }
-}
-
 /**
- * @brief Solid gravity force with a NODAL gravity field (ndof,NDIM).
+ * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (93) that are NOT a
+ *        divergence: + int rho s_j H_ji psi_i dV - int rho d_i phi psi_i dV.
  *
- * g is continuous at shared nodes, so it is gathered through conn at each GLL
- * point before the element assembly. This is the entry point the coupled
- * solver uses; H and grad(phi) stay element-wise.
+ * Both are diagonal at the GLL nodes. The gravity-prestress tensor Gamma_p,S of
+ * Eq. (51) is assembled by add_prestress_force_el, and only there: this routine
+ * used to add the divergence of the hydrostatic rho[(s.g)I - s(x)g] as well,
+ * which is the same tensor wherever grad(p0) = rho g, so the coupled step
+ * applied it twice.
  */
 void add_gravity_force_el(
     View<const Real,2> displ,
     View<const Real,2> rho,
-    View<const Real,2> g,
     View<const Real,4> H,
     View<const Real,3> grad_phi,
     View<const int,2>  conn,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset, bool gpu_mode)
 {
     if(nspec_used <= 0) return;
     if(gpu_mode) {
-        add_gravity_force_el_gpu(displ, rho, g, H, grad_phi, conn, jacodet,
-                                 jacomat, force, ispec_start, nspec_used, offset);
+        add_gravity_force_el_gpu(displ, rho, H, grad_phi, conn, jacodet,
+                                 force, ispec_start, nspec_used, offset);
         return;
     }
 
     using namespace constants;
+    const Real* __restrict wgll3d = libgll::wgll_elem.data();
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
-        alignas(32) Real gx[NGLLEM], gy[NGLLEM], gz[NGLLEM];
+        const Real* __restrict Jd = &jacodet(ielem, 0);
         for(int q = 0; q < NGLLEM; ++q) {
             const int inode = conn(ispec, q);
-            gx[q] = g(inode, 0);
-            gy[q] = g(inode, 1);
-            gz[q] = g(inode, 2);
+            const Real Jw = Jd[q] * wgll3d[q];
+            const Real r = rho(ielem, q);
+            const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
+
+            for(int i = 0; i < NDIM; ++i) {
+                // H_ji = d_j g_i is stored at H(ielem, j, i, q)
+                const Real sH = sx*H(ielem, 0, i, q)
+                              + sy*H(ielem, 1, i, q)
+                              + sz*H(ielem, 2, i, q);
+                force(inode,i) += Jw * r * (sH - grad_phi(ielem, i, q));
+            }
         }
-        gravity_force_el_core_(displ, rho, gx, gy, gz, H, grad_phi,
-                               conn, jacodet, jacomat, force, ispec, ielem);
     }
 }
 
@@ -912,9 +858,9 @@ void add_gravity_force_el(
  *   d_j Gamma_p,S_ji = d_i(s . grad p0S) - d_j(rhoS s_j g_i),
  *   Gamma_p,S_ji     = (s . grad p0S) delta_ji - rhoS s_j g_i.
  *
- * Same divergence structure as GammaS with the diagonal driver rho(s.g)
- * replaced by s.grad(p0S); no rho s.H / -rho grad(phi) loads here. `p0S` is
- * nodal and enters only through its element-wise gradient `grad_p0`.
+ * This is the only place the solid Gamma divergence is assembled; the
+ * rho s.H / -rho grad(phi) loads are add_gravity_force_el's. `p0S` is nodal
+ * and enters only through its element-wise gradient `grad_p0`.
  *
  * @param displ    nodal displacement, shape(ndof,NDIM)
  * @param rho      density, shape(nspec,NGLLEM) in mesh element order

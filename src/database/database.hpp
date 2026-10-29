@@ -211,7 +211,7 @@ private:
         const bool* interp_me
     );
 
-    // Interpolate a 1-D radial profile (rows "r rho vp vs") onto the flagged
+    // Interpolate a 1-D radial profile (rows "r rho vp vs [Qkappa Qmu]") onto the flagged
     // elements, in radius. `physics_type` picks the target material:
     // FLUID kappa = rho vp^2; SOLID mu = rho vs^2, kappa = rho vp^2 - 4/3 mu.
     void interp_radial_from_file(

@@ -669,15 +669,44 @@ __device__ __forceinline__ void gamma_divergence(
     }
 }
 
-/** @brief Eq. 115 solid gravity force: GammaS + rho s.H - rho grad(phi) */
-__global__ void gravity_force_el_kernel(
+/** @brief solid gravity loads rho s.H - rho grad(phi), diagonal at the GLL nodes */
+__global__ void gravity_load_el_kernel(
+    View<const Real,2> displ,
+    View<const Real,2> rho,
+    View<const Real,4> H,
+    View<const Real,3> grad_phi,
+    View<const int,2>  conn,
+    View<const Real,2> jacodet,
+    const Real* __restrict wgll3d,
+    View<Real,2> force,
+    int ispec_start, int offset)
+{
+    const int q = threadIdx.x;
+    if(q >= NGLLEM) return;
+    const int ispec = blockIdx.x + ispec_start;
+    const int ielem = ispec + offset;
+    const int inode = conn(ispec, q);
+    const int k  = q / NGLL2;
+    const int ij = q - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+
+    const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
+    const Real r  = rho(ielem, q);
+    const Real Jw = jacodet(ielem, q) * wgll3d[q];
+    const bool shared_node = on_edge(i,j,k);
+    for(int c = 0; c < NDIM; ++c) {
+        const Real sH = sx*H(ielem,0,c,q) + sy*H(ielem,1,c,q) + sz*H(ielem,2,c,q);
+        accum(&force(inode,c), Jw * r * (sH - grad_phi(ielem,c,q)), shared_node);
+    }
+}
+
+/** @brief Eq. 51 gravity-prestress divergence: Gamma_p,S = (s.grad p0) I - rho s(x)g */
+__global__ void prestress_force_el_kernel(
     View<const Real,2> displ,
     View<const Real,2> rho,
     View<const Real,2> g,
-    View<const Real,4> H,
-    View<const Real,3> grad_phi,
     View<const Real,3> grad_p0,
-    bool prestress,                  // true: the Eq. 116 prestress variant
     View<const int,2>  conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -705,15 +734,8 @@ __global__ void gravity_force_el_kernel(
     const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
     const Real r  = rho(ielem, igll3);
 
-    // the two variants differ only in the diagonal driver
-    Real dg;
-    if(prestress) {
-        dg = sx*grad_p0(ielem,0,igll3) + sy*grad_p0(ielem,1,igll3)
-                                       + sz*grad_p0(ielem,2,igll3);
-    }
-    else {
-        dg = r * (sx*gx + sy*gy + sz*gz);
-    }
+    const Real dg = sx*grad_p0(ielem,0,igll3) + sy*grad_p0(ielem,1,igll3)
+                                              + sz*grad_p0(ielem,2,igll3);
 
     const Real gv[NDIM] = {gx, gy, gz};
     const Real sv[NDIM] = {sx, sy, sz};
@@ -732,14 +754,6 @@ __global__ void gravity_force_el_kernel(
     accum(&force(inode,0), -fx, shared_node);
     accum(&force(inode,1), -fy, shared_node);
     accum(&force(inode,2), -fz, shared_node);
-
-    // the diagonal rho s.H and -rho grad(phi) loads, only for the Eq. 115 form
-    if(!prestress) {
-        for(int c = 0; c < NDIM; ++c) {
-            const Real sH = sx*H(ielem,0,c,q) + sy*H(ielem,1,c,q) + sz*H(ielem,2,c,q);
-            accum(&force(inode,c), Jw * r * (sH - grad_phi(ielem,c,q)), shared_node);
-        }
-    }
 }
 
 /** @brief Eq. 117 auxiliary fluid force, with q = grad(chi) + w */
@@ -1019,17 +1033,16 @@ inline size_t shmem_vec() { return 3 * NGLL3PAD * sizeof(Real); }
 } // namespace
 
 void add_gravity_force_el_gpu(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,2> g,
+    View<const Real,2> displ, View<const Real,2> rho,
     View<const Real,4> H, View<const Real,3> grad_phi, View<const int,2> conn,
-    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
+    View<const Real,2> jacodet, View<Real,2> force,
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
     auto stream = (cudaStream_t) gpu::stream_compute;
-    gravity_force_el_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
-        displ, rho, g, H, grad_phi, View<const Real,3>(), false,
-        conn, jacodet, jacomat,
-        libgll::d_hprimeT.data_handle(), libgll::d_wgll_elem.data_handle(),
+    gravity_load_el_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
+        displ, rho, H, grad_phi, conn, jacodet,
+        libgll::d_wgll_elem.data_handle(),
         force, ispec_start, offset);
 }
 
@@ -1041,8 +1054,8 @@ void add_prestress_force_el_gpu(
 {
     if(nspec_used <= 0) return;
     auto stream = (cudaStream_t) gpu::stream_compute;
-    gravity_force_el_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
-        displ, rho, g, View<const Real,4>(), View<const Real,3>(), grad_p0, true,
+    prestress_force_el_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
+        displ, rho, g, grad_p0,
         conn, jacodet, jacomat,
         libgll::d_hprimeT.data_handle(), libgll::d_wgll_elem.data_handle(),
         force, ispec_start, offset);

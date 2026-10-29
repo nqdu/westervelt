@@ -246,10 +246,12 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
             mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index,
             coupl.nfaces, gpu::GPU_MODE);
 
+        // Eq. (93): the rho s.H and -rho grad(phi) loads, then the ONE
+        // gravity-prestress divergence, Gamma_p,S of Eq. (51)
         kernels::add_gravity_force_el(
-            elsol->displ, gravsol->rho_elements(), gravsol->gravity(),
+            elsol->displ, gravsol->rho_elements(),
             gravsol->gravity_gradient(), grad_phi_,
-            elsol->conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
+            elsol->conn, mesh_->d_jacodet, elsol->accel,
             0, elsol->nspec, solid_offset, gpu::GPU_MODE);
         kernels::add_prestress_force_el(
             elsol->displ, gravsol->rho_elements(), grad_p0_, gravsol->gravity(),

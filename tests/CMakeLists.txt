@@ -18,6 +18,16 @@ add_executable(unit_get_unique unit_tests/get_unique.cpp)
 target_link_libraries(unit_get_unique shared fmt GTest::gtest_main)
 add_test(NAME unit_get_unique COMMAND unit_get_unique)
 
+# unit_hex_gmsh_table : GMSH node order of external meshes, 8- and 27-node (header-only)
+add_executable(unit_hex_gmsh_table unit_tests/hex_gmsh_table.cpp)
+target_link_libraries(unit_hex_gmsh_table shared fmt GTest::gtest_main)
+add_test(NAME unit_hex_gmsh_table COMMAND unit_hex_gmsh_table)
+
+# unit_radial_profile : 1-D radial model rows, Q columns and discontinuity sides (header-only)
+add_executable(unit_radial_profile unit_tests/radial_profile.cpp)
+target_link_libraries(unit_radial_profile shared fmt GTest::gtest_main)
+add_test(NAME unit_radial_profile COMMAND unit_radial_profile)
+
 # unit_locate_points : mesh point-location (needs MPI)
 add_executable(unit_locate_points unit_tests/locate_points.cpp)
 target_link_libraries(unit_locate_points mesh shared GTest::gtest_main ${MPI_C_LIBRARIES})

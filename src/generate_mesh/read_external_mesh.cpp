@@ -1,4 +1,5 @@
 #include "generate_mesh/MeshParams.hpp"
+#include "generate_mesh/hex_gmsh_table.hpp"
 #include "constants.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/io/IO.hpp"
@@ -15,26 +16,6 @@
 
 namespace WaveSem3D {
 
-#ifndef WSEM_USE_QUADRATIC_ELEMENT
-static const int HEX_GMSH_TABLE[] = {0,1,3,2,4,5,7,6};
-#else 
-static const int HEX_GMSH_TABLE[] = {
-    // k = 0 (Bottom Plane)
-     0,  8,  1,  // j=0
-    11, 20,  9,  // j=1
-     3, 10,  2,  // j=2
-
-    // k = 1 (Middle Plane)
-    16, 22, 17,  // j=0
-    25, 26, 23,  // j=1
-    19, 24, 18,  // j=2
-
-    // k = 2 (Top Plane)
-     4, 12,  5,  // j=0
-    15, 21, 13,  // j=1
-     7, 14,  6   // j=2
-};
-#endif
 
 
 /**

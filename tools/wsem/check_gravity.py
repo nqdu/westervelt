@@ -39,7 +39,8 @@ PTOL_P50, PTOL_P90 = 0.05, 0.35
 # p0. Healthy runs sit at 6.3e-3 and 9.9e-3, independent of rank count.
 DTOL_MAX, PTOL_MAX = 0.05, 0.05
 
-# inner radius of the infinite layer (km); run.sh exports the value it used
+# inner radius of the infinite layer (km); run.sh exports the value it used.
+# PROFILE likewise overrides the 1-D model, DATA/prem.dat by default.
 R_IN = float(os.environ.get("R_IN", 12742.0))
 
 
@@ -68,7 +69,7 @@ def mass_table(r_prof, rho_prof, r_max, n=20000):
 
 
 def main():
-    r_prof, rho_prof = load_profile()
+    r_prof, rho_prof = load_profile(os.environ.get("PROFILE", "DATA/prem.dat"))
     a, b = r_prof[0], r_prof[-1]
 
     files = sorted(glob.glob("OUTPUT_FILES/grav0.rank*.txt"))

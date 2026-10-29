@@ -725,3 +725,51 @@ them in nor the order the commented example in
 `EXAMPLES/coupling_ac_el/DATA/source.in` claimed. An isotropic source written in
 the claimed order comes out as a double couple, and the only sign of it is that
 the radiation pattern is wrong.
+
+## 14. SPECFEM3D_GLOBE point_force benchmark, and a doubled gravity term (2026-10-11)
+
+`EXAMPLES/global_point_force` runs SPECFEM3D_GLOBE's `EXAMPLES/point_force` on
+SPECFEM's OWN mesh (`tools/wsem/specfem_globe_mesh.py` exports the mesher's
+databases as 27-node elements) with its model, attenuation band, source and time
+step, and compares with the shipped `REF_SEIS`. With gravity and rotation on,
+all traces out to 13 degrees agree to 0.5% or better over the 208 s record
+(one weak component 3.7%); see its README for the table and for the one station
+where the full potential and Cowling genuinely differ.
+
+What it changed in the code:
+
+1. **The solid step applied the gravity-prestress divergence twice.**
+   `add_gravity_force_el` added div(rho[(s.g)I - s(x)g]) and
+   `add_prestress_force_el` added div(Gamma_p,S), Eq. (51); with
+   grad(p0) = rho g these are the same tensor. Eq. (93) has one. The gravity
+   correction was twice SPECFEM's. `add_gravity_force_el` now adds only the
+   rho s.H and -rho grad(phi) loads (and lost its `g`/`jacomat` arguments);
+   `GravityForceKernel.GravityLoadsCarryNoGammaDivergence` pins it. Nothing in
+   regression_gasi could see this: all of its checks compare the code with
+   itself.
+2. **27-node external meshes were read with scrambled nodes.** The quadratic
+   `HEX_GMSH_TABLE` was laid out internal-slot -> file-node while the reader
+   indexes it by file position, and its numbering was not GMSH's either (VTK
+   edge order, a third face order). It is now the GMSH map, in
+   `generate_mesh/hex_gmsh_table.hpp`, tested against GMSH's node-pair and face
+   definitions in both builds. The 8-node table is its own inverse, which is why
+   nothing had shown it.
+3. **1-D radial models carry Q** (optional `Qkappa Qmu` columns), and a point's
+   radius is clamped just inside the radial range of its own element before the
+   lookup (`database/radial_profile.hpp`). The second part is not cosmetic: on a
+   curved element GLL points near an interface sit up to 0.6 km on the wrong
+   side of it, and a node ON a discontinuity used to take the upper side for
+   both elements. This changes the model of every existing `1d` case slightly.
+
+`benchmarks/regression_gasi` on GPU (`build_gpu/bin`) passes with these changes:
+A 1.8e-7, B 1.2e-7, C 5.4e-3, D 5.4e-3 of peak. On CPU (`bin/`, job 1077270):
+A 0.0, B 1.8e-7, C 5.4e-3, D 5.4e-3. `regression_prem_cube` on CPU passes with
+the new 1-D reader rule: CG 400 / 268, radial error p50 0.27%, p90 0.75%,
+max 1.27%, hydrostatic residual 1.9e-2.
+
+Cost, for planning: at this size (87k elements, 4 GPUs) the mechanical step is
+0.5 ms and the per-step potential solve is 0.031 s at rtol 1e-3, 0.36 s at 1e-6
+(1.5 s and 14-18 s before the atomic-free dot product in `spmat_blas.cu`).
+The Poisson solve is the whole cost of a GASI run. The two tolerances give the
+same seismograms to 3e-5 of peak, except the pre-arrival trace at IU.HRV (2.8%).
+
