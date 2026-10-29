@@ -1,0 +1,15 @@
+cases/
+meshes/
+profile/
+logs/
+wdot_bench/wdot_bench
+__pycache__/
+wdot_bench/wdot_sweep
+cases_2026-10-06_build/
+wdot_bench/wdot_host
+bin_before_cap/
+cases_2026-10-11_build/
+cases_2026-10-12_build/
+# results of the runs: regenerate with collect.py and plot_scaling.py
+figures/
+results*.csv
