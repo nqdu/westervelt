@@ -17,16 +17,24 @@ public:
 
     Cube2SphTransformer() = default;
 
-    double cen_colat, cen_lon; // in degrees
+    double cen_colat, cen_lon; // in degrees; cen_colat is GEOCENTRIC, converted from central_lat
     double rotation_angle; // in degrees
     double RADIUS; // sphere radius
-    bool enable_ellipticity{false};
-    double flattening_earth_surface{1.0/298.257};
+
+    // flattening (a - c)/a of the reference body at its surface (1/298.257 for
+    // the Earth, 0 for a sphere). Always used to turn geodetic latitudes
+    // (central_lat, sources, receivers) into geocentric ones; it also scales
+    // the flattening profile when ellipsoidal_mesh is on.
+    double surface_flattening{1.0/298.257};
+
+    // stretch the mesh, and the source/receiver depths, into the ellipsoid
+    // given by the flattening profile; off = the mesh stays a sphere
+    bool ellipsoidal_mesh{false};
 
     // copy of original skeleton coordinates for material transformation
     View<double,3> skelcoord_orig;
 
-    std::vector<double> flattening_earth;
+    std::vector<double> flattening_profile; // f(r), filled when ellipsoidal_mesh is on
     std::vector<double> normalized_radii;
 
     void read_parameters();
@@ -36,6 +44,9 @@ public:
     void execute();
 
     double get_ellipticity(double r_norm) const;
+
+    // geocentric colatitude, in degrees, of a geodetic latitude in degrees
+    double geocentric_colat(double lat_deg) const;
 
     void rotate_point(double lon,double lat,double depth,
                       double &theta,double &phi,

@@ -79,6 +79,11 @@ create_rot_matrix(double *__restrict R,double theta,double phi) {
  * @param z z coordinate (output), in same unit as radius
  * @param Rmat rotation matrix (output) 3x3
  */
+double Cube2SphTransformer::geocentric_colat(double lat_deg) const
+{
+    return lat2geocentric_colat(lat_deg, surface_flattening) * 180. / M_PI;
+}
+
 void Cube2SphTransformer::
 rotate_point(
     double lon,double lat,double depth,
@@ -86,17 +91,16 @@ rotate_point(
     double &x,double &y,double &z,
     double *__restrict Rmat) const 
 {
-    theta = lat2geocentric_colat(lat,enable_ellipticity ? get_ellipticity(1.) : 0.0);
+    // the latitude is geodetic whether or not the mesh is stretched
+    theta = lat2geocentric_colat(lat, surface_flattening);
     phi = lon * M_PI / 180.;
 
-    // stretch if ellipticity enabled
+    // stretch the radius, as transform_mesh() does to the mesh
     double r0 = 1.;
-    if(enable_ellipticity) {
-        // stretch radi
+    if(ellipsoidal_mesh) {
         double cost = std::cos(theta);
         double p20 = 0.5 * (3. * cost * cost - 1.);
         double f = get_ellipticity((RADIUS - depth) / RADIUS);
-        fmt::print("Ellipticity factor at r/R={:.6f} : f={:.8e} theta={:.6f} degrees\n",(RADIUS - depth)/RADIUS,f,theta *180./M_PI);
         double factor = 1.0 - (2./3.) * f * p20;
         r0 = r0 * factor;
     }

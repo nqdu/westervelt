@@ -1,8 +1,10 @@
 #include "cube2sph/cube2sph.hpp"
+#include "share/mpi/mpi.hpp"
 
 #include <fmt/base.h>
 
 #include <cmath>
+#include <algorithm>
 #include <vector>
 
 namespace WaveSem3D {
@@ -79,100 +81,77 @@ static double prem_density(double r0_m) {
     return ro_prem * 1000.0;
 }
 
+/**
+ * @brief flattening f(r) inside the body, from Clairaut's equation with
+ *        Radau's approximation, scaled to surface_flattening at r = R
+ *
+ *   eta(r) = 25/4 (1 - q(r))^2 - 1,   q(r) = int_0^r rho r'^4 dr' / (r^2 int_0^r rho r'^2 dr')
+ *   f(r)   = f_surface exp(-int_r^R eta(r')/r' dr')
+ *
+ * on N points uniform in r/R from 0 (centre) to 1 (surface). At the centre
+ * q -> 3/5 for any regular density, so eta -> 0 and
+ * eta/r -> 0. The density is PREM's (radius scaled to the body's), so the
+ * shape of the profile is the Earth's; only its surface value comes from
+ * surface_flattening.
+ */
 void Cube2SphTransformer::create_ellipticity_profile_() {
-    // Create flattening profile for Earth ellipticity
-    // Using PREM flattening values at discontinuities
-
-    // create density files
     const int N = 640;
+    const double dr = 1. / (N - 1.);
     normalized_radii.resize(N);
-    flattening_earth.resize(N); 
-    std::fill(flattening_earth.begin(), flattening_earth.end(), 0.0);
-    std::vector<double> rho_vals(N),eta_val(N);
-    for (int i = 0; i < N; ++i) {
-        double r = i * 1.0 / (N - 1.);
-        normalized_radii[i] = r;
-        rho_vals[i] = prem_density(r * 6371.0 * 1000.0) / 1000.; // Convert to meters
+    flattening_profile.assign(N, 0.0);
+
+    std::vector<double> eta(N), eta_over_r(N);
+    for (int i = 0; i < N; ++i) normalized_radii[i] = i * dr;
+
+    // q(r): running integrals of rho r^4 and rho r^2 from the centre. Each
+    // interval is integrated exactly in r with the density at its midpoint, so
+    // the first interval gives q = 3/5 as it should (a trapezoid rule gives 1
+    // there, and eta/r then blows up at the centre); midpoints also never sit
+    // on a density discontinuity.
+    double num = 0., den = 0.;
+    eta[0] = 0.;               // q -> 3/5 at the centre
+    eta_over_r[0] = 0.;        // eta = O(r^2)
+    for (int i = 1; i < N; ++i) {
+        const double r0 = normalized_radii[i-1], r1 = normalized_radii[i];
+        const double rho = prem_density(0.5 * (r0 + r1) * 6371.0 * 1000.0) / 1000.;
+        num += rho * (std::pow(r1, 5) - std::pow(r0, 5)) / 5.;
+        den += rho * (std::pow(r1, 3) - std::pow(r0, 3)) / 3.;
+        const double q = num / (r1 * r1 * den);
+        eta[i] = 25. / 4. * (1. - q) * (1. - q) - 1.;
+        eta_over_r[i] = eta[i] / r1;
     }
 
-    // rho profile
-    fmt::print("rho profile for ellipticity calculation:\n");
-    for (int i = N-1; i >= 0; i -= 40) {
-        fmt::print("r={:.6f} rho={:.2f} kg/m^3\n", normalized_radii[i]*6371, rho_vals[i]);
+    // Clairaut: integrate eta/r inward from the surface, where f = f_surface
+    double integral = 0.;
+    flattening_profile[N-1] = surface_flattening;
+    for (int i = N - 2; i >= 0; --i) {
+        integral += 0.5 * (eta_over_r[i] + eta_over_r[i+1]) * dr;
+        flattening_profile[i] = surface_flattening * std::exp(-integral);
     }
 
-    // compute eta_val 
-    // \int^{r}_{0} rho(r') r'^4 dr / (r^2 \int^{r}_{0} rho(r') r'^2 dr)
-    const double dr_norm = 1. / (N - 1.);
-    for (int i = 0; i < N; ++i) {
-        double r = normalized_radii[i];
-        double num = 0.0;
-        double den = 0.0;
-        for (int j = 0; j <= i; ++j) {
-            double rj = normalized_radii[j];
-            num += rho_vals[j] * rj * rj * rj * rj * dr_norm;
-            den += rho_vals[j] * rj * rj * dr_norm;
-        }
-        
-        if (den != 0.0) {
-            eta_val[i] = num / (r * r * den);
-        } else {
-            eta_val[i] = 1.0;
-        }
-
-        eta_val[i] = std::pow(1 - eta_val[i],2) * 25. / 4. - 1.;
+    if(mpi::rank() == 0) {
+        fmt::print("flattening profile: f = {:e} at the surface, {:e} at the centre\n",
+                   flattening_profile[N-1], flattening_profile[0]);
     }
-
-    // compute flattening profile
-    // f = 1/298.257 * exp(-\int^{r}_{radius} eta(r')/r' dr')
-    for (int i = 1; i < N-1; ++i) {
-        double s = 0.;
-        for(int j = i; j <= N - 1; j ++) {
-            s += eta_val[j] / normalized_radii[j] * dr_norm;
-        }
-        flattening_earth[i] = s;
-    }
-    for (int i = 0; i < N; ++i) {
-        flattening_earth[i] = flattening_earth_surface * std::exp(-flattening_earth[i]);
-    }   
-
-    fmt::print("flattening profile for ellipticity calculation:\n");
-    for (int i = 0; i < N; i += 40) {
-        fmt::print("r/R={:.6f} f={:.8e}\n", normalized_radii[i], 1./flattening_earth[i]);
-    }
-    fmt::print("flattening at surface ={} {}\n", 1./flattening_earth_surface, 1./flattening_earth[N-1]);
 }
 
 /**
- * @brief Get ellipticity at given normalized radius
- * 
+ * @brief flattening at normalized radius r/R, linearly interpolated in the
+ *        profile (0 when the mesh is not ellipsoidal)
  */
 double Cube2SphTransformer::get_ellipticity(double r_norm)  const
 {
-    if (!enable_ellipticity) return 0.0;
+    if (!ellipsoidal_mesh) return 0.0;
 
-    // linear interpolation
-    if (r_norm >= 1.0) return flattening_earth[0];
-    if (r_norm <= normalized_radii.back()) return flattening_earth.back();
+    // normalized_radii is uniform and increasing: 0 (centre) ... 1 (surface)
+    const int N = static_cast<int>(normalized_radii.size());
+    if (r_norm >= 1.0) return flattening_profile[N-1];
+    if (r_norm <= 0.0) return flattening_profile[0];
 
-    // find index
-    int idx = 0;
-    int N = static_cast<int>(normalized_radii.size());
-    for (int i = 0; i < N - 1; ++i) {
-        if (r_norm <= normalized_radii[i] && r_norm > normalized_radii[i + 1]) {
-            idx = i;
-            break;
-        }
-    }
-
-    // linear interpolation
-    double r1 = normalized_radii[idx];
-    double r2 = normalized_radii[idx + 1];
-    double f1 = flattening_earth[idx];
-    double f2 = flattening_earth[idx + 1];
-
-    double f_interp = f1 + (f2 - f1) * (r_norm - r1) / (r2 - r1);
-    return f_interp;    
+    const double x = r_norm * (N - 1);
+    const int idx = std::min(static_cast<int>(x), N - 2);
+    const double t = x - idx;
+    return (1. - t) * flattening_profile[idx] + t * flattening_profile[idx + 1];
 }
 
 } // namespace WaveSem3D

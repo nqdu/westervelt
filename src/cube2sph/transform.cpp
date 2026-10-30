@@ -8,6 +8,7 @@
 #include <yaml-cpp/yaml.h>
 #include <fmt/base.h>
 #include <cmath>
+#include <utility>
 
 namespace WaveSem3D {
 
@@ -61,41 +62,50 @@ void Cube2SphTransformer::read_parameters()
         fmt::print("Error: cube2sph parameters missing in config.yaml!\n");
         mpi::abort();
     }
+    // the keys these replaced: refuse them rather than silently use a default
+    static const std::pair<const char*, const char*> renamed[] = {
+        {"enable_ellipticity", "ellipsoidal_mesh"},
+        {"flattening_earth_surface", "surface_flattening"}};
+    for(const auto &[old_key, new_key] : renamed) {
+        if(cube2sph_node[old_key]) {
+            if(myrank == 0) {
+                fmt::print("Error: cube2sph.{} was renamed to cube2sph.{} in config.yaml\n",
+                           old_key, new_key);
+            }
+            mpi::abort();
+        }
+    }
+
     double lat0 = cube2sph_node["central_lat"].as<Real>();
     double lon0 = cube2sph_node["central_lon"].as<Real>();
     double R = cube2sph_node["radius"].as<Real>();
     double G = cube2sph_node["rot_angle"].as<Real>();
-    double colat0 = 90. - lat0;
 
     // set value
-    cen_colat = colat0;
+    RADIUS = R;
     cen_lon = lon0;
     rotation_angle = G;
-    RADIUS = R;
-    
-    enable_ellipticity = cube2sph_node["enable_ellipticity"] ? 
-                        cube2sph_node["enable_ellipticity"].as<bool>() : false;
+    surface_flattening = cube2sph_node["surface_flattening"] ?
+                         cube2sph_node["surface_flattening"].as<double>() : (1.0/298.257);
+    ellipsoidal_mesh = cube2sph_node["ellipsoidal_mesh"] ?
+                       cube2sph_node["ellipsoidal_mesh"].as<bool>() : false;
 
-    // create ellipticity profile if required
-    if(enable_ellipticity) {
-        // read radius and ellipticity values
-        flattening_earth_surface = cube2sph_node["flattening_earth_surface"] ? 
-                                    cube2sph_node["flattening_earth_surface"].as<double>() : (1.0/298.257);
+    // central_lat is geodetic, like the source and receiver latitudes that
+    // rotate_point() converts: put the chunk centre in the same geocentric frame
+    cen_colat = geocentric_colat(lat0);
 
-        // create ellipticity profile
+    // the flattening profile is only needed to stretch the mesh
+    if(ellipsoidal_mesh) {
         this -> create_ellipticity_profile_();
     }
 
     if(myrank == 0){
         fmt::print("==============================\n");
         fmt::print("\nreading cube2sph transform parameters ...\n");
-        fmt::print("central_lat central_lon rot_ang = {} {} {}\n",90 - colat0,lon0,G);
-        fmt::print("earth radius = {}\n",R);
-        if(enable_ellipticity) {
-            fmt::print("ellipticity enabled with flattening at surface = {:e}\n",flattening_earth_surface);
-        } else {
-            fmt::print("ellipticity disabled\n");
-        }
+        fmt::print("central_lat central_lon rot_ang = {} {} {} (geocentric colatitude {})\n",
+                   lat0, lon0, G, cen_colat);
+        fmt::print("radius = {}, surface flattening = {:e}\n", R, surface_flattening);
+        fmt::print("ellipsoidal mesh {}\n", ellipsoidal_mesh ? "on" : "off");
     }
 
 }
@@ -144,7 +154,7 @@ transform_mesh()
             rotate2target(cen_colat,cen_lon,rotation_angle,x,y,z);
 
             // stretch nodes if ellipticity enabled
-            if(enable_ellipticity) {
+            if(ellipsoidal_mesh) {
                 double radi = std::sqrt(x*x + y*y + z*z);
                 double theta = std::acos(z / radi); // geocentric colatitude
                 double f = get_ellipticity(radi); // get flattening at this radius
@@ -317,7 +327,7 @@ transform_materials()
             // get rotation matrix (row-major: R(i,j) = R[i*3+j])
             double radi,theta,phi;
             Real R[9];
-            if(!enable_ellipticity) {
+            if(!ellipsoidal_mesh) {
                 cart2sph(x,y,z,radi,theta,phi,false);
                 theta = M_PI * 0.5 - theta;
 

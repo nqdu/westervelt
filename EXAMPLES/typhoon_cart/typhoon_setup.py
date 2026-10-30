@@ -268,7 +268,7 @@ def local_frame(xi, eta, gama, cube_cfg, delta=1.0e-3):
         return np.eye(3)
 
     radius = float(cube_cfg["radius"])
-    rot = _rot_matrix(90.0 - float(cube_cfg["central_lat"]),
+    rot = _rot_matrix(central_colat(cube_cfg),
                       float(cube_cfg["central_lon"]),
                       float(cube_cfg["rot_angle"]))
 
@@ -331,6 +331,19 @@ def read_config(config_path=None):
 
 # ------------------------------------------------- the cube-to-sphere map
 
+def central_colat(cube_cfg):
+    """Geocentric colatitude (degrees) of the chunk centre.
+
+    central_lat is geodetic, and xcube2sph converts it with the reference
+    body's surface flattening (cube2sph.surface_flattening, the Earth's
+    1/298.257 by default): theta = pi/2 - atan((1 - f)^2 tan(lat)). Matches
+    lat2geocentric_colat() in src/cube2sph/utils.cpp.
+    """
+    f = float(cube_cfg.get("surface_flattening", 1.0 / 298.257))
+    lat = np.deg2rad(float(cube_cfg["central_lat"]))
+    return 90.0 - np.rad2deg(np.arctan((1.0 - f) ** 2 * np.tan(lat)))
+
+
 def _rot_matrix(colat_deg, lon_deg, rot_deg):
     """The rotation ``get_rot_matrix`` builds in src/share/misc/transform.cpp.
 
@@ -369,7 +382,7 @@ def sph2cube(x, y, z, cube_cfg):
     not inverted here; the spherical example leaves it off.
     """
     radius = float(cube_cfg["radius"])
-    colat = 90.0 - float(cube_cfg["central_lat"])
+    colat = central_colat(cube_cfg)
     rot = _rot_matrix(colat, float(cube_cfg["central_lon"]),
                       float(cube_cfg["rot_angle"]))
 

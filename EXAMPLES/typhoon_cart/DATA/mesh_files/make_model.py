@@ -120,7 +120,7 @@ def write_receivers(path):
             radius = float(cfg["radius"])
             cx, cy, cz = ts.cube2sph(np.array([x]), np.array([y]),
                                      np.array([z]), radius)
-            rot = ts._rot_matrix(90.0 - float(cfg["central_lat"]),
+            rot = ts._rot_matrix(ts.central_colat(cfg),
                                  float(cfg["central_lon"]),
                                  float(cfg["rot_angle"]))
             x, y, z = rot @ np.array([cx[0], cy[0], cz[0]])

@@ -52,7 +52,7 @@ def gcdist(lon1, lat1, lon2, lat2,R):
     # Radius of Earth in kilometers (mean radius)
     return c * R
 
-def transform(xi, eta, gamma, R, el, az, rotagl):
+def transform(xi, eta, gamma, R, colat, az, rotagl):
     """
     Transform cube coordinates to spherical coordinates and apply rotation.
     
@@ -65,8 +65,8 @@ def transform(xi, eta, gamma, R, el, az, rotagl):
         The gamma coordinates in the cube, 1d view
     R : float
         The radius of the sphere
-    el : float
-        The central latitude for rotation
+    colat : float
+        Geocentric colatitude of the chunk centre, in degrees (see central_colat)
     az : float
         The central longitude for rotation
     rotagl : float
@@ -79,18 +79,27 @@ def transform(xi, eta, gamma, R, el, az, rotagl):
         d[:,i] = cube2sph(xi[i], eta[i], gamma[i], R)
 
     # Apply rotation
-    A = get_rotmatrix(90-el, az, rotagl)
+    A = get_rotmatrix(colat, az, rotagl)
     d_rotated = A @ d
 
     return d_rotated
 
     
 
+def central_colat(cparam):
+    """Geocentric colatitude (degrees) of the chunk centre: central_lat is
+    geodetic, converted with cube2sph.surface_flattening exactly as xcube2sph
+    does (lat2geocentric_colat in src/cube2sph/utils.cpp)."""
+    f = float(cparam.get("surface_flattening", 1.0 / 298.257))
+    lat = np.deg2rad(float(cparam["central_lat"]))
+    return 90.0 - np.rad2deg(np.arctan((1.0 - f) ** 2 * np.tan(lat)))
+
+
 def main():
 
     # read input parameters for cube2sph
     cparam = yaml.safe_load(open("DATA/config.yaml"))['cube2sph']
-    el = float(cparam['central_lat'])
+    colat = central_colat(cparam)
     az = float(cparam['central_lon'])
     R = float(cparam['radius'])
     rotagl = float(cparam['rot_angle'])
@@ -116,7 +125,7 @@ def main():
     xi = np.linspace(ximin,ximax,nx)
     gamma = np.linspace(depmin,depmax,nz)
     xi_2d, gamma_2d = np.meshgrid(xi, gamma)
-    d = transform(xi_2d.flatten(), np.full(nx*nz, eta), gamma_2d.flatten(), R, el, az, rotagl)
+    d = transform(xi_2d.flatten(), np.full(nx*nz, eta), gamma_2d.flatten(), R, colat, az, rotagl)
 
     # compute lon,lat
     lon,lat,r = xyz2sph(d[0,:],d[1,:],d[2,:])
@@ -149,7 +158,7 @@ def main():
     subprocess.run(cmd, shell=True)
 
     # get cmb location
-    d_cmb = transform(xi,eta+xi*0,-200+xi*0, R, el, az, rotagl)
+    d_cmb = transform(xi,eta+xi*0,-200+xi*0, R, colat, az, rotagl)
     lon_cmb, lat_cmb, r_cmb = xyz2sph(d_cmb[0,:], d_cmb[1,:], d_cmb[2,:])
     dists_cmb = gcdist(np.deg2rad(lon0),np.deg2rad(lat0),np.deg2rad(lon_cmb),np.deg2rad(lat_cmb),R)
 
@@ -186,7 +195,7 @@ def main():
     # write pml box location to file
     f = open("pml_location.txt","w")
     for name, (xi_side, gamma_side) in sides.items():
-        d_side = transform(xi_side, eta + xi_side * 0, gamma_side, R, el, az, rotagl)
+        d_side = transform(xi_side, eta + xi_side * 0, gamma_side, R, colat, az, rotagl)
         lon_side, lat_side, r_side = xyz2sph(d_side[0,:], d_side[1,:], d_side[2,:])
         dists_side = gcdist(np.deg2rad(lon0),np.deg2rad(lat0),
                              np.deg2rad(lon_side),np.deg2rad(lat_side),R)

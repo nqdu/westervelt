@@ -1075,7 +1075,7 @@ centred on the north pole,
 
 so a node lands at radius R + gamma. The chunk is then rotated to
 (`central_lat`, `central_lon`) and turned by `rot_angle` about the local
-vertical, and optionally flattened by the Earth's ellipticity. After the
+vertical, and, with `ellipsoidal_mesh`, stretched into an ellipsoid. After the
 mapping it recomputes the volume Jacobians, the Jacobians and normals of every
 coupling and boundary surface, the local rotation matrices of anisotropic
 solids, and the PML transforms (`Rsum`, `Rtrans`). The material values are not
@@ -1086,16 +1086,29 @@ The parameters are read from the `cube2sph` block of `DATA/config.yaml`:
 
 ```yaml
 cube2sph:
-  central_lat: 22.0      # degrees, centre of the chunk
-  central_lon: 125.0     # degrees
-  radius: 6371.0         # R, in the mesh's length unit
-  rot_angle: 0.0         # degrees, rotation about the local vertical
-  enable_ellipticity: false
-  # flattening_earth_surface: 0.0033528   # used when enable_ellipticity is true
+  central_lat: 22.0             # degrees, geodetic, centre of the chunk
+  central_lon: 125.0            # degrees
+  radius: 6371.0                # R, in the mesh's length unit
+  rot_angle: 0.0                # degrees, rotation about the local vertical
+  surface_flattening: 0.0033528 # (a - c)/a of the reference body; default 1/298.257
+  ellipsoidal_mesh: false       # stretch the mesh into the ellipsoid
 ```
 
-The `enabled` and `i_am_earth` keys that some example configs carry are not
-read.
+- **`surface_flattening`** is the flattening of the reference body at its
+  surface: the Earth's 1/298.257 by default, **0 for a sphere or any body that
+  is not the Earth**. It is always used to turn geodetic latitudes into
+  geocentric ones, theta = 90 - atan((1 - f)^2 tan(lat)), for `central_lat`
+  and for every source and receiver, whether or not the mesh is stretched. At
+  22 degrees this moves the chunk centre by 0.13 degrees (15 km) against
+  reading the latitude as geocentric.
+- **`ellipsoidal_mesh`** only stretches the geometry: the mesh nodes, and the
+  source and receiver depths in `xtrans_src_rec`, are moved to the ellipsoid
+  given by a flattening profile scaled to `surface_flattening`, and the local
+  frame of anisotropic solids follows that shape. Off, the mesh stays a sphere.
+
+The old keys `enable_ellipticity` and `flattening_earth_surface` are refused
+with a message naming the new ones. `enabled` is read by the typhoon examples'
+Python helpers, not by `xcube2sph`.
 
 ### Sources and receivers
 

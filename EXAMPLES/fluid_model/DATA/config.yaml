@@ -46,8 +46,7 @@ cube2sph:
   central_lon: 0.0
   radius: 6371.0
   rot_angle: 0.0
-  i_am_earth: true
-  enable_ellipticity: false
+  ellipsoidal_mesh: false
 
 # ==============================================================================
 # Unit Scaling (Nondimensionalization)
