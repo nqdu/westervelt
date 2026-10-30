@@ -1006,6 +1006,118 @@ moved from file-level attributes into the per-material groups when solid and
 fluid gained independent mechanism counts. Re-run `xgen_database` after
 upgrading.
 
+## Curvilinear chunk on the sphere (`WSEM_USE_CURVSYS=ON`)
+
+A regional model on the curved Earth is built in two stages: the mesh and the
+material database are made on a **rectangular box**, exactly as for a Cartesian
+run, and `xcube2sph` then bends that box onto a chunk of the sphere. Internal
+and external meshes go through the same path.
+
+### Build
+
+```bash
+cmake .. -DWSEM_USE_CURVSYS=ON
+```
+
+`WSEM_USE_CURVSYS=ON` forces `WSEM_USE_LINEAR_ELEMENT=OFF`: the geometry needs
+27-node (quadratic) elements, and `xcube2sph` refuses to run in any other build.
+It also switches the PML and the fluid-solid coupling kernels to their
+curvilinear form. The mesher itself is unchanged.
+
+### The box
+
+The box is laid out in "cube" coordinates (xi, eta, gamma), in the same length
+unit as `cube2sph.radius` below:
+
+| axis | range | meaning |
+|---|---|---|
+| x = xi | [-Lx/2, Lx/2] | arc length along the chunk, centred on 0 |
+| y = eta | [-Ly/2, Ly/2] | arc length across the chunk, centred on 0 |
+| z = gamma | [-depth, height] | height above the reference sphere; the free surface is at about 0 |
+
+with **Lx = R theta_x and Ly = R theta_y**, where R is the sphere radius and
+theta_x, theta_y are the angular widths of the chunk in radians. The two
+widths are independent, so the chunk may be rectangular. For the internal
+mesher this means
+
+```yaml
+grid:
+  bounds:
+    x_min: -1000.0   # Lx = 2000 = R * theta_x
+    x_max:  1000.0
+    y_min: -500.0    # Ly = 1000 = R * theta_y
+    y_max:  500.0
+    z_min: -400.0    # 400 below the surface; the top comes from the interfaces
+```
+
+An external mesh must be written in the same coordinates, with 27-node
+elements ([External mesh](#external-mesh-external-true)).
+
+`xgen_database` runs on this box: interfaces, tomography files and the
+absorbing-layer profiles are all evaluated in (xi, eta, depth), so models are
+prepared against those coordinates, not geographic ones.
+
+### The transform: `xcube2sph`
+
+```bash
+mpirun -np $NPROC ./bin/xmesh3D
+mpirun -np $NPROC ./bin/xgen_database
+mpirun -np $NPROC ./bin/xcube2sph      # after the database, before the solver
+mpirun -np $NPROC ./bin/xasi           # or the relevant solver binary
+```
+
+`xcube2sph` (`app/cube2sph_trans.cpp`, `src/cube2sph/`) rewrites
+`OUTPUT_FILES/` in place. Each control node is mapped onto a gnomonic chunk
+centred on the north pole,
+
+    r = sqrt(1 + tan^2(xi/R) + tan^2(eta/R))
+    z = (R + gamma) / r,   x = -z tan(eta/R),   y = z tan(xi/R)
+
+so a node lands at radius R + gamma. The chunk is then rotated to
+(`central_lat`, `central_lon`) and turned by `rot_angle` about the local
+vertical, and optionally flattened by the Earth's ellipticity. After the
+mapping it recomputes the volume Jacobians, the Jacobians and normals of every
+coupling and boundary surface, the local rotation matrices of anisotropic
+solids, and the PML transforms (`Rsum`, `Rtrans`). The material values are not
+re-interpolated: each point keeps what it was given in the box. It writes
+`material_cube2sph.vtkhdf` and `boundaries.vtkhdf` for a visual check.
+
+The parameters are read from the `cube2sph` block of `DATA/config.yaml`:
+
+```yaml
+cube2sph:
+  central_lat: 22.0      # degrees, centre of the chunk
+  central_lon: 125.0     # degrees
+  radius: 6371.0         # R, in the mesh's length unit
+  rot_angle: 0.0         # degrees, rotation about the local vertical
+  enable_ellipticity: false
+  # flattening_earth_surface: 0.0033528   # used when enable_ellipticity is true
+```
+
+The `enabled` and `i_am_earth` keys that some example configs carry are not
+read.
+
+### Sources and receivers
+
+Sources and receivers are given in geographic coordinates, (longitude,
+latitude, depth) in degrees and positive-down depth, in place of (x, y, z) in
+`source.in` / `receivers.in`. `xtrans_src_rec` converts them, and the force and
+moment-tensor components, to the Earth-centred Cartesian frame of the bent mesh
+and writes the two files back in place, so keep the geographic originals:
+
+```bash
+cp DATA/source.in.geo DATA/source.in
+cp DATA/receivers.in.geo DATA/receivers.in
+./bin/xtrans_src_rec
+```
+
+Anything else that needs the deformed geometry, such as prescribed boundary
+fields, has to be produced after `xcube2sph`.
+
+`EXAMPLES/cube2sph` (a 35 degree chunk on R = 3271) and
+`EXAMPLES/typhoon_sphere` (a 3.6 degree chunk of the Earth) run this workflow
+end to end.
+
 ## Common workflow
 
 Regardless of mode, running the mesh + database + solver pipeline is the same:
@@ -1015,6 +1127,9 @@ mpirun -np $NPROC ./bin/xmesh3D
 mpirun -np $NPROC ./bin/xgen_database
 mpirun -np $NPROC ./bin/xasi        # or the relevant solver binary
 ```
+
+A curvilinear (`WSEM_USE_CURVSYS=ON`) run adds `xcube2sph` between the database
+and the solver; see [Curvilinear chunk on the sphere](#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson).
 
 `xmesh3D` (`app/gen_mesh.cpp`) reads `DATA/mesh.yaml` (and, for external mode,
 the `external_*.dat` files in `MESH/`), builds the skeleton, partitions it with
