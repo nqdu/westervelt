@@ -220,8 +220,7 @@ during `partition()` from element adjacency + differing material type, not from
 the YAML.
 
 Two further surfaces are configured through `physical_groups`, a map of named
-groups, each with its own `enabled` switch and settings (the legacy top-level
-`discontinuity:` block is no longer read):
+groups, each with its own `enabled` switch and settings:
 
 ```yaml
 physical_groups:
@@ -295,10 +294,9 @@ OUTPUT_FILES/    written by xmesh3D and the later stages
 ```
 
 The mesh generators in `tools/wsem/` (`global_mesh.py`, `global_mesh_cube.py`,
-`specfem_globe_mesh.py`) write to `MESH/` by default (`--out`). The files used to
-sit in the working directory itself; any `external_*.dat` the mesher still finds
-there in place of the one in `MESH/` aborts the run with a message to move it,
-rather than being read or, for the optional files, silently ignored.
+`specfem_globe_mesh.py`) write to `MESH/` by default (`--out`). Keep every
+`external_*.dat` in `MESH/`: one left in the working directory instead stops the
+run with a message to move it.
 
 ### `external_mesh.dat` (required)
 
@@ -731,15 +729,6 @@ Note that the selection is by *physics type*, not by tag: with
 deliberate — regions sharing a physics may well differ in $\rho c_v$ and $k$, so
 there is nothing global to fall back on.
 
-> **Note:** `fileorstr` was called `filename` before it learned to accept
-> property strings, and heat models were previously found by suffixing the
-> mechanical file's path with `.heat` rather than being named. Configuration
-> files using either older convention are rejected with a message naming what to
-> write instead. The same holds for the thermal expansion coefficient, which
-> used to be the single `scaling.alpha_T` key: that key is now an error, and a
-> heat model written before the `alpha` column existed is rejected as one column
-> short.
-
 ### Tomography file format
 
 The files are plain ASCII on a regular Cartesian grid. Three header lines are
@@ -948,13 +937,6 @@ python fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit compliance
 and the compliance run additionally reports $\sum_p a_p$ and $J_U/J_R$ so that
 the sum rule can be checked at a glance.
 
-#### Implementation status
-
-`set_sls_model` honours `is_modulus` on both paths, so `database.h5` now carries
-the Section 7 quantities for the fluid. Nothing consumes them yet:
-`update_attenuation_memory_ac` has no caller and no acoustic kernel reads
-`scale_kappa` / `Dfactor_k`, so fluid attenuation still has no effect on a run.
-
 #### Supplying a model by hand
 
 With `user_att: true`, each material reads its own $\{\omega_p, \tau'_p\}$ and
@@ -1022,7 +1004,7 @@ cmake .. -DWSEM_USE_CURVSYS=ON
 `WSEM_USE_CURVSYS=ON` forces `WSEM_USE_LINEAR_ELEMENT=OFF`: the geometry needs
 27-node (quadratic) elements, and `xcube2sph` refuses to run in any other build.
 It also switches the PML and the fluid-solid coupling kernels to their
-curvilinear form. The mesher itself is unchanged.
+curvilinear form. The mesher is the same as for a Cartesian run.
 
 ### The box
 
@@ -1098,17 +1080,12 @@ cube2sph:
   surface: the Earth's 1/298.257 by default, **0 for a sphere or any body that
   is not the Earth**. It is always used to turn geodetic latitudes into
   geocentric ones, theta = 90 - atan((1 - f)^2 tan(lat)), for `central_lat`
-  and for every source and receiver, whether or not the mesh is stretched. At
-  22 degrees this moves the chunk centre by 0.13 degrees (15 km) against
-  reading the latitude as geocentric.
+  and for every source and receiver, whether or not the mesh is stretched.
 - **`ellipsoidal_mesh`** only stretches the geometry: the mesh nodes, and the
   source and receiver depths in `xtrans_src_rec`, are moved to the ellipsoid
   given by a flattening profile scaled to `surface_flattening`, and the local
   frame of anisotropic solids follows that shape. Off, the mesh stays a sphere.
 
-The old keys `enable_ellipticity` and `flattening_earth_surface` are refused
-with a message naming the new ones. `enabled` is read by the typhoon examples'
-Python helpers, not by `xcube2sph`.
 
 ### Sources and receivers
 
