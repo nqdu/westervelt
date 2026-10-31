@@ -228,7 +228,7 @@ compute_pml_force_el_kernel(
     const int ij = igll3 - k * NGLL2;
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
-    const Real weight = wgll_elem[q] * jacodet(ielem,q);
+    const Real weight = wgll_elem[igll3] * jacodet(ielem,q);
 
     // step 2: differentiate the weighted stress and contract Rtrans/Rsum into the two
     // outputs — Mrhs (RHS of the memory-tensor update) and fpml (volume force). How they

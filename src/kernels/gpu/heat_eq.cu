@@ -101,7 +101,7 @@ __global__ void compute_forces_heat_kernel(
     tempz = k_cond(ispec,2,q) * tempz;
 
     Real out[NDIM];
-    Real J = jacodet(ispec,q) * wgll3d[q];
+    Real J = jacodet(ispec,q) * wgll3d[igll3];
     for(int a = 0; a < NDIM; a ++) {
         // barrier BEFORE the write: on a = 0 it orders the overwrite of sh_u
         // against the gradient reads above, and on later passes against the
