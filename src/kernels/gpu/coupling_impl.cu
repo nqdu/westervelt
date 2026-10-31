@@ -26,6 +26,10 @@ __global__ void add_coupling_forces_el2ac_kernel(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
+    View<const int,1> elem_lookup_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> jump_wd,
+    int offset_el,
     bool ENABLE_PML,
     View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
@@ -51,11 +55,19 @@ __global__ void add_coupling_forces_el2ac_kernel(
     const int ig = ibool(ielem, igll3);
     int inode = ig2local_el(ig);
 
+    const int ispec = ielem - offset_el;
+    int jump_node = -1;
+    if(ispec >= 0 && ispec < static_cast<int>(elem_lookup_wd.extent(0))) {
+        const int side = elem_lookup_wd(ispec);
+        if(side >= 0) jump_node = conn_wd(side, igll3);
+    }
     const Real jacow = jacoSFw(iface, igll2);
     Real n[NDIM], u[NDIM];
     for(int idim = 0; idim < NDIM; idim++) {
         n[idim] = norm(iface, igll2, idim);
         u[idim] = displ(inode, idim);
+        if(jump_node >= 0)
+            u[idim] += jump_wd(jump_node/NGLLSF, jump_node%NGLLSF, idim);
 
         if(SIMU_TYPE == 'A') {
             u[idim] = -u[idim];
@@ -153,7 +165,11 @@ __global__ void add_coupling_forces_ac2el_kernel(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
-     bool ENABLE_PML,
+    View<const int,1> elem_lookup_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> jump_wd,
+    int offset_ac,
+    bool ENABLE_PML,
     View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -187,6 +203,15 @@ __global__ void add_coupling_forces_ac2el_kernel(
     const int inode_ac = ig2local_ac(ig);
 
     Real chi_dotdot = ddchi(inode_ac);
+    const int ispec = ielem - offset_ac;
+    if(ispec >= 0 && ispec < static_cast<int>(elem_lookup_wd.extent(0))) {
+        const int side = elem_lookup_wd(ispec);
+        if(side >= 0) {
+            const int jump_node = conn_wd(side, igll3);
+            if(jump_node >= 0)
+                chi_dotdot += jump_wd(jump_node/NGLLSF, jump_node%NGLLSF, 0);
+        }
+    }
     if (SIMU_TYPE == 'A') {
         chi_dotdot = -chi_dotdot;
     }
@@ -270,6 +295,10 @@ void add_coupling_forces_el2ac_gpu(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
+    View<const int,1> elem_lookup_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> jump_wd,
+    int offset_el,
     bool ENABLE_PML,
     View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
@@ -290,7 +319,9 @@ void add_coupling_forces_el2ac_gpu(
     const auto stream = (cudaStream_t) gpu::stream_compute;
     add_coupling_forces_el2ac_kernel<<<gpu::grid_size(nfaces*NGLLSF), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
-        ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans, displ,
+        ig2local_el, ig2local_ac,
+        elem_lookup_wd, conn_wd, jump_wd, offset_el,
+        ENABLE_PML, g2abs_map, Rsum, Rtrans, displ,
         face2pml, coefs, pml_coupl_xi, pml_coupl_xi_rhs, pml_displ, force_ac, is_rk);
 }
 
@@ -304,7 +335,11 @@ void add_coupling_forces_ac2el_gpu(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
-     bool ENABLE_PML,
+    View<const int,1> elem_lookup_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> jump_wd,
+    int offset_ac,
+    bool ENABLE_PML,
     View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -324,7 +359,9 @@ void add_coupling_forces_ac2el_gpu(
     const auto stream = (cudaStream_t) gpu::stream_compute;
     add_coupling_forces_ac2el_kernel<<<gpu::grid_size(nfaces*NGLLSF), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
-        ig2local_el, ig2local_ac, ENABLE_PML, g2abs_map, Rsum, Rtrans, ddchi,
+        ig2local_el, ig2local_ac,
+        elem_lookup_wd, conn_wd, jump_wd, offset_ac,
+        ENABLE_PML, g2abs_map, Rsum, Rtrans, ddchi,
         face2pml, coefs, pml_coupl_zeta, pml_coupl_zeta_rhs, pml_ddchi, accel, is_rk);
 }
 

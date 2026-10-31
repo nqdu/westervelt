@@ -9,6 +9,11 @@ namespace WaveSem3D
 namespace kernels
 {
 
+// Injection lookups are relative to offset_el (el2ac) or offset_ac (ac2el),
+// as in the volume kernels. jump_wd contains displacement (3 components) for el2ac or
+// potential acceleration (1 component) for ac2el. An empty lookup disables
+// injection reconstruction; pass empty connectivity/jump views and offset 0.
+
 /**
  * @brief Add coupling terms from the elastic domain to the acoustic domain
  *        (solid-to-fluid displacement flux); see coupling_impl.cpp for details.
@@ -22,6 +27,10 @@ void add_coupling_forces_el2ac(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
+    View<const int,1> elem_lookup_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> jump_wd,
+    int offset_el,
     bool ENABLE_PML,
     View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
@@ -49,7 +58,11 @@ void add_coupling_forces_ac2el(
     View<const int,2> ibool,
     View<const int,1> ig2local_el,
     View<const int,1> ig2local_ac,
-     bool ENABLE_PML,
+    View<const int,1> elem_lookup_wd,
+    View<const int,2> conn_wd,
+    View<const Real,3> jump_wd,
+    int offset_ac,
+    bool ENABLE_PML,
     View<const int,1> g2abs_map,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,

@@ -99,8 +99,11 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         // compute internal forces on fluid
         acsol-> compute_forces(t_stage,true);
 
-        // add coupling terms if required
-        // not implemented yet, but we can add it here if needed
+        // Reconstruct the owning element's field on each physical face. At
+        // injection intersections the shared global node stores only one trace;
+        // the inside element also needs its prescribed displacement/acceleration.
+        const auto &solid_jump = elsol->bc_ptr->discontinuity_bc;
+        const auto &fluid_jump = acsol->bc_ptr->discontinuity_bc;
         // Both coupling terms contract with the SAME stretched normal R*n so that C and
         // C^T are exact transposes (energy-conserving coupling). CPML.pdf 3.26 commits the
         // solid term to the elastic-side R, so el2ac (acoustic surface integral
@@ -111,6 +114,8 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
             coupl.d_face_ielem2, coupl.d_gll_nodes2,
             coupl.d_norm, coupl.d_jacoSFw,
             mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+            solid_jump.elem_lookup, solid_jump.conn, solid_jump.u,
+            mesh_->elem_offset[static_cast<int>(MaterialType::SOLID)],
             mesh_->ENABLE_PML,
             d_g2abs_map,
             mat_db_->d_Rsum, mat_db_->d_Rtrans,
@@ -142,6 +147,8 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
             coupl.d_face_ielem1, coupl.d_gll_nodes1,
             coupl.d_norm, coupl.d_jacoSFw,
             mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+            fluid_jump.elem_lookup, fluid_jump.conn, fluid_jump.a,
+            mesh_->elem_offset[static_cast<int>(MaterialType::FLUID)],
             mesh_->ENABLE_PML,
             d_g2abs_map,
             mat_db_->d_Rsum, mat_db_->d_Rtrans,

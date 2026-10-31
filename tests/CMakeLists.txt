@@ -120,3 +120,9 @@ add_test(NAME integration_tasi_blocks COMMAND integration_tasi_blocks)
 add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)
 target_link_libraries(integration_crank_nicolson solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME integration_crank_nicolson COMMAND integration_crank_nicolson)
+
+# Physical/injection interface intersections: element-side lifts and shared nodes.
+add_executable(unit_coupling_injection unit_tests/coupling_injection.cpp)
+target_link_libraries(unit_coupling_injection kernels shared
+                      ${MPI_C_LIBRARIES} fmt GTest::gtest)
+add_test(NAME unit_coupling_injection COMMAND unit_coupling_injection)
