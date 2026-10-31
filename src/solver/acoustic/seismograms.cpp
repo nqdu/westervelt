@@ -185,7 +185,9 @@ void AcousticSolver::write_seismograms(int it) const
         if(save_p) {
             detail::deep_copy(h_seismo_p, seismo_p);
             for(int t = 0; t < nt_save; ++t) {
-                p[t] = h_seismo_p(t, ir) * scale_pressure;
+                // p = -chi_tt, matching the pressure snapshot convention.
+                // Pack physical pressure once for both HDF5 and binary output.
+                p[t] = -h_seismo_p(t, ir) * scale_pressure;
             }
         }
     };
