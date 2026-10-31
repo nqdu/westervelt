@@ -228,12 +228,18 @@ write_seismograms(int it) const
     const int offset = chunk_offset;
     const bool first_chunk = (chunk_offset == 0);
 
+    // Stage each chunk once, not once per receiver. Dense boundary-trace
+    // recordings otherwise repeat a full device-to-host transfer per station.
+    if(sd) detail::deep_copy(h_seismo_d, seismo_d);
+    if(sv) detail::deep_copy(h_seismo_v, seismo_v);
+    if(sa) detail::deep_copy(h_seismo_a, seismo_a);
+    if(sst) detail::deep_copy(h_seismo_st, seismo_st);
+
     // pack one local receiver into a scaled, contiguous payload buffer
     auto pack = [&](int ir,std::vector<Real> &out) {
         out.resize(per_recv);
         Real *p = out.data();
         #define PACK_VEC(seismo,scale) do { \
-            detail::deep_copy(h_##seismo, seismo); \
             for(int idim = 0; idim < NDIM; idim ++) { \
                 for(int t = 0; t < nt_save; t ++) p[t] = h_##seismo(t,ir,idim) * (scale); \
                 p += nt_save; } \
@@ -243,7 +249,6 @@ write_seismograms(int it) const
         if(sa) PACK_VEC(seismo_a,scale_accel);
         #undef PACK_VEC
         if(sst) {
-            detail::deep_copy(h_seismo_st, seismo_st);
             for(int istr = 0; istr < 6; istr ++) {
                 for(int t = 0; t < nt_save; t ++) p[t] = h_seismo_st(t,ir,istr);
                 p += nt_save;
