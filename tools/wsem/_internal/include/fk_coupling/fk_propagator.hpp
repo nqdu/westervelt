@@ -7,7 +7,7 @@ namespace fk {
 
 // propagator matrix of an elastic layer, Tong et al. (2014) appendix (A8)
 // om may be complex (complex-frequency damping, see sigma0 in fk_core)
-void fk_propagator_psv(Cplx om, Cplx eta_alpha, Cplx eta_beta, Real rho, Real vs,
+void fk_propagator_psv(Cplx om, Cplx eta_alpha, Cplx eta_beta, Real rho, Cplx vs,
                        Real H, Real ray_p, Cplx gamma1, Mat4& Pmat);
 
 // propagator matrix of an acoustic (fluid) layer

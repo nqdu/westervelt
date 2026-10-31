@@ -9,9 +9,8 @@
 // module output arrays:
 //   displ    <- displ_FK    (computed by the first FK call on the points)
 //   traction <- Tract_FK    (computed by the second FK call on the faces)
-//   accel    <- second time derivative of displ (central finite differences
-//               in time, dt = NP_RESAMP * deltat; the FK routine itself does
-//               not compute acceleration)
+//   accel    <- accel_FK (spectral second derivative of displacement,
+//               interpolated with the same cubic weights as the other fields)
 //
 // The binary file is written as gfortran-compatible sequential unformatted
 // records (4-byte record markers) so that specfem3D can read it back with
@@ -22,7 +21,9 @@
 #include <fk_coupling/fk_model.hpp>
 #include <fk_coupling/fk_utils.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -223,8 +224,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  const int klo = -NP_RESAMP;
-  const int khi = NF_FOR_STORING + NP_RESAMP;
+  const int klo = -std::max(NP_RESAMP, 2);
+  const int khi = NF_FOR_STORING + std::max(NP_RESAMP, 2);
 
   // first FK run: displacement at the discontinuity points
   displ_FK.resize(THREE, np, klo, khi);
@@ -253,24 +254,16 @@ int main(int argc, char** argv) {
   accel.resize(THREE, np, klo, khi);
   traction.resize(THREE, nb * NGLLSQUARE, klo, khi);
   displ.fill(0.0f);
-  accel.fill(0.0f);
   traction.fill(0.0f);
 
-  // copy the point displacement and compute the acceleration as the second
-  // time derivative (central finite differences) of the displacement
-  const Real dt_fk = static_cast<Real>(NP_RESAMP) * deltat;
-  const Real inv_dt2 = 1.0f / (dt_fk * dt_fk);
-  for (int c = 1; c <= THREE; ++c) {
-    for (int ip = 1; ip <= np; ++ip) {
-      for (int k = 1; k <= NF_FOR_STORING; ++k) {
-        const Real d = displ_FK(c, ip, k);
-        displ(c, ip, k) = d;
-        // central differences; samples 0 and NF_FOR_STORING+1 are zero-padding
-        accel(c, ip, k) =
-            (displ_FK(c, ip, k + 1) - 2.0f * d + displ_FK(c, ip, k - 1)) * inv_dt2;
+  // Preserve every coefficient the cubic interpolant reads, including its
+  // endpoint halos. Acceleration is differentiated spectrally by the core.
+  for (int c = 1; c <= THREE; ++c)
+    for (int ip = 1; ip <= np; ++ip)
+      for (int k = 0; k <= NF_FOR_STORING+2; ++k) {
+        displ(c, ip, k) = displ_FK(c, ip, k);
+        accel(c, ip, k) = accel_FK(c, ip, k);
       }
-    }
-  }
 
   // second FK run: displacement and traction at the discontinuity faces
   displ_FK.resize(THREE, nb * NGLLSQUARE, klo, khi);
@@ -296,7 +289,7 @@ int main(int argc, char** argv) {
   // copy the face traction
   for (int c = 1; c <= THREE; ++c) {
     for (int ip = 1; ip <= nb * NGLLSQUARE; ++ip) {
-      for (int k = 1; k <= NF_FOR_STORING; ++k) traction(c, ip, k) = Tract_FK(c, ip, k);
+      for (int k = 0; k <= NF_FOR_STORING+2; ++k) traction(c, ip, k) = Tract_FK(c, ip, k);
     }
   }
 
@@ -336,8 +329,8 @@ int main(int argc, char** argv) {
             cs1 * displ(c, ip, iim1) + cs2 * displ(c, ip, ii) +
             cs3 * displ(c, ip, iip1) + cs4 * displ(c, ip, iip2);
         rec_a[(ip - 1) * THREE + (c - 1)] =
-            cs1 * accel(c, ip, iim1) + cs2 * accel(c, ip, ii) +
-            cs3 * accel(c, ip, iip1) + cs4 * accel(c, ip, iip2);
+            cs1*accel(c,ip,iim1)+cs2*accel(c,ip,ii)+
+            cs3*accel(c,ip,iip1)+cs4*accel(c,ip,iip2);
       }
     }
     for (int ip = 1; ip <= nb * NGLLSQUARE; ++ip) {
@@ -354,7 +347,7 @@ int main(int argc, char** argv) {
 
     // time
     if (myrank == 0) {
-      const Real time_t = (it_tmp - 1) * deltat - tt0;
+      const Real time_t = (it_tmp - 1) * deltat + tt0;
       const Real zdisp =
           cs1 * displ(3, 1, iim1) + cs2 * displ(3, 1, ii) +
           cs3 * displ(3, 1, iip1) + cs4 * displ(3, 1, iip2);

@@ -122,8 +122,21 @@ extern Real phi_FK, theta_FK;
 // model
 extern std::vector<Real> alpha_FK, beta_FK, rho_FK, mu_FK, h_FK;
 
+// Optional intrinsic attenuation; empty quality-factor arrays mean lossless.
+// Kjartansson constant Q is the default; finite-SLS spectra remain selectable.
+// SLS frequencies are angular (rad/s); tau arrays are positive Q=1 fits.
+struct Attenuation {
+  std::string model = "kjartansson";
+  std::vector<double> qkappa, qmu, w_solid, tau_solid, w_fluid, tau_fluid;
+  double freq_ref = 1., fmin = .01, fmax = 1.;
+  void set_model(std::string name);
+  void validate(int layers) const;
+  Cplx response(Cplx om, double q, bool compliance) const;
+};
+extern Attenuation attenuation;
+
 // FK output fields
-extern FArray3 displ_FK, Tract_FK, pressure_FK;
+extern FArray3 displ_FK, Tract_FK, pressure_FK, accel_FK;
 
 // complex-frequency damping (sigma0) state
 extern Real sigma0_bak;

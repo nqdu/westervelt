@@ -13,6 +13,7 @@
 #include <fk_coupling/fk_model.hpp>
 #include <fk_coupling/fk_utils.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -60,9 +61,19 @@ PYBIND11_MODULE(libfk, m) {
          const BoolArray& is_point_el, const I32Array& point_loc, int incident,
          double phi_deg, double theta_deg, double x0, double y0, double z0, double t0,
          double dt, int nstep, double freq_max, double freq_sampling, double time_window,
-         double amplitude, double z_ref, bool disp) {
+         double amplitude, double z_ref, bool disp, const py::dict& att, bool derivatives) -> py::tuple {
         using namespace fk;
 
+        if (x.ndim() != 1 || y.ndim() != 1 || z.ndim() != 1 || is_point_el.ndim() != 1)
+          throw std::invalid_argument("fk_core: point arrays must be one dimensional");
+        if (!(std::isfinite(dt) && dt > 0. && nstep > 1 &&
+              std::isfinite(freq_max) && freq_max > 0. &&
+              std::isfinite(freq_sampling) && freq_sampling > 0. &&
+              std::isfinite(time_window) && time_window > 0. &&
+              std::isfinite(t0) && std::isfinite(theta_deg) && std::abs(theta_deg) < 90.))
+          throw std::invalid_argument("fk_core: invalid time/frequency sampling or takeoff angle");
+        if (incident != 1 && incident != 2)
+          throw std::invalid_argument("fk_core: incident must be P (1) or SV (2)");
         const int npt = static_cast<int>(x.request().shape[0]);
         if (y.request().shape[0] != npt || z.request().shape[0] != npt)
           throw std::runtime_error("fk_core: x, y, z must have the same length");
@@ -83,8 +94,35 @@ PYBIND11_MODULE(libfk, m) {
         if (beta_FK.size() != alpha_FK.size() || rho_FK.size() != alpha_FK.size() ||
             h_FK.size() != alpha_FK.size())
           throw std::runtime_error("fk_core: rho, vp, vs, h must have the same length");
+        if (nlayer == 0 || beta_FK.back() <= 0.)
+          throw std::invalid_argument("fk_core: the incident half-space must be solid");
+        for (int j = 0; j < nlayer; ++j) {
+          if (!(std::isfinite(alpha_FK[j]) && alpha_FK[j] > 0. &&
+                std::isfinite(beta_FK[j]) && beta_FK[j] >= 0. &&
+                std::isfinite(rho_FK[j]) && rho_FK[j] > 0. &&
+                std::isfinite(h_FK[j]) && h_FK[j] >= 0. &&
+                alpha_FK[j]*alpha_FK[j] > 4./3.*beta_FK[j]*beta_FK[j]))
+            throw std::invalid_argument("fk_core: invalid layer density, velocity or thickness");
+        }
         mu_FK.assign(nlayer, 0.0f);
         for (int i = 0; i < nlayer; ++i) mu_FK[i] = rho_FK[i] * beta_FK[i] * beta_FK[i];
+
+        // Reset module state on every call, including lossless calls.
+        attenuation = Attenuation{};
+        if(att.contains("model")) attenuation.set_model(py::cast<std::string>(att["model"]));
+        auto read_vector = [&](const char* key, std::vector<double>& target) {
+          if(att.contains(key)) target=py::cast<std::vector<double>>(att[key]);
+        };
+        read_vector("qkappa",attenuation.qkappa); read_vector("qmu",attenuation.qmu);
+        read_vector("w_solid",attenuation.w_solid); read_vector("tau_solid",attenuation.tau_solid);
+        read_vector("w_fluid",attenuation.w_fluid); read_vector("tau_fluid",attenuation.tau_fluid);
+        if(att.contains("freq_ref")) attenuation.freq_ref=py::cast<double>(att["freq_ref"]);
+        if(att.contains("freq_range")) {
+          auto band=py::cast<std::vector<double>>(att["freq_range"]);
+          if(band.size()!=2) throw std::invalid_argument("freq_range needs two entries");
+          attenuation.fmin=band[0]; attenuation.fmax=band[1];
+        }
+        attenuation.validate(nlayer);
 
         // source parameters (as in ReadFKModelInput + compute_fk_receiver)
         type_kpsv_fk = incident; // 1 == P-wave, 2 == SV-wave
@@ -125,8 +163,8 @@ PYBIND11_MODULE(libfk, m) {
         if (NP_RESAMP > 10000) fk_stop("Invalid FK setting: NP_RESAMP too large");
 
         // geometry
-        const int klo = -NP_RESAMP;
-        const int khi = NF_FOR_STORING + NP_RESAMP;
+        const int klo = -std::max(NP_RESAMP, 2);
+        const int khi = NF_FOR_STORING + std::max(NP_RESAMP, 2);
         displ_FK.resize(3, npt, klo, khi);
         Tract_FK.resize(3, npt, klo, khi);
         pressure_FK.resize(1, npt, klo, khi);
@@ -227,6 +265,7 @@ PYBIND11_MODULE(libfk, m) {
         // coefficients computed by FK); internal storage is (C, npt, nstep)
         const int ncomp = 3;
         std::vector<float> out_d(static_cast<std::size_t>(ncomp) * npt * NSTEP, 0.0f);
+        std::vector<float> out_a(static_cast<std::size_t>(ncomp) * npt * NSTEP, 0.0f);
         std::vector<float> out_t(static_cast<std::size_t>(ncomp) * npt * NSTEP, 0.0f);
         std::vector<float> out_p(static_cast<std::size_t>(npt) * NSTEP, 0.0f);
 
@@ -246,6 +285,9 @@ PYBIND11_MODULE(libfk, m) {
               out_d[(c - 1) * npt * NSTEP + base] =
                   cs1 * displ_FK(c, ip, iim1) + cs2 * displ_FK(c, ip, ii) +
                   cs3 * displ_FK(c, ip, iip1) + cs4 * displ_FK(c, ip, iip2);
+              out_a[(c - 1) * npt * NSTEP + base] =
+                  cs1 * accel_FK(c, ip, iim1) + cs2 * accel_FK(c, ip, ii) +
+                  cs3 * accel_FK(c, ip, iip1) + cs4 * accel_FK(c, ip, iip2);
               out_t[(c - 1) * npt * NSTEP + base] =
                   cs1 * Tract_FK(c, ip, iim1) + cs2 * Tract_FK(c, ip, ii) +
                   cs3 * Tract_FK(c, ip, iip1) + cs4 * Tract_FK(c, ip, iip2);
@@ -265,6 +307,11 @@ PYBIND11_MODULE(libfk, m) {
         transpose_to_3d(traction, out_t, nstep, npt, 3);
         transpose_to_3d(pressure, out_p, nstep, npt, 1);
 
+        if (derivatives) {
+          py::array_t<float> acceleration(shape3);
+          transpose_to_3d(acceleration, out_a, nstep, npt, 3);
+          return py::make_tuple(displ, traction, pressure, sigma0_bak, acceleration);
+        }
         return py::make_tuple(displ, traction, pressure, sigma0_bak);
       },
       py::arg("x"), py::arg("y"), py::arg("z"), py::arg("norm"), py::arg("rho"),
@@ -272,5 +319,5 @@ PYBIND11_MODULE(libfk, m) {
       py::arg("point_loc") = I32Array(0), py::arg("incident"), py::arg("phi_deg"),
       py::arg("theta_deg"), py::arg("x0"), py::arg("y0"), py::arg("z0"), py::arg("t0"),
       py::arg("dt"), py::arg("nstep"), py::arg("freq_max"), py::arg("freq_sampling"),
-      py::arg("time_window"), py::arg("amplitude"), py::arg("z_ref"), py::arg("disp"));
+      py::arg("time_window"), py::arg("amplitude"), py::arg("z_ref"), py::arg("disp"), py::arg("attenuation") = py::dict(), py::arg("derivatives") = false);
 }
