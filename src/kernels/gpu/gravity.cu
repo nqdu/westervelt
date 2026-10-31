@@ -798,7 +798,7 @@ __global__ void aux_fluid_gravity_force_kernel(
     const Real qg = qx*g0 + qy*g1 + qz*g2;
 
     const Real gv[NDIM] = {g0, g1, g2};
-    const Real qv[NDIM] = {qx, qy, qz};
+    Real qv[NDIM] = {qx, qy, qz};
     Real Gam[NDIM][NDIM];
     for(int a = 0; a < NDIM; ++a)
         for(int b = 0; b < NDIM; ++b)
@@ -811,15 +811,19 @@ __global__ void aux_fluid_gravity_force_kernel(
 
     if(q >= NGLLEM) return;
     const bool shared_node = on_edge(i,j,k);
-    accum(&force(adof,0), -fx, shared_node);
-    accum(&force(adof,1), -fy, shared_node);
-    accum(&force(adof,2), -fz, shared_node);
-
+    // qv is no longer needed after forming Gamma; reuse it to combine
+    // the force terms before scattering once per component.
+    qv[0] = -fx;
+    qv[1] = -fy;
+    qv[2] = -fz;
     const Real r = rho(ielem, q);
     for(int c = 0; c < NDIM; ++c) {
         const Real qH = qx*H(ielem,0,c,q) + qy*H(ielem,1,c,q) + qz*H(ielem,2,c,q);
-        accum(&force(adof,c), Jw * (qH - r * grad_phi(ielem,c,q)), shared_node);
+        qv[c] += Jw * (qH - r * grad_phi(ielem,c,q));
     }
+
+    for(int c = 0; c < NDIM; ++c)
+        accum(&force(adof,c), qv[c], shared_node);
 }
 
 /** @brief Eq. 95 u-half of the fluid scalar equation: -div(rho^-1 w) */
@@ -1239,7 +1243,7 @@ __global__ void gravity_force_fluid_u_kernel(
     const Real qg = qx*g0 + qy*g1 + qz*g2;
 
     const Real gv[NDIM] = {g0, g1, g2};
-    const Real qv[NDIM] = {qx, qy, qz};
+    Real qv[NDIM] = {qx, qy, qz};
     Real Gam[NDIM][NDIM];
     for(int a = 0; a < NDIM; ++a)
         for(int b = 0; b < NDIM; ++b)
@@ -1252,14 +1256,18 @@ __global__ void gravity_force_fluid_u_kernel(
 
     if(q >= NGLLEM) return;
     const bool shared_node = on_edge(i,j,k);
-    accum(&force(inode,0), -fx, shared_node);
-    accum(&force(inode,1), -fy, shared_node);
-    accum(&force(inode,2), -fz, shared_node);
-
+    // qv is no longer needed after forming Gamma; reuse it to combine
+    // the force terms before scattering once per component.
+    qv[0] = -fx;
+    qv[1] = -fy;
+    qv[2] = -fz;
     for(int c = 0; c < NDIM; ++c) {
         const Real qH = qx*H(ielem,0,c,q) + qy*H(ielem,1,c,q) + qz*H(ielem,2,c,q);
-        accum(&force(inode,c), Jw * (qH - r * grad_phi(ielem,c,q)), shared_node);
+        qv[c] += Jw * (qH - r * grad_phi(ielem,c,q));
     }
+
+    for(int c = 0; c < NDIM; ++c)
+        accum(&force(inode,c), qv[c], shared_node);
 }
 
 /** @brief -2 w J (Omega x v), pointwise on the element's GLL nodes */

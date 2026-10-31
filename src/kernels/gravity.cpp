@@ -997,21 +997,24 @@ void add_gravity_force_fluid_u(
             }
         }
 
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int inode = conn(ispec, q);
-            const Real Jw = Jd[q] * wgll3d[q];
-            const Real r = rho(ielem, q);
-
-            force(inode,0) -= sh_force[0][q];
-            force(inode,1) -= sh_force[1][q];
-            force(inode,2) -= sh_force[2][q];
-
-            for(int i = 0; i < NDIM; ++i) {
+        // Combine the negative weak divergence and volume terms locally.
+        for(int i = 0; i < NDIM; ++i) {
+            for(int q = 0; q < NGLLEM; ++q) {
+                const Real Jw = Jd[q] * wgll3d[q];
+                const Real r = rho(ielem, q);
                 const Real qH = qx[q]*H(ielem, 0, i, q)
                               + qy[q]*H(ielem, 1, i, q)
                               + qz[q]*H(ielem, 2, i, q);
-                force(inode,i) += Jw * (qH - r * grad_phi(ielem, i, q));
+                sh_force[i][q] = -sh_force[i][q]
+                              + Jw * (qH - r * grad_phi(ielem, i, q));
             }
+        }
+
+        for(int q = 0; q < NGLLEM; ++q) {
+            const int inode = conn(ispec, q);
+            force(inode,0) += sh_force[0][q];
+            force(inode,1) += sh_force[1][q];
+            force(inode,2) += sh_force[2][q];
         }
     }
 }
@@ -1119,21 +1122,24 @@ void add_aux_fluid_gravity_force(
             }
         }
 
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int adof = ac_conn(ispec, q);
-            const Real Jw = Jd[q] * wgll3d[q];
-            const Real r = rho(ielem, q);
-
-            force(adof,0) -= sh_force[0][q];
-            force(adof,1) -= sh_force[1][q];
-            force(adof,2) -= sh_force[2][q];
-
-            for(int i = 0; i < NDIM; ++i) {
+        // Combine the negative weak divergence and volume terms locally.
+        for(int i = 0; i < NDIM; ++i) {
+            for(int q = 0; q < NGLLEM; ++q) {
+                const Real Jw = Jd[q] * wgll3d[q];
+                const Real r = rho(ielem, q);
                 const Real qH = qx[q]*H(ielem, 0, i, q)
                               + qy[q]*H(ielem, 1, i, q)
                               + qz[q]*H(ielem, 2, i, q);
-                force(adof,i) += Jw * (qH - r * grad_phi(ielem, i, q));
+                sh_force[i][q] = -sh_force[i][q]
+                              + Jw * (qH - r * grad_phi(ielem, i, q));
             }
+        }
+
+        for(int q = 0; q < NGLLEM; ++q) {
+            const int adof = ac_conn(ispec, q);
+            force(adof,0) += sh_force[0][q];
+            force(adof,1) += sh_force[1][q];
+            force(adof,2) += sh_force[2][q];
         }
     }
 }
