@@ -97,3 +97,5 @@ benchmarks/**/OUTPUT_FILES/
 
 # compute-sanitizer captures from benchmarks/slurm_tasi_blocks_gpu.sh
 sanitizer_*.log
+
+paper/

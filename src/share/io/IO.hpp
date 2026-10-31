@@ -29,6 +29,7 @@ inline const std::string EXTERNAL_MESH_DIR = "./MESH/";
 
 // database filenames
 inline const std::string DATABASE_FILE = OUTPUT_DIR + "/database.h5";
+inline const std::string KERNEL_FILE = OUTPUT_DIR + "/frechet.h5";
 inline const std::string MESH_FILE = OUTPUT_DIR + "/mesh.h5";
 
 // boundary condition filenames

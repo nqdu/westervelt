@@ -55,6 +55,22 @@
             "cStandard": "gnu11",
             "cppStandard": "gnu++17",
             "intelliSenseMode": "macos-gcc-arm64"
+        },
+
+        {
+            "name": "home",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "/usr/include/x86_64-linux-gnu/openmpi",
+                "/home/nqdu/software/hdf5/serial/include"
+            ],
+            "defines": ["WSEM_USE_GPU=1"],
+            //"compilerPath": "/usr/local/cuda/bin/nvcc",
+            "compilerPath": "/usr/bin/g++",
+            //"compilerPath": "/scinet/niagara/software/2019b/opt/base/gcc/8.3.0/bin/gcc",
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++17",
+            "intelliSenseMode": "linux-gcc-x64"
         }
     ],
     "version": 4

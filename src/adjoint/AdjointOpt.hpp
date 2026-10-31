@@ -22,6 +22,20 @@ struct AdjointOpt
         const MaterialDatabase *matdb_in,
         const SolverConfig &param_in
     );
+
+    void compute_base_kernels(); 
+
+    void compute_additional_kernels();
+
+private:
+    const Mesh *mesh_;
+    const MaterialDatabase *matdb_;
+    const SolverConfig &param_;
+
+    // kernel database is a copy of matdb_
+    MaterialDatabase kernel_db_;
+
+    void create_new_db_();
 };
 
 } // namespace WaveSem3D
