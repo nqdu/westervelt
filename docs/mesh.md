@@ -209,6 +209,35 @@ gives CPML damping (frequency-dependent, needs `PhysicsHalo`-consistent
 per-material `vpmax`, see `docs/CPML.pdf`); Sponge gives simple exponential
 damping with no memory variables.
 
+The PML frequency shift is configured by `materials.pml.f0` in
+`DATA/config.yaml`, independently of `materials.sponge.f0`. After frequency
+rescaling, the PML uses `alpha_max = pi * f0` and decreases the shift toward
+the outer boundary. Regenerate the material database with `xgen_database`
+after changing this parameter; editing the solver configuration alone does
+not update the stored PML coefficients.
+
+#### PML compatibility at coupling surfaces
+
+With PML enabled, **both elements adjacent to every coupling face must have
+the same PML membership**: either both are PML elements or both are outside
+PML. This requirement applies to all coupling surfaces, including
+acoustic–elastic and acoustic–poroelastic interfaces, in both internally
+generated and externally supplied meshes. It does not require the two
+materials to have identical properties or PML coefficients.
+
+Extend material interfaces consistently through the absorbing layer. For
+example, a water–solid interface may continue through a lateral PML with both
+adjacent elements marked PML. A PML entrance coinciding with that interface,
+with only the water or only the solid element marked PML, is unsupported.
+Adjust the absorbing-layer thickness or the interface layout to avoid such
+faces; for external meshes, also check the absorbing-element assignments.
+
+`MeshParams::get_coupling_surfaces()` in
+`src/generate_mesh/get_discon.cpp` checks this condition during `xmesh3D` and
+aborts on a violation, reporting the material types, MPI rank, discontinuity
+index, global element IDs, and each element's PML membership. This check
+applies only to PML, not Sponge or disabled absorbing layers.
+
 ### Discontinuities and free surface (internal mode only)
 
 The mesh generator automatically tags the outward faces of the outermost layer
@@ -365,6 +394,9 @@ ielem flag_xmin flag_xmax flag_ymin flag_ymax flag_zmin flag_zmax
 element index and, per side, a nonzero flag if that element abuts the absorbing
 layer on that side (an element can have several flags set, e.g. a corner
 element). Elements not listed are left non-absorbing.
+
+For PML, these assignments must satisfy the
+[coupling-surface compatibility requirement](#pml-compatibility-at-coupling-surfaces).
 
 ### `external_boundary_groups.dat` and the boundary surface files (optional)
 

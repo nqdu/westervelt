@@ -6,6 +6,7 @@
 #include "mesh/mesh_utils.hpp"
 #include "constants.hpp"
 
+#include <cstdio>
 #include <fmt/format.h>
 #include <yaml-cpp/yaml.h>
 
@@ -123,6 +124,21 @@ get_coupling_surfaces(Mesh &mesh) const
         if(itype1 > itype2) {
             std::swap(itype1,itype2);
             std::swap(ielem1,ielem2);
+        }
+        // Require every coupling surface to extend consistently through PML:
+        // both adjacent elements must have the same absorbing-layer membership.
+        if(mesh.ENABLE_PML &&
+           bool(is_abs[ielem1]) != bool(is_abs[ielem2])) {
+            fmt::print(stderr,
+                "Invalid {}-{} PML coupling interface on rank {}: discontinuity {}, "
+                "global element {} (PML={}), global element {} (PML={}). "
+                "Both adjacent elements must be in PML or both outside PML; "
+                "extend the material interface consistently through the absorbing layer.\n",
+                phy_names[itype1], phy_names[itype2], myrank, i,
+                ielem1, bool(is_abs[ielem1]),
+                ielem2, bool(is_abs[ielem2]));
+            std::fflush(stderr);
+            mpi::abort();
         }
         int idx = itype1 * nphys - itype1 * (itype1 - 1) / 2 + (itype2 - itype1);
         coupl_elms[idx].push_back(std::make_tuple(ielem1,ielem2));
