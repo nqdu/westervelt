@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNEL_UTILS_HPP
-#define _WAVESEM_KERNEL_UTILS_HPP
+#ifndef _WSEM_KERNEL_UTILS_HPP
+#define _WSEM_KERNEL_UTILS_HPP
 
 #include "numerical.hpp"
 #include "tensor.hpp"

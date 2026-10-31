@@ -6,7 +6,7 @@ namespace WaveSem3D
 namespace kernels
 {
 // Device counterparts of the routines below; the real kernels live in gpu/sources.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 
@@ -17,7 +17,7 @@ void add_forward_source_gpu(View<Real,2> field,
                         View<const Real,3> evts_terms,
                         View<const Real,3> stf_func,
                         Real t, Real t0, Real dt, int nt)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -32,7 +32,7 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
                         View<const Real,2> scale_kappa,
                         View<const Real,3> Dfactor_k,
                         Real t, Real t0, Real dt, int nt)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -44,7 +44,7 @@ void add_adjoint_source_gpu(View<Real,2> field,
                         View<const Real,2> recv_terms,
                         View<const Real,3> stf_adj,
                         Real t, Real t0, Real dt, int nt)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;

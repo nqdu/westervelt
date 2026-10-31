@@ -1,0 +1,7 @@
+# SOURCE INPUT FILES
+#
+# No point source. This run is driven entirely by the prescribed free surface:
+# the typhoon pressure enters as "dirichlet_pressure" on the sea surface and
+# "neumann_traction" on the land, both written by wind_field/make_bc_fields.py.
+# SeisOBS handles nevts == 0 (it sets t0 = 0 rather than +inf).
+0   # no. of source

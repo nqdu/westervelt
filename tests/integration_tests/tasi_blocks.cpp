@@ -10,6 +10,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/gpu/gpu.hpp"
 #include "share/mpi/mpi.hpp"
+#include "MemoryPool.hpp"
 
 #include <gtest/gtest.h>
 
@@ -65,6 +66,9 @@ struct OneElementMesh {
 
         mesh.ndof    = NGLLEM;
         mesh.nelmnts = 1;
+        // Mesh::to_device() copies is_inf_elem, so it has to be sized even
+        // though nothing here uses infinite elements
+        mesh.is_inf_elem.assign(1, 0);
         mesh.conn      = View<int,2>(conn_v.data(), 1, NGLLEM);
         mesh.jacodet   = View<Real,2>(jacodet_v.data(), 1, NGLLEM);
         mesh.jacomat   = View<Real,4>(jacomat_v.data(), 1, NDIM, NDIM, NGLLEM);
@@ -355,3 +359,123 @@ int main(int argc, char** argv) {
     mpi::finalize();
     return rc;
 }
+
+
+#ifdef WSEM_USE_GPU
+// ---------------------------------------------------------------------------
+//  the same blocks, on the device
+// ---------------------------------------------------------------------------
+// Everything above runs with GPU_MODE false, so the device mirrors alias the
+// host arrays and not one line of the CUDA path is exercised. That is the gap
+// these cases close, and it is the gap that let a run of xtasi --gpu_mode get
+// all the way to the time loop before dying: the blocks are what
+// BlockJacobiPrec applies CG to, so a device-only defect here is invisible
+// until the whole solver runs.
+//
+// Each case builds the SAME one-element problem twice -- once on the host for
+// the reference, once with real device mirrors -- and compares.
+namespace {
+
+struct GpuModeGuard {
+    bool saved;
+    GpuModeGuard() : saved(gpu::GPU_MODE) {}
+    ~GpuModeGuard() { gpu::GPU_MODE = saved; }
+};
+
+// gpu::initialize() is not idempotent (it creates a fresh copy stream each call
+// and leaks the handle), so do the real setup once and then only flip the flag.
+void ensure_gpu_initialized()
+{
+    static bool done = false;
+    if(!done) { gpu::initialize(true); libgll::to_device(); done = true; }
+    else      { gpu::GPU_MODE = true; }
+}
+
+bool gpu_available() { return gpu::device_count() > 0; }
+
+constexpr Real kGpuTol = 1e-4;   // float build, atomics, a different summation order
+
+} // namespace
+
+TEST(TASIBlocksGpu, ElasticBlockAdotxAndCgMatchHost)
+{
+    if(!gpu_available()) GTEST_SKIP() << "no CUDA-capable device available";
+
+    libgll::initialize();
+    const int64_t n = (int64_t)NGLLEM * NDIM;
+    const auto u = random_vec(n, 31);
+    std::vector<Real> rmass_h(NGLLEM * NDIM, 1.7);
+
+    // ---- host reference -----------------------------------------------------
+    std::vector<Real> Au_host(n), cg_host(n, 0);
+    int iters_host = 0;
+    {
+        OneElementMesh m;
+        auto mat = make_solid(false);
+        SpMatOpElasticBlock A(&m.mesh, mat.get(),
+                              View<const int,2>(m.conn_v.data(), 1, NGLLEM),
+                              View<const Real,2>(rmass_h.data(), NGLLEM, NDIM),
+                              0, 0, 1, kA0, nullptr);
+        A.Adotx(View<const Real,1>(u.data(), n), View<Real,1>(Au_host.data(), n));
+        // CG on the block is exactly what BlockJacobiPrec::apply does
+        iters_host = A.cg(View<const Real,1>(u.data(), n),
+                          View<Real,1>(cg_host.data(), n), 1e-6, 200);
+    }
+
+    // ---- device -------------------------------------------------------------
+    GpuModeGuard guard;
+    ensure_gpu_initialized();
+
+    OneElementMesh m;
+    m.mesh.to_device();              // real padded device mirrors this time
+    auto mat = make_solid(false);    // to_device() inside now allocates on device
+
+    MemoryPool pool;
+    auto d_rmass = pool.addDevice<Real>("blk/rmass", NGLLEM, NDIM);
+    auto d_u     = pool.addDevice<Real>("blk/u", n);
+    auto d_y     = pool.addDevice<Real>("blk/y", n);
+    auto d_cg    = pool.addDevice<Real>("blk/cg", n);
+    detail::deep_copy(d_rmass, View<const Real,2>(rmass_h.data(), NGLLEM, NDIM));
+    detail::deep_copy(d_u, View<const Real,1>(u.data(), n));
+    detail::fill(d_y, Real(0));
+    detail::fill(d_cg, Real(0));
+
+    SpMatOpElasticBlock A(&m.mesh, mat.get(),
+                          m.mesh.d_conn,            // padded device connectivity
+                          View<const Real,2>(d_rmass.data_handle(), NGLLEM, NDIM),
+                          0, 0, 1, kA0, nullptr);
+
+    A.Adotx(View<const Real,1>(d_u.data_handle(), n), d_y);
+    gpu::sync_compute_stream();
+
+    std::vector<Real> Au_gpu(n);
+    detail::deep_copy(View<Real,1>(Au_gpu.data(), n),
+                      View<const Real,1>(d_y.data_handle(), n));
+
+    Real peak = 0;
+    for(Real v : Au_host) peak = std::max(peak, std::abs(v));
+    EXPECT_GT(peak, 1e-3) << "the host operator produced nothing to compare";
+    for(int64_t i = 0; i < n; ++i) {
+        EXPECT_NEAR(Au_gpu[i], Au_host[i], kGpuTol * peak) << "Adotx at " << i;
+    }
+
+    // and the CG solve on top of it -- the chain BlockJacobiPrec::apply drives
+    const int iters_gpu = A.cg(View<const Real,1>(d_u.data_handle(), n), d_cg, 1e-6, 200);
+    gpu::sync_compute_stream();
+
+    std::vector<Real> cg_gpu(n);
+    detail::deep_copy(View<Real,1>(cg_gpu.data(), n),
+                      View<const Real,1>(d_cg.data_handle(), n));
+
+    EXPECT_GT(iters_host, 0) << "the host CG did no work";
+    EXPECT_LE(std::abs(iters_gpu - iters_host), 2)
+        << "host took " << iters_host << " CG iterations, device " << iters_gpu;
+
+    Real cg_peak = 0;
+    for(Real v : cg_host) cg_peak = std::max(cg_peak, std::abs(v));
+    EXPECT_GT(cg_peak, 1e-6) << "the host CG returned nothing";
+    for(int64_t i = 0; i < n; ++i) {
+        EXPECT_NEAR(cg_gpu[i], cg_host[i], kGpuTol * cg_peak) << "cg at " << i;
+    }
+}
+#endif // WSEM_USE_GPU

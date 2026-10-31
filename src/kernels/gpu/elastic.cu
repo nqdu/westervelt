@@ -33,7 +33,7 @@ __device__ __forceinline__ void update_pml_N_dev(
     const auto coef = ViewFixed<const Real,3,NDIM,NGLL3PAD>(&coef0(ie,0,0,0));
     auto gview = ViewFixed<Real,NDIM,NDIM,NGLL3PAD>(&grad_prev(ie,0,0,0));
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     auto Nview = ViewFixed<Real,NDIM,NDIM,NGLL3PAD>(&N(ie,0,0,0));
     for(int i=0;i<NDIM;++i) {
     for(int j=0;j<NDIM;++j) {
@@ -82,7 +82,7 @@ __device__ __forceinline__ void compute_N_rhs(
 {
     const auto coef = ViewFixed<const Real,NDIM,NGLL3PAD>(&coef0(ie,0,0,0));
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // dN{ij} = -beta_j N{ij} + u_{i,j}
     // beta_j = coef(ie,0,j,q)
     // N/N_rhs are shape(nspec_abs,NDIM,NDIM,N) here: the slab views must carry that
@@ -138,7 +138,7 @@ __device__ __forceinline__ void compute_pml_grad_dev(
         G[i][j] = grad0[i][j];
     }}
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     grad0[0][0] = G[0][0] * Rs[0*NGLL3PAD+q] + Ne(ie,0,0,q) * Rt[0*NGLL3PAD+q];
     grad0[0][1] = G[0][1] * Rs[1*NGLL3PAD+q] + Ne(ie,0,1,q) * Rt[1*NGLL3PAD+q];
     grad0[0][2] = G[0][2] * Rs[2*NGLL3PAD+q] + Ne(ie,0,2,q) * Rt[2*NGLL3PAD+q];

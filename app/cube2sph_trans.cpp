@@ -28,7 +28,7 @@ int main(int argc,char *argv[]){
     }
     mpi::barrier_all();
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // do nothing and exit
     if(myrank == 0){
         printf("Warning: cube2sph transformation requires curvilinear coordinates!\n");
@@ -41,7 +41,7 @@ int main(int argc,char *argv[]){
         if(myrank == 0){
             printf("Error: cube2sph transformation requires NCTRLEM = 27!\n");
             printf("Current NCTRLEM = %d, exiting ...\n",constants::NCTRLEM);
-            printf("Please recompile WaveSem3D with -DUSE_LINEAR_ELEMENT=OFF during CMake builds\n");
+            printf("Please recompile WaveSem3D with -DWSEM_USE_LINEAR_ELEMENT=OFF during CMake builds\n");
         }
         mpi::abort();
     }

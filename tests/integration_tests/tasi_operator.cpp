@@ -15,6 +15,9 @@
 #include "solver/TASI/TASI.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/mpi/mpi.hpp"
+#include "share/gpu/gpu.hpp"
+#include "MemoryPool.hpp"
+#include "kernels/utils.hpp"
 
 #include <gtest/gtest.h>
 
@@ -685,3 +688,147 @@ int main(int argc, char** argv) {
     mpi::finalize();
     return rc;
 }
+
+
+#ifdef WSEM_USE_GPU
+// ---------------------------------------------------------------------------
+//  the monolithic operator, on the device
+// ---------------------------------------------------------------------------
+// Everything above runs with GPU_MODE false. This runs the SAME coupled problem
+// -- the real coupling kernels, the real SpMatOpTASI assembly, BlockJacobiPrec
+// and gmres_preconditioned -- with every array in device memory, and compares
+// the solution.
+//
+// That combination is nearly the whole of what xtasi --gpu_mode does per step,
+// and it is the part that was never executed on a device: the only pieces left
+// out are TASISolver's own RHS assembly and the real diagonal blocks (those are
+// covered by integration_tasi_blocks' TASIBlocksGpu case).
+namespace {
+
+struct GpuModeGuard {
+    bool saved;
+    GpuModeGuard() : saved(gpu::GPU_MODE) {}
+    ~GpuModeGuard() { gpu::GPU_MODE = saved; }
+};
+
+// gpu::initialize() is not idempotent -- it creates a fresh copy stream per call
+// and leaks the handle -- so do the real setup once and then only flip the flag.
+void ensure_gpu_initialized()
+{
+    static bool done = false;
+    if(!done) { gpu::initialize(true); libgll::to_device(); done = true; }
+    else      { gpu::GPU_MODE = true; }
+}
+
+// DiagOp's host loop cannot run on device memory; this is the same operator with
+// the multiply done by a kernel. apply_massinv is an elementwise product, which
+// is what blocks.cpp uses it for too.
+struct DiagOpGpu : SpMatOpBase {
+    View<Real,1> d;
+    DiagOpGpu(View<Real,1> dd, int64_t n) : d(dd) {
+        nrows = ncols = n;
+        is_symmetric_ = true;
+    }
+    void Adotx(View<const Real,1> x, View<Real,1> y) const override {
+        detail::deep_copy(y, x);
+        kernels::apply_massinv(y, View<const Real,1>(d.data_handle(), nrows),
+                               gpu::GPU_MODE);
+    }
+};
+
+} // namespace
+
+TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
+{
+    if(gpu::device_count() == 0) GTEST_SKIP() << "no CUDA-capable device available";
+    libgll::initialize();
+
+    const int64_t n = (int64_t)NGLLEM * NDIM + NGLLEM + NGLLEM;
+    const auto b = random_vec(n, 88);
+
+    // ---- host reference, GPU_MODE still false -------------------------------
+    std::vector<Real> x_host(n, 0);
+    {
+        Problem p(true);
+        SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+        ASSERT_EQ(A.ncols, n);
+        BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
+        gmres_preconditioned(A, M, View<const Real,1>(b.data(), n),
+                             View<Real,1>(x_host.data(), n), 1e-5, 3000, 50);
+    }
+
+    // ---- device ------------------------------------------------------------
+    GpuModeGuard guard;
+    ensure_gpu_initialized();
+
+    Problem p(true);          // its CouplingFaces::to_device() now really copies
+    MemoryPool pool;
+    using gpu::NGLL3PAD;
+
+    // element-shaped arrays are PADDED on the device and copied with deep_copy2D;
+    // see the note in tests/unit_tests/thermoelastic.cpp
+    auto d_conn    = pool.addDevice<int>("op/conn", 1, NGLL3PAD);
+    auto d_jacodet = pool.addDevice<Real>("op/jacodet", 1, NGLL3PAD);
+    auto d_jacomat = pool.addDevice<Real>("op/jacomat", 1, NDIM, NDIM, NGLL3PAD);
+    auto d_alpha   = pool.addDevice<Real>("op/alpha", 1, NGLL3PAD);
+    auto d_kappa_s = pool.addDevice<Real>("op/kappa_s", 1, NGLL3PAD);
+    auto d_kappa_f = pool.addDevice<Real>("op/kappa_f", 1, NGLL3PAD);
+    auto d_rho_f   = pool.addDevice<Real>("op/rho_f", 1, NGLL3PAD);
+    detail::deep_copy2D(d_conn,    View<const int,2>(p.g.conn_v.data(), 1, NGLLEM));
+    detail::deep_copy2D(d_jacodet, View<const Real,2>(p.g.jacodet_v.data(), 1, NGLLEM));
+    detail::deep_copy2D(d_jacomat, View<const Real,4>(p.g.jacomat_v.data(), 1, NDIM, NDIM, NGLLEM));
+    detail::deep_copy2D(d_alpha,   View<const Real,2>(p.alpha.data(), 1, NGLLEM));
+    detail::deep_copy2D(d_kappa_s, View<const Real,2>(p.kappa_s.data(), 1, NGLLEM));
+    detail::deep_copy2D(d_kappa_f, View<const Real,2>(p.kappa_f.data(), 1, NGLLEM));
+    detail::deep_copy2D(d_rho_f,   View<const Real,2>(p.rho_f.data(), 1, NGLLEM));
+
+    // the operator reads the mesh's device mirrors
+    p.g.mesh.d_conn    = d_conn;
+    p.g.mesh.d_jacodet = d_jacodet;
+    p.g.mesh.d_jacomat = d_jacomat;
+
+    TASICouplingData d;
+    d.mesh        = &p.g.mesh;
+    d.alpha_T     = View<const Real,2>(d_alpha.data_handle(), 1, NGLL3PAD);
+    d.kappa_solid = View<const Real,2>(d_kappa_s.data_handle(), 1, NGLL3PAD);
+    d.solid_start = 0; d.solid_count = 1; d.solid_offset = 0;
+    d.kappa_fluid = View<const Real,2>(d_kappa_f.data_handle(), 1, NGLL3PAD);
+    d.rho_fluid   = View<const Real,2>(d_rho_f.data_handle(), 1, NGLL3PAD);
+    d.fluid_start = 0; d.fluid_count = 1; d.fluid_offset = 0;
+    d.conn_el = d.conn_ac = d.conn_theta = d_conn;
+
+    // diagonal blocks, with their diagonals on the device
+    const int64_t nu = (int64_t)NGLLEM * NDIM;
+    auto d_duu = pool.addDevice<Real>("op/duu", nu);
+    auto d_dxx = pool.addDevice<Real>("op/dxx", NGLLEM);
+    auto d_dtt = pool.addDevice<Real>("op/dtt", NGLLEM);
+    detail::deep_copy(d_duu, View<const Real,1>(p.Auu.d.data(), nu));
+    detail::deep_copy(d_dxx, View<const Real,1>(p.Axx.d.data(), NGLLEM));
+    detail::deep_copy(d_dtt, View<const Real,1>(p.Att.d.data(), NGLLEM));
+    DiagOpGpu Auu(d_duu, nu), Axx(d_dxx, NGLLEM), Att(d_dtt, NGLLEM);
+
+    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kA1, kT0);
+    ASSERT_EQ(A.ncols, n);
+    BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
+
+    auto d_b = pool.addDevice<Real>("op/b", n);
+    auto d_x = pool.addDevice<Real>("op/x", n);
+    detail::deep_copy(d_b, View<const Real,1>(b.data(), n));
+    detail::fill(d_x, Real(0));
+
+    gmres_preconditioned(A, M, View<const Real,1>(d_b.data_handle(), n), d_x,
+                         1e-5, 3000, 50);
+    gpu::sync_compute_stream();
+
+    std::vector<Real> x_gpu(n);
+    detail::deep_copy(View<Real,1>(x_gpu.data(), n),
+                      View<const Real,1>(d_x.data_handle(), n));
+
+    Real peak = 0;
+    for(Real v : x_host) peak = std::max(peak, std::abs(v));
+    EXPECT_GT(peak, 1e-6) << "the host solve returned nothing to compare against";
+    for(int64_t i = 0; i < n; ++i) {
+        EXPECT_NEAR(x_gpu[i], x_host[i], 1e-3 * peak) << "solution at " << i;
+    }
+}
+#endif // WSEM_USE_GPU

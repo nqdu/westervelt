@@ -41,7 +41,7 @@ echo
 
 rm -rf "$RUN"; mkdir -p "$RUN"; cd "$RUN"
 cp -r "$CASE/DATA" .
-cp "$CASE"/external_*.dat .
+cp -r "$CASE/MESH" .
 mkdir -p OUTPUT_FILES
 
 fail=0

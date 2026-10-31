@@ -1,0 +1,12 @@
+cases/
+meshes/
+logs/
+# leftovers of the dot-product investigation (profiles, pre-fix binaries)
+profile/
+bin_before_cap/
+__pycache__/
+cases_2026-10-06_build/
+cases_2026-10-11_build/
+cases_2026-10-12_build/
+# result tables of the runs: regenerate with collect.py
+results*.csv

@@ -5,7 +5,7 @@
 #include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / CUDA dispatch)
 #include "share/gpu/gpu.hpp"          // gpu::GPU_MODE
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +18,11 @@ namespace WaveSem3D
 // ============================================================================
 //  Krylov solvers built on SpMatOpBase::Adotx and SpMatOpBase::parallel_dot
 // ============================================================================
+
+SpMatOpBase::SpMatOpBase()
+    : gpu_mode_(gpu::GPU_MODE)
+{}
+
 
 void SpMatOpBase::init_workspace_()
 {
@@ -62,12 +67,12 @@ double SpMatOpBase::parallel_dot(View<const Tx,1> x, View<const Ty,1> y) const
 // Explicit instantiations, kept in step with the list in spmat_blas.cpp. cg()
 // takes <Real,Real> for the directions and <double,double> for ||r_||; the
 // mixed pairs are here so an operator may use them without another edit.
-// float/double are named literally: with USE_DOUBLE=ON, Real IS double.
+// float/double are named literally: with WSEM_USE_DOUBLE=ON, Real IS double.
 #define WSEM_INSTANTIATE_PARALLEL_DOT(TX, TY) \
     template double SpMatOpBase::parallel_dot<TX,TY>(View<const TX,1>, View<const TY,1>) const;
 
 WSEM_INSTANTIATE_PARALLEL_DOT(double, double)
-#ifndef USE_DOUBLE
+#ifndef WSEM_USE_DOUBLE
 WSEM_INSTANTIATE_PARALLEL_DOT(float,  float)
 WSEM_INSTANTIATE_PARALLEL_DOT(float,  double)
 WSEM_INSTANTIATE_PARALLEL_DOT(double, float)
@@ -112,7 +117,7 @@ int SpMatOpBase::cg(View<const Real,1> b, View<Real,1> x,
             warned = true;
             fmt::print("SpMatOpBase::cg: requested rtol {:.2e} is below what this "
                        "build's precision can deliver; using {:.2e}. Build with "
-                       "USE_DOUBLE=ON for a tighter solve.\n",
+                       "WSEM_USE_DOUBLE=ON for a tighter solve.\n",
                        (double)rtol, (double)floor_tol);
         }
         rtol = floor_tol;

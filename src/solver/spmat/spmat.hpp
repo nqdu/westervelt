@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SPMAT_H
-#define _WAVESEM_SPMAT_H
+#ifndef _WSEM_SPMAT_H
+#define _WSEM_SPMAT_H
 
 #include "numerical.hpp"
 #include "tensor.hpp"
@@ -21,7 +21,13 @@ namespace WaveSem3D {
 // on the host; the large Krylov vectors are plain host buffers, matching the
 // host-loop style used elsewhere in this file.
 struct SpMatOpBase {
-    SpMatOpBase() = default;
+    // Sets gpu_mode_ from gpu::GPU_MODE. init_workspace_() sets it too, but that
+    // runs at the start of a SOLVE, and parallel_dot() -- which dispatches on it
+    // -- is called before any solve: gmres_preconditioned() takes the norm of its
+    // residual through the operator first. An operator left at the default
+    // therefore ran the HOST dot over device pointers. Construct operators after
+    // gpu::initialize(), which every solver already does.
+    SpMatOpBase();
     virtual ~SpMatOpBase() = default;
 
     int64_t nrows, ncols;

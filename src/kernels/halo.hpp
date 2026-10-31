@@ -1,3 +1,6 @@
+#ifndef _WSEM_KERNELS_HALO_HPP
+#define _WSEM_KERNELS_HALO_HPP
+
 #include "tensor.hpp"
 #include "numerical.hpp"
 
@@ -26,3 +29,5 @@ void halo_unpack_buffer(
 
 } // namespace kernel
 } // namespace WaveSem3D
+
+#endif // _WSEM_KERNELS_HALO_HPP

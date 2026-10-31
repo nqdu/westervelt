@@ -3,7 +3,7 @@
 
 #include "share/gpu/gpu.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 #include <type_traits>
 #include <cstdlib>
 #include <cstring>

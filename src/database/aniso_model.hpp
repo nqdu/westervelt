@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MODEL_ANISO_H
-#define _WAVESEM_MODEL_ANISO_H
+#ifndef _WSEM_MODEL_ANISO_H
+#define _WSEM_MODEL_ANISO_H
 #include "numerical.hpp"
 
 namespace WaveSem3D {

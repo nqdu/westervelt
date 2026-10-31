@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MEM_VARS_H
-#define _WAVESEM_MEM_VARS_H
+#ifndef _WSEM_MEM_VARS_H
+#define _WSEM_MEM_VARS_H
 
 #include "database/database.hpp"
 

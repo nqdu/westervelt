@@ -9,8 +9,8 @@ set(CMAKE_CXX_COMPILER          ${CXX})
 
 # compiler flags
 set(CMAKE_CXX_FLAGS             ${CXXFLAGS}) 
-set(WAVESEM_DIM                 ${WAVESEM_DIM})
-set(CUDA_ARCHITECTURES              ${CUDA_ARCH})
+set(WSEM_DIM                 ${WSEM_DIM})
+set(CUDA_ARCHITECTURES              ${WSEM_CUDA_ARCH})
 
 # set default values
 macro(setDefault var val)
@@ -18,24 +18,47 @@ if(NOT DEFINED ${var})
 set(${var} ${val})
 endif()
 endmacro()
-setDefault(WAVESEM_DIM  3)
+setDefault(WSEM_DIM  3)
 setDefault(CUDA_ARCHITECTURES "native")
 
 
 # preferred installation prefix of dependencies
-option(USE_DOUBLE    "Use double precision" OFF)
-option(USE_BLAS "Use BLAS library for acceleration" OFF)
-option(USE_UNROLL "Use loop unrolls for some old CPU" ON)
-option(USE_CURVSYS "Use curvilinear system" OFF)
-option(ENABLE_GPU "Use GPU acceleration" OFF)
-option(ENABLE_GPU_AWARE "Enable CUDA-Aware MPI" OFF)
-option(BUILD_TESTING "Enable unit tests" ON)
-option(USE_LINEAR_ELEMENT "Use linear elements instead of higher-order elements" ON)
+option(WSEM_USE_DOUBLE    "Use double precision" OFF)
+option(WSEM_USE_BLAS "Use BLAS library for acceleration" OFF)
+option(WSEM_USE_UNROLL "Use loop unrolls for some old CPU" ON)
+option(WSEM_USE_CURVSYS "Use curvilinear system" OFF)
+option(WSEM_ENABLE_GPU "Use GPU acceleration" OFF)
+option(WSEM_ENABLE_GPU_AWARE "Enable CUDA-Aware MPI" OFF)
+option(WSEM_BUILD_TESTING "Enable unit tests" ON)
+option(WSEM_USE_LINEAR_ELEMENT "Use linear elements instead of higher-order elements" ON)
 
-# accept -DUSE_GPU=ON as an alias for -DENABLE_GPU=ON
-if(DEFINED USE_GPU)
-  set(ENABLE_GPU ${USE_GPU})
+# accept -DWSEM_USE_GPU=ON as an alias for -DWSEM_ENABLE_GPU=ON
+if(DEFINED WSEM_USE_GPU)
+  set(WSEM_ENABLE_GPU ${WSEM_USE_GPU})
 endif()
+
+# The options used to have no prefix. An old name would now be ignored without a
+# word -- an old build directory reconfigured, or an old command line, would
+# silently fall back to the defaults (e.g. a GPU tree rebuilt for the CPU) -- so
+# refuse it instead. In an existing build directory, drop the old cache entries
+# with  cmake -U <OLD_NAME> ... -D<NEW_NAME>=<value> .
+set(_wsem_renamed
+    USE_DOUBLE WSEM_USE_DOUBLE        USE_BLAS WSEM_USE_BLAS
+    USE_UNROLL WSEM_USE_UNROLL        USE_CURVSYS WSEM_USE_CURVSYS
+    ENABLE_GPU WSEM_ENABLE_GPU        ENABLE_GPU_AWARE WSEM_ENABLE_GPU_AWARE
+    USE_GPU WSEM_USE_GPU              USE_LINEAR_ELEMENT WSEM_USE_LINEAR_ELEMENT
+    WAVESEM_DIM WSEM_DIM              CUDA_ARCH WSEM_CUDA_ARCH)
+list(LENGTH _wsem_renamed _n)
+math(EXPR _last "${_n} - 1")
+foreach(_i RANGE 0 ${_last} 2)
+  math(EXPR _j "${_i} + 1")
+  list(GET _wsem_renamed ${_i} _old)
+  list(GET _wsem_renamed ${_j} _new)
+  if(DEFINED ${_old})
+    message(FATAL_ERROR "CMake option ${_old} was renamed to ${_new}: "
+                        "configure with -D${_new}=... (and -U ${_old} in an existing build directory)")
+  endif()
+endforeach()
 
 ################# project setup #################
 # build type 
@@ -44,13 +67,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 
-if (ENABLE_GPU)
+if (WSEM_ENABLE_GPU)
   project(WaveSem3D LANGUAGES C CXX CUDA)
   message(STATUS "Enable GPU acceleration")
-  add_definitions(-DUSE_GPU)
-  if(ENABLE_GPU_AWARE)
+  add_definitions(-DWSEM_USE_GPU)
+  if(WSEM_ENABLE_GPU_AWARE)
     message(STATUS "Enable CUDA-Aware MPI")
-    add_definitions(-DUSE_CUDA_AWARE_MPI)
+    add_definitions(-DWSEM_USE_GPU_AWARE_MPI)
   endif()
   Find_Package(CUDA REQUIRED)
   include_directories(${CUDA_INCLUDE_DIRS})
@@ -63,10 +86,10 @@ endif()
 ################# cmake setup #################
 
 # compiler 
-set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g  -DUSE_MPI")
+set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall -g")
 # Shared by default so the usual `bin/xfwd_*` paths keep working. Overridable
 # with -DEXECUTABLE_OUTPUT_PATH=... because a second build tree with different
-# settings (USE_DOUBLE, ENABLE_GPU) otherwise overwrites the first's binaries in
+# settings (WSEM_USE_DOUBLE, WSEM_ENABLE_GPU) otherwise overwrites the first's binaries in
 # place, and an incremental `make` in the first tree then sees them as newer and
 # skips relinking -- silently mixing the two configurations.
 setDefault(EXECUTABLE_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/bin)
@@ -80,29 +103,29 @@ endif()
 set(CMAKE_VERBOSE_MAKEFILE OFF)
 
 # double
-if(USE_DOUBLE)
-    add_definitions(-DUSE_DOUBLE)
+if(WSEM_USE_DOUBLE)
+    add_definitions(-DWSEM_USE_DOUBLE)
 endif()
 
 # dimension
-add_definitions(-DWAVESEM_DIM=${WAVESEM_DIM})
+add_definitions(-DWSEM_DIM=${WSEM_DIM})
 
 # use unroll on some old CPU
-if (USE_UNROLL) 
-  add_definitions(-DUSE_UNROLL)
-  message(STATUS "USE loop unrolls -DUSE_UNROLL")
+if (WSEM_USE_UNROLL) 
+  add_definitions(-DWSEM_USE_UNROLL)
+  message(STATUS "USE loop unrolls -DWSEM_USE_UNROLL")
 endif ()
 
 # use curvilinear system
-if (USE_CURVSYS) 
-  add_definitions(-DUSE_CURVSYS)
-  set(USE_LINEAR_ELEMENT OFF)
-  message(STATUS "USE curvilinear system -DUSE_CURVSYS")
+if (WSEM_USE_CURVSYS) 
+  add_definitions(-DWSEM_USE_CURVSYS)
+  set(WSEM_USE_LINEAR_ELEMENT OFF)
+  message(STATUS "USE curvilinear system -DWSEM_USE_CURVSYS")
 endif ()
 
-if ( NOT USE_LINEAR_ELEMENT)
+if ( NOT WSEM_USE_LINEAR_ELEMENT)
   add_definitions(-DWSEM_USE_QUADRATIC_ELEMENT)
-  message(STATUS "USE QUADRATIC ELEMENTS -DWAVESEM_USE_QUADRATIC_ELEMENT")
+  message(STATUS "USE QUADRATIC ELEMENTS -DWSEM_USE_QUADRATIC_ELEMENT")
 endif()
 
 ################# find packages #################
@@ -110,7 +133,7 @@ endif()
 set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/include/cmake)
 
 # BLAS
-if(USE_BLAS)
+if(WSEM_USE_BLAS)
   find_package(BLAS REQUIRED)
   include_directories(${BLAS_INCLUDE_DIRS})
 endif()
@@ -140,7 +163,7 @@ set(DEPS_SRC    ${CMAKE_SOURCE_DIR}/external)
 set(DEPS_PREFIX ${CMAKE_SOURCE_DIR}/external/install)
 file(MAKE_DIRECTORY ${DEPS_PREFIX}/include ${DEPS_PREFIX}/lib)
 
-if(BUILD_TESTING)
+if(WSEM_BUILD_TESTING)
   enable_testing()
 endif()
 
@@ -306,6 +329,6 @@ add_subdirectory(${PROJECT_SOURCE_DIR}/src/cube2sph)
 # add_subdirectory(${PROJECT_SOURCE_DIR}/src/tomography)
 add_subdirectory(${PROJECT_SOURCE_DIR}/app)
 # # add_subdirectory(${PROJECT_SOURCE_DIR}/src/adjoint)
-if(BUILD_TESTING)
+if(WSEM_BUILD_TESTING)
   add_subdirectory(${PROJECT_SOURCE_DIR}/tests)
 endif()

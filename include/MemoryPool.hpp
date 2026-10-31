@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MEMORYPOOL_H
-#define _WAVESEM_MEMORYPOOL_H
+#ifndef _WSEM_MEMORYPOOL_H
+#define _WSEM_MEMORYPOOL_H
 
 #include <cstddef>
 #include <memory>
@@ -204,4 +204,4 @@ private:
 
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_MEMORYPOOL_H
+#endif // _WSEM_MEMORYPOOL_H

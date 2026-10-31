@@ -26,7 +26,7 @@ __host__ __device__ constexpr int voigt(int a, int b) { return (a == b) ? a : (6
  * @brief Advance this element's PML memory tensor one step (weighted analytical
  *        recurrence Me = c0*Me + c1*rhs_prev + c2*rhs) and add its contribution to
  *        the force. Shared by both coordinate systems: only the time-coef index and
- *        the force-reduction axis differ, gated on USE_CURVSYS. rhs_prev is the
+ *        the force-reduction axis differ, gated on WSEM_USE_CURVSYS. rhs_prev is the
  *        single persistent previous-RHS buffer; Me the weighted memory tensor. Uses
  *        static-extent views of this element's slabs (compile-time strides, no
  *        dynamic-View metadata in registers).
@@ -42,7 +42,7 @@ __device__ __forceinline__ void update_pml_M_and_force_dev(
     auto Me   = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&Me0(ie, 0, 0, 0));
     auto rhsp = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&rhs_prev0(ie, 0, 0, 0));
     auto coef = ViewFixed<const Real, 3, NDIM, NGLL3PAD>(&coef0(ie, 0, 0, 0));
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // Cartesian: time-coef indexed by tensor column (coef(.,jj,q)); force is the
     // row-sum of the memory tensor.
     #pragma unroll
@@ -115,7 +115,7 @@ __device__ __forceinline__ void  update_M_rhs_and_force(
     auto Me   = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&Me0(ie, 0, 0, 0));
     auto rhsp = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&rhs_prev0(ie, 0, 0, 0));
     auto coef = ViewFixed<const Real, NDIM, NGLL3PAD>(&coef0(ie, 0, 0, 0));
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // Cartesian: time-coef indexed by tensor column (coef(.,jj,q)); force is the
     // row-sum of the memory tensor.
     // rhsp(ii,jj,q) = - coef(jj,q)* Me(ii,jj,q) + rhs[ii][jj]
@@ -156,9 +156,9 @@ __device__ __forceinline__ void  update_M_rhs_and_force(
  * @brief Assemble the elastic PML internal force. One CUDA block per element;
  *        blockDim.x == gpu::NGLL3PAD with thread q owning GLL point q throughout.
  *
- * Two implementations, selected at compile time by USE_CURVSYS (only one is ever
+ * Two implementations, selected at compile time by WSEM_USE_CURVSYS (only one is ever
  * built), sharing the M-update helper + force scatter tail:
- *   - Cartesian (#ifndef USE_CURVSYS): the original per-output-row contraction —
+ *   - Cartesian (#ifndef WSEM_USE_CURVSYS): the original per-output-row contraction —
  *     stage sigma_ab*weight*jacomat(ic,b) into sh_u, differentiate to grad[a][b],
  *     then contract the NDIM-component Rtrans/Rsum. Simpler / lighter here.
  *   - curvilinear (#else): the reorganized ("V2") contraction — differentiate the 6
@@ -192,7 +192,7 @@ compute_pml_force_el_kernel(
     // Shared layout is common bar one number: the operand-staging buffer at the front,
     // NSLAB slabs of width NGLL3PAD, followed by the hprime transpose. NSLAB is the sole
     // per-path difference (9 stress components vs 6 Voigt stresses x 3 dirs).
-#ifdef USE_CURVSYS
+#ifdef WSEM_USE_CURVSYS
     constexpr int NSLAB = 6*NDIM;
 #else
     constexpr int NSLAB = NDIM*NDIM;
@@ -228,7 +228,7 @@ compute_pml_force_el_kernel(
     const int ij = igll3 - k * NGLL2;
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
-    const Real weight = wgll_elem[q] * jacodet(ielem,q);
+    const Real weight = wgll_elem[igll3] * jacodet(ielem,q);
 
     // step 2: differentiate the weighted stress and contract Rtrans/Rsum into the two
     // outputs — Mrhs (RHS of the memory-tensor update) and fpml (volume force). How they
@@ -239,7 +239,7 @@ compute_pml_force_el_kernel(
 // static-extent view of this element's jacomat slab (compile-time strides)
     auto jm = ViewFixed<const Real, NDIM, NDIM, NGLL3PAD>(&jacomat(ielem, 0, 0, 0));
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // Cartesian: differentiate sigma_ab*weight*jacomat(ic,b) into grad[a][b], then contract
     // the NDIM-component Rtrans/Rsum (the physical derivative dir coincides with column b).
     auto sh_u = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(shmem);
@@ -428,7 +428,7 @@ void compute_pml_force_el_gpu(
     // shared = operand buffer + sh_hpT. Both layouts stay under the default 48 KiB
     // carveout (Cartesian: NDIM*NDIM slabs; curvilinear V2: 6*NDIM slabs, ~9.1 KiB),
     // so no MaxShared attribute is needed. Rtrans/Rsum are read directly from global.
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     size_t shmem_bytes = sizeof(Real) * (NDIM*NDIM*NGLL3PAD + NGLL*NGLL);
 #else
     size_t shmem_bytes = sizeof(Real) * (6*NDIM*NGLL3PAD + NGLL*NGLL);

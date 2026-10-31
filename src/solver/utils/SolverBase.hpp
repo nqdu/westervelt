@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SOLVER_BASE_H
-#define _WAVESEM_SOLVER_BASE_H
+#ifndef _WSEM_SOLVER_BASE_H
+#define _WSEM_SOLVER_BASE_H
 
 #pragma once
 

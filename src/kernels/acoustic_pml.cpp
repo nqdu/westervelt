@@ -12,7 +12,7 @@ using constants::NGLL;
 constexpr int NGLL2 = NGLL * NGLL;
 
 // Device counterparts of the routines below; the real kernels live in gpu/acoustic_pml.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 void compute_pml_force_ac_gpu(
@@ -28,7 +28,7 @@ void compute_pml_force_ac_gpu(
     View<Real,1>       force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,const bool is_rk)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -124,7 +124,7 @@ void update_M_rhs_and_force(
 /**
  * @brief compute PML force for acoustic wave equation, advancing the M memory variable
  *
- * NOTE on the M shape. Unlike pml_N, pml_M does NOT grow under USE_CURVSYS. From
+ * NOTE on the M shape. Unlike pml_N, pml_M does NOT grow under WSEM_USE_CURVSYS. From
  * CPML.pdf (3.19),
  *
  *     N_i^lambda = e^{-beta_l t} H(t) * d_i chi        (free index i, per mechanism)
@@ -133,15 +133,15 @@ void update_M_rhs_and_force(
  * M is contracted over BOTH i and k, so it is a scalar per mechanism and there are
  * NDIM mechanisms -- NDIM entries in Cartesian and curvilinear alike. N keeps a free
  * spatial index on top of the mechanism index, which is why it is NDIM in Cartesian
- * (where lambda coincides with the direction) and NDIM^2 = N_{li} under USE_CURVSYS.
+ * (where lambda coincides with the direction) and NDIM^2 = N_{li} under WSEM_USE_CURVSYS.
  * This differs from the elastic solver, where (3.11) makes M_ij a full tensor.
  *
  * @param pml_time_coef convolution coefficients, shape(nspec_pml,3,NDIM,NGLLEM) for
  *                      Newmark; shape(nspec_pml,1,NDIM,NGLLEM) holding beta_l for rk
  * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
- * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLLEM)
- * @param jacomat inverse jacobian matrix, shape(nspec_pml,NDIM,NDIM,NGLLEM)
+ * @param jacodet jacobian determinant at quadrature points, shape(nelmnts,NGLLEM), indexed by the mesh element ielem
+ * @param jacomat inverse jacobian matrix, shape(nelmnts,NDIM,NDIM,NGLLEM), indexed by ielem
  * @param conn connectivity of the mesh, shape(nspec,NGLLEM)
  * @param displ fluid displacement, shape(nspec,NDIM,NGLLEM)
  * @param pml_M M memory variable, shape(nspec_pml,NDIM,NGLLEM) -- see the note above
@@ -195,7 +195,7 @@ void compute_pml_force_ac(
     // current-step RHS scratch (per element); pml_M_rhs is now the single persistent
     // buffer, so the current RHS lives here instead of in a second global array.
     alignas(32) Real M_local[NDIM*NGLLEM];
-#ifdef USE_CURVSYS
+#ifdef WSEM_USE_CURVSYS
     alignas(32) Real BTc[NDIM][NDIM][NGLLEM];  // BTc[ic][b][q] = wj*jacomat(ic,b)
 #endif
 
@@ -218,7 +218,7 @@ void compute_pml_force_ac(
         for(int q = 0; q < NGLLEM; ++q) wj[q] = Jd[q] * wgll3D[q];
 
         // now heavest part
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
         // set grad to 0 for next step
         for(int i = 0; i < NDIM; i ++) {
             for(int q = 0; q < NGLLEM; ++q) {
@@ -230,7 +230,7 @@ void compute_pml_force_ac(
         for(int ic = 0; ic < NDIM; ic ++) {
             for(int a = 0; a < NDIM; a ++) {
                 for(int q = 0; q < NGLLEM; ++q) {
-                    sh_force[a][q] = u[a][q] * jacomat(ispec_pml,ic,a,q) * wj[q];
+                    sh_force[a][q] = u[a][q] * jacomat(ielem,ic,a,q) * wj[q];
                 }
             }
 
@@ -265,9 +265,9 @@ void compute_pml_force_ac(
             temp_f[q] = - temp_f[q];
         }
 #else
-        // BTc[ic][b][q] = wj * jacomat(ispec_pml,ic,b,q); depends on (ic,b) — not a —
+        // BTc[ic][b][q] = wj * jacomat(ielem,ic,b,q); depends on (ic,b) — not a —
         // so build it once per element instead of 3x inside the a loop.
-        const Real* __restrict Jm = &jacomat(ispec_pml, 0, 0, 0);
+        const Real* __restrict Jm = &jacomat(ielem, 0, 0, 0);
         for(int ic = 0; ic < NDIM; ++ic)
         for(int b = 0; b < NDIM; ++b) {
             const Real* __restrict jb = Jm + (ic*NDIM+b)*NGLLEM;

@@ -11,7 +11,7 @@ loop that every hot SEM kernel is built from, against raw pointers.
 ### Build
 
 ```sh
-g++ -DREALTYPEWIDTH=32 -DWAVESEM_DIM=3 \
+g++ -DREALTYPEWIDTH=32 -DWSEM_DIM=3 \
     -Iexternal/mdspan/include -Isrc -Iinclude \
     -O3 -march=native -std=gnu++17 \
     benchmarks/mdspan_overhead.cpp -o build/mdspan_overhead
@@ -20,7 +20,7 @@ g++ -DREALTYPEWIDTH=32 -DWAVESEM_DIM=3 \
 With Eigen (header-only; point `-I` at the Eigen source root and define `WITH_EIGEN`):
 
 ```sh
-g++ -DREALTYPEWIDTH=32 -DWAVESEM_DIM=3 -DWITH_EIGEN \
+g++ -DREALTYPEWIDTH=32 -DWSEM_DIM=3 -DWITH_EIGEN \
     -Iexternal/mdspan/include -Isrc -Iinclude \
     -I/home/nqdu/software/eigen-5.0.0 \
     -O3 -march=native -std=gnu++17 \
@@ -32,7 +32,7 @@ The defines/includes are the minimum the headers need:
 | flag | why |
 | --- | --- |
 | `-DREALTYPEWIDTH=32` | picks `Real = float` (must match the solver build) |
-| `-DWAVESEM_DIM=3` | selects the 3-D branch of `constants.hpp` (`NGLLEM = NGLL^3`) |
+| `-DWSEM_DIM=3` | selects the 3-D branch of `constants.hpp` (`NGLLEM = NGLL^3`) |
 | `-Iexternal/mdspan/include` | the mdspan implementation (fallback when the toolchain has no C++23 `<mdspan>`) |
 | `-Isrc -Iinclude` | `tensor.hpp`, `constants.hpp` |
 | `-DWITH_EIGEN -I<eigen-root>` | optional; adds variants E and F. Eigen is header-only and is **not** a dependency of the solver |

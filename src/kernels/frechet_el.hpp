@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_FRECHET_EL_HPP
-#define _WAVESEM_KERNELS_FRECHET_EL_HPP
+#ifndef _WSEM_KERNELS_FRECHET_EL_HPP
+#define _WSEM_KERNELS_FRECHET_EL_HPP
 
 #include "tensor.hpp"
 #include "numerical.hpp"

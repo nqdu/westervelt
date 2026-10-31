@@ -172,7 +172,7 @@ TEST(Jacobian, SpecializedMatchesGeneric)
     expect_arrays_near(deriv_generic, deriv_specialized, NDIM * NDIM);
     EXPECT_NEAR(jaco_generic, jaco_specialized, kTol);
 }
-#if WAVESEM_DIM == 3
+#if WSEM_DIM == 3
 TEST(Jacobian, InfiniteElementMapsZetaToTwoRinOverOneMinusZeta)
 {
     // A radial "pencil": the inner and outer radial skeleton planes are the same

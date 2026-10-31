@@ -1,3 +1,6 @@
+#ifndef _WSEM_KERNELS_HEAT_EQ_HPP
+#define _WSEM_KERNELS_HEAT_EQ_HPP
+
 #include "constants.hpp"
 #include "tensor.hpp"
 
@@ -23,3 +26,5 @@ void compute_forces_heat(
 
 } // namespace kernels
 } // namespace WaveSem3D
+
+#endif // _WSEM_KERNELS_HEAT_EQ_HPP

@@ -1,9 +1,9 @@
-#ifndef _WAVESEM_NUMERICAL_H
-#define _WAVESEM_NUMERICAL_H
+#ifndef _WSEM_NUMERICAL_H
+#define _WSEM_NUMERICAL_H
 
 namespace WaveSem3D {
 
-#ifdef USE_DOUBLE
+#ifdef WSEM_USE_DOUBLE
 using Real = double;
 #else
 using Real = float;

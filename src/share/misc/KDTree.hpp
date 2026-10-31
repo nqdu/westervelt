@@ -1,5 +1,5 @@
-#ifndef __WAVESEM_KDTREE_H
-#define __WAVESEM_KDTREE_H
+#ifndef _WSEM_KDTREE_H
+#define _WSEM_KDTREE_H
 
 #include <iostream>
 #include <vector>

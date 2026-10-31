@@ -1,7 +1,7 @@
 #include <metis.h>
 #include <vector>
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include "tensor.hpp"
 #include "constants.hpp"

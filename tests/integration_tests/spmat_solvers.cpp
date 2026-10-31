@@ -101,7 +101,7 @@ std::vector<Real> make_rhs(int n) {
 }
 
 // float has a ~1e-6 relative-residual floor for these problems; double reaches rtol.
-#ifdef USE_DOUBLE
+#ifdef WSEM_USE_DOUBLE
 constexpr Real kResTol = 1e-8;
 #else
 constexpr Real kResTol = 1e-4;

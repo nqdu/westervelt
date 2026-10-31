@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_CONSTANTS_H
-#define _WAVESEM_CONSTANTS_H
+#ifndef _WSEM_CONSTANTS_H
+#define _WSEM_CONSTANTS_H
 #include "numerical.hpp"
 
 // constants namespace
@@ -12,13 +12,13 @@ namespace WaveSem3D {
 namespace constants {
 
 // wavesem dim
-#ifndef WAVESEM_DIM
-#define WAVESEM_DIM 3
+#ifndef WSEM_DIM
+#define WSEM_DIM 3
 #endif
 
-#if WAVESEM_DIM == 3
+#if WSEM_DIM == 3
 constexpr int NDIM = 3;
-#elif WAVESEM_DIM == 2
+#elif WSEM_DIM == 2
 constexpr int NDIM = 2;
 #else 
 #error "Only Debug builds are supported"
@@ -37,7 +37,7 @@ constexpr int NCTRL = 2; // control points for each side of an each element
 constexpr int NCTRL = 3; // control points for each side of an each element
 #endif
 
-#if WAVESEM_DIM == 3
+#if WSEM_DIM == 3
 constexpr int NGLLX = NGLL, NGLLY = NGLL, NGLLZ = NGLL;
 constexpr int NGLLSF = NGLL * NGLL, NGLLEM = NGLLSF * NGLL;
 constexpr int NCTRLSF = NCTRL * NCTRL, NCTRLEM = NCTRLSF * NCTRL;

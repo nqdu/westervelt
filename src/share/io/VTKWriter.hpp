@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_VTKWRITER_H
-#define _WAVESEM_VTKWRITER_H
+#ifndef _WSEM_VTKWRITER_H
+#define _WSEM_VTKWRITER_H
 
 #include "constants.hpp"
 #include "tensor.hpp"

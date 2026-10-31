@@ -8,11 +8,11 @@ namespace kernels
 {
 
 // Device counterparts; the real kernels live in gpu/spmat_blas.cu. Without
-// USE_GPU these are no-op stubs so the host dispatch below can call them
+// WSEM_USE_GPU these are no-op stubs so the host dispatch below can call them
 // unconditionally. The templated ones are declared here and explicitly
 // instantiated in the .cu, so the pairings must be kept in step between the two
 // files.
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 template<typename Tx, typename Ty>
 void spmat_axpy_gpu(double, View<const Tx,1>, View<Ty,1>) {}
 
@@ -33,21 +33,21 @@ double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1>
 #endif
 
 void spmat_hadamard_gpu(View<const Real,1> x, View<const Real,1> w, View<Real,1> y)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
 void spmat_scal_gpu(Real a, View<Real,1> x)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
 #endif
 
 void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -174,7 +174,7 @@ double spmat_wdot(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1> w,
 // (double,double) for the accumulators themselves.
 //
 // float and double are named literally rather than through Real: with
-// USE_DOUBLE=ON, Real IS double, and instantiating both (Real,Real) and
+// WSEM_USE_DOUBLE=ON, Real IS double, and instantiating both (Real,Real) and
 // (double,double) would be the same specialization twice.
 // ---------------------------------------------------------------------------
 #define WSEM_INSTANTIATE_SPMAT_BLAS(TX, TY)                                       \
@@ -184,7 +184,7 @@ double spmat_wdot(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1> w,
                                       View<const Real,1>, bool);
 
 WSEM_INSTANTIATE_SPMAT_BLAS(double, double)
-#ifndef USE_DOUBLE
+#ifndef WSEM_USE_DOUBLE
 WSEM_INSTANTIATE_SPMAT_BLAS(float,  float)
 WSEM_INSTANTIATE_SPMAT_BLAS(float,  double)
 WSEM_INSTANTIATE_SPMAT_BLAS(double, float)

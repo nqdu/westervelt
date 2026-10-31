@@ -5,9 +5,9 @@ namespace WaveSem3D {
 
 namespace kernels {
 
-// gpu declare: device counterparts live in gpu/frechet_el.cu. Without USE_GPU
+// gpu declare: device counterparts live in gpu/frechet_el.cu. Without WSEM_USE_GPU
 // these are no-op stubs so the host dispatch below can call them
-// unconditionally; with USE_GPU they resolve to the real launchers.
+// unconditionally; with WSEM_USE_GPU they resolve to the real launchers.
 void compute_rho_kl_el_gpu(
     Real dt,
     View<const Real,2> b_displ,
@@ -15,7 +15,7 @@ void compute_rho_kl_el_gpu(
     View<const int,2> conn,
     View<const Real,2> xrho,
     View<Real,2> rho_kl)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -27,7 +27,7 @@ void compute_hess_kl_el_gpu(
     View<const Real,2> b_accel,
     View<const Real,2> a_accel,
     View<Real,2> hess_kl)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -41,7 +41,7 @@ void compute_noatt_kl_iso_el_gpu(
     View<const Real,2> xmu,
     View<Real,2> kappa_kl,
     View<Real,2> mu_kl)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -52,7 +52,7 @@ void compute_noatt_kl_aniso_el_gpu(
     View<const Real,3> b_eps,
     View<const Real,3> a_eps,
     View<Real,3> cij_kl)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -77,7 +77,7 @@ void compute_att_kl_iso_el_gpu(
     View<Real,2> mu_kl,
     View<Real,2> Qk_kl,
     View<Real,2> Qm_kl)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -664,7 +664,7 @@ void compute_boundary_kernels_el_gpu(
     bool ENABLE_ANISO,
     View<Real,2> bdry_kl
 )
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 ;
 #else 
 {}
@@ -806,7 +806,7 @@ void compute_boundary_kernels_coupling_gpu(
     bool ENABLE_ANISO,
     View<Real,2> bdry_kl
 )
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 ;
 #else
 {}

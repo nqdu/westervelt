@@ -1,0 +1,7 @@
+cases/
+logs/
+cases_failed_*/
+cases_invalid/
+# results of the runs: regenerate with collect.py and plot_scaling.py
+figures/
+results*.csv

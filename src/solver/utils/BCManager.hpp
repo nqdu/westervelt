@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SOLVER_BC_MANAGER_HPP
-#define _WAVESEM_SOLVER_BC_MANAGER_HPP
+#ifndef _WSEM_SOLVER_BC_MANAGER_HPP
+#define _WSEM_SOLVER_BC_MANAGER_HPP
 
 #include "mesh/Mesh.hpp"
 #include "mesh/MaterialType.hpp"

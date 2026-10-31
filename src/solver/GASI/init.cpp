@@ -5,8 +5,6 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
-#include <fmt/core.h>
-
 #include <vector>
 
 namespace WaveSem3D
@@ -115,8 +113,7 @@ void GASISolver::initialize()
                 detail::deep_copy(d_tmp, h_in);
                 acsol->halo_ptr->sync_data(d_tmp);
                 View<Real,2> h_out(hm.data(), ndof_ac, 1);
-                detail::deep_copy(h_out,
-                    View<const Real,2>(d_tmp.data_handle(), ndof_ac, 1));
+                detail::deep_copy(h_out, d_tmp);
                 pool_.eraseDevice("GASI/w_mass_tmp");
             }
             else {
@@ -139,8 +136,7 @@ void GASISolver::initialize()
         // arrays (NGLL3PAD*sizeof(Real) == alignUp(NGLLEM*sizeof(Real))). This
         // is dof-sized and packed on both sides, so the 2-D path would stride
         // 128 bytes through 12-byte rows.
-        detail::deep_copy(w_massinv, View<const Real,2>(vm.data_handle(),
-                                                        ndof_ac, constants::NDIM));
+        detail::deep_copy(w_massinv, vm);
     }
 
     // vector halo for w_rhs: its per-step force has to be summed on dofs shared

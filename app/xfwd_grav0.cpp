@@ -5,7 +5,7 @@
 #include "share/gpu/gpu.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cstdio>
 #include <cstring>

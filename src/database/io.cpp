@@ -3,7 +3,7 @@
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
 #include "share/io/VTKWriter.hpp"
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 // macros for writing
 #define NAME(var) group_name + # var
@@ -553,7 +553,7 @@ read()
         fs.get_var("./pml_beta", pml_beta.data_handle(), {nelmnts_abs, NDIM, NGLLEM});
 
         int dim1 = NDIM, dim2 = NDIM;
-#ifdef USE_CURVSYS
+#ifdef WSEM_USE_CURVSYS
         dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
         // read transform matrix

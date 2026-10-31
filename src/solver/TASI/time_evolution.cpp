@@ -6,7 +6,7 @@
 #include "share/gpu/gpu.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <chrono>
 
@@ -176,9 +176,7 @@ void TASISolver::assemble_rhs_(Real t)
                 View<const Real,1>(elsol->accel.data_handle(), nu),
                 View<Real,1>(hat, nu), View<Real,1>(bar, nu));
     if(acsol) {
-        nk_.history(View<const Real,1>(acsol->chi.data_handle(), nx),
-                    View<const Real,1>(acsol->dchi.data_handle(), nx),
-                    View<const Real,1>(acsol->ddchi.data_handle(), nx),
+        nk_.history(acsol->chi, acsol->dchi, acsol->ddchi,
                     View<Real,1>(hat + A.offset_x(), nx),
                     View<Real,1>(bar + A.offset_x(), nx));
     }
@@ -285,7 +283,7 @@ void TASISolver::assemble_rhs_(Real t)
                            View<const Real,1>(mass_u_.data_handle(), nu), gpu);
     if(acsol) {
         kernels::apply_massinv(View<Real,1>(hat + A.offset_x(), nx),
-                               View<const Real,1>(mass_x_.data_handle(), nx), gpu);
+                               mass_x_, gpu);
     }
 
     // C (b0 Theta + Theta.), built in the Theta block of hat_, which the Newmark
@@ -295,8 +293,7 @@ void TASISolver::assemble_rhs_(Real t)
     kernels::spmat_axpy(Real(1), theta_dot_, that, gpu);
     kernels::apply_massinv(that, htsol->mass(), gpu);
 
-    kernels::spmat_axpy(Real(1), View<const Real,1>(hat_.data_handle(), hat_.extent(0)),
-                        rhs_, gpu);
+    kernels::spmat_axpy(Real(1), hat_, rhs_, gpu);
 }
 
 
@@ -337,7 +334,7 @@ void TASISolver::iterate_time(int it, bool interp_seismograms)
     // so the previous solution is a much better guess than zero
     gmres_iters_last = gmres_preconditioned(
         *spmat_ptr_, *prec_ptr_,
-        View<const Real,1>(rhs_.data_handle(), rhs_.extent(0)), sol_,
+        rhs_, sol_,
         gmres_rtol, gmres_maxiter, gmres_restart, false);
     gmres_iters_total += gmres_iters_last;
 

@@ -2,6 +2,7 @@
 
 #include "fk_coupling/fk_utils.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -28,16 +29,11 @@ void find_size_of_working_arrays(Real deltat, Real freq_sampling_fk,
   // update dt for fk with respect to integer np_resampling
   dt_min_fk = static_cast<Real>(NP_RESAMP) * deltat; // FK storage time step
 
-  // time window lengths
-  // FK signal trace is symmetric after inverse FFT, thus NF_FOR_STORING must
-  // match at least NSTEP * 2 with resampling rate.
-  const Real tmax_samp = (static_cast<Real>(2 * NSTEP / NP_RESAMP) + 1.0f) * dt_min_fk;
-
-  // take user defined window length as initial default
-  Real tmax_use = tmax_fk;
-
-  // limits window length to actual simulation length
-  if (tmax_use > tmax_samp) tmax_use = tmax_samp;
+  // Keep the requested background window even for a short SEM record. A
+  // short output does not imply a short-period source spectrum; clipping the
+  // window could make sigma so large that the shifted Gaussian overflowed.
+  // Also retain enough stored samples for every requested output time.
+  const Real tmax_use = std::max(tmax_fk, static_cast<Real>(NSTEP) * deltat);
 
   // compute number of time steps to store
   NF_FOR_STORING = static_cast<int>(std::ceil(tmax_use / dt_min_fk));
@@ -53,7 +49,7 @@ void find_size_of_working_arrays(Real deltat, Real freq_sampling_fk,
   NF_FOR_STORING = 1 << NF_FOR_STORING;
 
   // now we have this new time window
-  tmax_fk = dt_min_fk * (NF_FOR_FFT - 1);
+  tmax_fk = dt_min_fk * NF_FOR_FFT;
 
   // step in frequency for fk
   DF_FK = 1.0f / tmax_fk;
@@ -74,6 +70,7 @@ void ReadFKModelInput() {
   std::ifstream in(FKMODEL_FILE.c_str());
   if (!in.is_open()) fk_stop("error opening FK model file: " + FKMODEL_FILE);
 
+  attenuation = Attenuation{};
   std::vector<Real> rho_fk_input, vp_fk_input, vs_fk_input, ztop_fk_input;
   std::vector<int> ilayer_fk_input;
 
@@ -114,6 +111,22 @@ void ReadFKModelInput() {
       vp_fk_input[ilayer - 1] = vp_layer;
       vs_fk_input[ilayer - 1] = vs_layer;
       ztop_fk_input[ilayer - 1] = ztop_layer;
+    } else if (keyword == "ATTENUATION_MODEL") {
+      attenuation.set_model(keyvalue);
+    } else if (keyword == "QKAPPA" || keyword == "QMU" ||
+               keyword == "W_SOLID" || keyword == "TAU_SOLID" ||
+               keyword == "W_FLUID" || keyword == "TAU_FLUID") {
+      auto& values = keyword=="QKAPPA" ? attenuation.qkappa : keyword=="QMU" ? attenuation.qmu :
+                     keyword=="W_SOLID" ? attenuation.w_solid : keyword=="TAU_SOLID" ? attenuation.tau_solid :
+                     keyword=="W_FLUID" ? attenuation.w_fluid : attenuation.tau_fluid;
+      std::istringstream data(line.substr(line.find_first_of(" \t")));
+      double value;
+      while(data >> value) values.push_back(value);
+    } else if (keyword == "FREQ_REF") {
+      attenuation.freq_ref = std::stod(keyvalue);
+    } else if (keyword == "FREQ_RANGE") {
+      std::istringstream data(line);
+      data >> keyword >> attenuation.fmin >> attenuation.fmax;
     } else if (keyword == "INCIDENT_WAVE") {
       std::string keyword_tmp, incident_wave;
       std::istringstream iss2(line);

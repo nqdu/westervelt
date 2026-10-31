@@ -3,27 +3,120 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/mxm.hpp"
 
-#include <stdexcept>
-#include <string>
-
 namespace WaveSem3D {
 namespace kernels {
 
-// GPU status: these four operators have no device kernel yet, unlike every
-// other routine in kernels/. Rather than the usual `#ifndef USE_GPU {}` no-op
-// stub -- which would silently contribute nothing to the coupling and leave a
-// GPU run quietly solving the UNCOUPLED problem -- the dispatch below refuses.
-// A wrong answer that looks like a right one is the worst outcome for a term
-// that is easy to forget is missing. Replace with real kernels in
-// gpu/thermoelastic.cu and delete this.
-namespace {
-[[noreturn]] void gpu_not_implemented(const char *name)
-{
-    throw std::runtime_error(
-        std::string("kernels::") + name + " has no GPU kernel yet; run the TASI "
-        "solver on the host (gpu_mode = false) until gpu/thermoelastic.cu lands.");
-}
-} // namespace
+// Device counterparts of the routines below; the real kernels live in
+// gpu/thermoelastic.cu. Without WSEM_USE_GPU these are no-op host stubs, so the
+// gpu_mode dispatch can call them unconditionally. Each one mirrors its host
+// wrapper argument for argument, minus the gpu_mode flag -- see the wrapper's
+// doc comment for shapes and physical meaning.
+void add_thermal_stress_force_gpu(
+    View<const Real,1> theta,
+    View<const int,2> conn_theta,
+    View<const int,2> conn_u,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const Real,2> kappa,
+    View<const Real,2> alpha_T,
+    Real scale,
+    int ispec_start, int nspec_used, int offset,
+    View<Real,2> force)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+void add_strain_rate_heat_solid_gpu(
+    View<const Real,2> veloc,
+    View<const int,2> conn_u,
+    View<const int,2> conn_theta,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const Real,2> kappa,
+    View<const Real,2> alpha_T,
+    Real scale,
+    int ispec_start, int nspec_used, int offset,
+    View<Real,1> load)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+void add_thermo_acoustic_coupling_gpu(
+    View<const Real,1> theta,
+    View<const int,2> conn_theta,
+    View<const int,2> conn_chi,
+    View<const Real,2> jacodet,
+    View<const Real,2> alpha_T,
+    Real scale,
+    int ispec_start, int nspec_used, int offset,
+    View<Real,1> out)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+void add_strain_rate_heat_fluid_gpu(
+    View<const Real,1> chi,
+    View<const int,2> conn_chi,
+    View<const int,2> conn_theta,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const Real,2> kappa,
+    View<const Real,2> rho,
+    View<const Real,2> alpha_T,
+    Real scale,
+    int ispec_start, int nspec_used, int offset,
+    View<Real,1> out)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+void add_interface_normal_scatter_gpu(
+    View<const Real,1> in,
+    View<const int,1> face_ielem1,
+    View<const int,2> gll_nodes1,
+    View<const int,1> face_ielem2,
+    View<const int,2> gll_nodes2,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> conn_scal, int offset_scal,
+    View<const int,2> conn_vec, int offset_vec,
+    View<const Real,2> kappa,
+    View<const Real,2> alpha_T, int offset_kappa,
+    Real scale,
+    View<Real,2> force)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+void add_interface_normal_gather_gpu(
+    View<const Real,2> displ,
+    View<const int,1> face_ielem1,
+    View<const int,2> gll_nodes1,
+    View<const int,1> face_ielem2,
+    View<const int,2> gll_nodes2,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2> conn_scal, int offset_scal,
+    View<const int,2> conn_vec, int offset_vec,
+    View<const Real,2> kappa,
+    View<const Real,2> alpha_T, int offset_kappa,
+    Real scale,
+    View<Real,1> out)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
 
 
 namespace {
@@ -64,7 +157,7 @@ inline Real face_coef(View<const Real,2> kappa, View<const Real,2> alpha_T,
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
  * @param force array of shape (ndof_el, NDIM) of solid force, accumulated (output)
- * @param gpu_mode must be false; there is no device kernel yet
+ * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
 void add_thermal_stress_force(
     View<const Real,1> theta,
@@ -79,7 +172,12 @@ void add_thermal_stress_force(
     View<Real,2> force,
     bool gpu_mode)
 {
-    if(gpu_mode) gpu_not_implemented("add_thermal_stress_force");
+    if(gpu_mode) {
+        add_thermal_stress_force_gpu(
+            theta, conn_theta, conn_u, jacodet, jacomat, kappa, alpha_T,
+            scale, ispec_start, nspec_used, offset, force);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict hpT = libgll::hprimeT.data();
@@ -143,7 +241,7 @@ void add_thermal_stress_force(
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
  * @param load array of shape (ndof_theta) of thermal load, accumulated (output)
- * @param gpu_mode must be false; there is no device kernel yet
+ * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
 void add_strain_rate_heat_solid(
     View<const Real,2> veloc,
@@ -158,7 +256,12 @@ void add_strain_rate_heat_solid(
     View<Real,1> load,
     bool gpu_mode)
 {
-    if(gpu_mode) gpu_not_implemented("add_strain_rate_heat_solid");
+    if(gpu_mode) {
+        add_strain_rate_heat_solid_gpu(
+            veloc, conn_u, conn_theta, jacodet, jacomat, kappa, alpha_T,
+            scale, ispec_start, nspec_used, offset, load);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict hp = libgll::hprime.data();
@@ -213,7 +316,7 @@ void add_strain_rate_heat_solid(
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
  * @param out array of shape (ndof_ac) of acoustic force, accumulated (output)
- * @param gpu_mode must be false; there is no device kernel yet
+ * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
 void add_thermo_acoustic_coupling(
     View<const Real,1> theta,
@@ -226,7 +329,12 @@ void add_thermo_acoustic_coupling(
     View<Real,1> out,
     bool gpu_mode)
 {
-    if(gpu_mode) gpu_not_implemented("add_thermo_acoustic_coupling");
+    if(gpu_mode) {
+        add_thermo_acoustic_coupling_gpu(
+            theta, conn_theta, conn_chi, jacodet, alpha_T,
+            scale, ispec_start, nspec_used, offset, out);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict wgll3D = libgll::wgll_elem.data();
@@ -261,7 +369,7 @@ void add_thermo_acoustic_coupling(
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
  * @param out array of shape (ndof_theta) of thermal load, accumulated (output)
- * @param gpu_mode must be false; there is no device kernel yet
+ * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
 void add_strain_rate_heat_fluid(
     View<const Real,1> chi,
@@ -277,7 +385,12 @@ void add_strain_rate_heat_fluid(
     View<Real,1> out,
     bool gpu_mode)
 {
-    if(gpu_mode) gpu_not_implemented("add_strain_rate_heat_fluid");
+    if(gpu_mode) {
+        add_strain_rate_heat_fluid_gpu(
+            chi, conn_chi, conn_theta, jacodet, jacomat, kappa, rho, alpha_T,
+            scale, ispec_start, nspec_used, offset, out);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict hp = libgll::hprime.data();
@@ -347,7 +460,7 @@ void add_strain_rate_heat_fluid(
  * @param offset_kappa material-local element of kappa is face_ielem1 - offset_kappa
  * @param scale scalar multiplier applied to the result
  * @param force array of shape (ndof_vec, NDIM) of vector field, written on side 2, accumulated (output)
- * @param gpu_mode must be false; there is no device kernel yet
+ * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
 void add_interface_normal_scatter(
     View<const Real,1> in,
@@ -368,7 +481,13 @@ void add_interface_normal_scatter(
     View<Real,2> force,
     bool gpu_mode)
 {
-    if(gpu_mode) gpu_not_implemented("add_interface_normal_scatter");
+    if(gpu_mode) {
+        add_interface_normal_scatter_gpu(
+            in, face_ielem1, gll_nodes1, face_ielem2, gll_nodes2, norm, jacoSFw,
+            conn_scal, offset_scal, conn_vec, offset_vec,
+            kappa, alpha_T, offset_kappa, scale, force);
+        return;
+    }
 
     using namespace constants;
     const int nfaces = static_cast<int>(face_ielem1.extent(0));
@@ -413,7 +532,7 @@ void add_interface_normal_scatter(
  * @param offset_kappa material-local element of kappa is face_ielem1 - offset_kappa
  * @param scale scalar multiplier applied to the result
  * @param out array of shape (ndof_scal) of scalar field, written on side 1, accumulated (output)
- * @param gpu_mode must be false; there is no device kernel yet
+ * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
 void add_interface_normal_gather(
     View<const Real,2> displ,
@@ -434,7 +553,13 @@ void add_interface_normal_gather(
     View<Real,1> out,
     bool gpu_mode)
 {
-    if(gpu_mode) gpu_not_implemented("add_interface_normal_gather");
+    if(gpu_mode) {
+        add_interface_normal_gather_gpu(
+            displ, face_ielem1, gll_nodes1, face_ielem2, gll_nodes2, norm, jacoSFw,
+            conn_scal, offset_scal, conn_vec, offset_vec,
+            kappa, alpha_T, offset_kappa, scale, out);
+        return;
+    }
 
     using namespace constants;
     const int nfaces = static_cast<int>(face_ielem1.extent(0));

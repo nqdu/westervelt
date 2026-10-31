@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_ACOUSTIC_HPP
-#define _WAVESEM_KERNELS_ACOUSTIC_HPP
+#ifndef _WSEM_KERNELS_ACOUSTIC_HPP
+#define _WSEM_KERNELS_ACOUSTIC_HPP
 
 #include "tensor.hpp"
 #include "numerical.hpp"
@@ -12,7 +12,7 @@ namespace kernels
 /**
  * Shapes in this header use N for the trailing GLL extent: N == constants::NGLLEM on
  * the host, gpu::NGLL3PAD when gpu_mode is set. Full per-parameter documentation,
- * including how USE_CURVSYS and is_rk change the array shapes and meanings, lives
+ * including how WSEM_USE_CURVSYS and is_rk change the array shapes and meanings, lives
  * beside each definition in acoustic.cpp / acoustic_pml.cpp.
  */
 

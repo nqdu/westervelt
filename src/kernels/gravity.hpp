@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_GRAVITY_HPP
-#define _WAVESEM_KERNELS_GRAVITY_HPP
+#ifndef _WSEM_KERNELS_GRAVITY_HPP
+#define _WSEM_KERNELS_GRAVITY_HPP
 
 #include "tensor.hpp"
 #include "numerical.hpp"
@@ -237,40 +237,32 @@ void gasi_add_w_to_grad_chi(
     int nspec_ac, bool gpu_mode = false);
 
 /**
- * @brief Solid gravity force of Elasto_Gravity.pdf Eq. (115): accumulate the
- *        right-hand side terms
+ * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (93): accumulate
  *
- *          - int Gamma_ji d_j psi_i dV          (GammaS = rho[(s.g)I - s(x)g])
  *          + int rho s_j H_ji psi_i dV          (H = grad(g))
  *          - int rho d_i phi psi_i dV
  *
  *        into `force` (shape ndof x NDIM), which carries M s.. on the right of
- *        the elastic solver. The Gamma term reuses the stress-divergence
- *        contraction of compute_internal_force_el with sigma = Gamma^T; the
- *        other two are diagonal at the GLL nodes.
+ *        the elastic solver. Both are diagonal at the GLL nodes. The
+ *        gravity-prestress divergence is NOT added here: see
+ *        add_prestress_force_el, which assembles Gamma_p,S of Eq. (51).
  *
  * @param displ     nodal displacement, shape(ndof,NDIM)
  * @param rho       density, shape(nspec,NGLLEM) in mesh element order
- * @param g         NODAL reference gravity, shape(ndof,NDIM); gathered at each
- *                  GLL point through conn so the field is continuous across
- *                  element (and density) boundaries
  * @param H         gravity gradient, shape(nspec,NDIM*NDIM,NGLLEM),
  *                  H(ispec,i,j,q) = H_ij = d_j g_i
  * @param grad_phi  gradient of the potential, shape(nspec,NDIM,NGLLEM)
  * @param conn      mesh connectivity, shape(nspec,NGLLEM)
  * @param jacodet   jacobian determinant, shape(nspec,NGLLEM)
- * @param jacomat   jacobian matrix, shape(nspec,NDIM,NDIM,NGLLEM)
  * @param offset    element offset of this solver batch in the mesh
  */
 void add_gravity_force_el(
     View<const Real,2> displ,
     View<const Real,2> rho,
-    View<const Real,2> g,
     View<const Real,4> H,
     View<const Real,3> grad_phi,
     View<const int,2>  conn,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
 
@@ -280,8 +272,10 @@ void add_gravity_force_el(
  *   Gamma_p,S_ji = (s . grad p0S) delta_ji - rhoS s_j g_i,
  *
  * whose weak divergence `-int Gamma_p,S_ji d_j psi_i dV` is added to the solid
- * force. Same assembly as the GammaS term of add_gravity_force_el, with the
- * diagonal driver rho(s.g) replaced by s.grad(p0S); no rho s.H load.
+ * force. It reuses the stress-divergence contraction of
+ * compute_internal_force_el with sigma = Gamma^T, and is the only solid
+ * Gamma term: where grad(p0S) = rhoS g it is the hydrostatic
+ * rho[(s.g)I - s(x)g]. The rho s.H load is add_gravity_force_el's.
  *
  * @param displ    nodal displacement, shape(ndof,NDIM)
  * @param rho      density, shape(nspec,NGLLEM) in mesh element order

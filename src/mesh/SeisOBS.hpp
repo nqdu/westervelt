@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SEISOBS_HPP
-#define _WAVESEM_SEISOBS_HPP
+#ifndef _WSEM_SEISOBS_HPP
+#define _WSEM_SEISOBS_HPP
 
 #include <vector>
 #include <string>

@@ -185,18 +185,16 @@ TEST(GravityForceKernel, PotentialGradientIsADiagonalLoad)
         f.grad_phi[2*NGLLEM + q] = 3.0;
     }
 
-    std::vector<Real> displ(NDIM * NGLLEM, 0.0); // s = 0, so Gamma = 0
+    std::vector<Real> displ(NDIM * NGLLEM, 0.0);
     std::vector<Real> force(NDIM * NGLLEM, 0.0);
 
     kernels::add_gravity_force_el(
         View<Real,2>(displ.data(), NGLLEM, NDIM),
         View<Real,2>(f.rho.data(), 1, NGLLEM),
-        View<Real,2>(f.g.data(), NGLLEM, NDIM),
         View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
         View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
         View<int,2>(e.conn.data(), 1, NGLLEM),
         View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
         View<Real,2>(force.data(), NGLLEM, NDIM),
         0, 1, 0, false);
 
@@ -207,6 +205,55 @@ TEST(GravityForceKernel, PotentialGradientIsADiagonalLoad)
                 << "component " << i << " node " << q;
         }
     }
+}
+
+// grad(p0) = rho g at the GLL points, shape (1,NDIM,NGLLEM); g is nodal and
+// node id == GLL id on the unit element
+static std::vector<Real> hydrostatic_grad_p0(const GravityFields &f)
+{
+    std::vector<Real> gp(NDIM * NGLLEM);
+    for(int q = 0; q < NGLLEM; ++q)
+        for(int i = 0; i < NDIM; ++i)
+            gp[i*NGLLEM + q] = f.rho[q] * f.g[q*NDIM + i];
+    return gp;
+}
+
+// Eq. (93) has ONE gravity-prestress divergence, assembled by
+// add_prestress_force_el. add_gravity_force_el used to add the hydrostatic
+// form of the same tensor on top of it, which doubled the term in the coupled
+// step; it must now contribute the two pointwise loads and nothing else. With
+// H = 0 and grad(phi) = 0 those loads vanish, so any force left is a Gamma
+// divergence that should not be there. A divergence of a non-uniform Gamma is
+// non-zero node by node, which is what makes this a real check.
+TEST(GravityForceKernel, GravityLoadsCarryNoGammaDivergence)
+{
+    libgll::initialize();
+    UnitElement e;
+    GravityFields f;
+
+    std::fill(f.rho.begin(), f.rho.end(), 3.0);
+    std::vector<Real> displ(NDIM * NGLLEM, 0.0);
+    for(int iz = 0; iz < NGLLZ; ++iz)
+        for(int iy = 0; iy < NGLLY; ++iy)
+            for(int ix = 0; ix < NGLLX; ++ix) {
+                const int q = UnitElement::idx(iz,iy,ix);
+                displ[q*NDIM + 0] = static_cast<Real>(libgll::knots[ix]);
+                displ[q*NDIM + 1] = static_cast<Real>(libgll::knots[iz]);
+                displ[q*NDIM + 2] = 1.0;
+            }
+    std::vector<Real> force(NDIM * NGLLEM, 0.0);
+
+    kernels::add_gravity_force_el(
+        View<Real,2>(displ.data(), NGLLEM, NDIM),
+        View<Real,2>(f.rho.data(), 1, NGLLEM),
+        View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
+        View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
+        View<int,2>(e.conn.data(), 1, NGLLEM),
+        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
+        View<Real,2>(force.data(), NGLLEM, NDIM),
+        0, 1, 0, false);
+
+    for(size_t i = 0; i < force.size(); ++i) EXPECT_EQ(force[i], Real(0)) << "entry " << i;
 }
 
 TEST(GravityForceKernel, GammaDivergenceConservesTotalForce)
@@ -232,15 +279,16 @@ TEST(GravityForceKernel, GammaDivergenceConservesTotalForce)
     }
     std::vector<Real> force(NDIM * NGLLEM, 0.0);
 
-    kernels::add_gravity_force_el(
-        View<Real,2>(displ.data(), NGLLEM, NDIM),
-        View<Real,2>(f.rho.data(), 1, NGLLEM),
-        View<Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
+    // hydrostatic reference, grad(p0) = rho g: Gamma_p,S = rho[(s.g)I - s(x)g]
+    const auto grad_p0 = hydrostatic_grad_p0(f);
+    kernels::add_prestress_force_el(
+        View<const Real,2>(displ.data(), NGLLEM, NDIM),
+        View<const Real,2>(f.rho.data(), 1, NGLLEM),
+        View<const Real,3>(grad_p0.data(), 1, NDIM, NGLLEM),
+        View<const Real,2>(f.g.data(), NGLLEM, NDIM),
+        View<const int,2>(e.conn.data(), 1, NGLLEM),
+        View<const Real,2>(e.jacodet.data(), 1, NGLLEM),
+        View<const Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
         View<Real,2>(force.data(), NGLLEM, NDIM),
         0, 1, 0, false);
 
@@ -492,15 +540,16 @@ TEST(GravityForceKernel, SolidGammaDivergenceUsesTheFullNonSymmetricTensor)
                     static_cast<Real>(libgll::knots[ix]);
 
     std::vector<Real> force(NGLLEM * NDIM, 0.0);
-    kernels::add_gravity_force_el(
-        View<Real,2>(displ.data(), NGLLEM, NDIM),
-        View<Real,2>(f.rho.data(), 1, NGLLEM),
-        View<Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
+    // hydrostatic reference, grad(p0) = rho g: Gamma_p,S = rho[(s.g)I - s(x)g]
+    const auto grad_p0 = hydrostatic_grad_p0(f);
+    kernels::add_prestress_force_el(
+        View<const Real,2>(displ.data(), NGLLEM, NDIM),
+        View<const Real,2>(f.rho.data(), 1, NGLLEM),
+        View<const Real,3>(grad_p0.data(), 1, NDIM, NGLLEM),
+        View<const Real,2>(f.g.data(), NGLLEM, NDIM),
+        View<const int,2>(e.conn.data(), 1, NGLLEM),
+        View<const Real,2>(e.jacodet.data(), 1, NGLLEM),
+        View<const Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
         View<Real,2>(force.data(), NGLLEM, NDIM),
         0, 1, 0, false);
 

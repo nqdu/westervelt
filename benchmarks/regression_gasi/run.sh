@@ -8,7 +8,7 @@
 #   A. Omega = 0 and G = 0  =>  GASI == ASI, to round-off.
 #      Every gravity term is proportional to g, H, grad(phi) or Omega, all of
 #      which are identically zero here, so running with gravity ENABLED must
-#      reproduce running with it DISABLED. This is the check AGENT.md's own
+#      reproduce running with it DISABLED. This is the check .claude/AGENT.md's own
 #      validation matrix calls for. It catches a gravity term that is not
 #      actually proportional to the reference field -- e.g. the interface kernel
 #      used to add +chi_ddot n unconditionally, exactly cancelling the acoustic
@@ -40,8 +40,8 @@ cd "$HERE"
 source "$HERE/lib.sh"
 
 # mesh.h5/database.h5 store Real-typed arrays, so anything left behind by a
-# differently-configured build (USE_DOUBLE) would be read back as garbage
-rm -rf OUTPUT_FILES out_* external_*.dat
+# differently-configured build (WSEM_USE_DOUBLE) would be read back as garbage
+rm -rf OUTPUT_FILES out_* MESH
 
 # every file under DATA/ is generated -- config.yaml by gen_config, prem.dat and
 # mesh.yaml copied from regression_prem_cube, source.in/receivers.in written
@@ -68,7 +68,7 @@ XX R1 5200.0 0.0 0.0
 XX R2 5000.0 200.0 0.0
 EOF
 
-python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out . --radius 6371 --core-half-size 566.958 \
+python3 "$ROOT/tools/wsem/global_mesh_cube.py" --out MESH --radius 6371 --core-half-size 566.958 \
     --lateral-elements 6 --cube-material 1 \
     --layers 1221.5:1:2 3480:0:6 6371:1:10 \
     --inf-inner-radius 12742 --inf-outer-factor 2 --vacuum-elements 4 >/dev/null
@@ -100,7 +100,7 @@ python3 check_gasi.py out_off1 out_offN "gravity OFF: NP=1 == NP=$NP" 1e-1
 # So a float build cannot make g reproducible better than ~1e-3, which is the
 # same size as gravity's own share of the signal -- hence the ~6e-3 seismogram
 # spread below. It is a precision limit, not an assembly bug: the assembly is
-# exact, as the double/1e-11 row shows. Build with USE_DOUBLE=ON and a tight
+# exact, as the double/1e-11 row shows. Build with WSEM_USE_DOUBLE=ON and a tight
 # tolerance for reproducible elasto-gravity runs. The bound here is set to catch
 # a real regression in the coupled loop, not to certify reproducibility.
 echo "== C: gravity ON, NP=1 vs NP=$NP"

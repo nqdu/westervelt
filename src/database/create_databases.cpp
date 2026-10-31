@@ -1,4 +1,5 @@
 #include "database/database.hpp"
+#include "database/radial_profile.hpp"
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 #include "share/io/IO.hpp"
@@ -7,7 +8,8 @@
 
 #include <sstream>
 #include <fstream>
-#include <fmt/core.h>
+#include <fmt/base.h>
+#include <cmath>
 
 namespace WaveSem3D
 {
@@ -481,10 +483,22 @@ build(
 
         tomo_files[mat_id] = src;
 
-        // A 1-D radial model is isotropic and carries no attenuation; its
-        // physics type (from the mesh) picks the target material later.
+        // A 1-D radial model is isotropic, and carries attenuation only when
+        // its rows have the two Q columns; its physics type (from the mesh)
+        // picks the target material later.
         if(src.radial) {
-            att = false;
+            int has_q = 0;
+            if(myrank == 0) {
+                std::ifstream fio(src.path);
+                if(!fio.is_open()) {
+                    throw std::runtime_error("MaterialDatabase::build error: cannot open " + src.path);
+                }
+                RadialProfile prof;
+                prof.read(fio, src.path);
+                has_q = prof.has_q ? 1 : 0;
+            }
+            mpi::bcast(&has_q, 1, 0);
+            att = att && (has_q != 0);
             aniso = false;
             radial_tags.insert(mat_id);
             continue;

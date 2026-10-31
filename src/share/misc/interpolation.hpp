@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_TRANSFORM_H
-#define _WAVESEM_TRANSFORM_H
+#ifndef _WSEM_INTERPOLATION_H
+#define _WSEM_INTERPOLATION_H
 
 #include "numerical.hpp"
 

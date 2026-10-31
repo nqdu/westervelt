@@ -9,7 +9,7 @@ namespace kernels
 {
 
 // ---------------------------------------------------------------------------
-// GPU (device) counterparts. When compiled without USE_GPU these are provided
+// GPU (device) counterparts. When compiled without WSEM_USE_GPU these are provided
 // as no-op stubs in bc_impl.cpp so callers can invoke them unconditionally; the
 // real device kernels live in the .cu build.
 // ---------------------------------------------------------------------------
@@ -380,7 +380,7 @@ void apply_discontinuity_bc(
 
 
 // stub functions for GPU implementation
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 void apply_dirichlet_zero_gpu(
     View<int,1> fixed_bc_nodes,
     View<Real,2> field)
@@ -432,7 +432,7 @@ void apply_discontinuity_bc_gpu(
     View<const Real,3> trac_bc,
     View<Real,2> field)
 {}
-#endif // USE_GPU
+#endif // WSEM_USE_GPU
 
 } // namespace kernels
 

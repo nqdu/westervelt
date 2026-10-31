@@ -20,12 +20,31 @@ namespace {
 // ones summed through the field's own halo counts them directly in the field's
 // numbering; with no halo every dof is this rank's alone. `ncomp` wide, so a
 // flattened vector field carries the right weight per entry.
-std::vector<Real> build_inv_count(PhysicsHalo *halo, int64_t ndof, int ncomp)
+/**
+ * @brief 1 / (number of ranks sharing each dof), written into `dst`
+ *
+ * The exchange has to run on `dst`, i.e. on the DEVICE copy under gpu_mode:
+ * PhysicsHalo::sync_data packs the field with a CUDA kernel, so handing it a
+ * host std::vector's pointer is an invalid device read. That fault does not
+ * report here -- it is sticky, and surfaces as a std::bad_alloc out of the next
+ * cudaMalloc, which is a long way from the cause.
+ *
+ * The counting and the reciprocal stay on the host (there is no reciprocal
+ * kernel, and this runs once at setup), so the price is three small copies.
+ *
+ * @param dst already-allocated, shape(ndof * ncomp); device under gpu_mode
+ */
+void build_inv_count(PhysicsHalo *halo, int64_t ndof, int ncomp, View<Real,1> dst)
 {
-    std::vector<Real> w((size_t)ndof * ncomp, 1);
-    if(halo != nullptr) halo->sync_data(View<Real,2>(w.data(), ndof, ncomp));
+    const int64_t n = ndof * ncomp;
+    std::vector<Real> w((size_t)n, Real(1));
+    if(halo != nullptr) {
+        detail::deep_copy(dst, View<const Real,1>(w.data(), n));
+        halo->sync_data(View<Real,2>(dst.data_handle(), ndof, ncomp));
+        detail::deep_copy(View<Real,1>(w.data(), n), dst);
+    }
     for(auto &v : w) v = Real(1) / v;
-    return w;
+    detail::deep_copy(dst, View<const Real,1>(w.data(), n));
 }
 
 } // namespace
@@ -56,12 +75,18 @@ SpMatOpElasticBlock::SpMatOpElasticBlock(
     nrows = ncols = ndof * constants::NDIM;
 
     const int nspec = nspec_mpi_ + nspec_inner_;
-    strain_  = pool_.addDevice<Real>("SpMatOpElasticBlock/strain", nspec, 6, constants::NGLLEM);
+    // N, not NGLLEM: an ELEMENT-shaped device array is padded, because the
+    // kernels index it with the padded GLL stride (one thread per padded point).
+    // Sizing it NGLLEM is right on the host and writes past the end of the
+    // allocation on the device -- compute-sanitizer reported exactly that, one
+    // byte past a 1000*6*125 buffer in compute_strain_el_kernel.
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : constants::NGLLEM;
+    strain_  = pool_.addDevice<Real>("SpMatOpElasticBlock/strain", nspec, 6, N);
     mass_ws_ = pool_.addDevice<Real>("SpMatOpElasticBlock/mass_ws", ndof, constants::NDIM);
 
-    const auto w = build_inv_count(halo_, ndof, constants::NDIM);
-    inv_count_ = pool_.addDevice<Real>("SpMatOpElasticBlock/inv_count", (int64_t)w.size());
-    detail::deep_copy(inv_count_, View<const Real,1>(w.data(), (int64_t)w.size()));
+    inv_count_ = pool_.addDevice<Real>("SpMatOpElasticBlock/inv_count",
+                                       ndof * constants::NDIM);
+    build_inv_count(halo_, ndof, constants::NDIM, inv_count_);
 
     // a0*M + K with a symmetric K and a diagonal M
     is_symmetric_ = true;
@@ -111,8 +136,7 @@ void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     View<Real,1> mass_flat(mass_ws_.data_handle(), ncols);
     kernels::apply_massinv(mass_flat, View<const Real,1>(rmass_.data_handle(), ncols),
                            gpu::GPU_MODE);
-    kernels::spmat_axpy(a0_, View<const Real,1>(mass_ws_.data_handle(), ncols), y,
-                        gpu::GPU_MODE);
+    kernels::spmat_axpy(a0_, mass_flat, y, gpu::GPU_MODE);
 }
 
 
@@ -139,13 +163,14 @@ SpMatOpAcousticBlock::SpMatOpAcousticBlock(
     nrows = ncols = ndof;
 
     const int nspec = nspec_mpi_ + nspec_inner_;
+    // N, not NGLLEM -- see the note in SpMatOpElasticBlock's constructor
+    const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : constants::NGLLEM;
     displ_   = pool_.addDevice<Real>("SpMatOpAcousticBlock/displ", nspec,
-                                     constants::NDIM, constants::NGLLEM);
+                                     constants::NDIM, N);
     mass_ws_ = pool_.addDevice<Real>("SpMatOpAcousticBlock/mass_ws", ndof);
 
-    const auto w = build_inv_count(halo_, ndof, 1);
-    inv_count_ = pool_.addDevice<Real>("SpMatOpAcousticBlock/inv_count", (int64_t)w.size());
-    detail::deep_copy(inv_count_, View<const Real,1>(w.data(), (int64_t)w.size()));
+    inv_count_ = pool_.addDevice<Real>("SpMatOpAcousticBlock/inv_count", ndof);
+    build_inv_count(halo_, ndof, 1, inv_count_);
 
     is_symmetric_ = true;
 }
@@ -181,8 +206,7 @@ void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
 
     detail::deep_copy(mass_ws_, x, gpu::stream_compute);
     kernels::apply_massinv(mass_ws_, rmass_, gpu::GPU_MODE);
-    kernels::spmat_axpy(a0_, View<const Real,1>(mass_ws_.data_handle(), ncols), y,
-                        gpu::GPU_MODE);
+    kernels::spmat_axpy(a0_, mass_ws_, y, gpu::GPU_MODE);
 }
 
 
@@ -204,9 +228,8 @@ SpMatOpHeatBlock::SpMatOpHeatBlock(
     nrows = ncols = rmass_.extent(0);
     mass_ws_ = pool_.addDevice<Real>("SpMatOpHeatBlock/mass_ws", nrows);
 
-    const auto w = build_inv_count(halo_, nrows, 1);
-    inv_count_ = pool_.addDevice<Real>("SpMatOpHeatBlock/inv_count", (int64_t)w.size());
-    detail::deep_copy(inv_count_, View<const Real,1>(w.data(), (int64_t)w.size()));
+    inv_count_ = pool_.addDevice<Real>("SpMatOpHeatBlock/inv_count", nrows);
+    build_inv_count(halo_, nrows, 1, inv_count_);
 
     // b0*C + K with a symmetric K and a diagonal C
     is_symmetric_ = true;
@@ -231,8 +254,7 @@ void SpMatOpHeatBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     // ... then add b0*C theta, with the lumped (diagonal) heat capacity
     detail::deep_copy(mass_ws_, x, gpu::stream_compute);
     kernels::apply_massinv(mass_ws_, rmass_, gpu::GPU_MODE);
-    kernels::spmat_axpy(b0_, View<const Real,1>(mass_ws_.data_handle(), ncols), y,
-                        gpu::GPU_MODE);
+    kernels::spmat_axpy(b0_, mass_ws_, y, gpu::GPU_MODE);
 }
 
 } // namespace WaveSem3D

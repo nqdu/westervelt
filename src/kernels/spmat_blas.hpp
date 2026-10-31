@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_SPMAT_BLAS_HPP
-#define _WAVESEM_KERNELS_SPMAT_BLAS_HPP
+#ifndef _WSEM_KERNELS_SPMAT_BLAS_HPP
+#define _WSEM_KERNELS_SPMAT_BLAS_HPP
 
 #include "numerical.hpp"
 #include "tensor.hpp"
@@ -83,4 +83,4 @@ void spmat_xpby(View<const Real,1> x, Real b, View<Real,1> y, bool gpu_mode = fa
 } // namespace kernels
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_KERNELS_SPMAT_BLAS_HPP
+#endif // _WSEM_KERNELS_SPMAT_BLAS_HPP

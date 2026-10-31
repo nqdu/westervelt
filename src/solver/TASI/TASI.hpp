@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_TASI_SOLVER_H
-#define _WAVESEM_TASI_SOLVER_H
+#ifndef _WSEM_TASI_SOLVER_H
+#define _WSEM_TASI_SOLVER_H
 
 #include "solver/spmat/spmat.hpp"
 #include "solver/spmat/preconditioner.hpp"
@@ -481,6 +481,9 @@ public:
     //IO
     void write_snapshot(int it);
     void sync_snapshot();
+
+    /// true when any configured snapshot field needs the elastic strain
+    bool strain_requested_() const;
     void write_seismograms(int it) const;
     void read_adj_source();
 

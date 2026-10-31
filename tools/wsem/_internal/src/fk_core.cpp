@@ -7,13 +7,14 @@
 
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
+#include <limits>
 
 namespace fk {
 
 namespace {
 constexpr Real zign_neg = -1.0f;
 constexpr Real THRESHOLD_VS = 1.0e-6f;
-constexpr int taper_nlength = 20;
 } // namespace
 
 // FK elastic + acoustic solver
@@ -22,7 +23,8 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
         int nlayer, Real Tg, Real ray_p, Real phi, Real x0, Real y0, Real z0,
         Real t0, Real dt, int npts, int npt, int kpsv, int& NF_FOR_STORING,
         int& NPOW_FOR_FFT, int NP_RESAMP, Real DF_FK, bool comp_stress) {
-  constexpr int nvar = 5;
+  constexpr int nvar = 8;
+  accel_FK.resize(3, npt, displ_FK.klo(), displ_FK.khi());
 
   // initializations: time domain resampling
   const Real df = DF_FK;
@@ -38,7 +40,7 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
   // number of points for resampled vector
   const int npoints2 = NP_RESAMP * (npts2 - 1) + 1;
 
-  const Real dt_fk = 1.0f / (df * (npts2 - 1));
+  const Real dt_fk = 1.0f / (df * npts2);
   const Real f_Nyquist = 1.0f / (2.0f * dt); // Nyquist frequency of specfem time series
 
   // user output
@@ -61,26 +63,20 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
   for (int ii = 1; ii <= nf2; ++ii) fvec[ii - 1] = (ii - 1) * df;
 
   // pulsation and apodization window per frequency (shared by all points)
-  std::vector<Real> omvec(nf2), stf_apod(nf2);
+  std::vector<Real> omvec(nf2);
   for (int ii = 1; ii <= nf2; ++ii) {
     omvec[ii - 1] = static_cast<Real>(2.0 * PI * fvec[ii - 1]);
-    const Real x = omvec[ii - 1] * Tg / 2.0f;
-    stf_apod[ii - 1] = std::exp(-x * x);
   }
 
   std::vector<Cplx> coeff(2 * nf2, Cplx(0.0, 0.0));
   std::vector<Cplx> field_f(static_cast<std::size_t>(nf) * nvar, Cplx(0.0, 0.0));
   std::vector<Real> field(static_cast<std::size_t>(npts2) * nvar, 0.0f);
-  std::vector<Real> dtmp(npts, 0.0f);
 
   std::vector<Real> tmp_t1(npts2, 0.0f);
-  std::vector<Real> tmp_t2(npts2, 0.0f);
-  std::vector<double> tmp_c(npts2, 0.0);
 
   NPTS_STORED = npts2;
   NPTS_INTERP = npoints2;
 
-  const int nn = static_cast<int>(-t0 / dt);
 
   // bit-reversal powers, mpow[i] = 2^(npow-i), i = 1..npow (1-based);
   // exact powers of two, kept as integers for the FFT
@@ -147,65 +143,58 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
     if (myrank == 0 && verbose) std::cout << "FK simulation: elastic\n";
   }
 
-  // compute temporary variables
-  std::vector<Cplx> eta_alpha(nlayer), eta_beta(nlayer), gamma0(nlayer), gamma1(nlayer);
-  for (int i = 1; i <= nlayer; ++i) {
-    eta_alpha[i - 1] =
-        Cplx(0.0, -1.0) * std::sqrt(1.0f / (vp[i - 1] * vp[i - 1]) - ray_p * ray_p);
-    gamma0[i - 1] = 2.0f * vs[i - 1] * vs[i - 1] * ray_p * ray_p;
-    if (vs[i - 1] < THRESHOLD_VS) {
-      gamma1[i - 1] = Cplx(0.0, 0.0);
-      eta_beta[i - 1] = Cplx(0.0, 0.0);
-    } else {
-      gamma1[i - 1] = Cplx(1.0, 0.0) - Cplx(1.0, 0.0) / gamma0[i - 1];
-      eta_beta[i - 1] =
-          Cplx(0.0, -1.0) * std::sqrt(1.0f / (vs[i - 1] * vs[i - 1]) - ray_p * ray_p);
+  attenuation.validate(nlayer);
+  // The horizontal slowness and delay use the supplied reference velocities.
+  // Incident amplitude is normalized at the top of the lower half-space.
+  const double incident_velocity = kpsv == 1 ? vp.back() : vs.back();
+  const double vertical_slowness = std::sqrt(std::max(0.,
+      1. / (incident_velocity * incident_velocity) - double(ray_p) * ray_p));
+  struct FrequencyMaterial {
+    std::vector<Cplx> eta_alpha, eta_beta, gamma0, gamma1, beta, xi1, xim, transverse;
+    Mat4 E;
+    Cplx C_3, C_1;
+  };
+  auto material_at = [&](Cplx om) {
+    FrequencyMaterial m;
+    for (auto* a : {&m.eta_alpha, &m.eta_beta, &m.gamma0, &m.gamma1,
+                    &m.beta, &m.xi1, &m.xim, &m.transverse}) a->resize(nlayer);
+    Cplx alpha_bottom;
+    for (int j=0; j<nlayer; ++j) {
+      const double density = rho[j];
+      const double mu0 = density*vs[j]*vs[j];
+      const double k0 = density*(vp[j]*vp[j] - 4./3.*vs[j]*vs[j]);
+      const double qk = attenuation.qkappa.empty() ? INFINITY : attenuation.qkappa[j];
+      const double qm = attenuation.qmu.empty() ? INFINITY : attenuation.qmu[j];
+      const bool fluid = vs[j] < THRESHOLD_VS;
+      const Cplx k = fluid ? k0 / attenuation.response(om,qk,true)
+                           : k0 * attenuation.response(om,qk,false);
+      const Cplx mu = fluid ? Cplx(0.) : mu0 * attenuation.response(om,qm,false);
+      const Cplx alpha2 = (k+4./3.*mu)/density;
+      const Cplx beta2 = mu/density;
+      // Principal square root gives upward waves decaying in passive media.
+      m.eta_alpha[j] = Cplx(0.,-1.)*std::sqrt(1./alpha2-double(ray_p)*ray_p);
+      m.beta[j] = std::sqrt(beta2);
+      m.gamma0[j] = 2.*beta2*double(ray_p)*ray_p;
+      m.gamma1[j] = fluid ? Cplx(0.) : 1.-1./m.gamma0[j];
+      m.eta_beta[j] = fluid ? Cplx(0.) : Cplx(0.,-1.)*std::sqrt(1./beta2-double(ray_p)*ray_p);
+      m.xi1[j] = 1.-2.*mu/(k+4./3.*mu);
+      m.xim[j] = (1.-mu/(k+4./3.*mu))*mu;
+      m.transverse[j] = (3.*k-2.*mu)/(6.*k+2.*mu);
+      if(j==nlayer-1) alpha_bottom=std::sqrt(alpha2);
     }
-  }
-
-  if (myrank == 0 && verbose) {
-    std::cout << "    starting from " << nn << " points before time 0\n";
-    flush_stdout();
-  }
-
-  // amplitude in half space
-  Cplx C_3(0.0, 0.0);
-  Real C_1 = 0.0f;
-  Cplx eta_p(0.0, 0.0), eta_s(0.0, 0.0);
-  if (kpsv == 1) { // P-SV
-    C_3 = amplitude_fk * Cplx(0.0, 1.0) * ray_p * vp[nlayer - 1]; // amp. of incoming P in the bot. layer
-    eta_p = std::sqrt(1.0f / (vp[nlayer - 1] * vp[nlayer - 1]) - ray_p * ray_p); // vertical slowness
-    if (myrank == 0 && verbose)
-      std::cout << "  Incoming P : C_3,  ray_p, eta = " << C_3 << ", " << ray_p << ", "
-                << eta_p << "\n";
-  } else { // SV-wave
-    // for C_2 = sin(inc) (u=[cos(inc), sin(inc)])
-    C_1 = amplitude_fk * ray_p * vs[nlayer - 1]; // amp. of incoming S in the bot. layer
-    eta_s = std::sqrt(1.0f / (vs[nlayer - 1] * vs[nlayer - 1]) - ray_p * ray_p); // vertical slowness
-    if (myrank == 0 && verbose)
-      std::cout << "  Incoming S :  C_1,  ray_p, eta = " << C_1 << ", " << ray_p << ", "
-                << eta_s << "\n";
-  }
-
-  // E matrix, Tong et al. (2014) appendix (A10) E_0
-  // note: E_mat is not omega dependent
-  const Real two_mul = 2.0f * rho[nlayer - 1] * vs[nlayer - 1] * vs[nlayer - 1];
-  Mat4 E_mat;
-  E_mat.fill(Cplx(1.0, 0.0));
-
-  E_mat(0, 0) = eta_beta[nlayer - 1] / ray_p;
-  E_mat(0, 1) = -E_mat(0, 0);
-  E_mat(1, 2) = eta_alpha[nlayer - 1] / ray_p;
-  E_mat(1, 3) = -E_mat(1, 2);
-  E_mat(2, 0) = two_mul * gamma1[nlayer - 1];
-  E_mat(2, 1) = E_mat(2, 0);
-  E_mat(2, 2) = two_mul * eta_alpha[nlayer - 1] / ray_p;
-  E_mat(2, 3) = -E_mat(2, 2);
-  E_mat(3, 0) = two_mul * eta_beta[nlayer - 1] / ray_p;
-  E_mat(3, 1) = -E_mat(3, 0);
-  E_mat(3, 2) = E_mat(2, 0);
-  E_mat(3, 3) = E_mat(2, 0);
-
+    m.C_3 = amplitude_fk*Cplx(0.,1.)*ray_p*alpha_bottom;
+    m.C_1 = amplitude_fk*ray_p*m.beta.back();
+    const Cplx two_mu=2.*double(rho.back())*m.beta.back()*m.beta.back();
+    Mat4& E=m.E;
+    E.fill(1.);
+    E(0,0)=m.eta_beta.back()/ray_p; E(0,1)=-E(0,0);
+    E(1,2)=m.eta_alpha.back()/ray_p; E(1,3)=-E(1,2);
+    E(2,0)=two_mu*m.gamma1.back(); E(2,1)=E(2,0);
+    E(2,2)=two_mu*m.eta_alpha.back()/ray_p; E(2,3)=-E(2,2);
+    E(3,0)=two_mu*m.eta_beta.back()/ray_p; E(3,1)=-E(3,0);
+    E(3,2)=E(2,0); E(3,3)=E(2,0);
+    return m;
+  };
   // -------------------------------------------------------------------------
   // precompute the per-frequency propagation chains, shared by all points
   //
@@ -230,15 +219,22 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
     flush_stdout();
   }
 
+  std::vector<FrequencyMaterial> materials;
+  materials.reserve(nf2);
+  for (int ii=0; ii<nf2; ++ii) materials.push_back(material_at(Cplx(omvec[ii],-sigma0)));
   Mat4 Pmat, Qmat, tmp;
   for (int ii = 1; ii <= nf2; ++ii) {
     const Cplx om(omvec[ii - 1], -sigma0);
+    const auto& fm = materials[ii-1];
+    const auto& eta_alpha=fm.eta_alpha; const auto& eta_beta=fm.eta_beta;
+    const auto& gamma0=fm.gamma0; const auto& gamma1=fm.gamma1;
+
 
     Mat4 C;
     C.set_identity();
     el_chain[(ii - 1) * nchain + (nchain - 1)] = C; // L = nlayer
-    for (int L = nchain - 1; L >= 1; --L) {
-      fk_propagator_psv(om, eta_alpha[L - 1], eta_beta[L - 1], rho[L - 1], vs[L - 1],
+    for (int L = nchain - 1; L >= (have_fluid_layer ? ilayer_ac + 1 : 1); --L) {
+      fk_propagator_psv(om, eta_alpha[L - 1], eta_beta[L - 1], rho[L - 1], fm.beta[L - 1],
                         H[L - 1], ray_p, gamma1[L - 1], Pmat);
       matmul(Pmat, C, tmp);
       C = tmp;
@@ -264,6 +260,11 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
   Mat4 N_mat, N1_mat;
   for (int ii = 1; ii <= nf2; ++ii) {
     const Cplx om(omvec[ii - 1], -sigma0);
+    const auto& fm = materials[ii-1];
+    const auto& eta_alpha=fm.eta_alpha;
+    const auto& E_mat=fm.E;
+    const Cplx C_3=fm.C_3, C_1=fm.C_1;
+
 
     // apply propagation matrix in elastic layers:
     // N_mat = (product over elastic layers) * E_mat, from the cached chain
@@ -339,7 +340,7 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
     // time delay with respect to top of lower half-space (set to be at z==0)
     const Real Tdelay = ray_p * (xx[ipt - 1] - x0) * std::cos(phi) +
                         ray_p * (yy[ipt - 1] - y0) * std::sin(phi) +
-                        static_cast<Real>((eta_p * (0.0f - z0)).real());
+                        static_cast<Real>(vertical_slowness * (0.0 - z0));
     Tdelay_vec[ipt - 1] = Tdelay;
 
     const bool pel = (is_point_el[ipt - 1] != 0);
@@ -404,12 +405,20 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
     }
 
     for (int ii = 1; ii <= nf2; ++ii) {
-      const Cplx om(omvec[ii - 1], -sigma0); // pulsation with damping
+      const Cplx om(omvec[ii - 1], -sigma0);
+    const auto& fm = materials[ii-1];
+    const auto& eta_alpha=fm.eta_alpha; const auto& eta_beta=fm.eta_beta;
+    const auto& gamma0=fm.gamma0; const auto& gamma1=fm.gamma1;
+    const auto& E_mat=fm.E;
+    const Cplx C_3=fm.C_3, C_1=fm.C_1;
+ // pulsation with damping
 
-      // the apodization window and the phase delay use the real frequency
-      // (the imaginary part is compensated by the exponential taper below)
-      const Cplx stf_coeff =
-          stf_apod[ii - 1] * std::exp(Cplx(0.0, -1.0) * omvec[ii - 1] * Tdelay);
+      // t0 is the physical start of the returned time window. Apply its
+      // fractional delay spectrally, on the same shifted contour as the
+      // constitutive response. This avoids in-place circular copies entirely.
+      const Cplx source_argument = om * (0.5 * double(Tg));
+      const Cplx stf_coeff = std::exp(-source_argument * source_argument) *
+          std::exp(Cplx(0., -1.) * om * double(Tdelay - t0));
 
       // bottom vector
       Vec4 bot_vec;
@@ -420,7 +429,10 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
         bot_vec(3) = coeff[(ii - 1) * 2 + 1];
       } else {
         bot_vec(0) = C_1;
-        bot_vec(2) = coeff[(ii - 1) * 2 + 0];
+        // The solved unknowns are the downward SV (column 1) and downward
+        // P (column 3) amplitudes, also for an incident SV wave. Column 2 is
+        // the upward P wave and must stay zero in this branch.
+        bot_vec(1) = coeff[(ii - 1) * 2 + 0];
         bot_vec(3) = coeff[(ii - 1) * 2 + 1];
       }
 
@@ -445,7 +457,7 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
           if (ilayer < nlayer) {
             Mat4 N = el_chain[(ii - 1) * nchain + ilayer]; // L = ilayer+1
             fk_propagator_psv(om, eta_alpha[ilayer - 1], eta_beta[ilayer - 1],
-                              rho[ilayer - 1], vs[ilayer - 1], height, ray_p,
+                              rho[ilayer - 1], fm.beta[ilayer - 1], height, ray_p,
                               gamma1[ilayer - 1], Pmat);
             matmul(Pmat, N, tmp);
             N = tmp;
@@ -470,10 +482,12 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
           const Cplx tzz_f = bot_vec(3); // tilde{y}_6
 
           field_f[(ii - 1) + 2 * nf] =
-              stf_coeff * om * ray_p * (xi1[ipt - 1] * tzz_f - 4.0f * xim[ipt - 1] * dx_f); // T_xx
+              stf_coeff * om * ray_p * (fm.xi1[halfspace ? nlayer-1 : ilayer-1] * tzz_f - 4.0f * fm.xim[halfspace ? nlayer-1 : ilayer-1] * dx_f); // T_xx
           field_f[(ii - 1) + 3 * nf] =
               stf_coeff * om * ray_p * txz_f * Cplx(0.0, -1.0); // T_xz
           field_f[(ii - 1) + 4 * nf] = stf_coeff * om * ray_p * tzz_f; // T_zz
+          field_f[(ii - 1) + 5 * nf] = fm.transverse[halfspace ? nlayer-1 : ilayer-1] *
+              (field_f[(ii - 1) + 2 * nf] + field_f[(ii - 1) + 4 * nf]);
         }
       } else {
         // acoustic: in this case, points should be in fluid layers
@@ -501,7 +515,7 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
         }
 
         // make sure free boundary condition is satisfied
-        if (std::abs(height - H[0]) < 1.0e-6f * H[0]) bot_vec(1) = Cplx(0.0, 0.0);
+        if (ilayer == 1 && std::abs(height - H[0]) < 1.0e-6f * H[0]) bot_vec(1) = Cplx(0.0, 0.0);
 
         // for acoustic wave we cache dchi/displ
         // ux/uz
@@ -519,6 +533,11 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
         field_f[(ii - 1) + 3 * nf] = pres;
         field_f[(ii - 1) + 4 * nf] = pres;
       }
+      // Differentiate on the same contour as displacement. Finite differences
+      // of float32 displacement amplify quantization by dt^-2 and make the
+      // injected acceleration depend on the SEM sampling interval.
+      field_f[(ii-1)+6*nf] = -om*om*field_f[(ii-1)+0*nf];
+      field_f[(ii-1)+7*nf] = -om*om*field_f[(ii-1)+1*nf];
     }
 
     // pad negative f, and convert to time series
@@ -531,93 +550,80 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
     // inverse fast fourier transform
     std::fill(field.begin(), field.end(), 0.0f);
     for (int j = 1; j <= nvar; ++j) {
-      // inverse FFT
-      fft_inv(npow, &field_f[(j - 1) * nf], zign_neg, dt, &field[(j - 1) * npts2], mpow, wks);
+      // The DFT normalization uses the stored FK interval, not the SEM dt.
+      fft_inv(npow, &field_f[(j - 1) * nf], zign_neg, dt_fk,
+              &field[(j - 1) * npts2], mpow, wks);
+    }
+    // Invert the Laplace contour shift. Source and propagation delays already
+    // include their exp(-sigma * delay) factors in the spectral domain.
+    for (int ii = 0; ii < npts2; ++ii) {
+      const double taper = std::exp(double(sigma0) * ii * dt_fk);
+      for (int j = 0; j < nvar; ++j) field[ii + j * npts2] *= taper;
+    }
 
-      // wrap around to start from t0: here one has to be careful if t0/dt is
-      // not exactly an integer, assume nn > 0
-      Real* fcol = &field[(j - 1) * npts2];
-      if (nn > 0) {
-        for (int k = 0; k < nn; ++k) dtmp[k] = fcol[npts2 - nn + k];
-        for (int k = 0; k < npts2 - nn; ++k) fcol[nn + k] = fcol[k];
-        for (int k = 0; k < nn; ++k) fcol[k] = dtmp[k];
-      } else if (nn < 0) {
-        // faithful port of the Fortran descending-section copies
-        const int cnt = 1 - nn + 1;
-        for (int k = 0; k < cnt; ++k) dtmp[k] = fcol[(1 - k) - 1];
-        for (int k = 0; k < npts - nn; ++k) fcol[(nn + 1) + k - 1] = fcol[(1 + k) - 1];
-        for (int k = 0; k < cnt; ++k) fcol[(npts - nn + 1 - k) - 1] = dtmp[k];
+    auto store_spline = [&](FArray3& output, int component) {
+      // The contour-damped inverse FFT is periodic. Extend it before filtering
+      // so a nonzero first sample keeps its physical slope rather than an
+      // artificial mirror boundary. Undo/redo exp(sigma*t) across the wrap.
+      constexpr int padding = 32;
+      std::vector<Real> extended(npts2 + 2*padding), coefficients(extended.size());
+      std::vector<double> scratch(extended.size());
+      for (int i = -padding; i < npts2+padding; ++i) {
+        int wrapped = (i % npts2 + npts2) % npts2;
+        extended[i+padding] = tmp_t1[wrapped] *
+            std::exp(double(sigma0) * (i-wrapped) * dt_fk);
       }
-    }
-
-    // exponential taper compensating the imaginary frequency shift -i*sigma0:
-    // it restores the physical amplitude and removes the pre-arrival onset
-    // noise (the wavefront reaches the point at t = t0 + Tdelay)
-    for (int ii = 1; ii <= npts2; ++ii) {
-      const Real taper = std::exp(sigma0 * ((ii - 1) * dt_fk - t0 - Tdelay));
-      for (int j = 0; j < nvar; ++j) field[(ii - 1) + j * npts2] *= taper;
-    }
+      compute_spline_coef_to_store(extended, int(extended.size()), coefficients, scratch);
+      // Cubic interpolation only reads coefficient 0 through N+2. Include
+      // both endpoint halos even when the FK and SEM intervals are identical.
+      for (int k = 0; k <= NF_FOR_STORING+2; ++k)
+        output(component, ipt, k) = coefficients[k-1+padding];
+    };
 
     // store undersampled version of displacement FK solution
     {
       for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[0 * npts2 + i] * std::cos(phi);
-      compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-      for (int k = 1; k <= NF_FOR_STORING; ++k) displ_FK(1, ipt, k) = tmp_t2[k - 1];
+      store_spline(displ_FK, 1);
 
       for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[0 * npts2 + i] * std::sin(phi);
-      compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-      for (int k = 1; k <= NF_FOR_STORING; ++k) displ_FK(2, ipt, k) = tmp_t2[k - 1];
+      store_spline(displ_FK, 2);
 
       for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[1 * npts2 + i];
-      compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-      for (int k = 1; k <= NF_FOR_STORING; ++k) displ_FK(3, ipt, k) = tmp_t2[k - 1];
+      store_spline(displ_FK, 3);
+
+      for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[6*npts2+i]*std::cos(phi);
+      store_spline(accel_FK, 1);
+      for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[6*npts2+i]*std::sin(phi);
+      store_spline(accel_FK, 2);
+      for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[7*npts2+i];
+      store_spline(accel_FK, 3);
 
       if (!pel) {
         // acoustic: pressure
         for (int i = 0; i < npts2; ++i) tmp_t1[i] = field[2 * npts2 + i];
-        compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-        for (int k = 1; k <= NF_FOR_STORING; ++k) pressure_FK(1, ipt, k) = tmp_t2[k - 1];
+        store_spline(pressure_FK, 1);
       }
     }
 
-    // compute traction
+    // Reconstruct the entire traction signal before spline filtering. The
+    // previous implementation filled only half of tmp_t1 and reused stale tail
+    // values from another field, which contaminated the boundary histories.
     if (comp_stress && pel) {
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) {
-        const Real sigma_rr = field[(lpts - 1) + 2 * npts2];
-        const Real sigma_rz = field[(lpts - 1) + 3 * npts2];
-        const Real sigma_zz = field[(lpts - 1) + 4 * npts2];
-        const Real sigma_tt = bdlambdamu[ipt - 1] * (sigma_rr + sigma_zz);
-
-        const Real Txx_tmp =
-            sigma_rr * std::cos(phi) * std::cos(phi) + sigma_tt * std::sin(phi) * std::sin(phi);
-        const Real Txy_tmp = std::cos(phi) * std::sin(phi) * (sigma_rr - sigma_tt);
-        const Real Txz_tmp = sigma_rz * std::cos(phi);
-        const Real Tyy_tmp =
-            sigma_rr * std::sin(phi) * std::sin(phi) + sigma_tt * std::cos(phi) * std::cos(phi);
-        const Real Tyz_tmp = sigma_rz * std::sin(phi);
-        const Real Tzz_tmp = sigma_zz;
-
-        // store directly the traction
-        Tract_FK(1, ipt, lpts) =
-            Txx_tmp * nmx[ipt - 1] + Txy_tmp * nmy[ipt - 1] + Txz_tmp * nmz[ipt - 1];
-        Tract_FK(2, ipt, lpts) =
-            Txy_tmp * nmx[ipt - 1] + Tyy_tmp * nmy[ipt - 1] + Tyz_tmp * nmz[ipt - 1];
-        Tract_FK(3, ipt, lpts) =
-            Txz_tmp * nmx[ipt - 1] + Tyz_tmp * nmy[ipt - 1] + Tzz_tmp * nmz[ipt - 1];
+      for (int component = 0; component < 3; ++component) {
+        const double cp = std::cos(phi), sp = std::sin(phi);
+        for (int i = 0; i < npts2; ++i) {
+          const double rr = field[i + 2*npts2], rz = field[i + 3*npts2];
+          const double zzs = field[i + 4*npts2], tt = field[i + 5*npts2];
+          const double xy = cp*sp*(rr-tt), xz = cp*rz, yz = sp*rz;
+          if (component == 0)
+            tmp_t1[i] = (rr*cp*cp+tt*sp*sp)*nmx[ipt-1]+xy*nmy[ipt-1]+xz*nmz[ipt-1];
+          else if (component == 1)
+            tmp_t1[i] = xy*nmx[ipt-1]+(rr*sp*sp+tt*cp*cp)*nmy[ipt-1]+yz*nmz[ipt-1];
+          else
+            tmp_t1[i] = xz*nmx[ipt-1]+yz*nmy[ipt-1]+zzs*nmz[ipt-1];
+        }
+        store_spline(Tract_FK, component+1);
       }
-
-      // store undersampled version of tractions FK solution
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) tmp_t1[lpts - 1] = Tract_FK(1, ipt, lpts);
-      compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) Tract_FK(1, ipt, lpts) = tmp_t2[lpts - 1];
-
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) tmp_t1[lpts - 1] = Tract_FK(2, ipt, lpts);
-      compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) Tract_FK(2, ipt, lpts) = tmp_t2[lpts - 1];
-
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) tmp_t1[lpts - 1] = Tract_FK(3, ipt, lpts);
-      compute_spline_coef_to_store(tmp_t1, npts2, tmp_t2, tmp_c);
-      for (int lpts = 1; lpts <= NF_FOR_STORING; ++lpts) Tract_FK(3, ipt, lpts) = tmp_t2[lpts - 1];
     }
 
     // user output
@@ -625,24 +631,6 @@ void FK(const std::vector<Real>& vp, const std::vector<Real>& vs,
       if (ipt % (npt / 10) == 0) {
         std::cout << "  done " << ipt / (npt / 10) * 10 << "% points out of " << npt << "\n";
         flush_stdout();
-      }
-    }
-  }
-
-  // taper
-  if (NF_FOR_STORING > 2 * taper_nlength) {
-    for (int i = 1; i <= taper_nlength; ++i) {
-      // cosine taper, otherwise using a constant (1.0) instead
-      const Real taper = (1.0f - std::cos(PI * (i - 1) / taper_nlength)) * 0.5f; // between [0,1[
-
-      // tapers traces
-      for (int j = 1; j <= displ_FK.n2(); ++j)
-        for (int c = 1; c <= displ_FK.n1(); ++c) displ_FK(c, j, i) = taper * displ_FK(c, j, i);
-      for (int j = 1; j <= pressure_FK.n2(); ++j)
-        pressure_FK(1, j, i) = taper * pressure_FK(1, j, i);
-      if (comp_stress) {
-        for (int j = 1; j <= Tract_FK.n2(); ++j)
-          for (int c = 1; c <= Tract_FK.n1(); ++c) Tract_FK(c, j, i) = taper * Tract_FK(c, j, i);
       }
     }
   }

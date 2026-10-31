@@ -12,7 +12,7 @@ writes the whole interface out explicitly:
 - ``read_fk_model()``: parses an fk_model input file.
 
 Returned time series are float32, row-major, sampled at the simulation time
-steps (NSTEP * dt), with time array ``t = arange(nstep) * dt - t0``.
+steps (NSTEP * dt), with time array ``t = arange(nstep) * dt + t0``.
 """
 
 from __future__ import annotations
@@ -55,7 +55,8 @@ def _load_extension():
     raise ImportError(
         "no compiled FK core module (libfk*.so) found in "
         + " or ".join(tried)
-        + "; build it with tools/fk/CMakeLists.txt")
+        + "; build it with tools/wsem/_internal/CMakeLists.txt (see the README "
+        "there), using the same python that imports wsem")
 
 
 _CORE = _load_extension()
@@ -63,7 +64,7 @@ _CORE = _load_extension()
 
 def fk_core(x, y, z, norm, rho, vp, vs, h, is_point_el, point_loc, incident,
             phi_deg, theta_deg, x0, y0, z0, t0, dt, nstep, freq_max,
-            freq_sampling, time_window, amplitude, z_ref, disp):
+            freq_sampling, time_window, amplitude, z_ref, disp, attenuation=None, derivatives=False):
     """FK coupling core solve on a flat list of points.
 
     Parameters
@@ -85,7 +86,7 @@ def fk_core(x, y, z, norm, rho, vp, vs, h, is_point_el, point_loc, incident,
     phi_deg, theta_deg : float
         azimuth and take-off angle of the wavefront (degrees)
     x0, y0, z0, t0 : float
-        wavefront origin coordinates and origin time
+        wavefront origin coordinates and physical start of the returned time window
     dt : float
         simulation time step (s)
     nstep : int
@@ -100,6 +101,9 @@ def fk_core(x, y, z, norm, rho, vp, vs, h, is_point_el, point_loc, incident,
         amplitude factor
     z_ref : float
         z of the top of the lower half-space
+    derivatives : bool, optional
+        append spectrally differentiated acceleration to the low-level tuple;
+        fk() and fk_bc() always return that acceleration in their output dict.
     disp : bool
         print progress
 
@@ -107,7 +111,7 @@ def fk_core(x, y, z, norm, rho, vp, vs, h, is_point_el, point_loc, incident,
     -------
     (displ, traction, pressure, sigma0) :
         displacement/traction (nstep, npt, 3) and pressure (nstep, npt, 1),
-        all float32, plus the initial stress tensor sigma0.
+        all float32, plus the numerical complex-frequency damping rate sigma0.
     """
     if point_loc is None:
         point_loc = np.zeros(0, dtype=np.int32)
@@ -116,7 +120,7 @@ def fk_core(x, y, z, norm, rho, vp, vs, h, is_point_el, point_loc, incident,
     return _CORE.fk_core(x, y, z, norm, rho, vp, vs, h, is_point_el, point_loc,
                          incident, phi_deg, theta_deg, x0, y0, z0, t0, dt,
                          nstep, freq_max, freq_sampling, time_window,
-                         amplitude, z_ref, disp)
+                         amplitude, z_ref, disp, attenuation or {}, derivatives)
 
 
 def _cumtrapz(x, dt):
@@ -229,24 +233,20 @@ def _run_core(x, y, z, norm, rho, vp, vs, h, is_point_el, kwargs):
         if point_loc.size != npt:
             raise ValueError(f"point_loc must have {npt} points")
 
-    displ, traction, pressure, sigma0 = fk_core(
+    displ, traction, pressure, sigma0, accel = fk_core(
         x, y, z, norm, rho, vp, vs, h, is_el, point_loc, incident, phi_deg,
         theta_deg,
         kwargs.get("x0", 0.0), kwargs.get("y0", 0.0), kwargs.get("z0", 0.0),
         kwargs.get("t0", 0.0), kwargs.get("dt", 0.05), int(kwargs.get("nstep", 2000)),
         kwargs.get("freq_max", 0.25), kwargs.get("freq_sampling", 10.0),
         kwargs.get("time_window", 100.0), kwargs.get("amplitude", 1.0),
-        kwargs.get("z_ref", 0.0), bool(kwargs.get("disp", True)))
+        kwargs.get("z_ref", 0.0), bool(kwargs.get("disp", True)),
+        kwargs.get("attenuation"), derivatives=True)
 
     nstep = displ.shape[0]
     dt = kwargs.get("dt", 0.05)
     t0 = kwargs.get("t0", 0.0)
-    time = (np.arange(nstep, dtype=np.float64) * dt) - t0
-
-    # acceleration: 2nd central difference of displacement over dt
-    # (zero-padded at the two ends, as in the injection-field program)
-    accel = np.zeros_like(displ)
-    accel[1:-1] = (displ[2:] - 2.0 * displ[1:-1] + displ[:-2]) / (dt * dt)
+    time = (np.arange(nstep, dtype=np.float64) * dt) + t0
 
     # acoustic potential: chi_dotdot = -P, chi_dot = -int P dt,
     # chi = -int int P dt (P = -chi_dotdot)
@@ -293,7 +293,7 @@ def fk(x, y, z, norm, rho, vp, vs, h, is_point_el, **kwargs):
     azimuth : float, degrees (phi = 90 - azimuth); alternative to back_azimuth
     takeoff : float, degrees
     x0, y0, z0 : origin of the wavefront
-    t0 : origin time (s)
+    t0 : physical start of the time window (s)
     dt : simulation time step (s)
     nstep : number of simulation time steps
     freq_max : maximum frequency (Hz); Tg = 1/freq_max
@@ -302,6 +302,21 @@ def fk(x, y, z, norm, rho, vp, vs, h, is_point_el, **kwargs):
     amplitude : amplitude factor
     z_ref : z of the top of the lower half-space (Z_REF_for_FK); z is
             converted to the FK frame as z - z_ref
+    attenuation : dict, optional
+        model: 'kjartansson' (default) or 'sls'. qkappa/qmu arrays have
+        nlayer entries (infinity means lossless); freq_ref is in Hz.
+        Kjartansson uses alpha = 2*atan(1/Q)/pi and
+        M/M0 = (i*omega/omega0)**alpha / cos(pi*alpha/2), with M0 the
+        real storage modulus at omega0 (reference velocities define storage
+        moduli, not exact dissipative phase velocities). Fluid compliance is
+        its reciprocal.
+        The retained 'sls' model additionally uses freq_range ([fmin,fmax],
+        Hz), w_solid/tau_solid and w_fluid/tau_fluid. w arrays are angular
+        frequencies (rad/s); tau arrays are positive Q=1 reference strengths,
+        corrected and normalized exactly as in SEM. SLS arrays are ignored
+        by the Kjartansson model.
+        Horizontal slowness uses reference velocity; incident amplitude is
+        specified at z_ref, the top of the bottom half-space.
     disp : bool, print progress
 
     Returns
@@ -394,6 +409,7 @@ def read_fk_model(path):
     """
     rho, vp, vs, ztop = [], [], [], []
     params = {}
+    attenuation = {}
     nlayer = None
     with open(path) as f:
         for line in f:
@@ -409,6 +425,17 @@ def read_fk_model(path):
                 vp.append(float(a))
                 vs.append(float(b))
                 ztop.append(float(zt))
+            elif tok[0] == "ATTENUATION_MODEL":
+                name = tok[1].lower()
+                if name not in ("kjartansson", "sls"):
+                    raise ValueError("ATTENUATION_MODEL must be kjartansson or sls")
+                attenuation["model"] = name
+            elif tok[0] in ("QKAPPA", "QMU", "W_SOLID", "TAU_SOLID", "W_FLUID", "TAU_FLUID"):
+                attenuation[tok[0].lower()] = list(map(float, tok[1:]))
+            elif tok[0] == "FREQ_REF":
+                attenuation["freq_ref"] = float(tok[1])
+            elif tok[0] == "FREQ_RANGE":
+                attenuation["freq_range"] = list(map(float, tok[1:3]))
             elif tok[0] == "INCIDENT_WAVE":
                 params["incident"] = tok[1].lower()
             elif tok[0] == "BACK_AZIMUTH":
@@ -445,4 +472,6 @@ def read_fk_model(path):
     h = np.concatenate([ztop[:-1] - ztop[1:], [0.0]])
     model = {"rho": rho, "vp": vp, "vs": vs, "h": h, "ztop": ztop,
              "z_ref": ztop[-1]}
+    if attenuation:
+        params["attenuation"] = attenuation
     return model, params

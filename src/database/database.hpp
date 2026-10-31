@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_DATBASES_H
-#define _WAVESEM_DATBASES_H
+#ifndef _WSEM_DATBASES_H
+#define _WSEM_DATBASES_H
 
 
 #include "numerical.hpp"
@@ -211,7 +211,7 @@ private:
         const bool* interp_me
     );
 
-    // Interpolate a 1-D radial profile (rows "r rho vp vs") onto the flagged
+    // Interpolate a 1-D radial profile (rows "r rho vp vs [Qkappa Qmu]") onto the flagged
     // elements, in radius. `physics_type` picks the target material:
     // FLUID kappa = rho vp^2; SOLID mu = rho vs^2, kappa = rho vp^2 - 4/3 mu.
     void interp_radial_from_file(
@@ -227,4 +227,4 @@ private:
     
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_DATBASES_H
+#endif // _WSEM_DATBASES_H

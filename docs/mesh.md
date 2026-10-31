@@ -209,6 +209,35 @@ gives CPML damping (frequency-dependent, needs `PhysicsHalo`-consistent
 per-material `vpmax`, see `docs/CPML.pdf`); Sponge gives simple exponential
 damping with no memory variables.
 
+The PML frequency shift is configured by `materials.pml.f0` in
+`DATA/config.yaml`, independently of `materials.sponge.f0`. After frequency
+rescaling, the PML uses `alpha_max = pi * f0` and decreases the shift toward
+the outer boundary. Regenerate the material database with `xgen_database`
+after changing this parameter; editing the solver configuration alone does
+not update the stored PML coefficients.
+
+#### PML compatibility at coupling surfaces
+
+With PML enabled, **both elements adjacent to every coupling face must have
+the same PML membership**: either both are PML elements or both are outside
+PML. This requirement applies to all coupling surfaces, including
+acoustic–elastic and acoustic–poroelastic interfaces, in both internally
+generated and externally supplied meshes. It does not require the two
+materials to have identical properties or PML coefficients.
+
+Extend material interfaces consistently through the absorbing layer. For
+example, a water–solid interface may continue through a lateral PML with both
+adjacent elements marked PML. A PML entrance coinciding with that interface,
+with only the water or only the solid element marked PML, is unsupported.
+Adjust the absorbing-layer thickness or the interface layout to avoid such
+faces; for external meshes, also check the absorbing-element assignments.
+
+`MeshParams::get_coupling_surfaces()` in
+`src/generate_mesh/get_discon.cpp` checks this condition during `xmesh3D` and
+aborts on a violation, reporting the material types, MPI rank, discontinuity
+index, global element IDs, and each element's PML membership. This check
+applies only to PML, not Sponge or disabled absorbing layers.
+
 ### Discontinuities and free surface (internal mode only)
 
 The mesh generator automatically tags the outward faces of the outermost layer
@@ -220,8 +249,7 @@ during `partition()` from element adjacency + differing material type, not from
 the YAML.
 
 Two further surfaces are configured through `physical_groups`, a map of named
-groups, each with its own `enabled` switch and settings (the legacy top-level
-`discontinuity:` block is no longer read):
+groups, each with its own `enabled` switch and settings:
 
 ```yaml
 physical_groups:
@@ -261,10 +289,12 @@ no face is claimed twice. Faces of any other physics stay on `"free"`.
 All three surfaces are driven ones, so they need the per-step field files of
 [Boundary field files](#boundary-field-files-dirichlet-neumann-discontinuity) at
 run time — named after the surface, e.g.
-`DATA/neumann_traction_el.bin.rank.<id>` and
-`DATA/dirichlet_pressure_ac.bin.rank.<id>`.
+`BC_FIELD/neumann_traction_el.bin.rank.<id>` and
+`BC_FIELD/dirichlet_pressure_ac.bin.rank.<id>`.
 [Which faces belong to a rank and a physics](#which-faces-belong-to-a-rank-and-a-physics)
 shows how to pull each rank's faces out of `mesh.h5` to build them.
+`EXAMPLES/typhoon_cart` is a worked example of exactly this: it drives its free
+surface with a tropical-cyclone pressure field, acoustic side and solid side.
 
 ## External mesh (`external: true`)
 
@@ -272,14 +302,30 @@ Use this mode to import a mesh built by an external mesher/generator (e.g. Gmsh,
 or a custom Python script) as a set of hexahedral elements. Only
 `grid.scaling_length` is still read from `mesh.yaml`
 (`MeshParams::read_external_mesh`); everything else is provided via plain-text
-files that `xmesh3D` must find in its working directory. All are read only on
-rank 0 in serial fashion, so there is no need to pre-partition them.
+files that `xmesh3D` reads from the `MESH/` directory of its working directory,
+beside `DATA/` and `OUTPUT_FILES/` (`IO::EXTERNAL_MESH_DIR`). All are read only
+on rank 0 in serial fashion, so there is no need to pre-partition them.
 
 ```yaml
 external: true
 grid:
   scaling_length: 1.0   # or <= 0 to auto-compute from the mesh's own extent
 ```
+
+A case directory then looks like:
+
+```text
+DATA/            mesh.yaml, config.yaml, models, sources, receivers
+MESH/            external_mesh.dat, external_material.dat, and the optional
+                 external_abs.dat, external_boundary_groups.dat and the
+                 surface files it lists
+OUTPUT_FILES/    written by xmesh3D and the later stages
+```
+
+The mesh generators in `tools/wsem/` (`global_mesh.py`, `global_mesh_cube.py`,
+`specfem_globe_mesh.py`) write to `MESH/` by default (`--out`). Keep every
+`external_*.dat` in `MESH/`: one left in the working directory instead stops the
+run with a message to move it.
 
 ### `external_mesh.dat` (required)
 
@@ -303,9 +349,10 @@ the end of loading). Remaining `nelmnts` lines: for each element, the 0-based
 indices (into the point list above) of its corner control points, in **GMSH
 hexahedron ordering**. Internally these are remapped to this code's own anchor
 ordering via a fixed lookup table (`HEX_GMSH_TABLE` in
-`src/generate_mesh/read_external_mesh.cpp`), which also supports 27-node
-(quadratic, `WSEM_USE_QUADRATIC_ELEMENT`) hexahedra when that build option is
-enabled. Coincident corner points shared between elements should reuse the same
+`src/generate_mesh/hex_gmsh_table.hpp`), which also supports 27-node
+(quadratic) hexahedra in a build configured with `-DWSEM_USE_LINEAR_ELEMENT=OFF`
+(or `-DWSEM_USE_CURVSYS=ON`, which implies it). The 27-node order is GMSH's too (corners, mid-edge nodes by corner
+pair, face centres, volume centre), which is not the VTK triquadratic order. Coincident corner points shared between elements should reuse the same
 point index — that is how element adjacency (and hence coupling/MPI faces) is
 discovered.
 
@@ -348,10 +395,15 @@ element index and, per side, a nonzero flag if that element abuts the absorbing
 layer on that side (an element can have several flags set, e.g. a corner
 element). Elements not listed are left non-absorbing.
 
+For PML, these assignments must satisfy the
+[coupling-surface compatibility requirement](#pml-compatibility-at-coupling-surfaces).
+
 ### `external_boundary_groups.dat` and the boundary surface files (optional)
 
 Boundary surfaces are *not* auto-discovered: `xmesh3D` loads exactly the files
-you list in `external_boundary_groups.dat`, one file name per line. Blank lines
+you list in `external_boundary_groups.dat`, one file name per line. The names
+are bare (no directory) and are looked up in `MESH/`, like the group file
+itself. Blank lines
 and everything after a `#` are ignored, and a leading count line (as used by the
 other external files) is accepted but not required:
 
@@ -376,8 +428,8 @@ A listed file that is missing, misnamed, of an unknown kind, or claiming a
 surface name already taken aborts the run.
 
 Omitting `external_boundary_groups.dat` is legal and simply means the mesh has no
-boundary surface (a message is printed). Note that a file merely sitting in the
-working directory is never picked up on its own — if a surface is not listed in
+boundary surface (a message is printed). Note that a file merely sitting in
+`MESH/` is never picked up on its own — if a surface is not listed in
 the group file, it does not exist as far as the mesher is concerned.
 
 Each surface file itself holds the faces of that surface:
@@ -427,11 +479,11 @@ surfaces overlap.
 
 `free` and `fixed` surfaces need nothing beyond the geometry above. The three
 *driven* kinds — `dirichlet`, `neumann` and `discontinuity` — also read a time
-series per face, which the solver expects in `DATA/` at run time, one file per
-surface *and* physics:
+series per face, which the solver expects in `BC_FIELD/` at run time
+(`IO::BCFIELD_DIR`), one file per surface *and* physics:
 
 ```text
-DATA/<surface_name>_<physics>.bin.rank.<mpi_rank>
+BC_FIELD/<surface_name>_<physics>.bin.rank.<mpi_rank>
 ```
 
 `<surface_name>` is the name derived above (e.g. `dirichlet_top`) and
@@ -539,7 +591,7 @@ for rank in range(nproc):
     ielem, gll, nfaces_local = faces_of("dirichlet_top", rank, "el")
     xyz = coords(rank, ielem, gll)               # where to evaluate the field
     # ... build u/v/a of shape (nstep, nfaces_local, NGLLSF, ncomp) here ...
-    # and write them to DATA/dirichlet_top_el.bin.rank.%05d % rank
+    # and write them to BC_FIELD/dirichlet_top_el.bin.rank.%05d % rank
 ```
 
 Within one record the face axis is the slice order above and the point axis is
@@ -708,15 +760,6 @@ Note that the selection is by *physics type*, not by tag: with
 `physics: ["solid"]`, every solid tag needs its own `heat` key. That is
 deliberate — regions sharing a physics may well differ in $\rho c_v$ and $k$, so
 there is nothing global to fall back on.
-
-> **Note:** `fileorstr` was called `filename` before it learned to accept
-> property strings, and heat models were previously found by suffixing the
-> mechanical file's path with `.heat` rather than being named. Configuration
-> files using either older convention are rejected with a message naming what to
-> write instead. The same holds for the thermal expansion coefficient, which
-> used to be the single `scaling.alpha_T` key: that key is now an error, and a
-> heat model written before the `alpha` column existed is rejected as one column
-> short.
 
 ### Tomography file format
 
@@ -926,13 +969,6 @@ python fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit compliance
 and the compliance run additionally reports $\sum_p a_p$ and $J_U/J_R$ so that
 the sum rule can be checked at a glance.
 
-#### Implementation status
-
-`set_sls_model` honours `is_modulus` on both paths, so `database.h5` now carries
-the Section 7 quantities for the fluid. Nothing consumes them yet:
-`update_attenuation_memory_ac` has no caller and no acoustic kernel reads
-`scale_kappa` / `Dfactor_k`, so fluid attenuation still has no effect on a run.
-
 #### Supplying a model by hand
 
 With `user_att: true`, each material reads its own $\{\omega_p, \tau'_p\}$ and
@@ -984,6 +1020,126 @@ moved from file-level attributes into the per-material groups when solid and
 fluid gained independent mechanism counts. Re-run `xgen_database` after
 upgrading.
 
+## Curvilinear chunk on the sphere (`WSEM_USE_CURVSYS=ON`)
+
+A regional model on the curved Earth is built in two stages: the mesh and the
+material database are made on a **rectangular box**, exactly as for a Cartesian
+run, and `xcube2sph` then bends that box onto a chunk of the sphere. Internal
+and external meshes go through the same path.
+
+### Build
+
+```bash
+cmake .. -DWSEM_USE_CURVSYS=ON
+```
+
+`WSEM_USE_CURVSYS=ON` forces `WSEM_USE_LINEAR_ELEMENT=OFF`: the geometry needs
+27-node (quadratic) elements, and `xcube2sph` refuses to run in any other build.
+It also switches the PML and the fluid-solid coupling kernels to their
+curvilinear form. The mesher is the same as for a Cartesian run.
+
+### The box
+
+The box is laid out in "cube" coordinates (xi, eta, gamma), in the same length
+unit as `cube2sph.radius` below:
+
+| axis | range | meaning |
+|---|---|---|
+| x = xi | [-Lx/2, Lx/2] | arc length along the chunk, centred on 0 |
+| y = eta | [-Ly/2, Ly/2] | arc length across the chunk, centred on 0 |
+| z = gamma | [-depth, height] | height above the reference sphere; the free surface is at about 0 |
+
+with **Lx = R theta_x and Ly = R theta_y**, where R is the sphere radius and
+theta_x, theta_y are the angular widths of the chunk in radians. The two
+widths are independent, so the chunk may be rectangular. For the internal
+mesher this means
+
+```yaml
+grid:
+  bounds:
+    x_min: -1000.0   # Lx = 2000 = R * theta_x
+    x_max:  1000.0
+    y_min: -500.0    # Ly = 1000 = R * theta_y
+    y_max:  500.0
+    z_min: -400.0    # 400 below the surface; the top comes from the interfaces
+```
+
+An external mesh must be written in the same coordinates, with 27-node
+elements ([External mesh](#external-mesh-external-true)).
+
+`xgen_database` runs on this box: interfaces, tomography files and the
+absorbing-layer profiles are all evaluated in (xi, eta, depth), so models are
+prepared against those coordinates, not geographic ones.
+
+### The transform: `xcube2sph`
+
+```bash
+mpirun -np $NPROC ./bin/xmesh3D
+mpirun -np $NPROC ./bin/xgen_database
+mpirun -np $NPROC ./bin/xcube2sph      # after the database, before the solver
+mpirun -np $NPROC ./bin/xasi           # or the relevant solver binary
+```
+
+`xcube2sph` (`app/cube2sph_trans.cpp`, `src/cube2sph/`) rewrites
+`OUTPUT_FILES/` in place. Each control node is mapped onto a gnomonic chunk
+centred on the north pole,
+
+    r = sqrt(1 + tan^2(xi/R) + tan^2(eta/R))
+    z = (R + gamma) / r,   x = -z tan(eta/R),   y = z tan(xi/R)
+
+so a node lands at radius R + gamma. The chunk is then rotated to
+(`central_lat`, `central_lon`) and turned by `rot_angle` about the local
+vertical, and, with `ellipsoidal_mesh`, stretched into an ellipsoid. After the
+mapping it recomputes the volume Jacobians, the Jacobians and normals of every
+coupling and boundary surface, the local rotation matrices of anisotropic
+solids, and the PML transforms (`Rsum`, `Rtrans`). The material values are not
+re-interpolated: each point keeps what it was given in the box. It writes
+`material_cube2sph.vtkhdf` and `boundaries.vtkhdf` for a visual check.
+
+The parameters are read from the `cube2sph` block of `DATA/config.yaml`:
+
+```yaml
+cube2sph:
+  central_lat: 22.0             # degrees, geodetic, centre of the chunk
+  central_lon: 125.0            # degrees
+  radius: 6371.0                # R, in the mesh's length unit
+  rot_angle: 0.0                # degrees, rotation about the local vertical
+  surface_flattening: 0.0033528 # (a - c)/a of the reference body; default 1/298.257
+  ellipsoidal_mesh: false       # stretch the mesh into the ellipsoid
+```
+
+- **`surface_flattening`** is the flattening of the reference body at its
+  surface: the Earth's 1/298.257 by default, **0 for a sphere or any body that
+  is not the Earth**. It is always used to turn geodetic latitudes into
+  geocentric ones, theta = 90 - atan((1 - f)^2 tan(lat)), for `central_lat`
+  and for every source and receiver, whether or not the mesh is stretched.
+- **`ellipsoidal_mesh`** only stretches the geometry: the mesh nodes, and the
+  source and receiver depths in `xtrans_src_rec`, are moved to the ellipsoid
+  given by a flattening profile scaled to `surface_flattening`, and the local
+  frame of anisotropic solids follows that shape. Off, the mesh stays a sphere.
+
+
+### Sources and receivers
+
+Sources and receivers are given in geographic coordinates, (longitude,
+latitude, depth) in degrees and positive-down depth, in place of (x, y, z) in
+`source.in` / `receivers.in`. `xtrans_src_rec` converts them, and the force and
+moment-tensor components, to the Earth-centred Cartesian frame of the bent mesh
+and writes the two files back in place, so keep the geographic originals:
+
+```bash
+cp DATA/source.in.geo DATA/source.in
+cp DATA/receivers.in.geo DATA/receivers.in
+./bin/xtrans_src_rec
+```
+
+Anything else that needs the deformed geometry, such as prescribed boundary
+fields, has to be produced after `xcube2sph`.
+
+`EXAMPLES/cube2sph` (a 35 degree chunk on R = 3271) and
+`EXAMPLES/typhoon_sphere` (a 3.6 degree chunk of the Earth) run this workflow
+end to end.
+
 ## Common workflow
 
 Regardless of mode, running the mesh + database + solver pipeline is the same:
@@ -994,10 +1150,12 @@ mpirun -np $NPROC ./bin/xgen_database
 mpirun -np $NPROC ./bin/xasi        # or the relevant solver binary
 ```
 
-`xmesh3D` (`app/gen_mesh.cpp`) reads `mesh.yaml` (and, for external mode, the
-`external_*.dat` files) from the working directory, builds the skeleton,
-partitions it with METIS, derives coupling / boundary / MPI-halo /
-absorbing-layer tables, and writes everything to `OUTPUT_FILES/DATABASES_MPI/`
+A curvilinear (`WSEM_USE_CURVSYS=ON`) run adds `xcube2sph` between the database
+and the solver; see [Curvilinear chunk on the sphere](#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson).
+
+`xmesh3D` (`app/gen_mesh.cpp`) reads `DATA/mesh.yaml` (and, for external mode,
+the `external_*.dat` files in `MESH/`), builds the skeleton, partitions it with
+METIS, derives coupling / boundary / MPI-halo / absorbing-layer tables, and writes everything to `OUTPUT_FILES/DATABASES_MPI/`
 for the later stages to consume. Both modes converge on exactly the same
 in-memory `Mesh` representation, so nothing downstream (material database
 generation, solvers) needs to know which mesh mode was used.

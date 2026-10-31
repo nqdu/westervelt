@@ -1,7 +1,7 @@
 #include "generate_mesh/MeshParams.hpp"
 #include "mesh/MaterialType.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 #include <iostream>
 
 #include "share/mpi/mpi.hpp"

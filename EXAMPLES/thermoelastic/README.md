@@ -33,13 +33,18 @@ them:
   advance memory variables *as they form the stress*. A Krylov solver applies its
   operator many times per step on arbitrary vectors, so calling them from
   `Adotx` would march those variables on Krylov noise. Hence `abc_type: "None"`.
-* **Host only.** `src/kernels/thermoelastic.cpp` has no device kernels yet, and
-  it throws rather than silently contributing nothing — a GPU run would
-  otherwise quietly solve the *uncoupled* problem.
+`--gpu_mode` works. The coupling kernels live in
+`src/kernels/gpu/thermoelastic.cu`, and `benchmarks/slurm_tasi_gpu.sh` runs this
+deck both ways and compares the seismograms field by field -- the whole signal
+here *is* the coupling, so agreement is the check that it is present on the
+device. Last run: displacement within 2.8e-06 of peak, temperature bit-identical.
 
 The fluid block and the acoustic–elastic interface terms of eq. (25) are carried
-by `SpMatOpTASI` and covered by `tests/integration_tests/tasi_operator.cpp`, but
-this deck has no acoustic region, so it exercises the solid + temperature system.
+by `SpMatOpTASI`, but this deck has no acoustic region, so it exercises the
+solid + temperature system. For those, see
+[`../thermo_acoustic_solid`](../thermo_acoustic_solid) — water over a heated solid, which reaches all
+six coupling kernels end to end and cross-checks the uncoupled limit against
+`xasi`.
 
 ## What the benchmark checks
 

@@ -97,5 +97,5 @@ run would read with `read_reference()`.
   `benchmarks/regression_prem_cube`)
 - `bin`  symlink to the repository `bin/`
 
-The generated `external_*.dat`, `OUTPUT_FILES/` and the reference `.h5` are not
+The generated `MESH/` (the `external_*.dat` files), `OUTPUT_FILES/` and the reference `.h5` are not
 tracked; re-run `./run.sh` to regenerate them.

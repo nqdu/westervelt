@@ -1,0 +1,10 @@
+# written by prepare.py, tools/wsem/iasp91_profile.py and the run itself
+DATA/config.yaml
+DATA/source.in
+DATA/receivers.in
+DATA/stations.json
+DATA/iasp91*.dat
+out_*/
+logs/
+# link to specfem3d_globe/EXAMPLES/point_force/REF_SEIS
+REF_SEIS

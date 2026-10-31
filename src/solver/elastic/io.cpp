@@ -4,9 +4,10 @@
 #include "share/io/VTKWriter.hpp"
 #include "constants.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <set>
+#include <cmath>
 
 namespace WaveSem3D {
 

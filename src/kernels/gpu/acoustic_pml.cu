@@ -124,12 +124,12 @@ compute_pml_force_ac_gpu_kernel(
     // now heavest computation for force
     for(int a = 0; a < NDIM; a ++) grad[a] = 0.0;
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // loop over 3 comps
     for(int ic = 0; ic < NDIM; ic ++) {
         for(int a = 0; a < NDIM; a ++) {
             if(q < NGLLEM) {
-                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ispec_pml,ic,a,q);
+                Real BT = jacodet(ielem,q) * wgll3d[q] * jacomat(ielem,ic,a,q);
                 sh_force(a, q) = u[a] * BT;
             }
             else {

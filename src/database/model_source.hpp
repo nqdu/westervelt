@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_DATABASE_MODEL_SOURCE_H
-#define _WAVESEM_DATABASE_MODEL_SOURCE_H
+#ifndef _WSEM_DATABASE_MODEL_SOURCE_H
+#define _WSEM_DATABASE_MODEL_SOURCE_H
 
 #include <cctype>
 #include <fstream>

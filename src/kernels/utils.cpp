@@ -7,11 +7,11 @@ namespace kernels
 {
 
 // Device counterparts of the routines below; the real kernels live in gpu/utils.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 Real get_field_abs_max_gpu(View<const Real,1> f)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {return 0.0;}
 #else
 ;
@@ -43,7 +43,7 @@ Real get_field_abs_max(View<const Real,1> f,bool gpu_mode)
 }
 
 void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -86,7 +86,7 @@ void fill_abs_buffer_gpu(
     View<const int,2> node_ids,
     View<const int,2> conn,
     bool write)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;

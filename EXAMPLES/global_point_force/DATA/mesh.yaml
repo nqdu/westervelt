@@ -1,0 +1,6 @@
+# The SPECFEM3D_GLOBE mesh of EXAMPLES/point_force (NEX = 32), exported by
+# tools/wsem/specfem_globe_mesh.py as 27-node elements.
+external: true
+
+grid:
+  scaling_length: 1.0

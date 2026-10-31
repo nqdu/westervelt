@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_MESH_H
-#define _WAVESEM_MESH_H
+#ifndef _WSEM_MESH_H
+#define _WSEM_MESH_H
 
 #include "numerical.hpp"
 #include "tensor.hpp"

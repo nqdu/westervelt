@@ -18,6 +18,16 @@ add_executable(unit_get_unique unit_tests/get_unique.cpp)
 target_link_libraries(unit_get_unique shared fmt GTest::gtest_main)
 add_test(NAME unit_get_unique COMMAND unit_get_unique)
 
+# unit_hex_gmsh_table : GMSH node order of external meshes, 8- and 27-node (header-only)
+add_executable(unit_hex_gmsh_table unit_tests/hex_gmsh_table.cpp)
+target_link_libraries(unit_hex_gmsh_table shared fmt GTest::gtest_main)
+add_test(NAME unit_hex_gmsh_table COMMAND unit_hex_gmsh_table)
+
+# unit_radial_profile : 1-D radial model rows, Q columns and discontinuity sides (header-only)
+add_executable(unit_radial_profile unit_tests/radial_profile.cpp)
+target_link_libraries(unit_radial_profile shared fmt GTest::gtest_main)
+add_test(NAME unit_radial_profile COMMAND unit_radial_profile)
+
 # unit_locate_points : mesh point-location (needs MPI)
 add_executable(unit_locate_points unit_tests/locate_points.cpp)
 target_link_libraries(unit_locate_points mesh shared GTest::gtest_main ${MPI_C_LIBRARIES})
@@ -69,9 +79,12 @@ add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
 target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)
 add_test(NAME unit_gravity_poisson COMMAND unit_gravity_poisson)
 
-# unit_thermoelastic : TASI coupling operators of heat.pdf (24)
+# unit_thermoelastic : TASI coupling operators of heat.pdf (24), host and device.
+# Own main (GTest::gtest, not gtest_main) + MPI: the device cases call
+# gpu::initialize(), which picks a device by mpi::rank().
 add_executable(unit_thermoelastic unit_tests/thermoelastic.cpp)
-target_link_libraries(unit_thermoelastic kernels shared GTest::gtest_main)
+target_link_libraries(unit_thermoelastic kernels shared
+                      ${MPI_C_LIBRARIES} fmt GTest::gtest)
 add_test(NAME unit_thermoelastic COMMAND unit_thermoelastic)
 
 # --- integration tests ---------------------------------------------------------
@@ -107,3 +120,9 @@ add_test(NAME integration_tasi_blocks COMMAND integration_tasi_blocks)
 add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)
 target_link_libraries(integration_crank_nicolson solver kernels shared fmt ${MPI_C_LIBRARIES} GTest::gtest)
 add_test(NAME integration_crank_nicolson COMMAND integration_crank_nicolson)
+
+# Physical/injection interface intersections: element-side lifts and shared nodes.
+add_executable(unit_coupling_injection unit_tests/coupling_injection.cpp)
+target_link_libraries(unit_coupling_injection kernels shared
+                      ${MPI_C_LIBRARIES} fmt GTest::gtest)
+add_test(NAME unit_coupling_injection COMMAND unit_coupling_injection)

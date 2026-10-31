@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_SCALING_H
-#define _WAVESEM_SCALING_H
+#ifndef _WSEM_SCALING_H
+#define _WSEM_SCALING_H
 
 #include "numerical.hpp"
 
@@ -62,4 +62,4 @@ HeatScaling heat_scales(const MaterialScaling &s, Real scale_length);
 
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_SCALING_H
+#endif // _WSEM_SCALING_H

@@ -7,6 +7,7 @@
 #include <fk_coupling/fk_model.hpp>
 #include <fk_coupling/fk_utils.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <charconv>
@@ -135,8 +136,8 @@ int main() {
     fk_stop("Invalid FK setting");
   }
 
-  const int klo = -NP_RESAMP;
-  const int khi = NF_FOR_STORING + NP_RESAMP;
+  const int klo = -std::max(NP_RESAMP, 2);
+  const int khi = NF_FOR_STORING + std::max(NP_RESAMP, 2);
   displ_FK.resize(THREE, np, klo, khi);
   Tract_FK.resize(THREE, np, klo, khi);
   pressure_FK.resize(1, np, klo, khi);
@@ -171,7 +172,7 @@ int main() {
     s.reserve(static_cast<std::size_t>(nstep) * 40);
     char tbuf[32], vbuf[32];
     for (int it_tmp = 1; it_tmp <= nstep; ++it_tmp) {
-      const Real time_t = (it_tmp - 1) * deltat - tt0;
+      const Real time_t = (it_tmp - 1) * deltat + tt0;
       const Real val = seismogram(ic, ip, it_tmp);
       const auto tr = std::to_chars(tbuf, tbuf + sizeof(tbuf), time_t,
                                     std::chars_format::scientific, 8);

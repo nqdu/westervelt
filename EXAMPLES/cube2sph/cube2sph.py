@@ -51,11 +51,20 @@ def gcdist(lon1, lat1, lon2, lat2,R):
     # Radius of Earth in kilometers (mean radius)
     return c * R
 
+def central_colat(cparam):
+    """Geocentric colatitude (degrees) of the chunk centre: central_lat is
+    geodetic, converted with cube2sph.surface_flattening exactly as xcube2sph
+    does (lat2geocentric_colat in src/cube2sph/utils.cpp)."""
+    f = float(cparam.get("surface_flattening", 1.0 / 298.257))
+    lat = np.deg2rad(float(cparam["central_lat"]))
+    return 90.0 - np.rad2deg(np.arctan((1.0 - f) ** 2 * np.tan(lat)))
+
+
 def main():
 
     # read input parameters for cube2sph
     cparam = yaml.safe_load(open("DATA/config.yaml"))['cube2sph']
-    el = float(cparam['central_lat'])
+    colat = central_colat(cparam)
     az = float(cparam['central_lon'])
     R = float(cparam['radius'])
     rotagl = float(cparam['rot_angle'])
@@ -80,7 +89,7 @@ def main():
         for j in range(nz):
             d[:,i*nz+j] = cube2sph(xi[i],eta[i],gamma[j],R)
 
-    A = get_rotmatrix(90-el,az,rotagl)
+    A = get_rotmatrix(colat,az,rotagl)
     d = A @ d
 
     # compute lon,lat

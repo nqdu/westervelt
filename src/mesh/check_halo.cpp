@@ -2,7 +2,7 @@
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cmath>
 #include <vector>

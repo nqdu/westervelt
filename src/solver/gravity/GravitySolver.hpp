@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_GRAVITY_SOLVER_H
-#define _WAVESEM_GRAVITY_SOLVER_H
+#ifndef _WSEM_GRAVITY_SOLVER_H
+#define _WSEM_GRAVITY_SOLVER_H
 
 #include "solver/spmat/spmat.hpp"
 #include "mesh/Mesh.hpp"

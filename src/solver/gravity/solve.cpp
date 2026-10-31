@@ -7,7 +7,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <cstdlib>
 #include <cmath>
@@ -323,7 +323,7 @@ project_gravity_()
     std::vector<Real> vol_buf(ndof_);
     View<Real,1> vol_h(vol_buf.data(), ndof_);
     if(gpu::GPU_MODE) detail::deep_copy(h_g_node, g_node);
-    detail::deep_copy(vol_h, View<const Real,1>(rhs.data_handle(), ndof_));
+    detail::deep_copy(vol_h, rhs);
 
     mesh_->synchronize(h_g_node.data_handle(), NDIM);
     mesh_->synchronize(vol_h.data_handle(), 1);
@@ -478,7 +478,7 @@ hydrostatic_residual_()
         const int n = b.cnt_reg_mpi + b.cnt_pml_mpi + b.cnt_reg_inner + b.cnt_pml_inner;
         if(n == 0) continue;
         kernels::hydrostatic_residual(
-            View<const Real,1>(p0.data_handle(), ndof_), rho_elem_, g_node,
+            p0, rho_elem_, g_node,
             mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
             mesh_->d_is_inf_elem, num, den, b.start_index, n, gpu::GPU_MODE);
     }

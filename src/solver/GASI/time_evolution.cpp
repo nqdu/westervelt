@@ -5,7 +5,7 @@
 #include "kernels/spmat_blas.hpp"
 #include "share/mpi/mpi.hpp"
 
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include <chrono>
 #include <vector>
@@ -45,9 +45,7 @@ void GASISolver::solve_dynamic_potential()
 
     detail::fill(gravsol->rhs, 0.0);
     kernels::assemble_poisson_grad_source(
-        View<const Real,3>(v_src_.data_handle(), v_src_.extent(0), v_src_.extent(1),
-                           v_src_.extent(2)),
-        gravsol->four_pi_G(), mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
+        v_src_, gravsol->four_pi_G(), mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
         mesh_->d_is_inf_elem, gravsol->rhs, 0, mesh_->nelmnts, gpu::GPU_MODE);
     gravsol->assemble_rhs();
 
@@ -119,6 +117,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
         SIMU_TYPE,
         coupl.d_face_ielem2, coupl.d_gll_nodes2, coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+        {}, {}, {}, 0,
         mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
         elsol->displ, empty_i, empty_w4,
         empty_w4, empty_w4, empty_w3, acsol->ddchi,
@@ -221,6 +220,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
         SIMU_TYPE,
         coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+        {}, {}, {}, 0,
         mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
         acsol->ddchi, empty_i, empty_w4,
         empty_w3, empty_w3, empty_w2, elsol->accel,
@@ -246,10 +246,12 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
             mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index,
             coupl.nfaces, gpu::GPU_MODE);
 
+        // Eq. (93): the rho s.H and -rho grad(phi) loads, then the ONE
+        // gravity-prestress divergence, Gamma_p,S of Eq. (51)
         kernels::add_gravity_force_el(
-            elsol->displ, gravsol->rho_elements(), gravsol->gravity(),
+            elsol->displ, gravsol->rho_elements(),
             gravsol->gravity_gradient(), grad_phi_,
-            elsol->conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
+            elsol->conn, mesh_->d_jacodet, elsol->accel,
             0, elsol->nspec, solid_offset, gpu::GPU_MODE);
         kernels::add_prestress_force_el(
             elsol->displ, gravsol->rho_elements(), grad_p0_, gravsol->gravity(),

@@ -7,7 +7,7 @@
 #include "share/gpu/gpu.hpp"
 
 #include <yaml-cpp/yaml.h>
-#include <fmt/core.h>
+#include <fmt/format.h>
 #include <filesystem>
 #include <algorithm>
 #include <unordered_set>
@@ -592,10 +592,16 @@ apply_dirichlet(
             View<const Real,3> bc_view(
                 bc_field.data_handle() + static_cast<int64_t>(bc_face_offset) * constants::NGLLSF * ncomp_,
                 nfaces, constants::NGLLSF, ncomp_);
+            // the DEVICE mirrors, as apply_neumann and apply_discontinuity_force
+            // already use: under gpu_mode the kernel dereferences these on the
+            // device, and handing it bdry.face_ielem / bdry.gll_nodes (host
+            // allocations) faults with cudaErrorIllegalAddress. Outside gpu_mode
+            // BoundaryFaces::to_device aliases d_* to the host views, so this is
+            // the same array there.
             kernels::apply_dirichlet_bc(
                 face_start, nfaces, offset,
-                ncomp_, bdry.face_ielem,
-                bdry.gll_nodes, conn,
+                ncomp_, bdry.d_face_ielem,
+                bdry.d_gll_nodes, conn,
                 bc_view,
                 field,
                 gpu::GPU_MODE

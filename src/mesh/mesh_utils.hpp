@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_GEN_MESH_UTILS_H_
-#define _WAVESEM_GEN_MESH_UTILS_H_
+#ifndef _WSEM_GEN_MESH_UTILS_H_
+#define _WSEM_GEN_MESH_UTILS_H_
 
 #include <algorithm>
 #include <cmath>

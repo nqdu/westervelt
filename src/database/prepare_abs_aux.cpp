@@ -7,7 +7,7 @@
 #include "yaml-cpp/yaml.h"
 
 #include <cmath>
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 namespace WaveSem3D
 {
@@ -89,7 +89,10 @@ compute_abs_aux_profiles(const Mesh &mesh)
     // read PML parameters
     const auto &pml_node = config["materials"]["pml"];
     order = pml_node["order"].as<Real>();
-    main_freq = pml_node["f0"].as<Real>();
+    main_freq = pml_node["f0"].as<Real>() * freq_scale;
+    // PML frequency shifts must use the PML configuration, independently of
+    // the sponge profile computed above, with the same frequency scaling.
+    alpha_max = M_PI * main_freq;
     Real k0 = pml_node["k0"].as<Real>();
     Real k1 = pml_node["k1"].as<Real>();
 
@@ -174,7 +177,7 @@ compute_abs_aux_profiles(const Mesh &mesh)
         }
 
         int dim1 = NDIM, dim2 = NDIM;
-#ifdef USE_CURVSYS
+#ifdef WSEM_USE_CURVSYS
         dim1 = NDIM * NDIM; dim2 = NDIM * NDIM * NDIM;
 #endif
         Rtrans = pool_.addHost<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,dim2,NGLLEM);

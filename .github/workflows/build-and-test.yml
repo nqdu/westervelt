@@ -9,7 +9,10 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # pinned: ubuntu-latest moved to 26.04 (Oct 2026), while the CUDA step below
+    # installs from NVIDIA's ubuntu2404 repository and CUDA 12.9 supports
+    # 24.04's host compilers. Move both together.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -18,17 +21,18 @@ jobs:
             needs_cuda: false
             run_tests: true
             cmake_args: >-
-              -DENABLE_GPU=OFF
-              -DBUILD_TESTING=ON
+              -DWSEM_ENABLE_GPU=OFF
+              -DWSEM_BUILD_TESTING=ON
               -DCMAKE_BUILD_TYPE=Release
           - backend: cuda
             needs_cuda: true
             run_tests: true
             cmake_args: >-
-              -DENABLE_GPU=ON
-              -DBUILD_TESTING=ON
+              -DWSEM_ENABLE_GPU=ON
+              -DWSEM_BUILD_TESTING=ON
               -DCMAKE_BUILD_TYPE=Release
               -DCMAKE_CUDA_ARCHITECTURES="75"
+              -DWSEM_CUDA_ARCH=75
     name: ${{ matrix.backend }}
 
     steps:

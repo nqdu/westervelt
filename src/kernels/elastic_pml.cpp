@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_ELASTIC_PML_HPP
-#define _WAVESEM_KERNELS_ELASTIC_PML_HPP
+#ifndef _WSEM_KERNELS_ELASTIC_PML_HPP
+#define _WSEM_KERNELS_ELASTIC_PML_HPP
 
 #include "kernels/constituitive.hpp"
 #include "share/quadrature/libgll.hpp"
@@ -16,7 +16,7 @@ using constants::NGLL;
 constexpr int NGLL2 = NGLL * NGLL;
 
 // Device counterparts of the routines below; the real kernels live in gpu/elastic_pml.cu.
-// Without USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
+// Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 template<typename ConstitutiveModel>
@@ -34,7 +34,7 @@ void compute_pml_force_el_gpu(
     View<Real,2>       force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,const bool is_rk)
-#ifndef USE_GPU
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -57,7 +57,7 @@ void compute_pml_force_el_gpu(
  * @param M_cur   this step's RHS for the element, flat block [(i*NDIM+j)*NGLLEM + q];
  *                physically -Q_ij * Rtrans_j, the stretched stress divergence
  * @param rhs     persistent previous-step RHS, shape(nspec_abs,NDIM,NDIM,N); read then
- *                overwritten with M_cur. Under USE_CURVSYS the index pair is (l,i)
+ *                overwritten with M_cur. Under WSEM_USE_CURVSYS the index pair is (l,i)
  *                (mechanism, component) rather than the Cartesian tensor (i,j)
  * @param Me      the memory tensor M itself, same shape as rhs; updated in place
  * @param coef    convolution coefficients, shape(nspec_abs,3,NDIM,N); coef(ie,0/1/2,j,q)
@@ -79,7 +79,7 @@ update_pml_M_and_force(
 )
 {
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     for(int i = 0; i < NDIM; i ++) {
     for(int j = 0; j < NDIM; j ++) {
         for(int q=0;q<NGLLEM;++q) {
@@ -161,7 +161,7 @@ static void update_M_rhs_and_force(
 )
 {
     auto cview = ViewFixed<const Real,NDIM,NGLLEM>(&coef(ie,0,0,0));
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     // M_rhs(i,j,:) = -coef(j,:) * Me(i,j,:) + M_cur(i,j,:)
     for(int i = 0; i < NDIM; i ++) {
     for(int j = 0; j < NDIM; j ++) {
@@ -229,17 +229,17 @@ static void update_M_rhs_and_force(
  * @param pml_M      stress-side memory tensor M_ij, shape(nspec_abs,NDIM,NDIM,N).
  *                   Newmark: a standalone array advanced here in place.
  *                   RK: a view into the rk state vector y, read-only here.
- *                   Under USE_CURVSYS the index pair is (l,i) = (mechanism, component)
+ *                   Under WSEM_USE_CURVSYS the index pair is (l,i) = (mechanism, component)
  * @param pml_time_coef  time-integration coefficients, and the one array whose SHAPE
  *                   depends on the scheme: shape(nspec_abs,3,NDIM,N) holding
  *                   (c0,c1,c2) under Newmark, shape(nspec_abs,1,NDIM,N) holding the
  *                   raw decay rate beta under RK
  * @param Rsum       instantaneous stretch R^Sigma = 1/kappa_j.
  *                   shape(nspec_abs,NDIM,N) in Cartesian, (nspec_abs,NDIM*NDIM,N)
- *                   under USE_CURVSYS where it becomes a full tensor
+ *                   under WSEM_USE_CURVSYS where it becomes a full tensor
  * @param Rtrans     convolutional stretch R^lambda = (alpha_j-beta_j)/kappa_j.
  *                   shape(nspec_abs,NDIM,N) in Cartesian, (nspec_abs,NDIM*NDIM*NDIM,N)
- *                   under USE_CURVSYS, indexed [((l*NDIM+a)*NDIM+b)*N + q]
+ *                   under WSEM_USE_CURVSYS, indexed [((l*NDIM+a)*NDIM+b)*N + q]
  * @param pml_M_rhs  shape(nspec_abs,NDIM,NDIM,N), meaning set by is_rk: the persistent
  *                   PREVIOUS-step RHS under Newmark, the dM/dt slot of y_rhs under RK
  * @param jacodet    Jacobian determinant per GLL point, shape(nspec_global,N); indexed
@@ -308,7 +308,7 @@ void compute_pml_force_el(
     // current-step RHS scratch (per element); pml_M_rhs is now the single persistent
     // buffer, so the current RHS lives here instead of in a second global array.
     alignas(32) Real M_local[NDIM*NDIM*NGLLEM];
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
     alignas(32) Real BT[NDIM][NGLLEM];         // BT[b][q]      = wj*jacomat(ic,b)
 #else
     alignas(32) Real BTc[NDIM][NDIM][NGLLEM];  // BTc[ic][c][q] = wj*jacomat(ic,c)
@@ -340,7 +340,7 @@ void compute_pml_force_el(
         const Real* __restrict Jm = &jacomat(ielem, 0, 0, 0);  // [(ic*NDIM+b)*NGLLEM + q]
         Real* __restrict M        = M_local; // [(a*NDIM+b)*NGLLEM + q]
 
-#ifndef USE_CURVSYS
+#ifndef WSEM_USE_CURVSYS
         // set grad to 0 for next step
         for(int i = 0; i < NDIM*NDIM; ++i) {
             Real* __restrict g = &grad[0][0][0] + i*NGLLEM;

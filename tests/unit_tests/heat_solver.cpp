@@ -137,7 +137,7 @@ TEST(HeatKernel, RecoversTheLaplacianOnAQuadratic)
     }}}
 }
 
-#ifdef USE_GPU
+#ifdef WSEM_USE_GPU
 // The device kernel is a separate implementation with its own shared-memory
 // staging, and nothing else in the suite runs it: it once shipped with two
 // missing __syncthreads() and a dropped w*J factor, which only showed up as a
@@ -227,7 +227,7 @@ TEST(HeatKernel, GpuMatchesHostOnAQuadratic)
             << "at GLL point " << q;
     }
 }
-#endif // USE_GPU
+#endif // WSEM_USE_GPU
 
 TEST(HeatBoundary, HeatUsesEnabledPhysicalFaceRanges)
 {

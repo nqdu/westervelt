@@ -2,7 +2,7 @@
 
 #include <iostream>
 #include <memory>
-#include <fmt/core.h>
+#include <fmt/base.h>
 
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"

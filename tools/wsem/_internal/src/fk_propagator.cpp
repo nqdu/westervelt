@@ -8,7 +8,7 @@
 namespace fk {
 
 // propagator matrix of an elastic layer, Tong et al. (2014) appendix (A8)
-void fk_propagator_psv(Cplx om, Cplx eta_alpha, Cplx eta_beta, Real rho, Real vs,
+void fk_propagator_psv(Cplx om, Cplx eta_alpha, Cplx eta_beta, Real rho, Cplx vs,
                        Real H, Real ray_p, Cplx gamma1, Mat4& Pmat) {
   // ca = (exp(c1) + exp(-c1))/2 and sa = (exp(c1) - exp(-c1))/2 are exactly
   // cosh(c1) and sinh(c1); using them halves the number of complex exp() calls
@@ -25,7 +25,7 @@ void fk_propagator_psv(Cplx om, Cplx eta_alpha, Cplx eta_beta, Real rho, Real vs
 
   // layer factors
   const Cplx g1 = gamma1;
-  const Cplx mul = Cplx(rho * vs * vs, 0.0);
+  const Cplx mul = rho * vs * vs;
   const Cplx g1_sq = g1 * g1;
   const Cplx two_mul = 2.0 * mul;
 
@@ -52,12 +52,14 @@ void fk_propagator_psv(Cplx om, Cplx eta_alpha, Cplx eta_beta, Real rho, Real vs
 // propagator matrix of an acoustic (fluid) layer
 void fk_propagator_ac(Cplx om, Cplx eta_alpha, Real rho, Real H, Real ray_p,
                       Mat4& Qmat) {
+  // The cached chains use 4x4 multiplication even though this state is 2x2.
+  Qmat.fill(Cplx(0.));
   const Cplx c1 = om * eta_alpha * H;
   const Cplx ca = std::cosh(c1);
   const Cplx sa = std::sinh(c1); // imaginary part
   Qmat(0, 0) = ca;
   Qmat(1, 1) = ca;
-  Qmat(0, 1) = -sa * eta_alpha * ray_p / rho; // missing k
+  Qmat(0, 1) = sa * eta_alpha * ray_p / rho; // state is (u_z, P / (omega*p))
   Qmat(1, 0) = sa * rho / (ray_p * eta_alpha);
 }
 

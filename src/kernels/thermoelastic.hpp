@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_THERMOELASTIC_HPP
-#define _WAVESEM_KERNELS_THERMOELASTIC_HPP
+#ifndef _WSEM_KERNELS_THERMOELASTIC_HPP
+#define _WSEM_KERNELS_THERMOELASTIC_HPP
 
 #include "constants.hpp"
 #include "tensor.hpp"

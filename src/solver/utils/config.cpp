@@ -4,7 +4,8 @@
 #include "share/io/IO.hpp"
 
 #include <yaml-cpp/yaml.h>
-#include <fmt/core.h>
+#include <fmt/base.h>
+#include <cmath>
 
 namespace WaveSem3D
 {
@@ -267,7 +268,7 @@ check()  const
     }
 
     // check if NGLLX == 5 for unroll mode
-#ifdef USE_UNROLL
+#ifdef WSEM_USE_UNROLL
     using constants::NGLLX;
     if(NGLLX != 5) {
         int myrank = mpi::rank();

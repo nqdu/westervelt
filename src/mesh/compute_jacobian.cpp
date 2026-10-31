@@ -5,7 +5,8 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
 #include "constants.hpp"
-#include <fmt/core.h>
+#include <fmt/base.h>
+#include <cmath>
 
 
 namespace WaveSem3D {

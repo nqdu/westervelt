@@ -1,5 +1,5 @@
-#ifndef _WAVESEM_KERNELS_MXM_CUH
-#define _WAVESEM_KERNELS_MXM_CUH
+#ifndef _WSEM_KERNELS_MXM_CUH
+#define _WSEM_KERNELS_MXM_CUH
 
 #include "constants.hpp"
 #include "share/gpu/gpu.hpp"
@@ -189,4 +189,4 @@ compute_dchidxi_single(
 } // namespace kernels
 } // namespace WaveSem3D
 
-#endif // _WAVESEM_KERNELS_MXM_CUH
+#endif // _WSEM_KERNELS_MXM_CUH

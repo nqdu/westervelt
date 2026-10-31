@@ -1,6 +1,8 @@
 #include "share/io/hdf5io.hpp"
 
 #include <mpi.h>
+#include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <cstring>
 
@@ -15,6 +17,82 @@
 
 namespace WaveSem3D
 {
+
+namespace {
+
+#if MPI_VERSION < 4
+// largest piece send_large()/recv_large() put in one MPI call without MPI-4
+constexpr int64_t kMaxChunkBytes = int64_t(1) << 30;   // 1 GiB, well inside INT_MAX
+
+/** @brief elements of `type` per piece: kMaxChunkBytes worth, at least one */
+int64_t chunk_elems(MPI_Datatype type)
+{
+    int type_size = 0;
+    MPI_Type_size(type, &type_size);
+    return std::max<int64_t>(1, kMaxChunkBytes / std::max(type_size, 1));
+}
+#endif
+
+/**
+ * @brief MPI_Send with a 64-bit element count, standing in for MPI-4's MPI_Send_c
+ *
+ * The count argument of MPI_Send is an int, so a single message cannot carry
+ * more than INT_MAX elements. The serial-HDF5 paths below move one rank's whole
+ * slab of a dataset in one message, and casting a count over INT_MAX to int
+ * wraps it: negative, and MPI rejects the call; positive, and MPI silently
+ * moves a fraction of the data (jacomat on 2 ranks of a 2.3M-element mesh came
+ * through as zeros past the first 0.9 GB).
+ *
+ * With an MPI-4 library this is MPI_Send_c. Otherwise the message goes out as
+ * consecutive pieces of at most kMaxChunkBytes, all with the same tag:
+ * messages between one pair of ranks on one communicator and tag are
+ * non-overtaking, so recv_large() receives them in order.
+ */
+int send_large(const void *buf, int64_t count, MPI_Datatype type,
+               int dest, int tag, MPI_Comm comm)
+{
+#if MPI_VERSION >= 4
+    return MPI_Send_c(buf, (MPI_Count)count, type, dest, tag, comm);
+#else
+    MPI_Aint lb, extent;
+    MPI_Type_get_extent(type, &lb, &extent);
+    const int64_t step = chunk_elems(type);
+    const char *p = static_cast<const char *>(buf);
+    int64_t sent = 0;
+    do {   // at least one message, so a zero-length send still matches its receive
+        const int n = (int)std::min(step, count - sent);
+        const int err = MPI_Send(p + sent * extent, n, type, dest, tag, comm);
+        if(err != MPI_SUCCESS) return err;
+        sent += n;
+    } while(sent < count);
+    return MPI_SUCCESS;
+#endif
+}
+
+/** @brief MPI_Recv counterpart of send_large(); same count, type and tag as the send */
+int recv_large(void *buf, int64_t count, MPI_Datatype type,
+               int source, int tag, MPI_Comm comm)
+{
+#if MPI_VERSION >= 4
+    return MPI_Recv_c(buf, (MPI_Count)count, type, source, tag, comm, MPI_STATUS_IGNORE);
+#else
+    MPI_Aint lb, extent;
+    MPI_Type_get_extent(type, &lb, &extent);
+    const int64_t step = chunk_elems(type);
+    char *p = static_cast<char *>(buf);
+    int64_t received = 0;
+    do {
+        const int n = (int)std::min(step, count - received);
+        const int err = MPI_Recv(p + received * extent, n, type, source, tag, comm,
+                                 MPI_STATUS_IGNORE);
+        if(err != MPI_SUCCESS) return err;
+        received += n;
+    } while(received < count);
+    return MPI_SUCCESS;
+#endif
+}
+
+} // namespace
 
 /**
  * @brief Opens an existing dataset or creates a new one if it does not exist.
@@ -327,6 +405,28 @@ inquire_var(const std::string &dataname,
 }
 
 /**
+ * @brief does `dataname` exist? fills `dims` if so, and closes the handle
+ *
+ * inquire_var hands back an OPEN dataset. A caller that only wants to know
+ * whether the dataset is there would otherwise leak it, and an open object keeps
+ * the whole file open -- so a later H5Fcreate on that path fails with "unable to
+ * truncate a file which is already open".
+ *
+ * In the serial-HDF5 fallback inquire_var returns a valid hid on rank 0 only,
+ * while `dims` is broadcast to everyone; both are handled here.
+ */
+bool HDF5File::
+has_var(const std::string &dataname, std::vector<hsize_t> &dims) const
+{
+    dims.clear();
+    hid_t dset = this->inquire_var(dataname, dims);
+    if(dset >= 0) {
+        H5Dclose(dset);
+    }
+    return !dims.empty();
+}
+
+/**
  * @brief inquire all object names in a group
  * 
  * @param groupname group name
@@ -582,7 +682,7 @@ put_var_impl(const std::string &dataname,const void *data,
         if(myrank == irank && irank != 0) {
             MPI_Send(start, ndims, MPI_UINT64_T, 0, 2, MPI_COMM_WORLD);
             MPI_Send(count, ndims, MPI_UINT64_T, 0, 3, MPI_COMM_WORLD);
-            MPI_Send(data, (int)local_bytes, MPI_BYTE, 0, 4, MPI_COMM_WORLD);
+            send_large(data, (int64_t)local_bytes, MPI_BYTE, 0, 4, MPI_COMM_WORLD);
         }
 
         // rank 0 obtains this rank's slab and writes it
@@ -604,8 +704,8 @@ put_var_impl(const std::string &dataname,const void *data,
                     rank_nelems *= rank_count[i];
                 }
                 recv_buffer.resize(rank_nelems * elem_size);
-                MPI_Recv(recv_buffer.data(), (int)(rank_nelems * elem_size), MPI_BYTE,
-                         irank, 4, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                recv_large(recv_buffer.data(), (int64_t)(rank_nelems * elem_size), MPI_BYTE,
+                           irank, 4, MPI_COMM_WORLD);
                 src = recv_buffer.data();
             }
 
@@ -781,14 +881,14 @@ get_var_impl(const std::string &dataname,void *data,
             
             // Send data to rank irank
             if(irank != 0) {
-                MPI_Send(send_buffer.data(), rank_bytes, MPI_BYTE, irank, 3, MPI_COMM_WORLD);
+                send_large(send_buffer.data(), (int64_t)rank_bytes, MPI_BYTE, irank, 3, MPI_COMM_WORLD);
             } else {
                 // Rank 0 copies data directly
                 std::memcpy(data, send_buffer.data(), local_bytes);
             }
         } else if(myrank == irank && irank != 0) {
             // Non-zero rank receives data (shape already sent earlier)
-            MPI_Recv(data, local_bytes, MPI_BYTE, 0, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            recv_large(data, (int64_t)local_bytes, MPI_BYTE, 0, 3, MPI_COMM_WORLD);
         }
         
         // Synchronize before processing next rank
