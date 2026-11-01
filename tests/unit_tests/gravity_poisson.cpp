@@ -482,19 +482,17 @@ TEST(GravityForceKernel, FluidGammaDivergenceUsesTheFullNonSymmetricTensor)
         f.g[q*NDIM + 2] = 0.0;
     }
 
-    // q = grad(chi) + w = (x, 0, 0), with w = 0 so grad_chi carries it all
-    std::vector<Real> grad_chi(NDIM * NGLLEM, 0.0);
-    std::vector<Real> w(NGLLEM * NDIM, 0.0);
+    // q = grad(chi) + w = (x, 0, 0)
+    std::vector<Real> fluid_q(NDIM * NGLLEM, 0.0);
     for(int iz = 0; iz < NGLLZ; ++iz)
         for(int iy = 0; iy < NGLLY; ++iy)
             for(int ix = 0; ix < NGLLX; ++ix)
-                grad_chi[0*NGLLEM + UnitElement::idx(iz,iy,ix)] =
+                fluid_q[0*NGLLEM + UnitElement::idx(iz,iy,ix)] =
                     static_cast<Real>(libgll::knots[ix]);
 
     std::vector<Real> force(NGLLEM * NDIM, 0.0);
     kernels::add_aux_fluid_gravity_force(
-        View<Real,3>(grad_chi.data(), 1, NDIM, NGLLEM),
-        View<Real,2>(w.data(), NGLLEM, NDIM),
+        View<Real,3>(fluid_q.data(), 1, NDIM, NGLLEM),
         View<Real,2>(f.rho.data(), 1, NGLLEM),
         View<Real,2>(f.g.data(), NGLLEM, NDIM),
         View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),

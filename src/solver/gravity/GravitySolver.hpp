@@ -101,11 +101,13 @@ public:
 
     void initialize();
 
-    // Assemble `rhs` across the ranks sharing each node. GASI builds the
-    // dynamic load itself and needs the same exchange the internal loads use;
-    // it goes through the solver's halo rather than Mesh::synchronize() because
-    // rhs is device memory under GPU_MODE.
-    void assemble_rhs();
+    // Assemble `rhs` across the ranks sharing each node, split so the interior
+    // elements can be integrated while the exchange is in flight. GASI builds
+    // the dynamic load itself and needs the same exchange the internal loads
+    // use; it goes through the solver's halo rather than Mesh::synchronize()
+    // because rhs is device memory under GPU_MODE.
+    void rhs_send();
+    void rhs_recv();
 
     // K_phi phi = rhs; `phi` is both the initial guess (when warm_start) and
     // the result. Returns the CG iteration count. rhs is non-const because the
