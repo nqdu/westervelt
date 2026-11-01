@@ -16,11 +16,6 @@
 namespace WaveSem3D
 {
 
-// Gravity assembly helpers. They are only used by the operator and reference
-// solve below, so they stay file-local instead of leaking into the header.
-namespace
-{
-
 /**
  * @brief Assemble one phase (0 = MPI boundary, 1 = interior) of the Poisson
  *        stiffness over every material batch. Mirrors accumulate_heat_stiffness.
@@ -52,69 +47,6 @@ namespace
 //             mesh.d_is_inf_elem, y, istart, n, gpu_mode);
 //     }
 // }
-
-/**
- * @brief Assemble one phase of the mass source -4 pi G int rho psi dV.
- */
-void accumulate_poisson_mass_source(
-    const Mesh &mesh,
-    View<const Real,2> rho,
-    Real four_pi_G,
-    View<Real,1> y,
-    int iphase,
-    bool gpu_mode)
-{
-    const int nphys = static_cast<int>(MaterialType::SIZE);
-    for(int iph = 0; iph < nphys; iph ++) {
-        const auto &b = mesh.material_batches[iph];
-
-        int istart = b.start_index;
-        int n = b.cnt_reg_mpi + b.cnt_pml_mpi;
-        if(iphase == 1) {
-            istart += n;
-            n = b.cnt_reg_inner + b.cnt_pml_inner;
-        }
-        if(n == 0) continue;
-
-        kernels::assemble_poisson_mass_source(
-            rho, four_pi_G, mesh.d_conn, mesh.d_jacodet,
-            mesh.d_is_inf_elem, y, istart, n, gpu_mode);
-    }
-}
-
-/**
- * @brief Assemble one phase of the pressure LS source int rho0 g . grad(psi) dV
- *        (Elasto_Gravity.pdf Eq. 74, natural Neumann BC).
- */
-void accumulate_pressure_source(
-    const Mesh &mesh,
-    View<const Real,2> rho,
-    View<const Real,2> g_node,
-    View<Real,1> y,
-    int iphase,
-    bool gpu_mode)
-{
-    const int nphys = static_cast<int>(MaterialType::SIZE);
-    for(int iph = 0; iph < nphys; iph ++) {
-        // Eq. 74 is posed on the material domain only
-        if(iph == static_cast<int>(MaterialType::GRAVITY)) continue;
-        const auto &b = mesh.material_batches[iph];
-
-        int istart = b.start_index;
-        int n = b.cnt_reg_mpi + b.cnt_pml_mpi;
-        if(iphase == 1) {
-            istart += n;
-            n = b.cnt_reg_inner + b.cnt_pml_inner;
-        }
-        if(n == 0) continue;
-
-        kernels::assemble_pressure_source(
-            rho, g_node, mesh.d_conn, mesh.d_jacodet, mesh.d_jacomat,
-            mesh.d_is_inf_elem, y, istart, n, gpu_mode);
-    }
-}
-
-} // namespace
 
 void SpMatOpGravity::
 Adotx(View<const Real,1> x, View<Real,1> y) const
@@ -166,10 +98,17 @@ Adotx(View<const Real,1> x, View<Real,1> y) const
 }
 
 void GravitySolver::
-assemble_rhs()
+rhs_send()
 {
     if(!enabled_) return;
-    halo_ptr_->sync_data(View<Real,2>(rhs.data_handle(), ndof_, 1));
+    halo_ptr_->async_send(View<const Real,2>(rhs.data_handle(), ndof_, 1));
+}
+
+void GravitySolver::
+rhs_recv()
+{
+    if(!enabled_) return;
+    halo_ptr_->async_update(View<Real,2>(rhs.data_handle(), ndof_, 1));
 }
 
 int GravitySolver::
@@ -214,8 +153,23 @@ assemble_potential_load_()
     detail::fill(rhs, 0.0);
     View<Real,2> rhs2(rhs.data_handle(), ndof_, 1);
     for(int iphase = 0; iphase < 2; iphase ++) {
-        accumulate_poisson_mass_source(
-            *mesh_, rho_elem_, four_pi_G_, rhs, iphase, gpu::GPU_MODE);
+        const int nphys = static_cast<int>(MaterialType::SIZE);
+        for(int iph = 0; iph < nphys; iph ++) {
+            const auto &b = mesh_->material_batches[iph];
+
+            int istart = b.start_index;
+            int n = b.cnt_reg_mpi + b.cnt_pml_mpi;
+            if(iphase == 1) {
+                istart += n;
+                n = b.cnt_reg_inner + b.cnt_pml_inner;
+            }
+            if(n == 0) continue;
+
+            kernels::assemble_poisson_mass_source(
+                rho_elem_, four_pi_G_, mesh_->d_conn, mesh_->d_jacodet,
+                mesh_->d_is_inf_elem, rhs, istart, n, gpu::GPU_MODE);
+        }
+
         if(iphase == 0) {
             halo_ptr_->async_send(View<const Real,2>(rhs.data_handle(), ndof_, 1));
         }
@@ -378,8 +332,25 @@ assemble_pressure_load_()
     detail::fill(rhs, 0.0);
     View<Real,2> rhs2(rhs.data_handle(), ndof_, 1);
     for(int iphase = 0; iphase < 2; iphase ++) {
-        accumulate_pressure_source(*mesh_, rho_elem_, g_node, rhs, iphase,
-                                   gpu::GPU_MODE);
+        const int nphys = static_cast<int>(MaterialType::SIZE);
+        for(int iph = 0; iph < nphys; iph ++) {
+            // Eq. 74 is posed on the material domain only
+            if(iph == static_cast<int>(MaterialType::GRAVITY)) continue;
+            const auto &b = mesh_->material_batches[iph];
+
+            int istart = b.start_index;
+            int n = b.cnt_reg_mpi + b.cnt_pml_mpi;
+            if(iphase == 1) {
+                istart += n;
+                n = b.cnt_reg_inner + b.cnt_pml_inner;
+            }
+            if(n == 0) continue;
+
+            kernels::assemble_pressure_source(
+                rho_elem_, g_node, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
+                mesh_->d_is_inf_elem, rhs, istart, n, gpu::GPU_MODE);
+        }
+
         if(iphase == 0) {
             halo_ptr_->async_send(View<const Real,2>(rhs.data_handle(), ndof_, 1));
         }

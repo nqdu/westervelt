@@ -81,12 +81,9 @@ public:
     View<Real,2> w_massinv;
     // per-step scratch: accumulated right-hand side for the auxiliary force
     View<Real,2> w_rhs;
-    // element-wise acoustic gradient rho*displ, shape(nspec_ac,NDIM,N)
-    View<Real,3> grad_chi_;
-
-    // mesh-order source of the dynamic potential, shape(nelmnts,NDIM,N). Pooled
-    // rather than a per-step std::vector: it is rebuilt every time step.
-    View<Real,3> v_src_;
+    // element-wise fluid vector q = grad(chi) + w = rho s, indexed by the
+    // acoustic element, shape(nspec_ac,NDIM,N)
+    View<Real,3> fluid_q_;
 
     GASISolver() = default;
 

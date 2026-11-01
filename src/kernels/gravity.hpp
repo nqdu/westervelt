@@ -63,10 +63,14 @@ void assemble_poisson_mass_source(
 
 /**
  * @brief y += -4 pi G sum_e int v . grad(psi) dV, the wave-field load of
- *        Eq. (118) with v = rho s (solid) or grad(chi)+u (fluid).
+ *        Eq. (97) on the fluid batch, with v = grad(chi) + u.
  *
- * @param v          vector at GLL points, shape(nspec,NDIM,NGLLEM)
+ * ispec_start and nspec_used are in mesh numbering; v is read at
+ * ispec - v_offset, so a batch-sized array can be passed directly.
+ *
+ * @param v          vector at GLL points, shape(nspec_v,NDIM,NGLLEM)
  * @param four_pi_G  4 pi G in nondimensional units
+ * @param v_offset   mesh index of element 0 of v
  */
 void assemble_poisson_grad_source(
     View<const Real,3> v,
@@ -76,7 +80,29 @@ void assemble_poisson_grad_source(
     View<const Real,4> jacomat,
     View<const uint8_t,1> is_inf_elem,
     View<Real,1>       y,
-    int ispec_start, int nspec_used, bool gpu_mode = false);
+    int ispec_start, int nspec_used, int v_offset, bool gpu_mode = false);
+
+/**
+ * @brief The same load on the solid batch, with v = rho s formed on the fly so
+ *        that no element-sized buffer is needed.
+ *
+ * ispec_start and nspec_used are in mesh numbering.
+ *
+ * @param displ         solid displacement, shape(ndof_el,NDIM)
+ * @param conn_el       solid connectivity, indexed by ispec - solid_offset
+ * @param solid_offset  mesh index of the first solid element
+ */
+void assemble_poisson_solid_source(
+    View<const Real,2> rho,
+    View<const Real,2> displ,
+    View<const int,2>  conn_el,
+    Real four_pi_G,
+    View<const int,2>  conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const uint8_t,1> is_inf_elem,
+    View<Real,1>       y,
+    int ispec_start, int nspec_used, int solid_offset, bool gpu_mode = false);
 
 /**
  * @brief y += sum_e int v . grad(psi) dV, the pressure least-squares source
@@ -201,40 +227,18 @@ void hydrostatic_residual(
     int ispec_start, int nspec_used, bool gpu_mode = false);
 
 /**
- * @brief Build the solid half of the Eq. 97/104 potential load, v = rho0 s.
+ * @brief Form the element-wise fluid vector q = grad(chi) + w = rho0 s, which
+ *        every fluid gravity term consumes.
  *
- * @param v  mesh-order output, shape(nelmnts,NDIM,N); written, not accumulated
- */
-void gasi_solid_source(
-    View<const Real,2> rho,
-    View<const Real,2> displ,
-    View<const int,2>  conn_el,
-    View<Real,3>       v,
-    int solid_offset, int nspec_el, bool gpu_mode = false);
-
-/**
- * @brief Build the fluid half, v = grad(chi) + w, and keep grad(chi) = rho0 u.
- *
- * grad_chi is indexed by the ACOUSTIC element, v by the mesh element.
+ * @param fluid_q  output, indexed by the ACOUSTIC element, (nspec_ac,NDIM,N)
  */
 void gasi_fluid_source(
     View<const Real,2> rho,
     View<const Real,3> ac_displ,
     View<const int,2>  conn_ac,
     View<const Real,2> w,
-    View<Real,3>       grad_chi,
-    View<Real,3>       v,
+    View<Real,3>       fluid_q,
     int fluid_offset, int nspec_ac, bool gpu_mode = false);
-
-/**
- * @brief grad_chi += w, gathered through the acoustic connectivity: turns the
- *        stored grad(chi) into the q = grad(chi) + w the interface force needs.
- */
-void gasi_add_w_to_grad_chi(
-    View<const Real,2> w,
-    View<const int,2>  conn_ac,
-    View<Real,3>       grad_chi,
-    int nspec_ac, bool gpu_mode = false);
 
 /**
  * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (93): accumulate
@@ -361,14 +365,12 @@ void add_fluid_chi_u_force(
  *   q = grad(chi) + w,   GammaF_ji = (q.g) delta_ji - q_j g_i.
  *
  * The reference gravity g is NODAL on the mesh nodes (gathered through
- * `mesh_conn` at the fluid element `ispec + offset`); the auxiliary field `w` is
- * NODAL on the acoustic dofs (gathered through `ac_conn`); `grad_chi` is the
- * element-wise acoustic gradient rho * displ. The force is scattered into the
- * acoustic dofs. The Sigma_FS boundary flux is added by the interface kernel.
+ * `mesh_conn` at the fluid element `ispec + offset`); `fluid_q` is the
+ * element-wise q written by gasi_fluid_source. The force is scattered into the
+ * acoustic dofs through `ac_conn`. The Sigma_FS boundary flux is added by the interface kernel.
  */
 void add_aux_fluid_gravity_force(
-    View<const Real,3> grad_chi,
-    View<const Real,2> w,
+    View<const Real,3> fluid_q,
     View<const Real,2> rho,
     View<const Real,2> g,
     View<const Real,4> H,
@@ -497,8 +499,7 @@ void add_aux_coriolis_force(
  * one is -n.
  *
  * @param ac_conn   acoustic connectivity, used to reach the auxiliary dof
- * @param q_elem    element-wise grad(chi), (nspec_ac,NDIM,NGLLEM)
- * @param w         auxiliary field, added to q_elem to form q
+ * @param q_elem    element-wise q = grad(chi) + w, (nspec_ac,NDIM,NGLLEM)
  * @param g         NODAL reference gravity, shape(ndof,NDIM)
  * @param ibool     mesh connectivity, used only to sample g
  * @param force_ac  auxiliary force accumulator, shape(ndof_ac,NDIM)
@@ -510,7 +511,6 @@ void add_interface_gravity_force_ac2ac(
     View<const Real,2> jacoSFw,
     View<const int,2>  ac_conn,
     View<const Real,3> q_elem,
-    View<const Real,2> w,
     View<const Real,2> g,
     View<const int,2>  ibool,
     View<Real,2>       force_ac,

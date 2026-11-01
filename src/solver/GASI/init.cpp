@@ -81,9 +81,7 @@ void GASISolver::initialize()
 
     w_rhs     = pool_.addDevice<Real>("GASI/w_rhs",     ndof_ac, constants::NDIM);
     w_massinv = pool_.addDevice<Real>("GASI/w_massinv", ndof_ac, constants::NDIM);
-    grad_chi_ = pool_.addDevice<Real>("GASI/grad_chi",  acsol->nspec, constants::NDIM, N);
-    v_src_    = pool_.addDevice<Real>("GASI/poisson_v", mesh_->nelmnts, constants::NDIM, N);
-    detail::fill(v_src_, 0.0);
+    fluid_q_  = pool_.addDevice<Real>("GASI/fluid_q",   acsol->nspec, constants::NDIM, N);
     detail::fill(w_rhs, 0.0);
     detail::fill(w_massinv, 0.0);
 

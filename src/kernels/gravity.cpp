@@ -40,7 +40,14 @@ void assemble_poisson_grad_source_gpu(
     View<const Real,3> v, Real four_pi_G, View<const int,2> conn,
     View<const Real,2> jacodet, View<const Real,4> jacomat,
     View<const uint8_t,1> is_inf_elem, View<Real,1> y,
-    int ispec_start, int nspec_used) WSEM_GRAV_GPU_DECL
+    int ispec_start, int nspec_used, int v_offset) WSEM_GRAV_GPU_DECL
+
+void assemble_poisson_solid_source_gpu(
+    View<const Real,2> rho, View<const Real,2> displ, View<const int,2> conn_el,
+    Real four_pi_G, View<const int,2> conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat,
+    View<const uint8_t,1> is_inf_elem, View<Real,1> y,
+    int ispec_start, int nspec_used, int solid_offset) WSEM_GRAV_GPU_DECL
 
 void assemble_pressure_source_gpu(
     View<const Real,2> rho, View<const Real,2> g_node, View<const int,2> conn,
@@ -84,7 +91,7 @@ void add_prestress_force_el_gpu(
     int ispec_start, int nspec_used, int offset) WSEM_GRAV_GPU_DECL
 
 void add_aux_fluid_gravity_force_gpu(
-    View<const Real,3> grad_chi, View<const Real,2> w, View<const Real,2> rho,
+    View<const Real,3> fluid_q, View<const Real,2> rho,
     View<const Real,2> g, View<const Real,4> H, View<const Real,3> grad_phi,
     View<const int,2> ac_conn, View<const int,2> mesh_conn,
     View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
@@ -104,18 +111,10 @@ void add_interface_gravity_force_ac2el_gpu(
 void apply_coriolis_block_inverse_gpu(
     View<Real,2> a, Real ox, Real oy, Real oz, Real dt, Real denom) WSEM_GRAV_GPU_DECL
 
-void gasi_solid_source_gpu(
-    View<const Real,2> rho, View<const Real,2> displ, View<const int,2> conn_el,
-    View<Real,3> v, int solid_offset, int nspec_el) WSEM_GRAV_GPU_DECL
-
 void gasi_fluid_source_gpu(
     View<const Real,2> rho, View<const Real,3> ac_displ, View<const int,2> conn_ac,
-    View<const Real,2> w, View<Real,3> grad_chi, View<Real,3> v,
+    View<const Real,2> w, View<Real,3> fluid_q,
     int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
-
-void gasi_add_w_to_grad_chi_gpu(
-    View<const Real,2> w, View<const int,2> conn_ac, View<Real,3> grad_chi,
-    int nspec_ac) WSEM_GRAV_GPU_DECL
 
 void add_gravity_force_fluid_u_gpu(
     View<const Real,3> displ, View<const Real,2> rho, View<const Real,2> g,
@@ -140,7 +139,7 @@ void add_interface_gravity_force_ac2ac_gpu(
     View<const int,1> faces, View<const int,2> gll_nodes,
     View<const Real,3> norm, View<const Real,2> jacoSFw,
     View<const int,2> ac_conn, View<const Real,3> q_elem,
-    View<const Real,2> w, View<const Real,2> g, View<const int,2> ibool,
+    View<const Real,2> g, View<const int,2> ibool,
     View<Real,2> force_ac, int fluid_offset, int nfaces) WSEM_GRAV_GPU_DECL
 
 #undef WSEM_GRAV_GPU_DECL
@@ -294,22 +293,19 @@ void assemble_poisson_mass_source(
  * The vector v is a physical vector at the GLL points; the assembly mirrors the
  * heat flux path with v in place of k grad(theta).
  */
-void assemble_poisson_grad_source(
-    View<const Real,3> v,
+// Contraction shared by the two halves of the wave-field load; they differ only
+// in how v is obtained at a GLL point. v_at(ispec, q, v0) writes it into v0.
+template<class SourceAt>
+static void poisson_grad_source_core_(
+    const SourceAt &v_at,
     Real four_pi_G,
     View<const int,2>  conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const uint8_t,1> is_inf_elem,
     View<Real,1>       y,
-    int ispec_start, int nspec_used, bool gpu_mode)
+    int ispec_start, int nspec_used)
 {
-    if(gpu_mode) {
-        assemble_poisson_grad_source_gpu(v, four_pi_G, conn, jacodet, jacomat,
-                                         is_inf_elem, y, ispec_start, nspec_used);
-        return;
-    }
-
     using namespace constants;
     const Real* __restrict hpT = libgll::hprimeT.data();
     const Real* __restrict wgll3D = libgll::wgll_elem.data();
@@ -327,7 +323,8 @@ void assemble_poisson_grad_source(
 
         for(int q = 0; q < NGLLEM; ++q) {
             Real J = w3d[q] * jacodet(ispec, q);
-            Real v0[NDIM] = { v(ispec,0,q), v(ispec,1,q), v(ispec,2,q) };
+            Real v0[NDIM];
+            v_at(ispec, q, v0);
             for(int a = 0; a < NDIM; ++a) {
                 grad[a][q] = J * (v0[0] * jm(a, 0, q) +
                                   v0[1] * jm(a, 1, q) +
@@ -343,6 +340,59 @@ void assemble_poisson_grad_source(
             y(conn(ispec, q)) += -four_pi_G * (tempx[q] + tempy[q] + tempz[q]);
         }
     }
+}
+
+void assemble_poisson_grad_source(
+    View<const Real,3> v,
+    Real four_pi_G,
+    View<const int,2>  conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const uint8_t,1> is_inf_elem,
+    View<Real,1>       y,
+    int ispec_start, int nspec_used, int v_offset, bool gpu_mode)
+{
+    if(gpu_mode) {
+        assemble_poisson_grad_source_gpu(v, four_pi_G, conn, jacodet, jacomat,
+                                         is_inf_elem, y, ispec_start, nspec_used,
+                                         v_offset);
+        return;
+    }
+
+    poisson_grad_source_core_(
+        [&](int ispec, int q, Real *v0) {
+            const int iv = ispec - v_offset;
+            for(int i = 0; i < constants::NDIM; ++i) v0[i] = v(iv, i, q);
+        },
+        four_pi_G, conn, jacodet, jacomat, is_inf_elem, y, ispec_start, nspec_used);
+}
+
+void assemble_poisson_solid_source(
+    View<const Real,2> rho,
+    View<const Real,2> displ,
+    View<const int,2>  conn_el,
+    Real four_pi_G,
+    View<const int,2>  conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const uint8_t,1> is_inf_elem,
+    View<Real,1>       y,
+    int ispec_start, int nspec_used, int solid_offset, bool gpu_mode)
+{
+    if(gpu_mode) {
+        assemble_poisson_solid_source_gpu(rho, displ, conn_el, four_pi_G, conn,
+                                          jacodet, jacomat, is_inf_elem, y,
+                                          ispec_start, nspec_used, solid_offset);
+        return;
+    }
+
+    poisson_grad_source_core_(
+        [&](int ispec, int q, Real *v0) {
+            const Real r = rho(ispec, q);
+            const int d = conn_el(ispec - solid_offset, q);
+            for(int i = 0; i < constants::NDIM; ++i) v0[i] = r * displ(d, i);
+        },
+        four_pi_G, conn, jacodet, jacomat, is_inf_elem, y, ispec_start, nspec_used);
 }
 
 /**
@@ -641,38 +691,16 @@ void hydrostatic_residual(
 }
 
 /**
- * @brief v = rho0 s on the solid batch (Eq. 97/104 load, solid half).
- */
-void gasi_solid_source(
-    View<const Real,2> rho, View<const Real,2> displ, View<const int,2> conn_el,
-    View<Real,3> v, int solid_offset, int nspec_el, bool gpu_mode)
-{
-    if(nspec_el <= 0) return;
-    if(gpu_mode) {
-        gasi_solid_source_gpu(rho, displ, conn_el, v, solid_offset, nspec_el);
-        return;
-    }
-    using namespace constants;
-    for(int es = 0; es < nspec_el; ++es) {
-        const int ie = solid_offset + es;
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int d = conn_el(es,q);
-            for(int i = 0; i < NDIM; ++i) v(ie,i,q) = rho(ie,q) * displ(d,i);
-        }
-    }
-}
-
-/**
- * @brief v = grad(chi) + w on the fluid batch, keeping grad(chi) = rho0 u.
+ * @brief fluid_q = grad(chi) + w on the fluid batch, with grad(chi) = rho0 u.
  */
 void gasi_fluid_source(
     View<const Real,2> rho, View<const Real,3> ac_displ, View<const int,2> conn_ac,
-    View<const Real,2> w, View<Real,3> grad_chi, View<Real,3> v,
+    View<const Real,2> w, View<Real,3> fluid_q,
     int fluid_offset, int nspec_ac, bool gpu_mode)
 {
     if(nspec_ac <= 0) return;
     if(gpu_mode) {
-        gasi_fluid_source_gpu(rho, ac_displ, conn_ac, w, grad_chi, v,
+        gasi_fluid_source_gpu(rho, ac_displ, conn_ac, w, fluid_q,
                               fluid_offset, nspec_ac);
         return;
     }
@@ -683,31 +711,8 @@ void gasi_fluid_source(
             const Real r = rho(ie,q);
             const int adof = conn_ac(fs,q);
             for(int i = 0; i < NDIM; ++i) {
-                const Real gc = r * ac_displ(fs,i,q);
-                grad_chi(fs,i,q) = gc;
-                v(ie,i,q) = gc + w(adof,i);
+                fluid_q(fs,i,q) = r * ac_displ(fs,i,q) + w(adof,i);
             }
-        }
-    }
-}
-
-/**
- * @brief grad_chi += w, so the stored gradient becomes q = grad(chi) + w.
- */
-void gasi_add_w_to_grad_chi(
-    View<const Real,2> w, View<const int,2> conn_ac, View<Real,3> grad_chi,
-    int nspec_ac, bool gpu_mode)
-{
-    if(nspec_ac <= 0) return;
-    if(gpu_mode) {
-        gasi_add_w_to_grad_chi_gpu(w, conn_ac, grad_chi, nspec_ac);
-        return;
-    }
-    using namespace constants;
-    for(int fs = 0; fs < nspec_ac; ++fs) {
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int adof = conn_ac(fs,q);
-            for(int i = 0; i < NDIM; ++i) grad_chi(fs,i,q) += w(adof,i);
         }
     }
 }
@@ -1027,17 +1032,15 @@ void add_gravity_force_fluid_u(
  *   f_w = - int GammaF_ji d_j psi - int n_j GammaF_ji psi
  *         + int (q . H) psi - int rho d_i phi psi,
  *
- * with q = grad(chi) + w and GammaF_ji = (q.g) delta_ji - q_j g_i. `grad_chi`
- * is the element-wise acoustic gradient (= rho * AcousticSolver::displ); `w` is
- * NODAL on the acoustic dofs and gathered through `ac_conn`. The reference
+ * with q = grad(chi) + w and GammaF_ji = (q.g) delta_ji - q_j g_i. `fluid_q`
+ * is the element-wise q written by gasi_fluid_source. The reference
  * gravity g is NODAL on the mesh nodes and gathered through `mesh_conn` at the
  * fluid element `ielem = ispec + offset`. The boundary flux over Sigma_FS is
  * added separately by the interface kernel. The force is scattered into the
  * acoustic dofs for the mass-lumped update.
  */
 void add_aux_fluid_gravity_force(
-    View<const Real,3> grad_chi,
-    View<const Real,2> w,
+    View<const Real,3> fluid_q,
     View<const Real,2> rho,
     View<const Real,2> g,
     View<const Real,4> H,
@@ -1051,7 +1054,7 @@ void add_aux_fluid_gravity_force(
 {
     if(nspec_used <= 0) return;
     if(gpu_mode) {
-        add_aux_fluid_gravity_force_gpu(grad_chi, w, rho, g, H, grad_phi, ac_conn,
+        add_aux_fluid_gravity_force_gpu(fluid_q, rho, g, H, grad_phi, ac_conn,
                                         mesh_conn, jacodet, jacomat, force,
                                         ispec_start, nspec_used, offset);
         return;
@@ -1075,15 +1078,14 @@ void add_aux_fluid_gravity_force(
         const int ielem = ispec + offset;
 
         for(int q = 0; q < NGLLEM; ++q) {
-            const int adof = ac_conn(ispec, q);
-            // ispec, not ielem: grad_chi is sized (nspec_ac,...) and
+            // ispec, not ielem: fluid_q is sized (nspec_ac,...) and
             // gasi_fluid_source writes it under the ACOUSTIC element index.
             // Indexing it by the mesh element runs off the end as soon as the
             // fluid batch does not start at 0 -- latent only because FLUID is
             // material type 0 today, so offset happens to be 0.
-            qx[q] = grad_chi(ispec, 0, q) + w(adof, 0);
-            qy[q] = grad_chi(ispec, 1, q) + w(adof, 1);
-            qz[q] = grad_chi(ispec, 2, q) + w(adof, 2);
+            qx[q] = fluid_q(ispec, 0, q);
+            qy[q] = fluid_q(ispec, 1, q);
+            qz[q] = fluid_q(ispec, 2, q);
 
             const int inode = mesh_conn(ielem, q);
             const Real g0 = g(inode, 0), g1 = g(inode, 1), g2 = g(inode, 2);
@@ -1394,7 +1396,6 @@ void add_interface_gravity_force_ac2ac(
     View<const Real,2> jacoSFw,
     View<const int,2>  ac_conn,
     View<const Real,3> q_elem,
-    View<const Real,2> w,
     View<const Real,2> g,
     View<const int,2>  ibool,
     View<Real,2>       force_ac,
@@ -1403,7 +1404,7 @@ void add_interface_gravity_force_ac2ac(
     if(nfaces <= 0) return;
     if(gpu_mode) {
         add_interface_gravity_force_ac2ac_gpu(faces, gll_nodes, norm, jacoSFw,
-                                              ac_conn, q_elem, w, g, ibool,
+                                              ac_conn, q_elem, g, ibool,
                                               force_ac, fluid_offset, nfaces);
         return;
     }
@@ -1424,12 +1425,9 @@ void add_interface_gravity_force_ac2ac(
 
             const int adof = ac_conn(ispec_ac, igll3);
             const Real g0 = g(ig,0), g1 = g(ig,1), g2 = g(ig,2);
-            // q = grad(chi) + w, rebuilt here exactly as
-            // add_aux_fluid_gravity_force does: grad_chi does not yet carry w
-            // when the auxiliary residual is assembled.
-            const Real qx = q_elem(ispec_ac,0,igll3) + w(adof,0);
-            const Real qy = q_elem(ispec_ac,1,igll3) + w(adof,1);
-            const Real qz = q_elem(ispec_ac,2,igll3) + w(adof,2);
+            const Real qx = q_elem(ispec_ac,0,igll3);
+            const Real qy = q_elem(ispec_ac,1,igll3);
+            const Real qz = q_elem(ispec_ac,2,igll3);
             const Real qg = qx*g0 + qy*g1 + qz*g2;
             const Real nq = n[0]*qx + n[1]*qy + n[2]*qz;
 

@@ -20,34 +20,50 @@ namespace WaveSem3D
  *   r_phi = -4 pi G int [ rho s + (grad(chi) + w) ] . grad(psi) dV,
  * with rho s on the solid batch and grad(chi) + w on the fluid batch. The
  * potential is solved with a warm start from the previous step and its gradient
- * (grad_phi_) is what the solid gravity force consumes. grad_chi_ is the
- * element-wise acoustic gradient rho * displ, kept for the auxiliary force.
+ * (grad_phi_) is what the solid gravity force consumes. fluid_q_ is the
+ * element-wise q = grad(chi) + w, kept for the fluid gravity forces.
  */
 void GASISolver::solve_dynamic_potential()
 {
     using namespace constants;
 
-    // mesh-order source v = rho s (solid) + grad(chi) + w (fluid), built in
-    // place in the pooled buffer: the kernels run wherever the fields live.
     const auto rho = gravsol->rho_elements();
-    detail::fill(v_src_, 0.0);
-
-    const int so = mesh_->material_batches[static_cast<int>(MaterialType::SOLID)].start_index;
-    kernels::gasi_solid_source(rho, elsol->displ, elsol->conn, v_src_,
-                               so, elsol->nspec, gpu::GPU_MODE);
+    const auto &fb = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)];
+    const auto &sb = mesh_->material_batches[static_cast<int>(MaterialType::SOLID)];
+    const int fo = fb.start_index;
+    const int so = sb.start_index;
 
     // fluid displacement is s = rho^-1 (grad(chi) + w); grad(chi) = rho * displ.
-    // grad_chi_ is kept for the auxiliary-field force below, and q = grad_chi + w
-    // is the fluid source.
-    const int fo = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index;
-    kernels::gasi_fluid_source(rho, acsol->displ, acsol->conn, w, grad_chi_,
-                               v_src_, fo, acsol->nspec, gpu::GPU_MODE);
+    // fluid_q_ is the fluid source, and the fluid gravity forces below reuse it.
+    kernels::gasi_fluid_source(rho, acsol->displ, acsol->conn, w, fluid_q_,
+                               fo, acsol->nspec, gpu::GPU_MODE);
 
+    // Assembled in two phases, the MPI-boundary elements first, so the interior
+    // is integrated while the exchange is in flight. Only the fluid and solid
+    // batches carry a source: the vacuum contributes nothing to Eq. 97.
     detail::fill(gravsol->rhs, 0.0);
-    kernels::assemble_poisson_grad_source(
-        v_src_, gravsol->four_pi_G(), mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
-        mesh_->d_is_inf_elem, gravsol->rhs, 0, mesh_->nelmnts, gpu::GPU_MODE);
-    gravsol->assemble_rhs();
+    for(int iphase = 0; iphase < 2; iphase ++) {
+        int f_start = 0, f_n = fb.cnt_reg_mpi + fb.cnt_pml_mpi;
+        int s_start = 0, s_n = sb.cnt_reg_mpi + sb.cnt_pml_mpi;
+        if(iphase == 1) {
+            f_start = f_n;
+            f_n = fb.cnt_reg_inner + fb.cnt_pml_inner;
+            s_start = s_n;
+            s_n = sb.cnt_reg_inner + sb.cnt_pml_inner;
+        }
+
+        kernels::assemble_poisson_grad_source(
+            fluid_q_, gravsol->four_pi_G(), mesh_->d_conn, mesh_->d_jacodet,
+            mesh_->d_jacomat, mesh_->d_is_inf_elem, gravsol->rhs,
+            fo + f_start, f_n, fo, gpu::GPU_MODE);
+        kernels::assemble_poisson_solid_source(
+            rho, elsol->displ, elsol->conn, gravsol->four_pi_G(), mesh_->d_conn,
+            mesh_->d_jacodet, mesh_->d_jacomat, mesh_->d_is_inf_elem, gravsol->rhs,
+            so + s_start, s_n, so, gpu::GPU_MODE);
+
+        if(iphase == 0) gravsol->rhs_send();
+    }
+    gravsol->rhs_recv();
 
     gravsol->solve(gravsol->phi, gravsol->rhs, true);
     kernels::compute_scalar_gradient(
@@ -176,7 +192,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
         // can land in the phase-1 region.
         kernels::add_interface_gravity_force_ac2ac(
             coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
-            acsol->conn, grad_chi_, w, gravsol->gravity(), mesh_->d_conn,
+            acsol->conn, fluid_q_, gravsol->gravity(), mesh_->d_conn,
             w_rhs, fo, coupl.nfaces, gpu::GPU_MODE);
 
         for(int iphase = 0; iphase < 2; iphase ++) {
@@ -184,7 +200,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
             const int nused  = (iphase == 0) ? n_mpi : n_inner;
             if(nused > 0) {
                 kernels::add_aux_fluid_gravity_force(
-                    grad_chi_, w, gravsol->rho_elements(), gravsol->gravity(),
+                    fluid_q_, gravsol->rho_elements(), gravsol->gravity(),
                     gravsol->gravity_gradient(), grad_phi_,
                     acsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
                     w_rhs, istart, nused, fo, gpu::GPU_MODE);
@@ -226,52 +242,63 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
         empty_w3, empty_w3, empty_w2, elsol->accel,
         false, gpu::GPU_MODE);
 
-    // Solid gravity: prestress GammaS + Gamma_p,S + rho s.H - rho grad(phi),
-    // over the whole solid batch. This has to happen BEFORE exchange_send():
-    // every one of these terms contributes to elsol->accel, and the halo
-    // exchange is what sums those contributions on MPI-shared nodes. Applying
-    // them after exchange_recv() -- as this did -- drops the neighbours' share
-    // on every shared solid node, which is invisible at NP=1.
-    if(gravsol->enabled()) {
-        const int solid_offset =
-            mesh_->material_batches[static_cast<int>(MaterialType::SOLID)].start_index;
+    // Solid gravity: prestress GammaS + Gamma_p,S + rho s.H - rho grad(phi).
+    // Every one of these terms contributes to elsol->accel, and the halo exchange
+    // is what sums those contributions on MPI-shared nodes, so whatever touches a
+    // shared node has to happen BEFORE exchange_send(). Applying it after
+    // exchange_recv() drops the neighbours' share on every shared solid node,
+    // which is invisible at NP=1. Interior elements have no shared nodes, so they
+    // are integrated while the exchange is in flight, like compute_forces(t,false).
+    //
+    // The solid batch is laid out [reg_mpi][pml_mpi][reg_inner][pml_inner], so the
+    // split is one contiguous cut.
+    const auto &sb = mesh_->material_batches[static_cast<int>(MaterialType::SOLID)];
+    const int solid_offset = sb.start_index;
+    const int s_mpi   = sb.cnt_reg_mpi + sb.cnt_pml_mpi;
+    const int s_inner = sb.cnt_reg_inner + sb.cnt_pml_inner;
 
-        // fluid-solid interface gravity traction (Eq. 94): q = grad(chi) + w
-        kernels::gasi_add_w_to_grad_chi(w, acsol->conn, grad_chi_, acsol->nspec,
-                                        gpu::GPU_MODE);
-        kernels::add_interface_gravity_force_ac2el(
-            coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
-            mesh_->d_conn, elsol->dof_lookup,
-            grad_chi_, gravsol->gravity(), elsol->accel,
-            mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index,
-            coupl.nfaces, gpu::GPU_MODE);
-
+    auto add_solid_gravity = [&](int istart, int nused) {
         // Eq. (93): the rho s.H and -rho grad(phi) loads, then the ONE
         // gravity-prestress divergence, Gamma_p,S of Eq. (51)
         kernels::add_gravity_force_el(
             elsol->displ, gravsol->rho_elements(),
             gravsol->gravity_gradient(), grad_phi_,
             elsol->conn, mesh_->d_jacodet, elsol->accel,
-            0, elsol->nspec, solid_offset, gpu::GPU_MODE);
+            istart, nused, solid_offset, gpu::GPU_MODE);
         kernels::add_prestress_force_el(
             elsol->displ, gravsol->rho_elements(), grad_p0_, gravsol->gravity(),
             elsol->conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
-            0, elsol->nspec, solid_offset, gpu::GPU_MODE);
+            istart, nused, solid_offset, gpu::GPU_MODE);
 
         // explicit Coriolis -2 rho (Omega x s_dot) on the predictor velocity:
         // the -C_ss s_dot term of Eq. (114). The corrector solves
         // (M + dt/2 C) s_ddot = r, and apply_coriolis_block_inverse below is
         // only the (M + dt/2 C)^-1 factor -- r itself has to carry -C s_dot,
-        // which is what this adds. Like every other force here it precedes
-        // exchange_send so the halo assembles it on shared nodes.
+        // which is what this adds.
         kernels::add_coriolis_force_el(
             elsol->veloc, gravsol->rho_elements(), gravsol->omega(),
             elsol->conn, mesh_->d_jacodet, elsol->accel,
-            0, elsol->nspec, solid_offset, gpu::GPU_MODE);
+            istart, nused, solid_offset, gpu::GPU_MODE);
+    };
+
+    if(gravsol->enabled()) {
+        // fluid-solid interface gravity traction (Eq. 94). A face loop rather
+        // than an element loop, so it goes in before the phase split.
+        kernels::add_interface_gravity_force_ac2el(
+            coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
+            mesh_->d_conn, elsol->dof_lookup,
+            fluid_q_, gravsol->gravity(), elsol->accel,
+            mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index,
+            coupl.nfaces, gpu::GPU_MODE);
+
+        add_solid_gravity(0, s_mpi);
     }
 
     elsol->exchange_send();
     elsol->compute_forces(t,false);
+    if(gravsol->enabled()) {
+        add_solid_gravity(s_mpi, s_inner);
+    }
     elsol->exchange_recv();
 
     // step 5: solid acceleration, then the mass-lumped Coriolis inverse
