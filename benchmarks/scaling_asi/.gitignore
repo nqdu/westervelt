@@ -5,4 +5,3 @@ cases_invalid/
 # results of the runs: regenerate with collect.py and plot_scaling.py
 figures/
 results*.csv
-cases_invalid_aware/
