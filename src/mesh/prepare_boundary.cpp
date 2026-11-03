@@ -29,16 +29,22 @@ find_abs_inner_nodes()
         }
     }}
 
-    // loop pml elements to find if it's at the inner side of PML
+    // loop pml elements to find if it's at the inner side of PML. A fluid-solid
+    // interface node is one node of conn but a dof of both solvers, so each
+    // physics has to find it: found_phys holds which ones already did
+    std::vector<uint8_t> found_phys(this->ndof, 0);
     std::vector<std::tuple<int,int>> temp;
     temp.reserve(nelmnts_abs*NGLLEM);
-    for(int ielem = 0; ielem < this->nelmnts; ielem ++){
-        if(!this->is_abs[ielem]) continue;
-        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-            int inode = conn(ielem,igll3);
-            if(reg_tag[inode]) {
-                temp.push_back({ielem,igll3});
-                reg_tag[inode] = 0; // mark as found
+    for(int iphy = 0; iphy < (int)MaterialType::SIZE; iphy ++){
+        const uint8_t phys_bit = static_cast<uint8_t>(1u << iphy);
+        for(int ielem = elem_offset[iphy]; ielem < elem_offset[iphy] + elem_counts[iphy]; ielem ++){
+            if(!this->is_abs[ielem]) continue;
+            for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+                int inode = conn(ielem,igll3);
+                if(reg_tag[inode] && !(found_phys[inode] & phys_bit)) {
+                    temp.push_back({ielem,igll3});
+                    found_phys[inode] |= phys_bit;
+                }
             }
         }
     }
