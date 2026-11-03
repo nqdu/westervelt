@@ -134,9 +134,8 @@ simply a 2×2 grid with a constant *z*:
 -18.75
 ```
 
-Non-flat interfaces (e.g. bathymetry) can use a finer control grid; a helper
-script such as `EXAMPLES/coupling_ac_el/DATA/mesh_files/benchmark.py` shows how
-to generate one with `numpy`.
+Non-flat interfaces (e.g. bathymetry) can use a finer control grid; see
+[Mesh helpers](example.md#mesh-helpers) for a script that writes one.
 
 ### Materials and domain assignment
 
@@ -157,9 +156,8 @@ and maps it to a physics type:
 | 3      | heat               |
 
 (see `IO::PHYSICS_NAMES` / `MaterialType` for the authoritative list). A mesh may
-mix multiple physics types — e.g. the `coupling_ac_el` example uses tag 1 =
-elastic for the seabed and tag 0 = acoustic for the water column; the
-acoustic-elastic coupling surface between them is then detected automatically
+mix multiple physics types, e.g. an elastic seabed under an acoustic water
+column; the acoustic-elastic coupling surface between them is then detected automatically
 during partitioning (any face shared by two elements whose material *types*
 differ becomes a coupling face — no explicit interface list is needed for this).
 
@@ -293,8 +291,8 @@ run time — named after the surface, e.g.
 `BC_FIELD/dirichlet_pressure_ac.bin.rank.<id>`.
 [Which faces belong to a rank and a physics](#which-faces-belong-to-a-rank-and-a-physics)
 shows how to pull each rank's faces out of `mesh.h5` to build them.
-`EXAMPLES/typhoon_cart` is a worked example of exactly this: it drives its free
-surface with a tropical-cyclone pressure field, acoustic side and solid side.
+[Examples with boundary fields](example.md#examples-with-boundary-fields) has a
+worked case, a free surface driven by a tropical cyclone.
 
 ## External mesh (`external: true`)
 
@@ -491,8 +489,9 @@ BC_FIELD/<surface_name>_<physics>.bin.rank.<mpi_rank>
 files depend on the partition and must be regenerated whenever `NPROC` changes. A
 rank owning no face of a surface needs no file at all.
 
-Write **exactly `nstep` records, back to back**, in time order. One record is
-everything that surface needs for one step,
+Write **exactly `nstep * nstages` records, back to back**, in time order
+(`nstages` = 1 except under RK, see below). One record is everything that surface
+needs for one step, or for one stage under RK,
 
 ```text
 nfaces_local * NGLLSF * ncomp * nfield
@@ -524,7 +523,39 @@ time, imposes `u` and `v`, and uses `a`, `traction` and the discontinuity fields
 next stage's forces. A file is only valid for the `dt` and `gamma` it was written with,
 and the size check cannot catch a change in either.
 
-`simulation.boundary_fields.nt_dump` (`config.yaml`) does *not* enter that
+`nstages` and `gamma` are `simulation.RK.stages` and `simulation.RK.gamma` in
+`config.yaml`. `gamma[0]` has to be 0, or the solver aborts when it opens a boundary
+file. For reference, the standard choice is the optimized 6-stage, 4th-order low-storage
+LDDRK of `docs/theory/CPML.pdf` Table 1. Its `ci` column is what `config.yaml` calls
+`gamma`, the stage time nodes; the table's own `γi` column is not used here.
+
+```yaml
+RK:
+  stages: 6
+  alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+  beta:  [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+  gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+```
+
+With these, record `it * 6 + istage` is at `t0 + (it + s) * dt`, where `s` is:
+
+| `istage` | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| `s` = `gamma[istage+1] - 1` | -0.967081394854 | -0.750648276657 | -0.533088294945 | -0.417969585956 | -0.152747016217 | 0 |
+
+So a generator writes, in this order,
+
+```text
+for it in 0 .. nstep-1:
+    for istage in 0 .. nstages-1:
+        t = t0 + (it - 1) * dt + gamma[istage + 1] * dt      # gamma[nstages] = 1
+        write the record of the fields at t
+```
+
+[Examples with boundary fields](example.md#examples-with-boundary-fields) lists
+which example generators write which layout.
+
+`simulation.boundary_conditions.nt_dump` (`config.yaml`) does *not* enter that
 formula. It is purely an I/O device: the reader (`WavefieldIO`) fetches
 `nt_dump` steps (`nt_dump * nstages` records) at a time on a background thread so the transfer overlaps with
 compute, and the last batch is simply short when `nstep` is not a multiple of it.
@@ -1150,9 +1181,7 @@ cp DATA/receivers.in.geo DATA/receivers.in
 Anything else that needs the deformed geometry, such as prescribed boundary
 fields, has to be produced after `xcube2sph`.
 
-`EXAMPLES/cube2sph` (a 35 degree chunk on R = 3271) and
-`EXAMPLES/typhoon_sphere` (a 3.6 degree chunk of the Earth) run this workflow
-end to end.
+[Curvilinear examples](example.md#curvilinear-examples) run this workflow end to end.
 
 ## Common workflow
 
