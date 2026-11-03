@@ -51,6 +51,12 @@ add_executable(unit_wavefieldio unit_tests/wavefieldio.cpp)
 target_link_libraries(unit_wavefieldio solver shared fmt ${MPI_C_LIBRARIES} GTest::gtest_main)
 add_test(NAME unit_wavefieldio_serial COMMAND unit_wavefieldio)
 
+# unit_frechet : anisotropic and acoustic Frechet kernels against the stress law
+add_executable(unit_frechet unit_tests/frechet.cpp)
+target_link_libraries(unit_frechet kernels database shared
+                      ${MPI_C_LIBRARIES} fmt GTest::gtest_main)
+add_test(NAME unit_frechet COMMAND unit_frechet)
+
 # unit_acoustic_solver_smoke : AcousticSolver build + init smoke test
 add_executable(unit_acoustic_solver_smoke unit_tests/acoustic_solver_smoke.cpp)
 target_link_libraries(unit_acoustic_solver_smoke solver kernels database mesh shared

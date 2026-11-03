@@ -65,7 +65,7 @@ namespace WaveSem3D {
  * @param is_modulus true  -> the series represents the modulus M, sec. 6
  *                   false -> it represents the compliance J = M^-1, sec. 7
  */
-static void set_sls_model(
+void set_sls_model(
     const Real *tau_ref,
     const Real *om_ref,
     int nsls,
@@ -144,6 +144,92 @@ static void set_sls_model(
     }}
 }
 
+
+/**
+ * @brief derivatives of set_sls_model()'s factors with respect to Q^-1, at fixed M_0
+ *
+ * The anelastic part of CPML.pdf (6.50), evaluated in the order (6.52) -> (6.51) ->
+ * (6.53). With scale = M_R (1 + sum_p tau_p) / M_0 and Dfactor_p = -M_R tau_p w_p / M_0,
+ *
+ *     d(scale)     = dlnM_R scale + (M_R/M_0) sum_p dtau_p
+ *     d(Dfactor_p) = dlnM_R Dfactor_p - (M_R/M_0) dtau_p w_p
+ *
+ * which is the perturbed stress (6.48) written with the factors the kernels use. The
+ * compliance branch is the same series with tau_p -> -a_p and the reciprocal of the
+ * dispersion factor, exactly as in set_sls_model().
+ *
+ * @param scale_dqi (out) d(scale)/dQ^-1, shape(nelmnts*NGLLEM)
+ * @param Dfactor_dqi (out) d(Dfactor)/dQ^-1, shape(nelmnts*nsls*NGLLEM)
+ *
+ * The other parameters are those of set_sls_model().
+ */
+void set_sls_model_dqi(
+    const Real *tau_ref,
+    const Real *om_ref,
+    int nsls,
+    Real f_ref,
+    Real fmin,
+    Real fmax,
+    View<const Real,2> Qinv,
+    Real *scale_dqi,
+    Real *Dfactor_dqi,
+    bool is_modulus)
+{
+    int nelmnts = Qinv.extent(0);
+    using constants::NGLLEM;
+    std::vector<Real> tau(nsls), dtau(nsls), tau_ref_signed(nsls);
+
+    const Real sgn = is_modulus ? (Real)1. : (Real)-1.;
+    for(int s = 0; s < nsls; s ++) {
+        tau_ref_signed[s] = sgn * tau_ref[s];
+    }
+
+    if(!(fmin > 0) || !(fmax >= fmin)) {
+        throw std::runtime_error(
+            "set_sls_model_dqi error: the absorption band [fmin,fmax] is not set"
+        );
+    }
+
+    const double om_c = 2. * M_PI * std::sqrt(
+        static_cast<double>(fmin) * static_cast<double>(fmax)
+    );
+    const double om_0 = 2. * M_PI * static_cast<double>(f_ref);
+    const double log_ratio = std::log(om_c / om_0);
+
+    std::vector<double> band_kernel(nsls);
+    for(int s = 0; s < nsls; s ++) {
+        const double x = om_c / static_cast<double>(om_ref[s]);
+        band_kernel[s] = x * x / (1. + x * x);
+    }
+
+    for(int ielem = 0; ielem < nelmnts; ielem ++){
+    for(int i = 0; i < NGLLEM; i ++) {
+        const double qinv = Qinv(ielem,i);
+        Real Q0 = 1. / qinv;
+        get_sls_model(tau_ref_signed.data(),tau.data(),nsls,Q0);
+        get_sls_model_derivative(tau_ref_signed.data(),nsls,Q0,dtau.data());
+
+        // M_R/M_0 and d ln(M_R)/dQ^-1, eq. (6.53); the reciprocal dispersion factor
+        // of the compliance only flips the sign of the logarithmic derivative
+        const double mod_disp = 1. + 2. / M_PI * qinv * log_ratio;
+        const double dlog_disp = (is_modulus ? 1. : -1.) * (2. / M_PI * log_ratio) / mod_disp;
+        double band = 1., dband = 0., sum_sls = 1., dsum_sls = 0.;
+        for(int s = 0; s < nsls; s ++) {
+            band += tau[s] * band_kernel[s];
+            dband += dtau[s] * band_kernel[s];
+            sum_sls += tau[s];
+            dsum_sls += dtau[s];
+        }
+        const double relaxed = (is_modulus ? mod_disp : 1. / mod_disp) / band;
+        const double dlog_relaxed = dlog_disp - dband / band;
+
+        scale_dqi[ielem * NGLLEM + i] = relaxed * (dlog_relaxed * sum_sls + dsum_sls);
+        for(int s = 0; s < nsls; s ++){
+            size_t idx = (ielem * nsls + s) * NGLLEM + i;
+            Dfactor_dqi[idx] = -relaxed * (dlog_relaxed * tau[s] + dtau[s]) * om_ref[s];
+        }
+    }}
+}
 
 /**
  * @brief compute attenuation model parameters from this material's reference
