@@ -46,7 +46,12 @@ gpuResourceManager::init()
 
     cudaStream_t st_compute, st_copy;
     st_compute = cudaStreamDefault;
-    cudaStreamCreate(&st_copy);
+    // non-blocking: a stream with default flags would serialize with the default
+    // stream above, so copies could never overlap kernels. Ordering between the two
+    // streams is therefore explicit (see the events in WavefieldIO).
+    if(cudaStreamCreateWithFlags(&st_copy, cudaStreamNonBlocking) != cudaSuccess) {
+        mpi::abort("cudaStreamCreateWithFlags failed for the copy stream.");
+    }
     stream_compute = reinterpret_cast<int64_t>(st_compute);
     stream_copy = reinterpret_cast<int64_t>(st_copy);
 

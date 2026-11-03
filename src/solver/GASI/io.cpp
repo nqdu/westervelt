@@ -99,7 +99,7 @@ void GASISolver::write_state(int it)
     const SolverConfig &param = acsol->param;
     if((it + 1) % param.NT_SAMP != 0) return;
 
-    Real *buf = w_wfio_->buf.data_handle();
+    Real *buf = w_wfio_->buffer().data_handle();
     size_t off = 0;
     detail::deep_copy(View(buf + off, w.size()), View(w.data_handle(), w.size()));
     off += w.size();
@@ -131,7 +131,7 @@ bool GASISolver::read_state(int it)
     if(phase != 0) return false;
 
     w_wfio_->read();
-    const Real *buf = w_wfio_->buf.data_handle();
+    const Real *buf = w_wfio_->buffer().data_handle();
     size_t off = 0;
     detail::deep_copy(View(w.data_handle(), w.size()), View(buf + off, w.size()));
     off += w.size();

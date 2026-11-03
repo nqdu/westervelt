@@ -23,8 +23,8 @@ trans_abs_inner_field(const bool read_abs)
 
     // gather/scatter directly against wfio's device exchange buffer, viewed as
     // (npts_inner,3,NDIM) — no separate field_abs_inner staging buffer needed.
-    const int64_t npts_inner = wfio_ptr->buf.size() / (3 * NDIM);
-    View<Real,3> abs_buf(wfio_ptr->buf.data_handle(), npts_inner, 3, NDIM);
+    const int64_t npts_inner = wfio_ptr->buffer().size() / (3 * NDIM);
+    View<Real,3> abs_buf(wfio_ptr->buffer().data_handle(), npts_inner, 3, NDIM);
 
     if(read_abs) {
         wfio_ptr->read();
@@ -127,7 +127,7 @@ write_state(int it)
     switch(param.SAVE_STATE) {
         case CheckpointOption::SUBSAMPLE:
             if((it + 1) % param.NT_SAMP == 0) {
-                detail::deep_copy(wfio_ptr->buf, View(displ.data_handle(), displ.size()));
+                detail::deep_copy(wfio_ptr->buffer(), View(displ.data_handle(), displ.size()));
                 wfio_ptr->write();
             }
             break;
@@ -139,7 +139,7 @@ write_state(int it)
         case CheckpointOption::CKPOINTING:
             if((it + 1) % param.NT_SAMP == 0) {
                 size_t offset = 0;
-                Real *buf_ptr = wfio_ptr->buf.data_handle();
+                Real *buf_ptr = wfio_ptr->buffer().data_handle();
 
                 for(const auto &[ptr, len] : this->checkpoint_blocks()) {
                     detail::deep_copy(View(buf_ptr + offset, len), View(ptr, len));
@@ -169,7 +169,7 @@ read_state(int it)
             // get() returns the snapshots back to front, one every NT_SAMP steps
             if((it + 1) % param.NT_SAMP == 0) {
                 wfio_ptr->read();
-                detail::deep_copy(View(displ.data_handle(), displ.size()), wfio_ptr->buf);
+                detail::deep_copy(View(displ.data_handle(), displ.size()), wfio_ptr->buffer());
 
                 // we don't compute forces in the PML for a backward simulation, so
                 // compute the strain here to update the PML memory variables
@@ -190,7 +190,7 @@ read_state(int it)
 
                 // init
                 size_t offset = 0;
-                Real *buf_ptr = wfio_ptr->buf.data_handle();
+                Real *buf_ptr = wfio_ptr->buffer().data_handle();
 
                 // same block list, same order, opposite direction
                 for(const auto &[ptr, len] : this->checkpoint_blocks()) {

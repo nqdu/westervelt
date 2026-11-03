@@ -531,15 +531,15 @@ void BCManager::read()
         bc.io_ptr->read();
         detail::deep_copy(
             View(bc.u.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle(), n)
+            View(bc.io_ptr->buffer().data_handle(), n)
         );
         detail::deep_copy(
             View(bc.v.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle() + n, n)
+            View(bc.io_ptr->buffer().data_handle() + n, n)
         );
         detail::deep_copy(
             View(bc.a.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle() + 2 * n, n)
+            View(bc.io_ptr->buffer().data_handle() + 2 * n, n)
         );
     }
     for(auto &bc : neumann_bcs) {
@@ -548,7 +548,7 @@ void BCManager::read()
         int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for traction
         detail::deep_copy(
             View(bc.traction.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle(), n)
+            View(bc.io_ptr->buffer().data_handle(), n)
         );
     }
     if(discontinuity_bc.is_enabled) {
@@ -557,15 +557,15 @@ void BCManager::read()
         int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for u,a,traction
         detail::deep_copy(
             View(bc.u.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle(), n)
+            View(bc.io_ptr->buffer().data_handle(), n)
         );
         detail::deep_copy(
             View(bc.a.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle() + n, n)
+            View(bc.io_ptr->buffer().data_handle() + n, n)
         );
         detail::deep_copy(
             View(bc.traction.data_handle(), n),
-            View(bc.io_ptr->buf.data_handle() + 2 * n, n)
+            View(bc.io_ptr->buffer().data_handle() + 2 * n, n)
         );
     }
 }

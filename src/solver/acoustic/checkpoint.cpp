@@ -24,8 +24,8 @@ void AcousticSolver::trans_abs_inner_field(const bool read_abs)
 
     // gather/scatter directly against wfio's device exchange buffer, viewed as
     // (npts_inner,3,1) — no separate field_abs_inner staging buffer needed.
-    const int64_t npts_inner = wfio_ptr->buf.size() / 3;   // ncomp = 1 (chi,dchi,ddchi)
-    View<Real,3> abs_buf(wfio_ptr->buf.data_handle(), npts_inner, 3, 1);
+    const int64_t npts_inner = wfio_ptr->buffer().size() / 3;   // ncomp = 1 (chi,dchi,ddchi)
+    View<Real,3> abs_buf(wfio_ptr->buffer().data_handle(), npts_inner, 3, 1);
 
     // chi/dchi/ddchi viewed as single-component dof fields
     View<Real,2> chi_2d(chi.data_handle(), chi.size(), 1);
@@ -76,7 +76,7 @@ void AcousticSolver::write_state(int it)
     switch(param.SAVE_STATE) {
         case CheckpointOption::SUBSAMPLE:
             if((it + 1) % param.NT_SAMP == 0) {
-                detail::deep_copy(wfio_ptr->buf, View(chi.data_handle(), chi.size()));
+                detail::deep_copy(wfio_ptr->buffer(), View(chi.data_handle(), chi.size()));
                 wfio_ptr->write();
             }
             break;
@@ -88,7 +88,7 @@ void AcousticSolver::write_state(int it)
         case CheckpointOption::CKPOINTING:
             if((it + 1) % param.NT_SAMP == 0) {
                 size_t offset = 0;
-                Real *buf_ptr = wfio_ptr->buf.data_handle();
+                Real *buf_ptr = wfio_ptr->buffer().data_handle();
 
                 // chi,dchi,ddchi are all shape(ndof), so we can copy them in one shot
                 detail::deep_copy(View(buf_ptr + offset, chi.size()), View(chi.data_handle(), chi.size()));
@@ -143,7 +143,7 @@ bool AcousticSolver::read_state(int it)
             // get() returns the snapshots back to front, one every NT_SAMP steps
             if((it + 1) % param.NT_SAMP == 0) {
                 wfio_ptr->read();
-                detail::deep_copy(View(chi.data_handle(), chi.size()), wfio_ptr->buf);
+                detail::deep_copy(View(chi.data_handle(), chi.size()), wfio_ptr->buffer());
 
                 // we don't compute forces in the PML for a backward simulation, so
                 // compute the displacement here to update the PML memory variables
@@ -164,7 +164,7 @@ bool AcousticSolver::read_state(int it)
 
                 // init
                 size_t offset = 0;
-                Real *buf_ptr = wfio_ptr->buf.data_handle();
+                Real *buf_ptr = wfio_ptr->buffer().data_handle();
 
                 // read back chi,dchi,ddchi
                 detail::deep_copy(View(chi.data_handle(), chi.size()), View(buf_ptr + offset, chi.size()));

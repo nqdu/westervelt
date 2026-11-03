@@ -50,34 +50,34 @@ double index_dot(View<Real,1> v)
 // Collated layout: fill the one-step device buf; WavefieldIO stages it internally.
 void fill_buf_collated(WavefieldIO &wf, Real val)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
     fill_host(h_view, val);
-    detail::deep_copy(wf.buf, h_view);
+    detail::deep_copy(wf.buffer(), h_view);
 }
 
 double dot_buf_collated(WavefieldIO &wf)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
-    detail::deep_copy(h_view, wf.buf);
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
+    detail::deep_copy(h_view, wf.buffer());
     return index_dot(h_view);
 }
 
 // Decimated layout: fill/read the device buf; write() copies buf→buf_cpu internally.
 void fill_buf_decimated(WavefieldIO &wf, Real val)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
     fill_host(h_view, val);
-    detail::deep_copy(wf.buf, h_view);
+    detail::deep_copy(wf.buffer(), h_view);
 }
 
 double dot_buf_decimated(WavefieldIO &wf)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
-    detail::deep_copy(h_view, wf.buf);
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
+    detail::deep_copy(h_view, wf.buffer());
     return index_dot(h_view);
 }
 
