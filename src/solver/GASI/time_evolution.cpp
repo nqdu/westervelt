@@ -41,7 +41,7 @@ void GASISolver::solve_dynamic_potential()
     // Assembled in two phases, the MPI-boundary elements first, so the interior
     // is integrated while the exchange is in flight. Only the fluid and solid
     // batches carry a source: the vacuum contributes nothing to Eq. 97.
-    detail::fill(gravsol->rhs, 0.0);
+    detail::fill(gravsol->rhs, 0.0, gpu::stream_compute);
     for(int iphase = 0; iphase < 2; iphase ++) {
         int f_start = 0, f_n = fb.cnt_reg_mpi + fb.cnt_pml_mpi;
         int s_start = 0, s_n = sb.cnt_reg_mpi + sb.cnt_pml_mpi;
@@ -166,7 +166,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
     // step 3b: auxiliary-field gravity force (Eq. 96), mass-lumped update of w
     // with the mass-lumped 3x3 Coriolis inverse (Eq. 115/136)
     if(gravsol->enabled()) {
-        detail::fill(w_rhs, 0.0);
+        detail::fill(w_rhs, 0.0, gpu::stream_compute);
         const auto &fb = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)];
         const int fo = fb.start_index;
 

@@ -153,7 +153,7 @@ void TASISolver::assemble_rhs_(Real t)
     const int64_t nu = A.size_u(), nx = A.size_x(), nt = A.size_t();
     const bool gpu = gpu::GPU_MODE;
 
-    detail::fill(rhs_, 0.0);
+    detail::fill(rhs_, 0.0, gpu::stream_compute);
 
     Real *r = rhs_.data_handle();
     View<Real,2> ru2(r, nu / NDIM, NDIM);

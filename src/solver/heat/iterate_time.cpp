@@ -128,7 +128,7 @@ void HeatSolver::iterate_time(int it,bool interp_seismograms)
     }
 
     // set force to 0
-    detail::fill(force_, 0.0);
+    detail::fill(force_, 0.0, gpu::stream_compute);
 
     // -K*theta plus the heat loads, MPI boundary first so the exchange overlaps the
     // inner batch. force_ is the full right-hand side afterwards, no rescale needed.
@@ -193,7 +193,7 @@ void HeatSolver::add_source_terms_(View<Real,1> field, Real t)
 
 void SpMatOpHeat::Adotx(View<const Real,1> x, View<Real,1> y) const {
     // A = M + dt/2 * K, where K is assembled as a positive heat stiffness.
-    detail::fill(y, 0.0);
+    detail::fill(y, 0.0, gpu::stream_compute);
 
     // same two-batch shape as HeatSolver::compute_forces, but on the operator's own
     // input/output rather than theta/force_
@@ -232,7 +232,7 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     // Crank-Nicolson needs the stiffness on its own -- its loads are sampled at
     // t_{n+1/2}, not at t_n -- so this goes through accumulate_heat_stiffness
     // rather than compute_forces(), which would fold in the loads at the wrong time.
-    detail::fill(force_, 0.0);
+    detail::fill(force_, 0.0, gpu::stream_compute);
     accumulate_heat_stiffness(*mesh_, *mat_db_, enable_phys.data(),
                              theta, force_, 0, gpu::GPU_MODE);
     this -> exchange_send(force_);
@@ -249,7 +249,7 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     // physical dof on the two ranks, and CG assumes a consistent vector.
     // (The explicit step gets this for free: compute_forces() adds the loads at
     // the send stage, inside the stiffness exchange.)
-    detail::fill(force_, 0.0);
+    detail::fill(force_, 0.0, gpu::stream_compute);
     this -> add_external_loads(t0 + (it + 0.5) * dt, force_);  // t_{n+1/2}, absolute
     this -> exchange_send(force_);
     this -> exchange_recv(force_);

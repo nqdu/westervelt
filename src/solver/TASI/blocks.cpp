@@ -100,7 +100,7 @@ void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     View<const Real,2> x2(x.data_handle(), ndof, NDIM);
     View<Real,2>       y2(y.data_handle(), ndof, NDIM);
 
-    detail::fill(y, 0.0);
+    detail::fill(y, 0.0, gpu::stream_compute);
 
     // Two batches so the halo exchange of the boundary contribution overlaps the
     // interior one, matching ElasticSolver::compute_forces. The discontinuity-BC
@@ -177,7 +177,7 @@ SpMatOpAcousticBlock::SpMatOpAcousticBlock(
 
 void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
 {
-    detail::fill(y, 0.0);
+    detail::fill(y, 0.0, gpu::stream_compute);
 
     const View<const int,1> no_elem_lookup{};
     const View<const int,2> no_conn_wd{};
@@ -237,7 +237,7 @@ SpMatOpHeatBlock::SpMatOpHeatBlock(
 
 void SpMatOpHeatBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
 {
-    detail::fill(y, 0.0);
+    detail::fill(y, 0.0, gpu::stream_compute);
 
     View<Real,2> y2(y.data_handle(), ncols, 1);
 

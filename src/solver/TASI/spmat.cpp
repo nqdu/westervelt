@@ -229,7 +229,7 @@ void SpMatOpTASI::Adotx(View<const Real,1> x, View<Real,1> y) const
     // Where the coupling terms land: straight into y on one rank, into the
     // scratch when they have to be assembled first. See the constructor.
     Real *cb = needs_assembly_ ? coupl_ws_.data_handle() : y.data_handle();
-    if(needs_assembly_) detail::fill(coupl_ws_, 0.0);
+    if(needs_assembly_) detail::fill(coupl_ws_, 0.0, gpu::stream_compute);
     View<Real,2> cu2(cb,              ndof_el, NDIM);
     View<Real,1> cx (cb + offset_x(), nx_);
     View<Real,1> ct (cb + offset_t(), nt_);

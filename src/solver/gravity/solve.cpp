@@ -51,7 +51,7 @@ namespace WaveSem3D
 void SpMatOpGravity::
 Adotx(View<const Real,1> x, View<Real,1> y) const
 {
-    detail::fill(y, 0.0);
+    detail::fill(y, 0.0, gpu::stream_compute);
 
     View<Real,2> y2(y.data_handle(), nrows, 1);
 
@@ -129,7 +129,7 @@ solve(View<Real,1> x, View<Real,1> b, bool warm_start)
                                       gpu::GPU_MODE);
     }
     if(!warm_start) {
-        detail::fill(x, 0.0);
+        detail::fill(x, 0.0, gpu::stream_compute);
     }
     niter_last = kptr_->cg(b, x, tol_, maxiter_, false);
     if(!kptr_->converged() && mpi::rank() == 0) {
