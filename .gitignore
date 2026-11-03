@@ -99,3 +99,6 @@ benchmarks/**/OUTPUT_FILES/
 sanitizer_*.log
 
 paper/
+
+# local credentials
+.env
