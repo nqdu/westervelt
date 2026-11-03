@@ -77,11 +77,11 @@ simulation:
   #          "NewmarkImplicit", "CrankNicolson" (not wired into the solvers yet)
   time_scheme: "Newmark"
 
-  RK: # runge kutta parameters for RK
+  RK: # runge kutta parameters for RK (optimized 6-stage 4th-order LDDRK, see docs/CPML.pdf Table 1)
     stages: 6                # Legacy: LDDRK_STAGES
-    alpha: [0.0, -0.4178904745, -0.6201018518, -0.7552176865, -0.8999999999, -1.0]  # Legacy: LDDRK_ALPHA
-    beta: [0.149659021999, 0.379210312999, 0.822955029386, 0.699450455949, 0.153057247968, 0.0]    # Legacy: LDDRK_BETA
-    gamma: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # Legacy: LDDRK_GAMMA
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]  # Legacy: LDDRK_ALPHA
+    beta: [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]    # Legacy: LDDRK_BETA
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]   # Legacy: LDDRK_GAMMA (= c_i time nodes)
   
   # Diagnostics
   stability_check_interval: 50  # Legacy: NT_CHECK
