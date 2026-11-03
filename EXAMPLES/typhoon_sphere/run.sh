@@ -53,12 +53,15 @@ echo "=== 5/6  typhoon load on the (now radial) free surface ==="
 # Must run AFTER xcube2sph: the face coordinates and normals it reads out of
 # mesh.h5 are the deformed ones, and make_bc_fields.py inverts the map to place
 # the storm at the same spot in the chunk as in the Cartesian case.
-if [[ ! -f "$STAMP" ]] || [[ "$(cat "$STAMP")" != "$NPROC" ]] || [[ ! -d BC_FIELD ]]; then
+# the files also depend on nstep, dt and the time scheme (RK writes one record
+# per stage, at the stage times), so those are part of the stamp too
+KEY="$NPROC $(python3 wind_field/make_bc_fields.py --key)"
+if [[ ! -f "$STAMP" ]] || [[ "$(cat "$STAMP")" != "$KEY" ]] || [[ ! -d BC_FIELD ]]; then
     rm -rf BC_FIELD
     python3 wind_field/make_bc_fields.py
-    echo "$NPROC" > "$STAMP"
+    echo "$KEY" > "$STAMP"
 else
-    echo "BC_FIELD already built for $NPROC rank(s), reusing it"
+    echo "BC_FIELD already built for $NPROC rank(s) and this time stepping, reusing it"
 fi
 
 echo
