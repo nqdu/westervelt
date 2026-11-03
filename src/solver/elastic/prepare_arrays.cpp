@@ -260,7 +260,8 @@ prepare_pml_arrays()
     using namespace constants;
     // int myrank = mpi::rank();
 
-    if(param.SIMU_TYPE == 'B') return; // no need to prepare PML arrays for backward simulation
+    // no need to prepare PML arrays when the PML is not run
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) return;
 
     // time scheme
     const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
@@ -487,7 +488,7 @@ prepare_seismograms()
     ALLOCATE_SEISMO(param.SAVE_SEISMO_STRAIN, seismo_st, 6);
 
     // ADJOINT source time function
-    if(param.SIMU_TYPE == 'A') {
+    if(SIMU_TYPE == 'A') {
         stf_adj = pool_.addDevice<Real>("ElasticSolver/stf_adj", nrecvs, NDIM, nt_seis);
         detail::fill(stf_adj, 0);
     }
@@ -508,11 +509,26 @@ prepare_boundary_conditions()
         fmt::print("-------------------------------------------\n");
     }
 
+    // rk stage times assume gamma[0] = 0, see BCManager::read()
+    int nstage = 1;
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        nstage = rk_ptr->nstages;
+    }
     bc_ptr->initialize(
         *mesh_,static_cast<int>(MaterialType::SOLID),
-        param.SIMU_TYPE,(param.SAVE_STATE == CheckpointOption::SUBSAMPLE),3
+        SIMU_TYPE,(param.SAVE_STATE == CheckpointOption::SUBSAMPLE),3,nullptr,nstage
     );
     bc_ptr->prepare_arrays(h_conn);
+
+    // a segment replay jumps backward in time, and the files only read one way
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+       bc_ptr->has_external_fields()) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = checkpointing does not "
+                   "support boundary fields from a file yet!\n");
+    }
+    if(nstage > 1 && bc_ptr->has_external_fields() && rk_ptr->gamma[0] != 0) {
+        mpi::abort("boundary fields from a file need simulation.RK.gamma[0] = 0!\n");
+    }
 }
 
 

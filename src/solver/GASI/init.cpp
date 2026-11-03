@@ -39,6 +39,9 @@ GASISolver::GASISolver(
 void GASISolver::initialize()
 {
     // mechanical sub-solvers (unchanged): fluid chi and solid s
+    // the sub-solvers read their own copy
+    acsol->SIMU_TYPE = SIMU_TYPE;
+    elsol->SIMU_TYPE = SIMU_TYPE;
     acsol->initialize();
     elsol->initialize();
 

@@ -429,6 +429,9 @@ class TASISolver
 {
 public:
 
+    // simulation type, 'F' forward, 'A' adjoint ('C' is not supported here); set before initialize()
+    char SIMU_TYPE = 'F';
+
     // sub-solvers. The solid and the temperature are always present; the fluid
     // only when the mesh has an acoustic region.
     std::unique_ptr<ElasticSolver> elsol;

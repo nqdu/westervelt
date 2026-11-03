@@ -260,13 +260,6 @@ compute_ntsamp()
 void SolverConfig::
 check()  const 
 {
-    // make sure SIMU_TYPE is in [F,A,B]
-    if(SIMU_TYPE != 'F' && SIMU_TYPE != 'B' && SIMU_TYPE != 'A') {
-        std::string info = "make sure SIMU_TYPE :" + std::string(1,SIMU_TYPE)
-                           + " is in [F,A,B]\n";
-        mpi::abort(info);
-    }
-
     // check if NGLLX == 5 for unroll mode
 #ifdef WSEM_USE_UNROLL
     using constants::NGLLX;
@@ -301,14 +294,9 @@ check()  const
         mpi::abort(info);
     }
 
-    if(SAVE_STATE == CheckpointOption::CKPOINTING) {
-        std::string info = "adjoint.save_state.type = checkpointing is not implemented yet!\n";
-        mpi::abort(info);
-    }
-
-    if(SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(SAVE_STATE == CheckpointOption::BACKWARD || SAVE_STATE == CheckpointOption::CKPOINTING) {
         if(NT_SAMP <= 0) {
-            std::string info = "adjoint.save_state.nt_dump = " + std::to_string(NT_SAMP) + " should be positive when adjoint.save_state.type = backward!\n";
+            std::string info = "adjoint.save_state.nt_dump = " + std::to_string(NT_SAMP) + " should be positive when adjoint.save_state.type = backward/checkpointing!\n";
             mpi::abort(info);
         }
     }
@@ -326,6 +314,37 @@ check()  const
     if(SCALE_FORCE <= 0) {
         std::string info = "scaling.force = " + std::to_string(SCALE_FORCE) + " should be positive!\n";
         mpi::abort(info);
+    }
+}
+
+/**
+ * @brief abort if SIMU_TYPE is unknown or cannot run with SAVE_STATE/TIME_SCHEME
+ *
+ * Call after initialize(), which is what fixes NT_SAMP for SUBSAMPLE.
+ * @param SIMU_TYPE 'F' forward, 'A' adjoint, 'C' reconstruct the forward field
+ */
+void SolverConfig::
+check_simu_type(char SIMU_TYPE) const
+{
+    if(SIMU_TYPE != 'F' && SIMU_TYPE != 'C' && SIMU_TYPE != 'A') {
+        mpi::abort("make sure SIMU_TYPE :" + std::string(1,SIMU_TYPE) + " is in [F,A,C]\n");
+    }
+    if(SIMU_TYPE != 'C') return;
+
+    if(SAVE_STATE == CheckpointOption::NONE) {
+        mpi::abort("SIMU_TYPE = C reconstructs the saved forward field, but "
+                   "adjoint.save_state.type = none saved nothing!\n");
+    }
+    // the abs file holds one record per step, and undoing a run through the rk
+    // stages has no implementation yet
+    if(SAVE_STATE == CheckpointOption::BACKWARD && TIME_SCHEME == TimeSchemeOption::RK) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = backward only "
+                   "supports the Newmark time scheme!\n");
+    }
+    if(SAVE_STATE == CheckpointOption::SUBSAMPLE && nt < NT_SAMP) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = subsample: nt = "
+                   + std::to_string(nt) + " is shorter than the sampling interval "
+                   + std::to_string(NT_SAMP) + ", so no sample was saved!\n");
     }
 }
 

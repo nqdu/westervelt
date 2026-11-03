@@ -114,6 +114,9 @@ public:
     // solver configuration, read from config.yaml [simulation]. dt/nstep above
     // are copies of param.dt/param.nt, kept because the kernels take them
     // directly.
+    // simulation type, 'F' forward, 'A' adjoint ('C' is not supported here); set before initialize()
+    char SIMU_TYPE = 'F';
+
     SolverConfig param;
 
     // configs

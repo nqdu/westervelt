@@ -14,7 +14,7 @@ void AcousticSolver::compute_displ()
     const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
 
     bool keep_pml = true;
-    if(param.SIMU_TYPE == 'B') keep_pml = false;
+    if(SIMU_TYPE == 'C') keep_pml = false; // the reconstructed field is only used outside the PML
     for(int istage = 0; istage < 2; ++istage) {
         int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
         int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -53,7 +53,8 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
     const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
 
     bool keep_pml = true;
-    if(param.SIMU_TYPE == 'B') keep_pml = false; // for backward simulation, we don't need to compute forces in PML, which can save some computation
+    // the PML only runs when its state matters: forward, adjoint and segment replays
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) keep_pml = false;
 
     int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
     int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -147,7 +148,7 @@ void AcousticSolver::add_external_loads(Real t, View<Real,1> field)
 {
     // the field is a scalar nodal one; view it as a single-component dof field
     View<Real,2> field_2d(field.data_handle(), ndof, 1);
-    if(param.SIMU_TYPE != 'A') {
+    if(SIMU_TYPE != 'A') {
         // One path whether or not the fluid attenuates: the displacement-source skip
         // must not depend on attenuation, and the generic add_forward_source() knows
         // nothing about it. Without attenuation the material views are empty and the

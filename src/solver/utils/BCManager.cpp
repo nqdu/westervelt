@@ -95,13 +95,15 @@ collect_bc_names_(const std::string &base) const
  * @brief Initialize the boundary condition manager
  * @param mesh          Mesh object
  * @param physics_id    Physics id for this boundary condition
- * @param simu_type_in  Simulation type, 'F' for forward, 'B' for backward and 'A' for adjoint
- * @param save_fwd_in   Whether to save forward wavefield for backward simulation
+ * @param simu_type_in  Simulation type, 'F' for forward, 'C' for reconstruction and 'A' for adjoint
+ * @param save_fwd_in   Whether the forward wavefield was saved as a whole, so no bc is needed to rebuild it
  * @param ncomp_in      Number of components for this boundary condition, e.g., 3 for 3D vector field
+ * @param enable_phys   Material types this solver spans, nullptr for those of the mesh
+ * @param nstages_in    read() calls per time step, rk_ptr->nstages under RK and 1 otherwise
  */
 void BCManager::
 initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in,
-           const uint8_t *enable_phys)
+           const uint8_t *enable_phys, int nstages_in)
 {
     // load module 
     using namespace constants;
@@ -111,6 +113,8 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     simu_type_ = simu_type_in;
     save_fwd_ = save_fwd_in;
     ncomp_ = ncomp_in;
+    nstages_ = nstages_in;
+    nread_ = 0;
     physics_id_ = physics_id;
     for(size_t i = 0; i < enable_phys_.size(); ++i) {
         enable_phys_[i] = enable_phys != nullptr ? enable_phys[i] : mesh.has_material[i];
@@ -153,12 +157,12 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     if(simu_type_ == 'F') {
         need_open_file = true; // we always need to open the file for forward simulation, as we need to read the boundary condition fields
     } 
-    else if (simu_type_ == 'B') {
+    else if (simu_type_ == 'C') {
         if(!save_fwd_) {
-            need_open_file = true; // we need to open the file for backward simulation if we don't save the forward wavefield, as we need to read the boundary condition fields
+            need_open_file = true; // we need to open the file for reconstruction if we don't save the forward wavefield, as we need to read the boundary condition fields
         }
         else {
-            need_open_file = false; // we don't need to open the file for backward simulation if we save the forward wavefield, as we can read the boundary condition fields from the saved forward wavefield
+            need_open_file = false; // we don't need to open the file for reconstruction if we save the forward wavefield, as we can read the boundary condition fields from the saved forward wavefield
         }
     } 
     else {
@@ -176,13 +180,13 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         if(nelemnts_all == 0) return;
 
         // WavefieldIO gives every rank a private file holding exactly one record
-        // per step (nt_dump only sets how many steps it buffers per transfer, it
-        // does not pad the file). A rank owning no face of this surface has no
-        // file at all.
+        // per stage, see read() (nt_dump only sets how many steps it buffers per
+        // transfer, it does not pad the file). A rank owning no face of this surface
+        // has no file at all.
         if(nelemnts > 0) {
             const std::string rank_file = filename + ".rank." + mpi::rankstr();
             const size_t expected_size = static_cast<size_t>(nelemnts) * sizeof(Real) *
-                                         static_cast<size_t>(nt_);
+                                         static_cast<size_t>(nt_) * static_cast<size_t>(nstages_);
             if(!std::filesystem::exists(rank_file)) {
                 mpi::abort_rank(mpi::rank(),
                     fmt::format("Error: BC file {} does not exist!", rank_file));
@@ -196,10 +200,10 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         }
 
         // open the file for reading. Boundary fields are always collated
-        // (every step saved); a forward run replays them in time order, a
-        // backward (adjoint) run consumes them back to front.
+        // (every stage saved); a forward run replays them in time order, a
+        // backward run consumes them back to front.
         char order = (simu_type_ == 'F') ? 'F' : 'B';
-        io_ptr->open(nelemnts, filename, nt_, nt_dump_, 'r', 0, order);
+        io_ptr->open(nelemnts, filename, nt_ * nstages_, nt_dump_ * nstages_, 'r', 0, order);
     };
 
     // initialize boundary conditions. every surface named "<kind>" or "<kind>_*" is
@@ -229,6 +233,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
             bc.u = pool_.addDevice<Real>(bc_name + "_u", nfaces,NGLLSF,ncomp_);
             bc.v = pool_.addDevice<Real>(bc_name + "_v", nfaces,NGLLSF,ncomp_);
             bc.a = pool_.addDevice<Real>(bc_name + "_a", nfaces,NGLLSF,ncomp_);
+            detail::fill(bc.u, 0);
+            detail::fill(bc.v, 0);
+            detail::fill(bc.a, 0);
         }
 
         if(myrank == 0) fmt::print("Dirichlet BC enabled on surface {} ...\n", bc_name);
@@ -257,6 +264,7 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
             // resize the boundary condition fields
             int nfaces = bc.nfaces;
             bc.traction = pool_.addDevice<Real>(bc_name + "_traction", nfaces,NGLLSF,ncomp_);
+            detail::fill(bc.traction, 0);
         }
 
         if(myrank == 0) fmt::print("Neumann BC enabled on surface {} ...\n", bc_name);
@@ -295,6 +303,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
             bc.u = pool_.addDevice<Real>(bc_name + "_u", nfaces,NGLLSF,ncomp_);
             bc.a = pool_.addDevice<Real>(bc_name + "_a", nfaces,NGLLSF,ncomp_);
             bc.traction = pool_.addDevice<Real>(bc_name + "_traction", nfaces,NGLLSF,ncomp_);
+            detail::fill(bc.u, 0);
+            detail::fill(bc.a, 0);
+            detail::fill(bc.traction, 0);
         }
 
         if(myrank == 0) fmt::print("Discontinuity BC enabled on surface {} ...\n", bc_name);
@@ -517,6 +528,37 @@ void BCManager::prepare_arrays(View<const int,2> h_conn)
     this -> prepare_discontinuity_bc_(h_conn);
 }
 
+bool BCManager::next_row_(BoundaryBCBase &bc)
+{
+    // backward: stepping state f to f-1 needs row f-1. So the last row only
+    // duplicates the final state, and the state before the first step has no row
+    if(simu_type_ == 'C') {
+        if(nread_ == 0) bc.io_ptr->read();
+        if(nread_ == nt_ - 1) return false;
+        bc.io_ptr->read();
+        return true;
+    }
+
+    bc.io_ptr->read();
+    return true;
+}
+
+/**
+ * @brief load the boundary fields of the next stage, once per stage
+ *
+ * Row it*nstages + istage of a file holds the fields at the END of that stage,
+ *
+ *     t0 + (it-1)*dt + gamma[istage+1]*dt,   gamma[nstages] = 1
+ *
+ * Newmark (nstages = 1, row `it` at t0 + it*dt) is the plain case. Under RK the
+ * rows start just after t0 - dt and end at t0 + (nt-1)*dt, with an implicit
+ * all-zero row at t0 - dt, where every boundary field has to vanish.
+ *
+ * Under RK this runs right after the stage's update, so the row is at the time the
+ * state has just reached: rk_update() imposes its u and v at once, and the next stage's
+ * forces use its a, traction and discontinuity fields. All boundary fields start at
+ * zero, which is what the first forces of the run see.
+ */
 void BCManager::read()
 {
     using constants::NGLLSF;
@@ -528,46 +570,64 @@ void BCManager::read()
     for(auto &bc : dirichlet_bcs) {
         if(!bc.is_enabled) continue;
         int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for u,v,a
-        bc.io_ptr->read();
+        if(!this->next_row_(bc)) {
+            detail::fill(bc.u, 0);
+            detail::fill(bc.v, 0);
+            detail::fill(bc.a, 0);
+            continue;
+        }
+        const auto buf = bc.io_ptr->buffer();
         detail::deep_copy(
             View(bc.u.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle(), n)
+            View(buf.data_handle(), n)
         );
         detail::deep_copy(
             View(bc.v.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle() + n, n)
+            View(buf.data_handle() + n, n)
         );
         detail::deep_copy(
             View(bc.a.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle() + 2 * n, n)
+            View(buf.data_handle() + 2 * n, n)
         );
     }
     for(auto &bc : neumann_bcs) {
         if(!bc.is_enabled) continue;
-        bc.io_ptr->read();
+        if(!this->next_row_(bc)) {
+            detail::fill(bc.traction, 0);
+            continue;
+        }
+        const auto buf = bc.io_ptr->buffer();
         int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for traction
         detail::deep_copy(
             View(bc.traction.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle(), n)
+            View(buf.data_handle(), n)
         );
     }
     if(discontinuity_bc.is_enabled) {
         auto &bc = discontinuity_bc;
-        bc.io_ptr->read();
-        int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for u,a,traction
-        detail::deep_copy(
-            View(bc.u.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle(), n)
-        );
-        detail::deep_copy(
-            View(bc.a.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle() + n, n)
-        );
-        detail::deep_copy(
-            View(bc.traction.data_handle(), n),
-            View(bc.io_ptr->buffer().data_handle() + 2 * n, n)
-        );
+        if(!this->next_row_(bc)) {
+            detail::fill(bc.u, 0);
+            detail::fill(bc.a, 0);
+            detail::fill(bc.traction, 0);
+        }
+        else {
+            const auto buf = bc.io_ptr->buffer();
+            int64_t n = static_cast<int64_t>(bc.nfaces) * NGLLSF * ncomp_; // 3 for u,a,traction
+            detail::deep_copy(
+                View(bc.u.data_handle(), n),
+                View(buf.data_handle(), n)
+            );
+            detail::deep_copy(
+                View(bc.a.data_handle(), n),
+                View(buf.data_handle() + n, n)
+            );
+            detail::deep_copy(
+                View(bc.traction.data_handle(), n),
+                View(buf.data_handle() + 2 * n, n)
+            );
+        }
     }
+    nread_ += 1;
 }
 
 

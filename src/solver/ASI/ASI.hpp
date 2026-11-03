@@ -20,6 +20,9 @@ class ASISolver
 {
 public:
 
+    // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
+    char SIMU_TYPE = 'F';
+
     // fluid and solid solvers
     std::unique_ptr<AcousticSolver> acsol;
     std::unique_ptr<ElasticSolver> elsol;
@@ -99,6 +102,16 @@ public:
 private:
     void setup_coupling_pml(); // setup PML variables for ASI
     void rk_update(int istage,Real dt); // advance the coupling memory variables one LDDRK stage
+    void advance_step(Real dt, Real t); // one coupled step, with nothing recorded or saved
+    void reconstruct_step_(int it);     // SIMU_TYPE 'C' without any stepping back
+
+    // CKPOINTING: the interface memory variables are this solver's own state, so
+    // they get their own record alongside those of the two sub-solvers
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks_() const;
+    void open_checkpoint_();
+    void write_checkpoint_();
+    void read_checkpoint_();
+    std::unique_ptr<WavefieldIO> wfio_ptr;
 
 };
 

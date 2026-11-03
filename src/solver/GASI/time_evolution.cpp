@@ -72,6 +72,86 @@ void GASISolver::solve_dynamic_potential()
 }
 
 /**
+ * @brief run step `it` of the coupled simulation, as SIMU_TYPE and param.SAVE_STATE ask for
+ *
+ * See AcousticSolver::iterate_time(). The sub-solvers cannot replay on their own, since
+ * the coupling lives here, so the segment loop of a CKPOINTING run is here too.
+ */
+void GASISolver::iterate_time(int it, bool interp_seismograms)
+{
+    const auto &param = acsol->param;
+    const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
+
+    if(param.TIME_SCHEME != TimeSchemeOption::NEWMARK) {
+        mpi::abort("GASISolver: only the Newmark scheme is implemented so far.\n");
+    }
+
+    if(SIMU_TYPE == 'C' && !backward) {
+        this->reconstruct_step_(it);
+        return;
+    }
+
+    Real dt = param.dt, t = param.t0 + it * dt;
+    if(backward) {
+        t = param.t0 + (param.forward_step(it) - 1) * dt;
+        dt = -dt;
+        acsol->read_state(it);
+        elsol->read_state(it);
+    }
+
+    // a checkpoint is the state BEFORE the segment that starts at this step
+    if(SIMU_TYPE == 'F' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+       it % param.NT_SAMP == 0) {
+        acsol->write_checkpoint();
+        elsol->write_checkpoint();
+        this->write_checkpoint_();
+    }
+
+    this->advance_step(dt, t);
+
+    if(interp_seismograms && SIMU_TYPE == 'F') {
+        acsol->compute_seismograms(it);
+        elsol->compute_seismograms(it);
+    }
+    if(SIMU_TYPE == 'F') {
+        acsol->write_state(it);
+        elsol->write_state(it);
+        this->write_state(it);
+    }
+}
+
+/**
+ * @brief SIMU_TYPE 'C' for SUBSAMPLE (read) and CKPOINTING (replay on entering a segment)
+ *
+ * w is this solver's own state and is not in acsol/elsol's records, so it has to be
+ * restored alongside them or the replay would keep whatever w happened to be in memory.
+ */
+void GASISolver::reconstruct_step_(int it)
+{
+    const auto &param = acsol->param;
+    if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+        this->read_state(it);
+        acsol->read_state(it);
+        elsol->read_state(it);
+        return;
+    }
+
+    const int f = param.forward_step(it);
+    if(param.ckpt_enters_segment(f)) {
+        acsol->read_checkpoint();
+        elsol->read_checkpoint();
+        this->read_checkpoint_();
+        for(int s = param.ckpt_segment_first(f); s <= f; ++s) {
+            this->advance_step(param.dt, param.t0 + s * param.dt);
+            acsol->store_ckpt_row(param.ckpt_row(s));
+            elsol->store_ckpt_row(param.ckpt_row(s));
+        }
+    }
+    acsol->load_ckpt_row(param.ckpt_row(f));
+    elsol->load_ckpt_row(param.ckpt_row(f));
+}
+
+/**
  * @brief advance one coupled step (Newmark beta=0, gamma=1/2).
  *
  * Mirrors ASISolver's mechanical step (fluid chi + solid s + fluid-solid
@@ -80,33 +160,11 @@ void GASISolver::solve_dynamic_potential()
  * solid prestress/gravity loads before the solid mass solve, followed by the
  * mass-lumped Coriolis block inverse.
  */
-void GASISolver::iterate_time(int it, bool interp_seismograms)
+void GASISolver::advance_step(Real dt, Real t)
 {
     using namespace constants;
-    const auto &param = acsol->param;
-    Real dt = param.dt, t = param.t0 + it * dt;
-    const bool backward = param.SIMU_TYPE == 'B';
-    if(backward) {
-        dt = -dt;
-        t = param.t0 + (param.nt - it) * dt;
-    }
-    const char SIMU_TYPE = param.SIMU_TYPE;
-
-    if(param.TIME_SCHEME != TimeSchemeOption::NEWMARK) {
-        mpi::abort("GASISolver: only the Newmark scheme is implemented so far.\n");
-    }
 
     auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
-
-    if(backward) {
-        // w is this solver's own state and is not in acsol/elsol's checkpoints,
-        // so it has to be restored alongside them or the replay would keep
-        // whatever w happened to be in memory
-        this->read_state(it);
-        const bool restored_ac = acsol->read_state(it);
-        const bool restored_el = elsol->read_state(it);
-        if(restored_ac || restored_el) return;
-    }
 
     // empty PML placeholders: the globe meshes carry no absorbing layer, so the
     // coupling kernels run their ENABLE_PML == false branch
@@ -121,8 +179,8 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
 
     // step 1: predict chi, s and the auxiliary field w (Newmark predictor, which
     // folds the old acceleration's half-kick into w_dot and advances w)
-    acsol->newmark_update(0);
-    elsol->newmark_update(0);
+    acsol->newmark_update(0,dt);
+    elsol->newmark_update(0,dt);
     if(gravsol->enabled()) {
         w_nk->update(0, dt);
     }
@@ -309,21 +367,11 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
     }
 
     // step 6: correct velocities
-    acsol->newmark_update(1);
-    elsol->newmark_update(1);
+    acsol->newmark_update(1,dt);
+    elsol->newmark_update(1,dt);
 
     acsol->apply_sponge_taper();
     elsol->apply_sponge_taper();
-
-    if(interp_seismograms && SIMU_TYPE == 'F') {
-        acsol->compute_seismograms(it);
-        elsol->compute_seismograms(it);
-    }
-    if(SIMU_TYPE == 'F') {
-        acsol->write_state(it);
-        elsol->write_state(it);
-        this->write_state(it);
-    }
 }
 
 void GASISolver::forward_simulation()

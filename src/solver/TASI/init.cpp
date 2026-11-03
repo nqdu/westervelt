@@ -249,6 +249,15 @@ void TASISolver::initialize()
 {
     using namespace constants;
 
+    // no saved state to rebuild from: this solver neither writes nor reads one
+    if(SIMU_TYPE == 'C') {
+        mpi::abort("TASISolver: SIMU_TYPE = C is not supported.\n");
+    }
+
+    // the sub-solvers read their own copy
+    elsol->SIMU_TYPE = SIMU_TYPE;
+    htsol->SIMU_TYPE = SIMU_TYPE;
+    if(acsol) acsol->SIMU_TYPE = SIMU_TYPE;
     elsol->initialize();
     htsol->initialize();
     if(acsol) acsol->initialize();

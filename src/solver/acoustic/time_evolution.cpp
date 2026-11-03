@@ -22,11 +22,11 @@ void AcousticSolver::exchange_recv()
     halo_ptr->async_update(ddchi_vec);
 }
 
-void AcousticSolver::newmark_update(int iphase)
+void AcousticSolver::newmark_update(int iphase,Real dt)
 {
     if(iphase == 0) {
         // first stage of newmark
-        nk_ptr->update(0,param.dt);
+        nk_ptr->update(0,dt);
 
         // park chi..n before ddchi is reused as the force accumulator: the g^p
         // recurrence of (7.15) still needs it at the end of this step. Empty, hence
@@ -44,11 +44,17 @@ void AcousticSolver::newmark_update(int iphase)
     } 
     else {
         // second stage of newmark
-        nk_ptr->update(1,param.dt);
+        nk_ptr->update(1,dt);
 
         // apply dirichlet boundary conditions to veloc
         View<Real,2> dchi_2d(dchi.data_handle(), ndof, 1);
         bc_ptr->apply_dirichlet(dchi_2d, conn, 1);
+    }
+
+    // backward: the forces need the recorded chi on abs_inner, and no PML force
+    // reaches those nodes, so their dchi/ddchi have to come from the record too
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
+        this -> trans_abs_inner_field(true);
     }
 }
 
@@ -61,7 +67,7 @@ void AcousticSolver::newmark_update(int iphase)
  *
  * iphase == 1 runs after the forces: it completes y_rhs with the one slot the kernels
  * do not fill (d(chi)/dt = dchi), applies both phases of the 2N-storage recurrence,
- * and re-imposes the Dirichlet data on the updated solution.
+ * then loads the boundary row of the time it reached and imposes its Dirichlet data.
  *
  * @param istage current LDDRK stage index
  * @param iphase 0 before the force evaluation, 1 after it (matching newmark_update();
@@ -83,11 +89,83 @@ void AcousticSolver::rk_update(int istage,int iphase,Real dt)
     rk_ptr->update(istage,1,dt);
     rk_ptr->update(istage,2,dt);
 
-    // the solution moved, so re-impose the boundary values
+    // the solution moved, so load the boundary row at its new time and impose it
+    bc_ptr->read();
     View<Real,2> chi_2d(chi.data_handle(), ndof, 1);
     View<Real,2> dchi_2d(dchi.data_handle(), ndof, 1);
     bc_ptr->apply_dirichlet(chi_2d, conn, 0);
     bc_ptr->apply_dirichlet(dchi_2d, conn, 1);
+}
+
+/**
+ * @brief run step `it` of the simulation, as SIMU_TYPE and param.SAVE_STATE ask for
+ *
+ * Forward: advance, record and save. Reconstruction: BACKWARD steps back with -dt from
+ * state f = nt-1-it to f-1, so the forces belong at t0 + (f-1)*dt. The other two modes
+ * restore the field of forward step f, see reconstruct_step_().
+ */
+void AcousticSolver::iterate_time(int it, bool interp_seismograms)
+{
+    // NewmarkImplicit names the coupled TASI scheme of heat.pdf section 5, which
+    // TASISolver owns. Running it through this explicit step would silently give
+    // plain Newmark, so refuse rather than produce a plausible wrong answer.
+    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK_IMPLICIT) {
+        mpi::abort("AcousticSolver::iterate_time: simulation.time_scheme is "
+                   "\"NewmarkImplicit\", which only xtasi can run.\n");
+    }
+
+    const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
+    if(SIMU_TYPE == 'C' && !backward) {
+        this -> reconstruct_step_(it);
+        return;
+    }
+
+    Real dt = param.dt;
+    Real t = param.t0 + it * dt;
+    if(backward) {
+        t = param.t0 + (param.forward_step(it) - 1) * dt;
+        dt = -dt;
+        this -> read_state(it);
+    }
+
+    // a checkpoint is the state BEFORE the segment that starts at this step
+    if(SIMU_TYPE == 'F' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+       it % param.NT_SAMP == 0) {
+        this -> write_checkpoint();
+    }
+
+    this -> advance_step(dt, t);
+
+    // update seismograms
+    if(interp_seismograms && SIMU_TYPE == 'F') {
+        this->compute_seismograms(it);
+    }
+
+    // save the forward state required by the backward/adjoint run
+    if(SIMU_TYPE == 'F') {
+        this->write_state(it);
+    }
+}
+
+/**
+ * @brief SIMU_TYPE 'C' for SUBSAMPLE (read) and CKPOINTING (replay on entering a segment)
+ */
+void AcousticSolver::reconstruct_step_(int it)
+{
+    if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+        this -> read_state(it);
+        return;
+    }
+
+    const int f = param.forward_step(it);
+    if(param.ckpt_enters_segment(f)) {
+        this -> read_checkpoint();
+        for(int s = param.ckpt_segment_first(f); s <= f; ++s) {
+            this -> advance_step(param.dt, param.t0 + s * param.dt);
+            this -> store_ckpt_row(param.ckpt_row(s));
+        }
+    }
+    this -> load_ckpt_row(param.ckpt_row(f));
 }
 
 /**
@@ -100,31 +178,8 @@ void AcousticSolver::rk_update(int istage,int iphase,Real dt)
  * kernels only write their time derivatives (see the is_rk branches in
  * kernels/acoustic*.cpp).
  */
-void AcousticSolver::iterate_time(int it, bool interp_seismograms)
+void AcousticSolver::advance_step(Real dt, Real t)
 {
-    // NewmarkImplicit names the coupled TASI scheme of heat.pdf section 5, which
-    // TASISolver owns. Running it through this explicit step would silently give
-    // plain Newmark, so refuse rather than produce a plausible wrong answer.
-    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK_IMPLICIT) {
-        mpi::abort("AcousticSolver::iterate_time: simulation.time_scheme is "
-                   "\"NewmarkImplicit\", which only xtasi can run.\n");
-    }
-
-    Real dt = param.dt;
-    Real t = param.t0 + it * dt;
-    const char SIMU_TYPE = param.SIMU_TYPE;
-    const bool backward = (SIMU_TYPE == 'B');
-    if(backward) {
-        dt = -dt;
-        t = param.t0 + (param.nt - it) * dt;
-    }
-
-    // restore the forward state for a backward simulation. if the wavefield is
-    // read back from disk as a whole, there is nothing left to solve for this step
-    if(backward && this -> read_state(it)) {
-        return;
-    }
-
     // timescheme
     const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
     int nstage = 1;
@@ -144,15 +199,17 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
         // newmark takes the whole step at t; rk evaluates stage istage at its own node
         Real t_stage = is_rk ? t_rk + rk_ptr->gamma[istage] * dt : t;
 
-        // read boundary conditions for this stage
-        bc_ptr->read();
+        // newmark reads its row here, rk at the end of rk_update()
+        if(!is_rk) {
+            bc_ptr->read();
+        }
 
         // newmark: first phase advances chi. rk: clear the accumulated rhs slot
         if(is_rk) {
             this -> rk_update(istage,0,dt);
         }
         else {
-            this -> newmark_update(0);
+            this -> newmark_update(0,dt);
         }
 
         // compute internal forces at MPI boundaries and add source terms
@@ -175,7 +232,7 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
             this -> rk_update(istage,1,dt);
         }
         else {
-            this -> newmark_update(1);
+            this -> newmark_update(1,dt);
         }
     }
 
@@ -183,16 +240,6 @@ void AcousticSolver::iterate_time(int it, bool interp_seismograms)
     // per-step multiplicative mask, so it belongs outside the stage loop: applying
     // it per rk stage would compound it nstages times per step
     this -> apply_sponge_taper();
-
-    // update seismograms
-    if(interp_seismograms && SIMU_TYPE == 'F') {
-        this->compute_seismograms(it);
-    }
-
-    // save the forward state required by the backward/adjoint run
-    if(SIMU_TYPE == 'F') {
-        this->write_state(it);
-    }
 }
 
 /**

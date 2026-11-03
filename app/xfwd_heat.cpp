@@ -72,7 +72,6 @@ int main(int argc, char **argv) {
 
         // copy pointers and build solver. The regions the heat operator runs
         // over come from the database (config.yaml heat.physics), not from here.
-        param.SIMU_TYPE = 'F'; // forward simulation
         solver.build(&mesh,&matdb,param);
 
         // setup sources/stations

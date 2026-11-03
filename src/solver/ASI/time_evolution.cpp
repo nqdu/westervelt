@@ -30,6 +30,152 @@ void ASISolver::rk_update(int istage,Real dt)
 }
 
 /**
+ * @brief the contiguous blocks of the interface restart state, in a fixed order
+ *
+ * See ElasticSolver::checkpoint_blocks(). Under RK xi/zeta live in this solver's own y,
+ * under Newmark they are separate, along with the previous-step sources.
+ */
+std::vector<std::pair<Real*,size_t>> ASISolver::checkpoint_blocks_() const
+{
+    std::vector<std::pair<Real*,size_t>> blocks;
+    auto add = [&](const auto &v) {
+        if(v.size() > 0) blocks.emplace_back(v.data_handle(), v.size());
+    };
+
+    if(rk_ptr) {
+        add(rk_ptr->y);
+        add(rk_ptr->y_rk);
+        add(rk_ptr->y_rhs);
+        return blocks;
+    }
+
+    add(pml_coupl_xi);
+    add(pml_coupl_zeta);
+    add(pml_ddchi);
+    add(pml_displ);
+
+    return blocks;
+}
+
+void ASISolver::open_checkpoint_()
+{
+    const auto &param = acsol->param;
+    if(param.SAVE_STATE != CheckpointOption::CKPOINTING) return;
+
+    size_t item = 0;
+    for(const auto &[ptr, len] : this->checkpoint_blocks_()) item += len;
+
+    const std::string file = param.FWD_TMP_DIR + "forward_asi.bin";
+    wfio_ptr = std::make_unique<WavefieldIO>();
+    wfio_ptr->open((int64_t)item, file.data(), param.ckpt_file_nstep(), param.NT_SAMP,
+                   (SIMU_TYPE == 'F') ? 'w' : 'r',
+                   1,   // decimated
+                   'B');
+}
+
+void ASISolver::write_checkpoint_()
+{
+    size_t offset = 0;
+    Real *buf_ptr = wfio_ptr->buffer().data_handle();
+
+    for(const auto &[ptr, len] : this->checkpoint_blocks_()) {
+        detail::deep_copy(View(buf_ptr + offset, len), View(ptr, len));
+        offset += len;
+    }
+
+    wfio_ptr->write();
+}
+
+void ASISolver::read_checkpoint_()
+{
+    wfio_ptr->read();
+
+    size_t offset = 0;
+    Real *buf_ptr = wfio_ptr->buffer().data_handle();
+
+    for(const auto &[ptr, len] : this->checkpoint_blocks_()) {
+        detail::deep_copy(View(ptr, len), View(buf_ptr + offset, len));
+        offset += len;
+    }
+}
+
+/**
+ * @brief run step `it` of the coupled simulation, as SIMU_TYPE and param.SAVE_STATE ask for
+ *
+ * See AcousticSolver::iterate_time(). The sub-solvers cannot replay on their own, since
+ * the coupling lives here, so the segment loop of a CKPOINTING run is here too.
+ */
+void ASISolver::iterate_time(int it,bool interp_seismograms)
+{
+    // some parameters
+    const auto &param = acsol->param;
+    const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
+
+    if(SIMU_TYPE == 'C' && !backward) {
+        this -> reconstruct_step_(it);
+        return;
+    }
+
+    Real dt = param.dt, t = param.t0 + it * dt;
+    if(backward) {
+        t = param.t0 + (param.forward_step(it) - 1) * dt;
+        dt = -dt;
+        acsol -> read_state(it);
+        elsol -> read_state(it);
+    }
+
+    // a checkpoint is the state BEFORE the segment that starts at this step
+    if(SIMU_TYPE == 'F' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+       it % param.NT_SAMP == 0) {
+        acsol -> write_checkpoint();
+        elsol -> write_checkpoint();
+        this -> write_checkpoint_();
+    }
+
+    this -> advance_step(dt, t);
+
+    // update seismograms
+    if(interp_seismograms && SIMU_TYPE == 'F') {
+        acsol -> compute_seismograms(it);
+        elsol -> compute_seismograms(it);
+    }
+
+    // save the forward state required by the backward/adjoint run
+    if(SIMU_TYPE == 'F') {
+        acsol -> write_state(it);
+        elsol -> write_state(it);
+    }
+
+}
+
+/**
+ * @brief SIMU_TYPE 'C' for SUBSAMPLE (read) and CKPOINTING (replay on entering a segment)
+ */
+void ASISolver::reconstruct_step_(int it)
+{
+    const auto &param = acsol->param;
+    if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+        acsol -> read_state(it);
+        elsol -> read_state(it);
+        return;
+    }
+
+    const int f = param.forward_step(it);
+    if(param.ckpt_enters_segment(f)) {
+        acsol -> read_checkpoint();
+        elsol -> read_checkpoint();
+        this -> read_checkpoint_();
+        for(int s = param.ckpt_segment_first(f); s <= f; ++s) {
+            this -> advance_step(param.dt, param.t0 + s * param.dt);
+            acsol -> store_ckpt_row(param.ckpt_row(s));
+            elsol -> store_ckpt_row(param.ckpt_row(s));
+        }
+    }
+    acsol -> load_ckpt_row(param.ckpt_row(f));
+    elsol -> load_ckpt_row(param.ckpt_row(f));
+}
+
+/**
  * @brief advance one coupled fluid-solid step, with either Newmark or LDDRK
  *
  * Both sub-solvers and the interface memory variables march on the same scheme
@@ -37,31 +183,12 @@ void ASISolver::rk_update(int istage,Real dt)
  * coupled right hand side (fluid forces, el2ac flux, solid forces, ac2el
  * traction) before any of the three state vectors is advanced.
  */
-void ASISolver::iterate_time(int it,bool interp_seismograms)
+void ASISolver::advance_step(Real dt, Real t)
 {
-    // some parameters
     const auto &param = acsol->param;
-    Real dt = param.dt, t = param.t0 + it * dt;
-    const bool backward = param.SIMU_TYPE == 'B';
-    if(backward) {
-        dt = -dt;
-        t = param.t0 + (param.nt - it) * dt;
-    }
-    const char SIMU_TYPE = param.SIMU_TYPE;
 
     // get coupling surfaces
     auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
-
-    // restore the forward state of both fluid and solid solvers for a backward
-    // simulation. if the wavefields are read back from disk as a whole, there is
-    // nothing left to solve for this step
-    if(backward) {
-        const bool restored_ac = acsol -> read_state(it);
-        const bool restored_el = elsol -> read_state(it);
-        if(restored_ac || restored_el) {
-            return;
-        }
-    }
 
     // timescheme
     const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
@@ -82,9 +209,11 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         // newmark takes the whole step at t; rk evaluates stage istage at its own node
         Real t_stage = is_rk ? t_rk + rk_ptr->gamma[istage] * dt : t;
 
-        // read bcs
-        acsol->bc_ptr->read();
-        elsol->bc_ptr->read();
+        // newmark reads its row here, rk at the end of rk_update()
+        if(!is_rk) {
+            acsol->bc_ptr->read();
+            elsol->bc_ptr->read();
+        }
 
         // newmark: first phase advances chi/displ. rk: clear the accumulated rhs slots
         if(is_rk) {
@@ -92,8 +221,8 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
             elsol->rk_update(istage,0,dt);
         }
         else {
-            acsol->newmark_update(0);
-            elsol->newmark_update(0);
+            acsol->newmark_update(0,dt);
+            elsol->newmark_update(0,dt);
         }
 
         // compute internal forces on fluid
@@ -110,7 +239,7 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         // u_i R_ij n_j) must also use the elastic side -> face_ielem2/gll_nodes2 and
         // coefs_coupl_el. The solid displacement u is read via the shared node (ig2local_el).
         kernels::add_coupling_forces_el2ac(
-            param.SIMU_TYPE,
+            SIMU_TYPE,
             coupl.d_face_ielem2, coupl.d_gll_nodes2,
             coupl.d_norm, coupl.d_jacoSFw,
             mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
@@ -143,7 +272,7 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         // so its stretched normal R uses the acoustic side -> face_ielem1/gll_nodes1 and the
         // fluid recurrence coefs. The solid force is written via the shared node (ig2local_el).
         kernels::add_coupling_forces_ac2el(
-            param.SIMU_TYPE,
+            SIMU_TYPE,
             coupl.d_face_ielem1, coupl.d_gll_nodes1,
             coupl.d_norm, coupl.d_jacoSFw,
             mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
@@ -174,8 +303,8 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
             elsol->rk_update(istage,1,dt);
         }
         else {
-            acsol->newmark_update(1);
-            elsol->newmark_update(1);
+            acsol->newmark_update(1,dt);
+            elsol->newmark_update(1,dt);
         }
     }
 
@@ -184,19 +313,6 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
     // it per rk stage would compound it nstages times per step
     acsol->apply_sponge_taper();
     elsol->apply_sponge_taper();
-
-    // update seismograms
-    if(interp_seismograms && SIMU_TYPE == 'F') {
-        acsol -> compute_seismograms(it);
-        elsol -> compute_seismograms(it);
-    }
-
-    // save the forward state required by the backward/adjoint run
-    if(SIMU_TYPE == 'F') {
-        acsol -> write_state(it);
-        elsol -> write_state(it);
-    }
-
 }
 
 void ASISolver::forward_simulation()

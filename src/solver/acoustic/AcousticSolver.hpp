@@ -20,6 +20,9 @@ class AcousticSolver
 public:
     AcousticSolver(const Mesh &mesh, const MaterialDatabase &db);
 
+    // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
+    char SIMU_TYPE = 'F';
+
     // configs
     SolverConfig param;
 
@@ -140,6 +143,9 @@ private:
     // pointers for checkpointing
     std::unique_ptr<WavefieldIO> wfio_ptr;
 
+    // chi of every step of the segment being replayed, shape(nt_dump,ndof)
+    View<Real,2> buf_ckpt;
+
 
     // data manager for host/device transfer
     MemoryPool pool_;
@@ -191,7 +197,7 @@ public:
     void invert_mass_matrix();
 
     // iteration
-    void newmark_update(int iphase);
+    void newmark_update(int iphase,Real dt);
     void rk_update(int istage,int iphase,Real dt);
 
     // damp the wavefield inside the sponge layer, no-op without one
@@ -199,6 +205,10 @@ public:
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false);
+
+    // advance the wavefield one step of size dt (negative to replay backward), with
+    // nothing recorded or saved. A coupled solver drives its own step instead.
+    void advance_step(Real dt, Real t);
 
     // synchronize
     void exchange_send();
@@ -214,8 +224,14 @@ public:
     void assemble_global_field(const std::string &name, Real *glob_field) const;
 
     // for save forward option
-    bool read_state(int it);
+    void read_state(int it);
     void write_state(int it);
+
+    // CKPOINTING: the state f_{-1} of a segment, and the rows of its replay in buf_ckpt
+    void write_checkpoint();
+    void read_checkpoint();
+    void store_ckpt_row(int irow);
+    void load_ckpt_row(int irow);
     void write_final_slice() const;
     void read_final_slice();
 
@@ -252,6 +268,13 @@ private:
 
     // prepare files for dumping/fetching forward wavefield
     void prepare_checkpointing();
+
+    // The contiguous blocks that make up this solver's restart state, in a fixed
+    // order shared by the buffer sizing and both CKPOINTING paths. See checkpoint.cpp.
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
+
+    // SIMU_TYPE 'C' without any stepping back: restore or re-simulate step `it`
+    void reconstruct_step_(int it);
 
     // transfer abs_inner data to/from global data
     void trans_abs_inner_field(const bool read_abs);

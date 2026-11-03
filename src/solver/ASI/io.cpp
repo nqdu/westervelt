@@ -116,6 +116,9 @@ void ASISolver::finalize()
 {
     acsol->finalize();
     elsol->finalize();
+    if(wfio_ptr) {
+        wfio_ptr->close();
+    }
 }
 
 } // namespace WaveSem3D

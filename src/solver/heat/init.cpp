@@ -63,6 +63,9 @@ void HeatSolver::initialize()
     if(!mat_db_->has_heat_material()) {
         throw std::runtime_error("HeatSolver::initialize: MaterialHeat is required");
     }
+    if(SIMU_TYPE == 'C') {
+        throw std::runtime_error("HeatSolver::initialize: SIMU_TYPE = C is not supported");
+    }
 
     if(theta.extent(0) != static_cast<size_t>(ndof)) {
         theta = pool_.addDevice<Real>("HeatSolver/theta", ndof);

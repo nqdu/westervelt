@@ -365,7 +365,7 @@ void TASISolver::iterate_time(int it, bool interp_seismograms)
     // the updates recomputed every rate, so constrain the whole state
     this->apply_state_constraints_();
 
-    if(interp_seismograms && param.SIMU_TYPE == 'F') {
+    if(interp_seismograms && SIMU_TYPE == 'F') {
         this->compute_seismograms(it);
     }
 }

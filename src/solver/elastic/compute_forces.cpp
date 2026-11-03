@@ -17,7 +17,7 @@ compute_strain()
 {
     bool keep_pml = true;
     const bool is_rk = (param.TIME_SCHEME ==  TimeSchemeOption::RK);
-    if(param.SIMU_TYPE == 'B') keep_pml = false;
+    if(SIMU_TYPE == 'C') keep_pml = false; // the reconstructed field is only used outside the PML
     for(int istage = 0; istage < 2; ++istage) {
         int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
         int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -51,7 +51,8 @@ compute_forces(Real t,bool send_stage)
 {
     bool keep_pml = true;
     const bool is_rk = (param.TIME_SCHEME ==  TimeSchemeOption::RK);
-    if(param.SIMU_TYPE == 'B') keep_pml = false; // for backward simulation, we don't need to compute forces in PML, which can save some computation
+    // the PML only runs when its state matters: forward, adjoint and segment replays
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) keep_pml = false;
 
     int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
     int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -74,7 +75,7 @@ compute_forces(Real t,bool send_stage)
         ispec_start, nspec_used, elem_offset_, 
         gpu::GPU_MODE
     );
-    kernels::compute_pml_strain_el(
+    if(keep_pml) kernels::compute_pml_strain_el(
         displ, mesh_->d_jacomat, conn,
         pml_time_coef, Rsum, Rtrans,
         strain, pml_grad,pml_N,pml_N_rhs,
@@ -172,7 +173,7 @@ compute_forces(Real t,bool send_stage)
 void ElasticSolver::
 add_external_loads(Real t, View<Real,2> field)
 {
-    if(param.SIMU_TYPE != 'A') {
+    if(SIMU_TYPE != 'A') {
         kernels::add_forward_source(field, conn, evts_elemnts, evts_terms,
                                     stf_func, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
     }

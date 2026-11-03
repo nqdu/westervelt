@@ -20,6 +20,9 @@ class ElasticSolver
 public:
     ElasticSolver(const Mesh &mesh, const MaterialDatabase &db);
 
+    // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
+    char SIMU_TYPE = 'F';
+
     // configs
     SolverConfig param;
 
@@ -90,8 +93,8 @@ private:
     // taper matrix
     View<Real,2> mask_taper; // shape(ndof,NDIM)
 
-    // for checkpointing, we must have a buffer to stage the wavefield for writing/reading, and a buffer to hold the on-disk block. The former is a device buffer, the latter is a pinned host buffer. The on-disk record for a step may be assembled from several caller arrays, so the caller stages them into buf instead of passing a single view. The class stages buf into / out of buf_cpu; it is exposed mainly for callers that prefer to assemble a block on the host.
-    View<Real,2> buf_ckpt; // device buffer for staging nt_SAMP steps, shape(nt_dump,size)
+    // displ of every step of the segment being replayed, shape(nt_dump,ndof*NDIM)
+    View<Real,2> buf_ckpt;
 
     // PML arrays
     View<Real,4> pml_grad; // shape(nspec_abs,NDIM,NDIM,NGLLEM) gradient of shape function in PML
@@ -178,7 +181,7 @@ public:
     void invert_mass_matrix();
 
     // iteration
-    void newmark_update(int iphase);
+    void newmark_update(int iphase,Real dt);
     void rk_update(int istage,int iphase,Real dt);
 
     // damp the wavefield inside the sponge layer, no-op without one
@@ -186,6 +189,10 @@ public:
 
     // iterate for one time step
     void iterate_time(int it,bool interp_seismograms = false); 
+
+    // advance the wavefield one step of size dt (negative to replay backward), with
+    // nothing recorded or saved. A coupled solver drives its own step instead.
+    void advance_step(Real dt, Real t);
 
     // synchronize
     void exchange_send();
@@ -201,8 +208,14 @@ public:
     void assemble_global_field(const std::string &name, Real *glob_field) const;
 
     // for save forward option
-    bool read_state(int it);
+    void read_state(int it);
     void write_state(int it);
+
+    // CKPOINTING: the state f_{-1} of a segment, and the rows of its replay in buf_ckpt
+    void write_checkpoint();
+    void read_checkpoint();
+    void store_ckpt_row(int irow);
+    void load_ckpt_row(int irow);
     void write_final_slice() const;
     void read_final_slice();
 
@@ -234,6 +247,9 @@ private:
 
     // prepare files for dumping/fetching forward wavefield
     void prepare_checkpointing();
+
+    // SIMU_TYPE 'C' without any stepping back: restore or re-simulate step `it`
+    void reconstruct_step_(int it);
 
     // transfer abs_inner data to/from global data
     void trans_abs_inner_field(const bool read_abs);

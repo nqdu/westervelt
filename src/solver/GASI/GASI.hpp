@@ -43,6 +43,9 @@ namespace WaveSem3D
 class GASISolver
 {
 public:
+    // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
+    char SIMU_TYPE = 'F';
+
     // fluid, solid and gravity sub-solvers
     std::unique_ptr<AcousticSolver> acsol;
     std::unique_ptr<ElasticSolver> elsol;
@@ -64,17 +67,22 @@ public:
     // not of acsol/elsol, so their checkpoints do not carry it and a backward run
     // would restart it from whatever is in memory. Mirrors
     // AcousticSolver::{write,read}_state: SUBSAMPLE dumps w every NT_SAMP steps,
-    // CKPOINTING dumps w, w_dot and w_ddot. Null when gravity is off or no state
-    // is being saved.
+    // CKPOINTING dumps w, w_dot, w_ddot and the warm start of the Poisson solve.
+    // Null when gravity is off or no state is being saved.
     std::unique_ptr<WavefieldIO> w_wfio_;
 
     // save / restore w at step `it`, called alongside acsol's and elsol's
     void write_state(int it);
-    bool read_state(int it);
+    void read_state(int it);
 
 private:
     // open w_wfio_; called from initialize() once w exists
     void open_state_();
+
+    // CKPOINTING counterparts, alongside AcousticSolver/ElasticSolver::write/read_checkpoint
+    void write_checkpoint_();
+    void read_checkpoint_();
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks_() const;
 public:
     View<Real,2> w, w_dot, w_ddot;
     // lumped mass inverse of the auxiliary field, shape(ndof_ac,NDIM)
@@ -128,6 +136,9 @@ private:
     // assemble the dynamic Poisson source from s, chi and w, solve K_phi phi,
     // and fill grad_phi_
     void solve_dynamic_potential();
+
+    void advance_step(Real dt, Real t); // one coupled step, with nothing recorded or saved
+    void reconstruct_step_(int it);     // SIMU_TYPE 'C' without any stepping back
 };
 
 } // namespace WaveSem3D

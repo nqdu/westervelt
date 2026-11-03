@@ -503,16 +503,30 @@ reals, the fields stored one after another: `[u][v][a]` for `dirichlet`
 `discontinuity` (`nfield` = 3). The file is therefore exactly
 
 ```text
-nstep * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)
+nstep * nstages * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)
 ```
 
-bytes, and `BCManager` checks that at start-up, aborting with the expected and
-actual byte counts if it disagrees — usually a stale `nstep` or a partition the
-files were not regenerated for.
+bytes, with `nstages` = 1 unless `simulation.time_scheme` is `RK`, and `BCManager`
+checks that at start-up, aborting with the expected and actual byte counts if it
+disagrees — usually a stale `nstep`, a file written for another time scheme, or a
+partition the files were not regenerated for.
+
+Record `it * nstages + istage` holds the fields at the *end* of that stage:
+
+```text
+t0 + (it - 1) * dt + gamma[istage + 1] * dt,    gamma[nstages] = 1
+```
+
+For Newmark that is record `it` at `t0 + it * dt`. Under RK the records run from just
+after `t0 - dt` up to `t0 + (nt - 1) * dt`. The fields at `t0 - dt` are not stored:
+they must be zero. The solver loads a record right after the update that reaches its
+time, imposes `u` and `v`, and uses `a`, `traction` and the discontinuity fields in the
+next stage's forces. A file is only valid for the `dt` and `gamma` it was written with,
+and the size check cannot catch a change in either.
 
 `simulation.boundary_fields.nt_dump` (`config.yaml`) does *not* enter that
 formula. It is purely an I/O device: the reader (`WavefieldIO`) fetches
-`nt_dump` steps at a time on a background thread so the transfer overlaps with
+`nt_dump` steps (`nt_dump * nstages` records) at a time on a background thread so the transfer overlaps with
 compute, and the last batch is simply short when `nstep` is not a multiple of it.
 Nothing about the file on disk is blocked or padded, so whoever generates these
 files can ignore `nt_dump` entirely — and changing it later does not invalidate

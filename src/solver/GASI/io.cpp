@@ -70,7 +70,7 @@ void GASISolver::open_state_()
                    "absorbing-layer cache. Use 'subsample' or 'ckpointing'.\n");
     }
 
-    const char mode  = (param.SIMU_TYPE == 'F') ? 'w' : 'r';
+    const char mode  = (SIMU_TYPE == 'F') ? 'w' : 'r';
     // `order` is the READ direction (see WavefieldIO::open); it is ignored on
     // write, and the decimated layout only accepts 'B'. Deriving it from the
     // open mode made every forward run with a decimated checkpoint abort in
@@ -78,16 +78,37 @@ void GASISolver::open_state_()
     // save_state subsample/checkpointing never worked at all.
     const char order = 'B';
 
+    const bool ckpt = param.SAVE_STATE == CheckpointOption::CKPOINTING;
+
     // SUBSAMPLE stores the field itself, CKPOINTING the full state, matching
     // what AcousticSolver stores in each mode
-    const int64_t ncomp = (param.SAVE_STATE == CheckpointOption::CKPOINTING) ? 3 : 1;
-    const int64_t item  = ncomp * static_cast<int64_t>(acsol->ndof) * constants::NDIM;
+    int64_t item = static_cast<int64_t>(w.size());
+    if(ckpt) {
+        item = 0;
+        for(const auto &[ptr, len] : this->checkpoint_blocks_()) item += len;
+    }
 
     const std::string file = param.FWD_TMP_DIR + "forward_gasi_w.bin";
     w_wfio_ = std::make_unique<WavefieldIO>();
-    w_wfio_->open(item, file.data(), param.nt, param.NT_SAMP, mode,
+    w_wfio_->open(item, file.data(), ckpt ? param.ckpt_file_nstep() : param.nt, param.NT_SAMP, mode,
                   1,   // decimated: one record per NT_SAMP steps
                   order);
+}
+
+/**
+ * @brief the contiguous blocks of this solver's restart state, in a fixed order
+ *
+ * phi is the warm start of the Poisson solve. Leaving it out would still converge, but
+ * to a slightly different solution than the forward run got.
+ */
+std::vector<std::pair<Real*,size_t>> GASISolver::checkpoint_blocks_() const
+{
+    return {
+        {w.data_handle(), w.size()},
+        {w_dot.data_handle(), w_dot.size()},
+        {w_ddot.data_handle(), w_ddot.size()},
+        {gravsol->phi.data_handle(), gravsol->phi.size()}
+    };
 }
 
 /**
@@ -95,53 +116,57 @@ void GASISolver::open_state_()
  */
 void GASISolver::write_state(int it)
 {
-    if(w_wfio_ == nullptr) return;
+    if(w_wfio_ == nullptr || acsol->param.SAVE_STATE == CheckpointOption::CKPOINTING) return;
     const SolverConfig &param = acsol->param;
     if((it + 1) % param.NT_SAMP != 0) return;
 
-    Real *buf = w_wfio_->buffer().data_handle();
-    size_t off = 0;
-    detail::deep_copy(View(buf + off, w.size()), View(w.data_handle(), w.size()));
-    off += w.size();
-    if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
-        detail::deep_copy(View(buf + off, w_dot.size()), View(w_dot.data_handle(), w_dot.size()));
-        off += w_dot.size();
-        detail::deep_copy(View(buf + off, w_ddot.size()), View(w_ddot.data_handle(), w_ddot.size()));
-        off += w_ddot.size();
-    }
+    detail::deep_copy(w_wfio_->buffer(), View(w.data_handle(), w.size()));
     w_wfio_->write();
 }
 
 /**
  * @brief restore w at step `it`, in step with AcousticSolver::read_state
- *
- * @return true when a record was read, i.e. when the caller's acsol/elsol
- *         read_state will also have restored their own fields for this step
  */
-bool GASISolver::read_state(int it)
+void GASISolver::read_state(int it)
 {
-    if(w_wfio_ == nullptr) return false;
+    if(w_wfio_ == nullptr || acsol->param.SAVE_STATE == CheckpointOption::CKPOINTING) return;
     const SolverConfig &param = acsol->param;
-
-    // SUBSAMPLE is written at (it+1)%NT_SAMP and CKPOINTING read at it%NT_SAMP,
-    // matching AcousticSolver::{write,read}_state so the records line up
-    const int phase = (param.SAVE_STATE == CheckpointOption::CKPOINTING)
-                    ? (it % param.NT_SAMP)
-                    : ((it + 1) % param.NT_SAMP);
-    if(phase != 0) return false;
+    if(!param.is_subsample_step(param.forward_step(it))) return;
 
     w_wfio_->read();
-    const Real *buf = w_wfio_->buffer().data_handle();
-    size_t off = 0;
-    detail::deep_copy(View(w.data_handle(), w.size()), View(buf + off, w.size()));
-    off += w.size();
-    if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
-        detail::deep_copy(View(w_dot.data_handle(), w_dot.size()), View(buf + off, w_dot.size()));
-        off += w_dot.size();
-        detail::deep_copy(View(w_ddot.data_handle(), w_ddot.size()), View(buf + off, w_ddot.size()));
-        off += w_ddot.size();
+    detail::deep_copy(View(w.data_handle(), w.size()), w_wfio_->buffer());
+}
+
+/**
+ * @brief save w's part of f_{-1}, in step with AcousticSolver::write_checkpoint
+ */
+void GASISolver::write_checkpoint_()
+{
+    if(w_wfio_ == nullptr) return;
+
+    size_t offset = 0;
+    Real *buf = w_wfio_->buffer().data_handle();
+    for(const auto &[ptr, len] : this->checkpoint_blocks_()) {
+        detail::deep_copy(View(buf + offset, len), View(ptr, len));
+        offset += len;
     }
-    return true;
+    w_wfio_->write();
+}
+
+/**
+ * @brief restore w's part of f_{-1}, in step with AcousticSolver::read_checkpoint
+ */
+void GASISolver::read_checkpoint_()
+{
+    if(w_wfio_ == nullptr) return;
+
+    w_wfio_->read();
+    size_t offset = 0;
+    Real *buf = w_wfio_->buffer().data_handle();
+    for(const auto &[ptr, len] : this->checkpoint_blocks_()) {
+        detail::deep_copy(View(ptr, len), View(buf + offset, len));
+        offset += len;
+    }
 }
 
 } // namespace WaveSem3D

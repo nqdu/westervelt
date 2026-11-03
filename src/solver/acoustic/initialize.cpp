@@ -495,7 +495,7 @@ prepare_checkpointing()
     }
 
     // skip for adjoint simulations, as we do not need to save wavefield
-    if(param.SIMU_TYPE == 'A')  return;
+    if(SIMU_TYPE == 'A')  return;
 
     using namespace constants;
 
@@ -509,7 +509,7 @@ prepare_checkpointing()
 
     // open mode
     char mode = 'r';
-    if(param.SIMU_TYPE == 'F') { // write for forward, read for backward
+    if(SIMU_TYPE == 'F') { // write for forward, read to reconstruct
         mode = 'w';
     }
     // `order` is the READ direction (see WavefieldIO::open); it is ignored on
@@ -579,25 +579,26 @@ prepare_checkpointing()
         );
     }
     else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
-        // write the whole state every NT_SAMP steps, not implemented yet
-        size_t item = ndof * 3; // chi,dchi,ddchi
-        if(mat_fluid_->ATTENUATION) {
-            item += att_ddchi.size(); // add attenuation memory variables
-        }
-        if(mesh_->ENABLE_PML) {
-            item += pml_N.size() + pml_M.size() +
-                    pml_grad.size() + pml_M_rhs.size(); // add PML memory variables
-        }
+        // write the whole state once per segment. The buffer has to hold exactly what
+        // write_checkpoint/read_checkpoint move, so take the size from the same block
+        // list they walk rather than re-deriving it here.
+        size_t item = 0;
+        for(const auto &[ptr, len] : this->checkpoint_blocks()) item += len;
         std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
         wfio_ptr->open(
             (int64_t)item,
             file.data(),
-            param.nt,
+            param.ckpt_file_nstep(),
             param.NT_SAMP,
             mode,
             1,   // decimated
             order
         );
+
+        // the replay of one segment
+        if(SIMU_TYPE == 'C') {
+            buf_ckpt = pool_.addDevice<Real>("AcousticSolver/buf_ckpt", param.NT_SAMP, ndof);
+        }
     }
     else {
         throw std::runtime_error("Error: Unknown SAVE_STATE option");
@@ -616,11 +617,19 @@ initialize()
 
     // hint for initialize
     if(mpi::rank() == 0){
-        fmt::print("\ninitialize acoustic solver, Simulation type = {}\n", param.SIMU_TYPE);
+        fmt::print("\ninitialize acoustic solver, Simulation type = {}\n", SIMU_TYPE);
     }
 
     // initialize params
     param.initialize();
+    param.check_simu_type(SIMU_TYPE);
+    const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
+
+    // the final slice holds no memory variables, and they decay in the forward run
+    if(backward && mat_fluid_->ATTENUATION) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = backward cannot "
+                   "reconstruct attenuation, use subsample or checkpointing!\n");
+    }
 
     // prepare simulation arrays
     this -> prepare_arrays();
@@ -629,12 +638,12 @@ initialize()
     this -> prepare_checkpointing();
 
     // read adjoint sources if adjoint simulation
-    if(param.SIMU_TYPE == 'A') {
+    if(SIMU_TYPE == 'A') {
         this -> read_adj_source();
     }
 
     // read final slice if backward simulation reconstructs from the abs field
-    if(param.SIMU_TYPE == 'B' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(backward) {
         this -> read_final_slice();
     }
 

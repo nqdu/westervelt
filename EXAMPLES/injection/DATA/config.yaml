@@ -115,7 +115,8 @@ adjoint:
   #                     nt_dump is derived from points_per_period / kernel_f0
   #   "backward"      : cache the abs field at the inner edge and replay the
   #                     forward run backward
-  #   "checkpointing" : periodic checkpoints, not implemented yet
+  #   "checkpointing" : save the state before every nt_dump-th step, and
+  #                     re-simulate each segment
   save_state:
     type: "none"                 # Legacy: SAVE_FWD / BACK_RECON
     points_per_period: 8         # type = subsample only, Legacy: FWD_SAMP_SPP

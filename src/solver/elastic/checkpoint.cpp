@@ -10,9 +10,9 @@ namespace WaveSem3D {
 /**
  * @brief transfer abs inner field to/from file (collated: every step)
  *
- * Called once per step (in time order forward, reverse-time-order backward); the
- * WavefieldIO tracks the step and read direction internally.
- * @param read_abs if true, read from file; else write to file
+ * Writing gathers this step's values and hands them to the file. Reading scatters the
+ * row read_state() has loaded, so it can run at both phases of the step.
+ * @param read_abs if true, scatter the loaded row into the wavefield; else write to file
  */
 void ElasticSolver::
 trans_abs_inner_field(const bool read_abs)
@@ -24,10 +24,9 @@ trans_abs_inner_field(const bool read_abs)
     // gather/scatter directly against wfio's device exchange buffer, viewed as
     // (npts_inner,3,NDIM) — no separate field_abs_inner staging buffer needed.
     const int64_t npts_inner = wfio_ptr->buffer().size() / (3 * NDIM);
-    View<Real,3> abs_buf(wfio_ptr->buffer().data_handle(), npts_inner, 3, NDIM);
 
     if(read_abs) {
-        wfio_ptr->read();
+        View<Real,3> abs_buf(wfio_ptr->buffer().data_handle(), npts_inner, 3, NDIM);
         kernels::fill_abs_buffer(
             displ,veloc,accel,
             abs_buf,
@@ -40,6 +39,7 @@ trans_abs_inner_field(const bool read_abs)
         );
     }
     else {
+        View<Real,3> abs_buf(wfio_ptr->buffer().data_handle(), npts_inner, 3, NDIM);
         // gather this step's abs-node fields into buf, then write it (flushed every NT_SAMP)
         kernels::fill_abs_buffer(
             displ,veloc,accel,
@@ -55,13 +55,6 @@ trans_abs_inner_field(const bool read_abs)
     }
 }
 
-/**
- * @brief save the forward state of step `it`, as required by param.SAVE_STATE
- *
- * Only meaningful for a forward run. For SUBSAMPLE the whole wavefield is dumped
- * one step out of every NT_SAMP, for BACKWARD the abs inner field is cached every
- * step. Both indices are tracked by the WavefieldIO, `it` only drives the gating.
- */
 /**
  * @brief the contiguous blocks that make up the restart state, in a fixed order
  *
@@ -121,6 +114,13 @@ checkpoint_blocks() const
     return blocks;
 }
 
+/**
+ * @brief save the forward state of step `it`, as required by param.SAVE_STATE
+ *
+ * Only meaningful for a forward run, after the step. For SUBSAMPLE the whole wavefield
+ * is dumped at it = NT_SAMP-1, 2*NT_SAMP-1, ..., for BACKWARD the abs inner field is
+ * cached every step. CKPOINTING saves before the step instead, see write_checkpoint().
+ */
 void ElasticSolver::
 write_state(int it)
 {
@@ -136,38 +136,26 @@ write_state(int it)
             this -> trans_abs_inner_field(false);
             break;
 
-        case CheckpointOption::CKPOINTING:
-            if((it + 1) % param.NT_SAMP == 0) {
-                size_t offset = 0;
-                Real *buf_ptr = wfio_ptr->buffer().data_handle();
-
-                for(const auto &[ptr, len] : this->checkpoint_blocks()) {
-                    detail::deep_copy(View(buf_ptr + offset, len), View(ptr, len));
-                    offset += len;
-                }
-
-                wfio_ptr->write();
-            }
-            break;
         default:
             break;
     }
 }
 
 /**
- * @brief restore the forward state of step `it`, as required by param.SAVE_STATE
+ * @brief restore the forward state for reverse-walk step `it`, as required by param.SAVE_STATE
  *
- * Only meaningful for a backward run, and called before the step is solved.
- * @return true if the wavefield has been fully restored from disk, so that this
- *         time step does not need to be solved at all.
+ * SUBSAMPLE restores the field at the saved samples and does nothing in between, see
+ * SolverConfig::state_weight(). BACKWARD loads the abs inner row of the state this step
+ * arrives at, f-1: the row of f = nt-1 is the final slice over again, and before the
+ * first step the field is at rest, so that state has no row.
  */
-bool ElasticSolver::
+void ElasticSolver::
 read_state(int it)
 {
+    const int f = param.forward_step(it);
     switch(param.SAVE_STATE) {
         case CheckpointOption::SUBSAMPLE:
-            // get() returns the snapshots back to front, one every NT_SAMP steps
-            if((it + 1) % param.NT_SAMP == 0) {
+            if(param.is_subsample_step(f)) {
                 wfio_ptr->read();
                 detail::deep_copy(View(displ.data_handle(), displ.size()), wfio_ptr->buffer());
 
@@ -175,34 +163,74 @@ read_state(int it)
                 // compute the strain here to update the PML memory variables
                 this -> compute_strain();
             }
-            return true;
+            break;
 
         case CheckpointOption::BACKWARD:
-            // copy the cached PML field back into the wavefield, the step is still solved
-            this -> trans_abs_inner_field(true);
-            return false;
-        
-        case CheckpointOption::CKPOINTING:
-            if((it) % param.NT_SAMP == 0) {
-
-                // read from disk into the staging buffer, then copy it back into the wavefield
+            if(it == 0) wfio_ptr->read();
+            if(f > 0) {
                 wfio_ptr->read();
-
-                // init
-                size_t offset = 0;
-                Real *buf_ptr = wfio_ptr->buffer().data_handle();
-
-                // same block list, same order, opposite direction
-                for(const auto &[ptr, len] : this->checkpoint_blocks()) {
-                    detail::deep_copy(View(ptr, len), View(buf_ptr + offset, len));
-                    offset += len;
-                }
             }
-            return false;
+            else {
+                detail::fill(wfio_ptr->buffer(), 0);
+            }
+            break;
 
         default:
-            return false;
+            break;
     }
+}
+
+/**
+ * @brief save f_{-1}, the state just before the segment that starts at this step
+ */
+void ElasticSolver::
+write_checkpoint()
+{
+    size_t offset = 0;
+    Real *buf_ptr = wfio_ptr->buffer().data_handle();
+
+    for(const auto &[ptr, len] : this->checkpoint_blocks()) {
+        detail::deep_copy(View(buf_ptr + offset, len), View(ptr, len));
+        offset += len;
+    }
+
+    wfio_ptr->write();
+}
+
+/**
+ * @brief restore f_{-1} of the next segment back in time; the records come last to first
+ */
+void ElasticSolver::
+read_checkpoint()
+{
+    wfio_ptr->read();
+
+    size_t offset = 0;
+    Real *buf_ptr = wfio_ptr->buffer().data_handle();
+
+    // same block list, same order, opposite direction
+    for(const auto &[ptr, len] : this->checkpoint_blocks()) {
+        detail::deep_copy(View(ptr, len), View(buf_ptr + offset, len));
+        offset += len;
+    }
+}
+
+void ElasticSolver::
+store_ckpt_row(int irow)
+{
+    const size_t n = displ.size();
+    detail::deep_copy(View(buf_ckpt.data_handle() + irow * n, n), View(displ.data_handle(), n));
+}
+
+/**
+ * @brief put row `irow` of the replay into displ, and its strain into strain
+ */
+void ElasticSolver::
+load_ckpt_row(int irow)
+{
+    const size_t n = displ.size();
+    detail::deep_copy(View(displ.data_handle(), n), View(buf_ckpt.data_handle() + irow * n, n));
+    this -> compute_strain();
 }
 
 } // WaveSem3D

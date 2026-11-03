@@ -64,7 +64,6 @@ int main(int argc, char **argv) {
         param.read();
         mpi::barrier_all();
 
-        param.SIMU_TYPE = 'F'; // forward simulation
         solver.build(&mesh,&matdb,param);
 
         wsem::SeisOBS seisobs;

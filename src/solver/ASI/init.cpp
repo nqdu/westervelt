@@ -116,6 +116,9 @@ void ASISolver::check_simu_parameters()
 void ASISolver::initialize()
 {
     // initialize acoustic and elastic solvers
+    // the sub-solvers read their own copy
+    acsol->SIMU_TYPE = SIMU_TYPE;
+    elsol->SIMU_TYPE = SIMU_TYPE;
     acsol->initialize();
     elsol->initialize();
 
@@ -177,6 +180,8 @@ void ASISolver::initialize()
     // setup PML variables for ASI
     this ->setup_coupling_pml();
 
+    // record for the interface state, once the arrays above exist
+    this -> open_checkpoint_();
 }
 
 void ASISolver::setup_coupling_pml()

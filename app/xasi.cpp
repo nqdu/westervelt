@@ -71,7 +71,6 @@ int main(int argc, char **argv) {
         mpi::barrier_all();
 
         // copy pointers and build solver
-        param.SIMU_TYPE = 'F'; // forward simulation
         solver.build(&mesh,&matdb,param);
 
         // setup sources and receivers

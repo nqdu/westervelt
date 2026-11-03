@@ -361,7 +361,7 @@ void ElasticSolver::
 finalize()
 {
     // save last slice if required
-    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(SIMU_TYPE == 'F' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> write_final_slice();
     }
 

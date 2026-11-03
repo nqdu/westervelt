@@ -103,7 +103,7 @@ void AcousticSolver::read_final_slice()
 
 void AcousticSolver::finalize()
 {
-    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(SIMU_TYPE == 'F' && param.SAVE_STATE == CheckpointOption::BACKWARD) {
         this->write_final_slice();
     }
     if(wfio_ptr) {

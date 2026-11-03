@@ -57,6 +57,11 @@ target_link_libraries(unit_frechet kernels database shared
                       ${MPI_C_LIBRARIES} fmt GTest::gtest_main)
 add_test(NAME unit_frechet COMMAND unit_frechet)
 
+# unit_reconstruction : which steps a SIMU_TYPE 'C' run reads, replays and weighs (header-only)
+add_executable(unit_reconstruction unit_tests/reconstruction.cpp)
+target_link_libraries(unit_reconstruction shared fmt GTest::gtest_main)
+add_test(NAME unit_reconstruction COMMAND unit_reconstruction)
+
 # unit_acoustic_solver_smoke : AcousticSolver build + init smoke test
 add_executable(unit_acoustic_solver_smoke unit_tests/acoustic_solver_smoke.cpp)
 target_link_libraries(unit_acoustic_solver_smoke solver kernels database mesh shared
@@ -132,3 +137,9 @@ add_executable(unit_coupling_injection unit_tests/coupling_injection.cpp)
 target_link_libraries(unit_coupling_injection kernels shared
                       ${MPI_C_LIBRARIES} fmt GTest::gtest)
 add_test(NAME unit_coupling_injection COMMAND unit_coupling_injection)
+
+# integration_state_replay : SIMU_TYPE 'C' against the forward field. Needs a meshed
+# model in the working directory, so it is run by hand and not registered with ctest.
+add_executable(integration_state_replay integration_tests/state_replay.cpp)
+target_link_libraries(integration_state_replay solver kernels database mesh shared
+                      ${EXTERNAL_LIBS} ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} fmt)

@@ -383,11 +383,26 @@ void AcousticSolver::prepare_boundary_conditions()
         fmt::print("-------------------------------------------\n");
     }
 
+    // rk stage times assume gamma[0] = 0, see BCManager::read()
+    int nstage = 1;
+    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        nstage = rk_ptr->nstages;
+    }
     bc_ptr->initialize(
         *mesh_, static_cast<int>(MaterialType::FLUID),
-        param.SIMU_TYPE, (param.SAVE_STATE == CheckpointOption::SUBSAMPLE), 1
+        SIMU_TYPE, (param.SAVE_STATE == CheckpointOption::SUBSAMPLE), 1, nullptr, nstage
     );
     bc_ptr->prepare_arrays(h_conn);
+
+    // a segment replay jumps backward in time, and the files only read one way
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+       bc_ptr->has_external_fields()) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = checkpointing does not "
+                   "support boundary fields from a file yet!\n");
+    }
+    if(nstage > 1 && bc_ptr->has_external_fields() && rk_ptr->gamma[0] != 0) {
+        mpi::abort("boundary fields from a file need simulation.RK.gamma[0] = 0!\n");
+    }
 }
 
 void AcousticSolver::prepare_comm_arrays()
@@ -439,7 +454,7 @@ void AcousticSolver::prepare_seismograms()
         detail::deep_copy(h_seismo_d, seismo_d);
     }
 
-    if(param.SIMU_TYPE == 'A') {
+    if(SIMU_TYPE == 'A') {
         stf_adj = pool_.addDevice<Real>("AcousticSolver/stf_adj", nrecvs, NDIM, param.nt);
         detail::fill(stf_adj, 0);
     }
@@ -447,7 +462,8 @@ void AcousticSolver::prepare_seismograms()
 
 void AcousticSolver::prepare_pml_coefs()
 {
-    if(param.SIMU_TYPE == 'B') return;
+    // no need to prepare the PML when it is not run
+    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) return;
 
     using constants::NDIM;
     using constants::NGLLEM;
