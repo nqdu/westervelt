@@ -41,6 +41,11 @@ add_test(NAME unit_hdf5io_parallel
   COMMAND mpirun --oversubscribe -np 2
           $<TARGET_FILE:unit_hdf5io>)
 
+# unit_mpi : the typed mpi:: wrappers, small and large-count paths (own main for MPI)
+add_executable(unit_mpi unit_tests/mpi.cpp)
+target_link_libraries(unit_mpi shared ${MPI_C_LIBRARIES} GTest::gtest)
+add_test(NAME unit_mpi COMMAND mpirun --oversubscribe -np 3 $<TARGET_FILE:unit_mpi>)
+
 # unit_yaml : YAML parsing (no MPI)
 add_executable(unit_yaml unit_tests/yaml.cpp)
 target_link_libraries(unit_yaml yaml-cpp GTest::gtest_main)
