@@ -188,10 +188,10 @@ static void write_receiver_bin(std::fstream &fs,long &pos,const std::string &nam
 void ElasticSolver::
 write_seismograms(int it) const
 {
-    const bool use_h5 = param.SEISMO_FORMAT_AS_H5;
+    const bool use_h5 = param_->SEISMO_FORMAT_AS_H5;
 
     // get length and sanity check
-    if((it + 1) % param.NT_SEISMO != 0 && it != param.nt-1) {
+    if((it + 1) % param_->NT_SEISMO != 0 && it != param_->nt-1) {
         return;
     }
 
@@ -199,13 +199,13 @@ write_seismograms(int it) const
     // of samples since it. For a full chunk this is NT_SEISMO; for the final
     // partial chunk (nt not a multiple of NT_SEISMO) it is the remainder. Using
     // (nt - it) here would collapse the final partial chunk to a single sample.
-    const int chunk_offset = (it / param.NT_SEISMO) * param.NT_SEISMO;
+    const int chunk_offset = (it / param_->NT_SEISMO) * param_->NT_SEISMO;
     int nt_save = (it + 1) - chunk_offset;
 
     using constants::NDIM;
 
     // scaling factors
-    Real scale_displ = param.SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH,2) / (SCALE_MODULUS);
+    Real scale_displ = param_->SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH,2) / (SCALE_MODULUS);
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
     Real scale_veloc = scale_displ / scale_t;
     Real scale_accel = scale_veloc / scale_t;
@@ -219,8 +219,8 @@ write_seismograms(int it) const
     mpi::sum(&nrecvs,&nrecvs_glob,1,0);
 
     // which components are saved, and the packed payload size per receiver
-    const bool sd = param.SAVE_SEISMO_DISPL, sv = param.SAVE_SEISMO_VELOC,
-               sa = param.SAVE_SEISMO_ACCEL, sst = param.SAVE_SEISMO_STRAIN;
+    const bool sd = param_->SAVE_SEISMO_DISPL, sv = param_->SAVE_SEISMO_VELOC,
+               sa = param_->SAVE_SEISMO_ACCEL, sst = param_->SAVE_SEISMO_STRAIN;
     const int nvec = (sd ? 1 : 0) + (sv ? 1 : 0) + (sa ? 1 : 0);
     const int per_recv = (nvec * NDIM + (sst ? 6 : 0)) * nt_save;
 
@@ -256,6 +256,11 @@ write_seismograms(int it) const
         }
     };
 
+    // physical sample interval and time of this job's first sample: the config's dt,
+    // and t0_ moved to global step it_begin, rescaled out of the solver's units
+    const Real delta_phys = param_->dt;
+    const Real t0_phys = (t0_ + param_->it_begin * dt_) * scale_t;
+
     // open the output file (h5 or flat binary)
     HDF5File fs;
     std::fstream fbin;
@@ -274,9 +279,9 @@ write_seismograms(int it) const
 
             // write some meta info
             fs.create_group("header");
-            fs.put_attr("header/delta",&param.dt,1);
-            fs.put_attr("header/t0",&param.t0,1);
-            fs.put_attr("header/npts",&param.nt,1);
+            fs.put_attr("header/delta",&delta_phys,1);
+            fs.put_attr("header/t0",&t0_phys,1);
+            fs.put_attr("header/npts",&param_->nt,1);
             fs.put_attr("header/nrecvs",&nrecvs_glob,1);
         }
         else {
@@ -290,9 +295,9 @@ write_seismograms(int it) const
                       std::ios::out | std::ios::binary | std::ios::trunc);
 
             // global header: [dt, t0, npts, nrecvs]
-            fbin.write((const char*)&param.dt,sizeof(Real));
-            fbin.write((const char*)&param.t0,sizeof(Real));
-            fbin.write((const char*)&param.nt,sizeof(int));
+            fbin.write((const char*)&delta_phys,sizeof(Real));
+            fbin.write((const char*)&t0_phys,sizeof(Real));
+            fbin.write((const char*)&param_->nt,sizeof(int));
             fbin.write((const char*)&nrecvs_glob,sizeof(int));
         }
         else {
@@ -304,10 +309,10 @@ write_seismograms(int it) const
     // unified per-receiver writer (rank 0 only)
     auto write_receiver = [&](const std::string &name,const Real *payload) {
         if(use_h5) {
-            write_receiver_h5(fs,name,payload,param.nt,offset,nt_save,sd,sv,sa,sst);
+            write_receiver_h5(fs,name,payload,param_->nt,offset,nt_save,sd,sv,sa,sst);
         }
         else {
-            write_receiver_bin(fbin,pos,name,payload,param.nt,offset,nt_save,
+            write_receiver_bin(fbin,pos,name,payload,param_->nt,offset,nt_save,
                                sd,sv,sa,sst,first_chunk);
         }
     };
@@ -372,20 +377,20 @@ void ElasticSolver::
 compute_seismograms(int it)
 {
     if(nrecvs == 0) return;
-    int it1 = it % param.NT_SEISMO; // index within the current chunk
+    int it1 = it % param_->NT_SEISMO; // index within the current chunk
 
-    if(param.SAVE_SEISMO_DISPL) {
+    if(param_->SAVE_SEISMO_DISPL) {
         kernels::compute_seismogram_dof(it1, displ, conn, recv_elemnts, recv_terms, seismo_d, gpu::GPU_MODE);
     }
-    if(param.SAVE_SEISMO_VELOC) {
+    if(param_->SAVE_SEISMO_VELOC) {
         kernels::compute_seismogram_dof(it1, veloc, conn, recv_elemnts, recv_terms, seismo_v, gpu::GPU_MODE);
     }
-    if(param.SAVE_SEISMO_ACCEL) {
+    if(param_->SAVE_SEISMO_ACCEL) {
         kernels::compute_seismogram_dof(it1, accel, conn, recv_elemnts, recv_terms, seismo_a, gpu::GPU_MODE);
     }
 
     // save strains if required
-    if(param.SAVE_SEISMO_STRAIN) {
+    if(param_->SAVE_SEISMO_STRAIN) {
         kernels::compute_seismogram_elemwise(it1, strain, recv_elemnts, recv_terms, seismo_st, gpu::GPU_MODE);
     }
 }

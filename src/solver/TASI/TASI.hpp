@@ -432,6 +432,12 @@ public:
     // simulation type, 'F' forward, 'A' adjoint ('C' is not supported here); set before initialize()
     char SIMU_TYPE = 'F';
 
+    // configs, owned by the caller and shared by every solver of the run
+    const SolverConfig *param_ = nullptr;
+
+    // dimensionless time step and source time origin, taken from the sub-solvers
+    Real dt_ = 0, t0_ = 0;
+
     // sub-solvers. The solid and the temperature are always present; the fluid
     // only when the mesh has an acoustic region.
     std::unique_ptr<ElasticSolver> elsol;
@@ -474,6 +480,7 @@ public:
         elsol->setup_sources_receivers(system);
         htsol->setup_sources_receivers(system);
         if(acsol) acsol->setup_sources_receivers(system);
+        t0_ = elsol->t0_;
     }
 
     void initialize();
@@ -488,7 +495,6 @@ public:
     /// true when any configured snapshot field needs the elastic strain
     bool strain_requested_() const;
     void write_seismograms(int it) const;
-    void read_adj_source();
 
     // compute seismograms on stations
     void compute_seismograms(int it);

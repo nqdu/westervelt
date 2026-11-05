@@ -1,8 +1,13 @@
 #include "solver/elastic/ElasticSolver.hpp"
 #include "share/io/IO.hpp"
+#include "share/io/hdf5io.hpp"
 #include "constants.hpp"
 #include "kernels/utils.hpp"
 #include "share/gpu/gpu.hpp"
+#include "share/mpi/mpi.hpp"
+
+#include <fmt/format.h>
+#include <filesystem>
 #include <cstdlib>
 
 namespace WaveSem3D {
@@ -93,9 +98,11 @@ checkpoint_blocks() const
         if(v.size() > 0) blocks.emplace_back(v.data_handle(), v.size());
     };
 
-    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) {
         add(rk_ptr->y);
         add(rk_ptr->y_rk);
+        // y_rhs = f(t_n, y_n) at a step boundary, boundary loads included, so the
+        // first stage after a restart or a replayed segment needs nothing else
         add(rk_ptr->y_rhs);
         return blocks;
     }
@@ -115,7 +122,7 @@ checkpoint_blocks() const
 }
 
 /**
- * @brief save the forward state of step `it`, as required by param.SAVE_STATE
+ * @brief save the forward state of step `it`, as required by param_->SAVE_STATE
  *
  * Only meaningful for a forward run, after the step. For SUBSAMPLE the whole wavefield
  * is dumped at it = NT_SAMP-1, 2*NT_SAMP-1, ..., for BACKWARD the abs inner field is
@@ -124,9 +131,9 @@ checkpoint_blocks() const
 void ElasticSolver::
 write_state(int it)
 {
-    switch(param.SAVE_STATE) {
+    switch(param_->SAVE_STATE) {
         case CheckpointOption::SUBSAMPLE:
-            if((it + 1) % param.NT_SAMP == 0) {
+            if((it + 1) % param_->NT_SAMP == 0) {
                 detail::deep_copy(wfio_ptr->buffer(), View(displ.data_handle(), displ.size()));
                 wfio_ptr->write();
             }
@@ -142,20 +149,20 @@ write_state(int it)
 }
 
 /**
- * @brief restore the forward state for reverse-walk step `it`, as required by param.SAVE_STATE
+ * @brief restore the forward state for reverse-walk step `it`, as required by param_->SAVE_STATE
  *
- * SUBSAMPLE restores the field at the saved samples and does nothing in between, see
- * SolverConfig::state_weight(). BACKWARD loads the abs inner row of the state this step
+ * SUBSAMPLE restores the field at the saved samples, forward steps f with
+ * (f + 1) % NT_SAMP == 0, and does nothing in between. BACKWARD loads the abs inner row of the state this step
  * arrives at, f-1: the row of f = nt-1 is the final slice over again, and before the
  * first step the field is at rest, so that state has no row.
  */
 void ElasticSolver::
 read_state(int it)
 {
-    const int f = param.forward_step(it);
-    switch(param.SAVE_STATE) {
+    const int f = param_->nt - 1 - it;
+    switch(param_->SAVE_STATE) {
         case CheckpointOption::SUBSAMPLE:
-            if(param.is_subsample_step(f)) {
+            if((f + 1) % param_->NT_SAMP == 0) {
                 wfio_ptr->read();
                 detail::deep_copy(View(displ.data_handle(), displ.size()), wfio_ptr->buffer());
 
@@ -231,6 +238,114 @@ load_ckpt_row(int irow)
     const size_t n = displ.size();
     detail::deep_copy(View(displ.data_handle(), n), View(buf_ckpt.data_handle() + irow * n, n));
     this -> compute_strain();
+}
+
+/**
+ * @brief dump this solver's state after this job's last step, global step it_begin + nt - 1
+ *
+ * To OUTPUT_FILES/RESTART/elastic_it<step>.h5, the step padded to
+ * IO::FORMATTED_SNAPSHOT_BASE digits, with root attributes
+ * it, dt (physical), nprocs and time_scheme. The blocks are staged through one host
+ * vector, so device arrays take the same path, and written as one dataset `state`,
+ * every rank's slab after the one before, plus `len`, each rank's total: the block
+ * list differs between ranks (an empty array is left out of it). Collective.
+ */
+void ElasticSolver::
+write_restart() const
+{
+    const SolverConfig &param = *param_;
+    const int it = param.it_begin + param.nt - 1;
+    const std::string filename = IO::RESTART_DIR + fmt::format("elastic_it{:0{}d}.h5", it, IO::FORMATTED_SNAPSHOT_BASE);
+
+    const auto blocks = this -> checkpoint_blocks();
+    size_t n = 0;
+    for(const auto &b : blocks) n += b.second;
+    std::vector<Real> host(n);
+    size_t offset = 0;
+    for(const auto &[ptr, len] : blocks) {
+        detail::deep_copy(View(host.data() + offset, len), View<const Real,1>(ptr, len));
+        offset += len;
+    }
+
+    if(mpi::rank() == 0) {
+        IO::sys_mkdir(IO::OUTPUT_DIR);
+        IO::sys_mkdir(IO::RESTART_DIR);
+        fmt::print("\nwriting long-time checkpoint {}\n", filename);
+    }
+    mpi::barrier_all();
+
+    const int nprocs = mpi::size();
+    const int64_t n64 = static_cast<int64_t>(n);
+    HDF5File fs(filename, "w");
+    fs.put_attr("it", &it, 1);
+    fs.put_attr("dt", &param.dt, 1);
+    fs.put_attr("nprocs", &nprocs, 1);
+    fs.put_attr("time_scheme", param.time_scheme_name());
+    fs.put_var("len", &n64, {1});
+    fs.put_var("state", host.data(), {static_cast<int>(n)});
+    fs.close();
+}
+
+/**
+ * @brief load what write_restart() of the previous job dumped, global step it_begin - 1
+ *
+ * Aborts if the file is missing, its header differs from this run (step, dt, number
+ * of ranks, time scheme) or this rank's stored total differs from its block list.
+ */
+void ElasticSolver::
+read_restart()
+{
+    const SolverConfig &param = *param_;
+    const int it = param.it_begin - 1;
+    const std::string filename = IO::RESTART_DIR + fmt::format("elastic_it{:0{}d}.h5", it, IO::FORMATTED_SNAPSHOT_BASE);
+    const int nprocs = mpi::size();
+    const std::string scheme = param.time_scheme_name();
+
+    if(!std::filesystem::exists(filename)) {
+        mpi::abort(fmt::format("simulation.it_begin = {} starts from {}, which does not "
+                               "exist; run the job before it with "
+                               "simulation.longtime_checkpointing = true\n",
+                               param.it_begin, filename));
+    }
+
+    HDF5File fs(filename, "r");
+    int it_file = -1, nprocs_file = -1;
+    Real dt_file = 0;
+    std::string scheme_file;
+    fs.get_attr("it", &it_file, 1);
+    fs.get_attr("dt", &dt_file, 1);
+    fs.get_attr("nprocs", &nprocs_file, 1);
+    fs.get_attr("time_scheme", scheme_file);
+    if(it_file != it || dt_file != param.dt || nprocs_file != nprocs || scheme_file != scheme) {
+        mpi::abort(fmt::format("{} was written at step {} with dt = {}, {} ranks and time "
+                               "scheme {}; this job needs step {}, dt = {}, {} ranks, {}\n",
+                               filename, it_file, dt_file, nprocs_file, scheme_file,
+                               it, param.dt, nprocs, scheme));
+    }
+
+    const auto blocks = this -> checkpoint_blocks();
+    size_t n = 0;
+    for(const auto &b : blocks) n += b.second;
+
+    // this rank's stored total first, so a mismatch gets a message of its own rather
+    // than a misaligned read
+    int64_t stored = 0;
+    fs.get_var("len", &stored, {1});
+    if(stored != static_cast<int64_t>(n)) {
+        mpi::abort_rank(mpi::rank(),
+            fmt::format("{} holds {} values on this rank, this run has {}; check the "
+                        "partition, time scheme, attenuation and PML\n", filename, stored, n));
+    }
+    std::vector<Real> host(n);
+    fs.get_var("state", host.data(), {static_cast<int>(n)});
+    fs.close();
+
+    size_t offset = 0;
+    for(const auto &[ptr, len] : blocks) {
+        detail::deep_copy(View(ptr, len), View<const Real,1>(host.data() + offset, len));
+        offset += len;
+    }
+    if(mpi::rank() == 0) fmt::print("\nstarting from long-time checkpoint {}\n", filename);
 }
 
 } // WaveSem3D

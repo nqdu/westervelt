@@ -23,6 +23,12 @@ public:
     // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
     char SIMU_TYPE = 'F';
 
+    // configs, owned by the caller and shared by every solver of the run
+    const SolverConfig *param_ = nullptr;
+
+    // dimensionless time step and source time origin, taken from the sub-solvers
+    Real dt_ = 0, t0_ = 0;
+
     // fluid and solid solvers
     std::unique_ptr<AcousticSolver> acsol;
     std::unique_ptr<ElasticSolver> elsol;
@@ -80,6 +86,7 @@ public:
     void setup_sources_receivers(const SeisOBS &system) {
         acsol->setup_sources_receivers(system);
         elsol->setup_sources_receivers(system);
+        t0_ = elsol->t0_;
     }
 
     void initialize();
@@ -91,18 +98,22 @@ public:
     void write_snapshot(int it);
     void sync_snapshot();
     void write_seismograms(int it) const;
-    void read_adj_source();
 
     // compute seismograms on stations
     void compute_seismograms(int it);
 
     void forward_simulation(); // forward simulation
+
+    // long-time checkpointing of a split run: one file holding the fluid's, the solid's
+    // and this solver's own checkpoint blocks, see AcousticSolver::write_restart()
+    void write_restart() const;
+    void read_restart();
     void iterate_time(int it,bool interp_seismograms = false); // iterate for one time step
 
 private:
     void setup_coupling_pml(); // setup PML variables for ASI
     void rk_update(int istage,Real dt); // advance the coupling memory variables one LDDRK stage
-    void advance_step(Real dt, Real t); // one coupled step, with nothing recorded or saved
+    void advance_step(int it); // coupled step it, with nothing recorded or saved
     void reconstruct_step_(int it);     // SIMU_TYPE 'C' without any stepping back
 
     // CKPOINTING: the interface memory variables are this solver's own state, so

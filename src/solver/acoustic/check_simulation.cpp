@@ -24,7 +24,7 @@ check_stability() const
     Real maxnorm_global;
     mpi::allreduce(&maxnorm, &maxnorm_global, 1, MPI_MAX);
 
-    const Real scale_pressure = param.SCALE_FORCE * mesh_->SCALE_LENGTH;
+    const Real scale_pressure = param_->SCALE_FORCE * mesh_->SCALE_LENGTH;
     return maxnorm_global * scale_pressure;
 }
 

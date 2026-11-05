@@ -210,3 +210,42 @@ TEST(WavefieldIO, CollatedForwardRoundTripPartialTail)
 
     remove_rank_file(fname);
 }
+
+// a job of a split run reads its own window of a longer collated file: rows
+// row_offset .. row_offset + nt_win - 1, in either order, with a short last block
+TEST(WavefieldIO, CollatedWindowAtRowOffset)
+{
+    constexpr int n = 8;
+    constexpr int nt_file = 40;
+    constexpr int nt_dump = 3;
+    constexpr int row_offset = 13;
+    constexpr int nt_win = 17;
+
+    std::string fname = unique_path("window");
+    remove_rank_file(fname);
+
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt_file, nt_dump, 'w', 0);
+        for(int it = 0; it < nt_file; it++) {
+            fill_buf_collated(wf, static_cast<Real>(it));
+            wf.write();
+        }
+        wf.close();
+    }
+
+    const double row_dot = n * (n - 1) / 2.0;
+    for(char order : {'F', 'B'}) {
+        WavefieldIO wf;
+        wf.open(n, fname, nt_win, nt_dump, 'r', 0, order, row_offset);
+        for(int k = 0; k < nt_win; k++) {
+            wf.read();
+            const int row = (order == 'F') ? row_offset + k : row_offset + nt_win - 1 - k;
+            EXPECT_DOUBLE_EQ(dot_buf_collated(wf), row * row_dot)
+                << "order " << order << ", read " << k;
+        }
+        wf.close();
+    }
+
+    remove_rank_file(fname);
+}

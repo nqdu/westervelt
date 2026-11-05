@@ -27,7 +27,7 @@ check_stability() const
     maxnorm = maxnorm_global;
 
     // times the scaling factor
-    Real SCALE_DISPL = param.SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH,2) / (SCALE_MODULUS);
+    Real SCALE_DISPL = param_->SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH,2) / (SCALE_MODULUS);
     maxnorm *= SCALE_DISPL;
 
     return maxnorm;

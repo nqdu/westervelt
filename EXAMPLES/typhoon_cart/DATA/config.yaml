@@ -64,6 +64,7 @@ source:
   filename: "source.in"     # zero point sources: the boundary drives everything
   use_external_stf: false
   stf_file: "stf.h5"
+  nt_chunk: 0           # source time functions (and adjoint sources) kept on the device in chunks of this many steps; 0 = the whole job
 
 receivers:
   format: "ascii"

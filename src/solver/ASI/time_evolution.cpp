@@ -11,11 +11,12 @@ namespace WaveSem3D
 /**
  * @brief advance the coupling memory variables xi/zeta by one LDDRK stage
  *
- * The counterpart of AcousticSolver/ElasticSolver::rk_update(istage,1,dt) for the
- * interface unknowns. There is no phase-0 half: the coupling kernels assign their
- * rhs slots outright (one face maps to one iface1, so nothing accumulates), and
- * xi/zeta carry no boundary data, so nothing has to be zeroed or re-imposed here.
- * Must be called after both coupling kernels have written y_rhs for this stage.
+ * The counterpart of AcousticSolver/ElasticSolver::rk_update(istage,0,dt) for the
+ * interface unknowns: it takes them to the next stage node with the rhs the coupling
+ * kernels wrote at the previous evaluation. There is no phase-1 half: the coupling
+ * kernels assign their rhs slots outright (one face maps to one iface1, so nothing
+ * accumulates), and xi/zeta carry no boundary data, so nothing has to be zeroed or
+ * re-imposed here.
  *
  * @param istage current LDDRK stage index
  * @param dt time step (negative for backward/adjoint stepping)
@@ -59,7 +60,7 @@ std::vector<std::pair<Real*,size_t>> ASISolver::checkpoint_blocks_() const
 
 void ASISolver::open_checkpoint_()
 {
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     if(param.SAVE_STATE != CheckpointOption::CKPOINTING) return;
 
     size_t item = 0;
@@ -67,7 +68,9 @@ void ASISolver::open_checkpoint_()
 
     const std::string file = param.FWD_TMP_DIR + "forward_asi.bin";
     wfio_ptr = std::make_unique<WavefieldIO>();
-    wfio_ptr->open((int64_t)item, file.data(), param.ckpt_file_nstep(), param.NT_SAMP,
+    // WavefieldIO keeps floor(nstep/NT_SAMP) records and a short last segment still needs one
+    const int nstep_ckpt = (param.nt + param.NT_SAMP - 1) / param.NT_SAMP * param.NT_SAMP;
+    wfio_ptr->open((int64_t)item, file.data(), nstep_ckpt, param.NT_SAMP,
                    (SIMU_TYPE == 'F') ? 'w' : 'r',
                    1,   // decimated
                    'B');
@@ -108,7 +111,7 @@ void ASISolver::read_checkpoint_()
 void ASISolver::iterate_time(int it,bool interp_seismograms)
 {
     // some parameters
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
 
     if(SIMU_TYPE == 'C' && !backward) {
@@ -116,10 +119,7 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         return;
     }
 
-    Real dt = param.dt, t = param.t0 + it * dt;
     if(backward) {
-        t = param.t0 + (param.forward_step(it) - 1) * dt;
-        dt = -dt;
         acsol -> read_state(it);
         elsol -> read_state(it);
     }
@@ -132,7 +132,7 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
         this -> write_checkpoint_();
     }
 
-    this -> advance_step(dt, t);
+    this -> advance_step(it);
 
     // update seismograms
     if(interp_seismograms && SIMU_TYPE == 'F') {
@@ -153,39 +153,59 @@ void ASISolver::iterate_time(int it,bool interp_seismograms)
  */
 void ASISolver::reconstruct_step_(int it)
 {
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
         acsol -> read_state(it);
         elsol -> read_state(it);
         return;
     }
 
-    const int f = param.forward_step(it);
-    if(param.ckpt_enters_segment(f)) {
+    // reverse-walk step it stands for forward step f. Segment k runs forward steps
+    // k*NT_SAMP .. min((k+1)*NT_SAMP,nt)-1 from the state saved before its first step,
+    // so it is replayed on reaching its last step, and f is row f % NT_SAMP of it
+    const int f = param.nt - 1 - it;
+    if(f == param.nt - 1 || (f + 1) % param.NT_SAMP == 0) {
         acsol -> read_checkpoint();
         elsol -> read_checkpoint();
         this -> read_checkpoint_();
-        for(int s = param.ckpt_segment_first(f); s <= f; ++s) {
-            this -> advance_step(param.dt, param.t0 + s * param.dt);
-            acsol -> store_ckpt_row(param.ckpt_row(s));
-            elsol -> store_ckpt_row(param.ckpt_row(s));
+        // segment 0 starts at window 0, which later segments have replaced
+        if(f < param.NT_SAMP) {
+            acsol -> stf_window(0);
+            elsol -> stf_window(0);
+        }
+        for(int s = f / param.NT_SAMP * param.NT_SAMP; s <= f; ++s) {
+            this -> advance_step(s);
+            acsol -> store_ckpt_row(s % param.NT_SAMP);
+            elsol -> store_ckpt_row(s % param.NT_SAMP);
         }
     }
-    acsol -> load_ckpt_row(param.ckpt_row(f));
-    elsol -> load_ckpt_row(param.ckpt_row(f));
+    acsol -> load_ckpt_row(f % param.NT_SAMP);
+    elsol -> load_ckpt_row(f % param.NT_SAMP);
 }
 
 /**
  * @brief advance one coupled fluid-solid step, with either Newmark or LDDRK
  *
  * Both sub-solvers and the interface memory variables march on the same scheme
- * and, under LDDRK, on the same stage nodes: each stage evaluates the whole
- * coupled right hand side (fluid forces, el2ac flux, solid forces, ac2el
- * traction) before any of the three state vectors is advanced.
+ * and, under LDDRK, on the same stage nodes: each stage advances all three state
+ * vectors with the previous evaluation's rhs, then evaluates the whole coupled
+ * right hand side (fluid forces, el2ac flux, solid forces, ac2el traction) at the
+ * node they reached.
  */
-void ASISolver::advance_step(Real dt, Real t)
+void ASISolver::advance_step(int it)
 {
-    const auto &param = acsol->param;
+    // step it: forward at sample it_begin + it; a backward walk steps forward state
+    // f = nt-1-it back to f-1 with -dt, so its forces are at sample f-1
+    const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
+    const Real dt = backward ? -dt_ : dt_;
+    const Real t = t0_ + (param_->it_begin + (backward ? param_->nt - 2 - it : it)) * dt_;
+
+    // the source windows of the next NT_STF steps; the first is loaded by initialize()
+    if(it % param_->NT_STF == 0 && it >= param_->NT_STF) {
+        acsol -> stf_window(it);
+        elsol -> stf_window(it);
+    }
+    const SolverConfig &param = *param_;
 
     // get coupling surfaces
     auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
@@ -206,17 +226,21 @@ void ASISolver::advance_step(Real dt, Real t)
     const Real t_rk = t - dt;
 
     for(int istage = 0; istage < nstages; istage ++) {
-        // newmark takes the whole step at t; rk evaluates stage istage at its own node
-        Real t_stage = is_rk ? t_rk + rk_ptr->gamma[istage] * dt : t;
-
-        // newmark reads its row here, rk at the end of rk_update()
-        if(!is_rk) {
-            acsol->bc_ptr->read();
-            elsol->bc_ptr->read();
+        // newmark takes the whole step at t; rk evaluates the forces at the node its
+        // stage reaches, gamma[istage+1] (gamma[nstages] = 1, the end of the step)
+        Real t_stage = t;
+        if(is_rk && istage + 1 < nstages) {
+            t_stage = t_rk + rk_ptr->gamma[istage + 1] * dt;
         }
 
-        // newmark: first phase advances chi/displ. rk: clear the accumulated rhs slots
+        // the boundary rows of this stage: newmark's step at t, rk's node t_stage
+        acsol->bc_ptr->read();
+        elsol->bc_ptr->read();
+
+        // newmark: first phase advances chi/displ. rk: advance all three state
+        // vectors to t_stage, impose the boundary rows and clear the force slots
         if(is_rk) {
+            this -> rk_update(istage,dt);
             acsol->rk_update(istage,0,dt);
             elsol->rk_update(istage,0,dt);
         }
@@ -295,10 +319,8 @@ void ASISolver::advance_step(Real dt, Real t)
         // apply inverse mass matrix for solid
         elsol->invert_mass_matrix();
 
-        // newmark: second phase advances dchi/veloc. rk: advance all three state
-        // vectors, the interface one first while displ/ddchi still hold the stage values
+        // newmark: second phase advances dchi/veloc. rk: complete both rhs at t_stage
         if(is_rk) {
-            this -> rk_update(istage,dt);
             acsol->rk_update(istage,1,dt);
             elsol->rk_update(istage,1,dt);
         }
@@ -317,10 +339,16 @@ void ASISolver::advance_step(Real dt, Real t)
 
 void ASISolver::forward_simulation()
 {
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     const int nt = param.nt;
     const int myrank = mpi::rank();
     auto start = std::chrono::steady_clock::now();
+
+    // a job of a split run (simulation.it_begin > 0) continues from the state the
+    // job before it dumped
+    if(SIMU_TYPE == 'F' && param_->it_begin > 0) {
+        this -> read_restart();
+    }
 
     for(int it = 0; it < nt; ++it) {
         this -> iterate_time(it, true);
@@ -352,6 +380,11 @@ void ASISolver::forward_simulation()
                 fmt::print("max norm pressure = {}\n", maxnorm_p);
             }
         }
+    }
+
+    // dump the final state for the next job of a split run
+    if(SIMU_TYPE == 'F' && param_->LONGTIME_CKPT) {
+        this -> write_restart();
     }
 }
 

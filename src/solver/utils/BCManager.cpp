@@ -94,16 +94,17 @@ collect_bc_names_(const std::string &base) const
 /**
  * @brief Initialize the boundary condition manager
  * @param mesh          Mesh object
+ * @param param         run config: nt, it_begin (the global step of the first row read),
+ *                      and SAVE_STATE (a subsampled forward field needs no bc to rebuild it)
  * @param physics_id    Physics id for this boundary condition
  * @param simu_type_in  Simulation type, 'F' for forward, 'C' for reconstruction and 'A' for adjoint
- * @param save_fwd_in   Whether the forward wavefield was saved as a whole, so no bc is needed to rebuild it
  * @param ncomp_in      Number of components for this boundary condition, e.g., 3 for 3D vector field
  * @param enable_phys   Material types this solver spans, nullptr for those of the mesh
  * @param nstages_in    read() calls per time step, rk_ptr->nstages under RK and 1 otherwise
  */
 void BCManager::
-initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in,
-           const uint8_t *enable_phys, int nstages_in)
+initialize(const Mesh &mesh,const SolverConfig &param_in,int physics_id,char simu_type_in,
+           int ncomp_in,const uint8_t *enable_phys, int nstages_in)
 {
     // load module 
     using namespace constants;
@@ -111,7 +112,6 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     // save a copy of input mesh pointer
     mesh_ = &mesh;
     simu_type_ = simu_type_in;
-    save_fwd_ = save_fwd_in;
     ncomp_ = ncomp_in;
     nstages_ = nstages_in;
     nread_ = 0;
@@ -126,9 +126,10 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
     // check gpu mode
     gpu_mode_ = gpu::GPU_MODE;
 
-    // read nt/nt_dump from config.yaml
+    // this job's steps, and the I/O block length and disabled surfaces from config.yaml
+    nt_ = param_in.nt;
+    it_begin_ = param_in.it_begin;
     YAML::Node param =  YAML::LoadFile(IO::CONFIG_PAR_FILE);
-    nt_ = param["simulation"]["nstep"].as<int>();
     const auto &bc_node = param["simulation"]["boundary_conditions"];
     nt_dump_ = bc_node["nt_dump"].as<int>();
 
@@ -158,7 +159,9 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         need_open_file = true; // we always need to open the file for forward simulation, as we need to read the boundary condition fields
     } 
     else if (simu_type_ == 'C') {
-        if(!save_fwd_) {
+        // the forward wavefield was saved as a whole, so no bc is needed to rebuild it
+        const bool save_fwd = param_in.SAVE_STATE == CheckpointOption::SUBSAMPLE;
+        if(!save_fwd) {
             need_open_file = true; // we need to open the file for reconstruction if we don't save the forward wavefield, as we need to read the boundary condition fields
         }
         else {
@@ -179,23 +182,27 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         mpi::allreduce(&nelemnts, &nelemnts_all, 1, MPI_SUM);
         if(nelemnts_all == 0) return;
 
-        // WavefieldIO gives every rank a private file holding exactly one record
-        // per stage, see read() (nt_dump only sets how many steps it buffers per
-        // transfer, it does not pad the file). A rank owning no face of this surface
-        // has no file at all.
+        // WavefieldIO gives every rank a private file holding one record per stage,
+        // see read() (nt_dump only sets how many steps it buffers per transfer, it
+        // does not pad the file). The file may cover a longer run than this job: the
+        // job reads its own rows it_begin*nstages .. (it_begin + nt)*nstages - 1. A
+        // rank owning no face of this surface has no file at all.
         if(nelemnts > 0) {
             const std::string rank_file = filename + ".rank." + mpi::rankstr();
-            const size_t expected_size = static_cast<size_t>(nelemnts) * sizeof(Real) *
-                                         static_cast<size_t>(nt_) * static_cast<size_t>(nstages_);
+            const size_t record_size = static_cast<size_t>(nelemnts) * sizeof(Real);
+            const size_t nrecords_needed = static_cast<size_t>(it_begin_ + nt_) *
+                                           static_cast<size_t>(nstages_);
             if(!std::filesystem::exists(rank_file)) {
                 mpi::abort_rank(mpi::rank(),
                     fmt::format("Error: BC file {} does not exist!", rank_file));
             }
             size_t actual_size = std::filesystem::file_size(rank_file);
-            if (actual_size != expected_size) {
+            if (actual_size % record_size != 0 || actual_size / record_size < nrecords_needed) {
                 mpi::abort_rank(mpi::rank(),
-                    fmt::format("Error: BC file {} size mismatch! Expected: {}, Actual: {}",
-                                rank_file, expected_size, actual_size));
+                    fmt::format("Error: BC file {} holds {} bytes, {} records of {} bytes; "
+                                "this job needs at least {} records ((it_begin + nstep) * nstages)!",
+                                rank_file, actual_size, actual_size / record_size,
+                                record_size, nrecords_needed));
             }
         }
 
@@ -203,7 +210,8 @@ initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,i
         // (every stage saved); a forward run replays them in time order, a
         // backward run consumes them back to front.
         char order = (simu_type_ == 'F') ? 'F' : 'B';
-        io_ptr->open(nelemnts, filename, nt_ * nstages_, nt_dump_ * nstages_, 'r', 0, order);
+        io_ptr->open(nelemnts, filename, nt_ * nstages_, nt_dump_ * nstages_, 'r', 0, order,
+                     static_cast<int64_t>(it_begin_) * nstages_);
     };
 
     // initialize boundary conditions. every surface named "<kind>" or "<kind>_*" is
@@ -551,13 +559,17 @@ bool BCManager::next_row_(BoundaryBCBase &bc)
  *     t0 + (it-1)*dt + gamma[istage+1]*dt,   gamma[nstages] = 1
  *
  * Newmark (nstages = 1, row `it` at t0 + it*dt) is the plain case. Under RK the
- * rows start just after t0 - dt and end at t0 + (nt-1)*dt, with an implicit
- * all-zero row at t0 - dt, where every boundary field has to vanish.
+ * rows start just after t0 - dt and end at t0 + (nt-1)*dt. A run starts from rest
+ * at t0 - dt, so every boundary field has to vanish there and has no row.
  *
- * Under RK this runs right after the stage's update, so the row is at the time the
- * state has just reached: rk_update() imposes its u and v at once, and the next stage's
- * forces use its a, traction and discontinuity fields. All boundary fields start at
- * zero, which is what the first forces of the run see.
+ * Both schemes call this at the top of each stage, before its update: the stage
+ * moves the state to the time of the row, rk_update() / newmark_update() impose its
+ * u and v there, and the forces that follow use its a, traction and discontinuity
+ * fields.
+ *
+ * A job of a split run (simulation.it_begin > 0) starts at row it_begin*nstages of the
+ * same files. Nothing is carried over: the first stage reads its own row, and under
+ * RK the loads of the previous evaluation are inside the restored y_rhs.
  */
 void BCManager::read()
 {

@@ -6,6 +6,7 @@
 #include "constants.hpp"
 
 #include <cmath>
+#include <fmt/format.h>
 #include <string>
 #include <vector>
 
@@ -16,7 +17,7 @@ namespace WaveSem3D {
  */
 bool TASISolver::strain_requested_() const
 {
-    for(const auto &name : elsol->param.SNAPSHOT_FIELDS) {
+    for(const auto &name : param_->SNAPSHOT_FIELDS) {
         if(name.find("strain") != std::string::npos) return true;
     }
     return false;
@@ -62,7 +63,7 @@ void TASISolver::write_snapshot(int it)
 {
     using constants::NGLLEM;
 
-    const auto &param = elsol->param;
+    const SolverConfig &param = *param_;
     if(!param.SAVE_SNAPSHOT) {
         return;
     }
@@ -77,8 +78,7 @@ void TASISolver::write_snapshot(int it)
         if(acsol) acsol->assemble_global_field(field_name, buffer.data_handle());
     };
 
-    int num = static_cast<int>(std::pow(10, 6)) + it;
-    std::string app = std::to_string(num).erase(0, 1);
+    const std::string app = fmt::format("{:0{}d}", it, IO::FORMATTED_SNAPSHOT_BASE);
     const std::string basename = IO::OUTPUT_DIR + "/snap_it" + app;
 
     if(param.SAVE_SNAP_AS_VTK) {
@@ -125,22 +125,16 @@ void TASISolver::write_seismograms(int it) const
     if(acsol) acsol->write_seismograms(it);
 }
 
-void TASISolver::read_adj_source()
-{
-    elsol->read_adj_source();
-    if(acsol) acsol->read_adj_source();
-}
-
 void TASISolver::compute_seismograms(int it)
 {
-    if(elsol->param.SAVE_SEISMO_STRAIN) elsol->compute_strain();
+    if(param_->SAVE_SEISMO_STRAIN) elsol->compute_strain();
     elsol->compute_seismograms(it);
     htsol->compute_seismograms(it);
     if(acsol) {
         // same reason as in sync_snapshot(): the fluid displacement channel
         // reads acsol->displ, which the monolithic step does not fill. Only
         // when it is actually being recorded -- this runs every step.
-        if(elsol->param.SAVE_SEISMO_DISPL) acsol->compute_displ();
+        if(param_->SAVE_SEISMO_DISPL) acsol->compute_displ();
         acsol->compute_seismograms(it);
     }
 }

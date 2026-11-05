@@ -23,6 +23,8 @@ void GASISolver::build(
 
     elsol = std::make_unique<ElasticSolver>();
     elsol->build(mesh_, mat_db_, param_in);
+    param_ = &param_in;
+    dt_ = elsol->dt_;
 
     gravsol = std::make_unique<GravitySolver>();
     gravsol->build(mesh_, mat_db_, param_in);

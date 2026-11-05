@@ -169,9 +169,9 @@ void report(Field &f, const char *mode)
 
 // drive a solver through nt steps and record or compare after each of them
 template<class Solver>
-void run(Solver &solver, const wsem::SolverConfig &param, char simu, bool last_only, bool trace,
-         std::vector<Field> &fields)
+void run(Solver &solver, char simu, bool last_only, bool trace, std::vector<Field> &fields)
 {
+    const wsem::SolverConfig &param = *solver.param_;
     for(auto &f : fields) open_record(f, simu);
 
     const char *mode = "none";
@@ -191,12 +191,14 @@ void run(Solver &solver, const wsem::SolverConfig &param, char simu, bool last_o
             continue;
         }
 
-        const int fstep = param.forward_step(it);
+        const int fstep = param.nt - 1 - it;
         if(param.SAVE_STATE == wsem::CheckpointOption::BACKWARD) {
             // a backward step arrives at the state before forward step f
             for(auto &f : fields) compare(f, fstep - 1, trace);
         }
-        else if(param.state_weight(it) != 0) {
+        else if(param.SAVE_STATE != wsem::CheckpointOption::SUBSAMPLE ||
+                (fstep + 1) % param.NT_SAMP == 0) {
+            // the step restores the forward field: every step, or a SUBSAMPLE sample
             for(auto &f : fields) compare(f, fstep, trace);
         }
     }
@@ -253,7 +255,7 @@ int main(int argc, char **argv)
             solver.check_simu_parameters();
             std::vector<Field> fields;
             fields.push_back(elastic_field(mesh, solver));
-            run(solver, solver.param, simu, last_only, trace, fields);
+            run(solver, simu, last_only, trace, fields);
             solver.finalize();
         }
         else if(kind == "ac") {
@@ -265,7 +267,7 @@ int main(int argc, char **argv)
             solver.check_simu_parameters();
             std::vector<Field> fields;
             fields.push_back(acoustic_field(mesh, solver));
-            run(solver, solver.param, simu, last_only, trace, fields);
+            run(solver, simu, last_only, trace, fields);
             solver.finalize();
         }
         else {
@@ -278,7 +280,7 @@ int main(int argc, char **argv)
             std::vector<Field> fields;
             fields.push_back(acoustic_field(mesh, *solver.acsol));
             fields.push_back(elastic_field(mesh, *solver.elsol));
-            run(solver, solver.acsol->param, simu, last_only, trace, fields);
+            run(solver, simu, last_only, trace, fields);
             solver.finalize();
         }
     }

@@ -86,7 +86,7 @@ public:
 
     // variables for heat equation
     int nelmnts,ndof; // no. of elements and dof in this slice, copy from mesh.nelmnts and mesh.ndof
-    Real dt; // time step size for heat equation, set by user
+    Real dt_; // time step size for heat equation, param_->dt
     int nstep; // number of time steps for heat equation, set by user
 
     // masks for each physics type, shape(MaterialType::SIZE)
@@ -96,7 +96,7 @@ public:
     View<Real,1> theta; // perturbation of temperature field (theta = T - T0) shape(ndof)
 
     int nevts = 0; // number of local heat sources
-    Real t0 = 0; // source time-function reference time
+    Real t0_ = 0; // source time-function reference time
     View<int,1> evts_elemnts; // whole-mesh element id for each source, shape(nevts)
     View<Real,3> evts_terms; // source spatial weights, shape(nevts,1,NGLLEM)
     View<Real,3> stf_func; // source time functions, shape(nevts,1,nstep)
@@ -111,13 +111,12 @@ public:
 public:
     HeatSolver(const Mesh &mesh, const MaterialDatabase &db);
 
-    // solver configuration, read from config.yaml [simulation]. dt/nstep above
-    // are copies of param.dt/param.nt, kept because the kernels take them
-    // directly.
+    // solver configuration, owned by the caller. dt_/nstep above are copies of
+    // param_->dt/param_->nt, kept because the kernels take them directly.
     // simulation type, 'F' forward, 'A' adjoint ('C' is not supported here); set before initialize()
     char SIMU_TYPE = 'F';
 
-    SolverConfig param;
+    const SolverConfig *param_ = nullptr;
 
     // configs
     void build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,

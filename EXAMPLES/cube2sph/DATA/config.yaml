@@ -60,6 +60,7 @@ source:
   filename: "source.in"
   use_external_stf: false   # Legacy: EXTERNAL_STF
   stf_file: "stf.h5"    # Legacy: STF_FILENAME
+  nt_chunk: 0           # source time functions (and adjoint sources) kept on the device in chunks of this many steps; 0 = the whole job
 
 receivers:
   format: "ascii"    # Options: "h5" (1), "ascii" (2)

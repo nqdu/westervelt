@@ -702,7 +702,7 @@ int main(int argc, char** argv) {
 // That combination is nearly the whole of what xtasi --gpu_mode does per step,
 // and it is the part that was never executed on a device: the only pieces left
 // out are TASISolver's own RHS assembly and the real diagonal blocks (those are
-// covered by integration_tasi_blocks' TASIBlocksGpu case).
+// covered by integration_tasi_blocks' TASIBlocksDevice case).
 namespace {
 
 struct GpuModeGuard {
@@ -738,9 +738,9 @@ struct DiagOpGpu : SpMatOpBase {
 
 } // namespace
 
-TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
+TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
 {
-    if(gpu::device_count() == 0) GTEST_SKIP() << "no CUDA-capable device available";
+    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
     libgll::initialize();
 
     const int64_t n = (int64_t)NGLLEM * NDIM + NGLLEM + NGLLEM;

@@ -310,11 +310,15 @@ void TASISolver::assemble_rhs_(Real t)
  */
 void TASISolver::iterate_time(int it, bool interp_seismograms)
 {
-    const auto &param = elsol->param;
-    const Real dt = param.dt;
-    const Real t = param.t0 + it * dt;
+    const Real dt = dt_;
+    const Real t = t0_ + it * dt;
 
-    // time-dependent boundary data for this step
+    // the source windows of the next NT_STF steps (the first is loaded by
+    // initialize()), and the time-dependent boundary data of this step
+    if(it % param_->NT_STF == 0 && it >= param_->NT_STF) {
+        elsol->stf_window(it);
+        if(acsol) acsol->stf_window(it);
+    }
     elsol->bc_ptr->read();
     if(acsol) acsol->bc_ptr->read();
     if(htsol->bc()) htsol->bc()->read();
@@ -373,7 +377,7 @@ void TASISolver::iterate_time(int it, bool interp_seismograms)
 
 void TASISolver::forward_simulation()
 {
-    const auto &param = elsol->param;
+    const SolverConfig &param = *param_;
     const int nt = param.nt;
     const int myrank = mpi::rank();
     auto start = std::chrono::steady_clock::now();

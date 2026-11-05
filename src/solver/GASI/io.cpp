@@ -1,7 +1,11 @@
 #include "solver/GASI/GASI.hpp"
 #include "share/io/IO.hpp"
+#include "share/io/hdf5io.hpp"
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
+
+#include <fmt/format.h>
+#include <filesystem>
 
 namespace WaveSem3D
 {
@@ -33,12 +37,6 @@ void GASISolver::compute_seismograms(int it)
     elsol->compute_seismograms(it);
 }
 
-void GASISolver::read_adj_source()
-{
-    acsol->read_adj_source();
-    elsol->read_adj_source();
-}
-
 /**
  * @brief open the checkpoint for the auxiliary fluid field w
  *
@@ -54,7 +52,7 @@ void GASISolver::read_adj_source()
  */
 void GASISolver::open_state_()
 {
-    const SolverConfig &param = acsol->param;
+    const SolverConfig &param = *param_;
 
     if(!gravsol->enabled() || param.SAVE_STATE == CheckpointOption::NONE) {
         return;
@@ -90,7 +88,9 @@ void GASISolver::open_state_()
 
     const std::string file = param.FWD_TMP_DIR + "forward_gasi_w.bin";
     w_wfio_ = std::make_unique<WavefieldIO>();
-    w_wfio_->open(item, file.data(), ckpt ? param.ckpt_file_nstep() : param.nt, param.NT_SAMP, mode,
+    // WavefieldIO keeps floor(nstep/NT_SAMP) records and a short last segment still needs one
+    const int nstep_ckpt = (param.nt + param.NT_SAMP - 1) / param.NT_SAMP * param.NT_SAMP;
+    w_wfio_->open(item, file.data(), ckpt ? nstep_ckpt : param.nt, param.NT_SAMP, mode,
                   1,   // decimated: one record per NT_SAMP steps
                   order);
 }
@@ -116,8 +116,8 @@ std::vector<std::pair<Real*,size_t>> GASISolver::checkpoint_blocks_() const
  */
 void GASISolver::write_state(int it)
 {
-    if(w_wfio_ == nullptr || acsol->param.SAVE_STATE == CheckpointOption::CKPOINTING) return;
-    const SolverConfig &param = acsol->param;
+    if(w_wfio_ == nullptr || param_->SAVE_STATE == CheckpointOption::CKPOINTING) return;
+    const SolverConfig &param = *param_;
     if((it + 1) % param.NT_SAMP != 0) return;
 
     detail::deep_copy(w_wfio_->buffer(), View(w.data_handle(), w.size()));
@@ -129,9 +129,9 @@ void GASISolver::write_state(int it)
  */
 void GASISolver::read_state(int it)
 {
-    if(w_wfio_ == nullptr || acsol->param.SAVE_STATE == CheckpointOption::CKPOINTING) return;
-    const SolverConfig &param = acsol->param;
-    if(!param.is_subsample_step(param.forward_step(it))) return;
+    if(w_wfio_ == nullptr || param_->SAVE_STATE == CheckpointOption::CKPOINTING) return;
+    const SolverConfig &param = *param_;
+    if((param.nt - it) % param.NT_SAMP != 0) return;   // forward step nt-1-it is no sample
 
     w_wfio_->read();
     detail::deep_copy(View(w.data_handle(), w.size()), w_wfio_->buffer());
@@ -167,6 +167,126 @@ void GASISolver::read_checkpoint_()
         detail::deep_copy(View(ptr, len), View(buf + offset, len));
         offset += len;
     }
+}
+
+/**
+ * @brief dump the coupled state (fluid, solid and interface) after this job's last step, global step it_begin + nt - 1
+ *
+ * To OUTPUT_FILES/RESTART/gasi_it<step>.h5, the step padded to
+ * IO::FORMATTED_SNAPSHOT_BASE digits, with root attributes
+ * it, dt (physical), nprocs and time_scheme. The blocks are staged through one host
+ * vector, so device arrays take the same path, and written as one dataset `state`,
+ * every rank's slab after the one before, plus `len`, each rank's total: the block
+ * list differs between ranks (an empty array is left out of it). Collective.
+ */
+void GASISolver::
+write_restart() const
+{
+    const SolverConfig &param = *param_;
+    const int it = param.it_begin + param.nt - 1;
+    const std::string filename = IO::RESTART_DIR + fmt::format("gasi_it{:0{}d}.h5", it, IO::FORMATTED_SNAPSHOT_BASE);
+
+    const auto blocks = [this] {
+        // the fluid's, then the solid's, then the interface's own
+        auto list = acsol -> checkpoint_blocks();
+        for(const auto &b : elsol -> checkpoint_blocks()) list.push_back(b);
+        for(const auto &b : this -> checkpoint_blocks_()) list.push_back(b);
+        return list;
+    }();
+    size_t n = 0;
+    for(const auto &b : blocks) n += b.second;
+    std::vector<Real> host(n);
+    size_t offset = 0;
+    for(const auto &[ptr, len] : blocks) {
+        detail::deep_copy(View(host.data() + offset, len), View<const Real,1>(ptr, len));
+        offset += len;
+    }
+
+    if(mpi::rank() == 0) {
+        IO::sys_mkdir(IO::OUTPUT_DIR);
+        IO::sys_mkdir(IO::RESTART_DIR);
+        fmt::print("\nwriting long-time checkpoint {}\n", filename);
+    }
+    mpi::barrier_all();
+
+    const int nprocs = mpi::size();
+    const int64_t n64 = static_cast<int64_t>(n);
+    HDF5File fs(filename, "w");
+    fs.put_attr("it", &it, 1);
+    fs.put_attr("dt", &param.dt, 1);
+    fs.put_attr("nprocs", &nprocs, 1);
+    fs.put_attr("time_scheme", param.time_scheme_name());
+    fs.put_var("len", &n64, {1});
+    fs.put_var("state", host.data(), {static_cast<int>(n)});
+    fs.close();
+}
+
+/**
+ * @brief load what write_restart() of the previous job dumped, global step it_begin - 1
+ *
+ * Aborts if the file is missing, its header differs from this run (step, dt, number
+ * of ranks, time scheme) or this rank's stored total differs from its block list.
+ */
+void GASISolver::
+read_restart()
+{
+    const SolverConfig &param = *param_;
+    const int it = param.it_begin - 1;
+    const std::string filename = IO::RESTART_DIR + fmt::format("gasi_it{:0{}d}.h5", it, IO::FORMATTED_SNAPSHOT_BASE);
+    const int nprocs = mpi::size();
+    const std::string scheme = param.time_scheme_name();
+
+    if(!std::filesystem::exists(filename)) {
+        mpi::abort(fmt::format("simulation.it_begin = {} starts from {}, which does not "
+                               "exist; run the job before it with "
+                               "simulation.longtime_checkpointing = true\n",
+                               param.it_begin, filename));
+    }
+
+    HDF5File fs(filename, "r");
+    int it_file = -1, nprocs_file = -1;
+    Real dt_file = 0;
+    std::string scheme_file;
+    fs.get_attr("it", &it_file, 1);
+    fs.get_attr("dt", &dt_file, 1);
+    fs.get_attr("nprocs", &nprocs_file, 1);
+    fs.get_attr("time_scheme", scheme_file);
+    if(it_file != it || dt_file != param.dt || nprocs_file != nprocs || scheme_file != scheme) {
+        mpi::abort(fmt::format("{} was written at step {} with dt = {}, {} ranks and time "
+                               "scheme {}; this job needs step {}, dt = {}, {} ranks, {}\n",
+                               filename, it_file, dt_file, nprocs_file, scheme_file,
+                               it, param.dt, nprocs, scheme));
+    }
+
+    const auto blocks = [this] {
+        // the fluid's, then the solid's, then the interface's own
+        auto list = acsol -> checkpoint_blocks();
+        for(const auto &b : elsol -> checkpoint_blocks()) list.push_back(b);
+        for(const auto &b : this -> checkpoint_blocks_()) list.push_back(b);
+        return list;
+    }();
+    size_t n = 0;
+    for(const auto &b : blocks) n += b.second;
+
+    // this rank's stored total first, so a mismatch gets a message of its own rather
+    // than a misaligned read
+    int64_t stored = 0;
+    fs.get_var("len", &stored, {1});
+    if(stored != static_cast<int64_t>(n)) {
+        mpi::abort_rank(mpi::rank(),
+            fmt::format("{} holds {} values on this rank, this run has {}; check the "
+                        "partition, time scheme, attenuation and PML\n", filename, stored, n));
+    }
+    std::vector<Real> host(n);
+    fs.get_var("state", host.data(), {static_cast<int>(n)});
+    fs.close();
+
+    size_t offset = 0;
+    for(const auto &[ptr, len] : blocks) {
+        detail::deep_copy(View(ptr, len), View<const Real,1>(host.data() + offset, len));
+        offset += len;
+    }
+    if(mpi::rank() == 0) fmt::print("\nstarting from long-time checkpoint {}\n", filename);
 }
 
 } // namespace WaveSem3D

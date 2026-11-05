@@ -112,20 +112,20 @@ check_simu_parameters() const
         return;
     }
 
-    const Real diff_number = alpha_glob * dt / (dx_glob * dx_glob);
+    const Real diff_number = alpha_glob * dt_ / (dx_glob * dx_glob);
     // Crank-Nicolson and the monolithic TASI step are both unconditionally
     // stable; only forward Euler and RK have a diffusion limit to respect.
-    const bool explicit_scheme = (param.TIME_SCHEME == TimeSchemeOption::NEWMARK ||
-                                  param.TIME_SCHEME == TimeSchemeOption::RK);
+    const bool explicit_scheme = (param_->TIME_SCHEME == TimeSchemeOption::NEWMARK ||
+                                  param_->TIME_SCHEME == TimeSchemeOption::RK);
 
     if(myrank == 0) {
         fmt::print("\nHeat simulation parameters\n");
         fmt::print("  max diffusivity alpha = {:g}\n", alpha_glob);
         fmt::print("  min GLL spacing dx    = {:g}\n", dx_glob);
-        fmt::print("  dt                    = {:g}\n", dt);
+        fmt::print("  dt                    = {:g}\n", dt_);
         fmt::print("  diffusion number alpha*dt/dx^2 = {:g}\n", diff_number);
         fmt::print("  diffusion length sqrt(4*alpha*T) over the whole run = {:g}\n",
-                   std::sqrt(4 * alpha_glob * dt * nstep));
+                   std::sqrt(4 * alpha_glob * dt_ * nstep));
     }
 
     // 1/2 in 1D, 1/(2*NDIM) for the 3D explicit operator
@@ -183,19 +183,18 @@ write_snapshot(int it)
     View<Real,2> buffer(buffer_vec.data(), mesh_->nelmnts, NGLLEM);
     this->assemble_global_field("temperature", buffer.data_handle());
 
-    int num = std::pow(10,6) + it;
-    std::string app = std::to_string(num).erase(0,1);
+    const std::string app = fmt::format("{:0{}d}", it, IO::FORMATTED_SNAPSHOT_BASE);
     std::string basename = IO::OUTPUT_DIR + "/snap_" + IO::HEAT_SUFFIX + "_it" + app;
 
-    if(param.SAVE_SNAP_AS_VTK) {
+    if(param_->SAVE_SNAP_AS_VTK) {
         const std::string filename = basename + ".vtkhdf";
         VTKWriter vtkwriter(mesh_->nelmnts, mesh_->ndof,
                             mesh_->conn.data_handle(),
                             mesh_->globcoord.data_handle(),
                             mesh_->SCALE_LENGTH);
-        vtkwriter.write_header_volume(filename, param.SNAPSHOT_HIGH_RESOLUTION);
+        vtkwriter.write_header_volume(filename, param_->SNAPSHOT_HIGH_RESOLUTION);
         vtkwriter.write_data_volume(buffer.data_handle(), "temperature",
-                                    filename, param.SNAPSHOT_HIGH_RESOLUTION);
+                                    filename, param_->SNAPSHOT_HIGH_RESOLUTION);
     }
     else {
         const std::string filename = basename + ".h5";
@@ -264,8 +263,8 @@ write_seismograms() const
     HDF5File fs;
     fs.open(h5name,"w");
     fs.create_group("header");
-    fs.put_attr("header/delta", &dt, 1);
-    fs.put_attr("header/t0", &t0, 1);
+    fs.put_attr("header/delta", &dt_, 1);
+    fs.put_attr("header/t0", &t0_, 1);
     fs.put_attr("header/npts", &nstep, 1);
     fs.put_attr("header/nrecvs", &nrecvs_glob, 1);
     fs.put_attr("header/T0", &T0, 1);
@@ -330,7 +329,7 @@ finalize()
 void HeatSolver::
 iterate_time_dispatch(int it,bool interp_seismograms)
 {
-    if(param.TIME_SCHEME == TimeSchemeOption::CRANK_NICOLSON) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::CRANK_NICOLSON) {
         this->iterate_time_cn(it, interp_seismograms);
     }
     else {
@@ -350,19 +349,19 @@ forward_simulation()
 
     if(myrank == 0) {
         fmt::print("\ntime scheme: {}, nt = {}, dt = {}\n",
-                   param.time_scheme_name(), nt, param.dt);
+                   param_->time_scheme_name(), nt, param_->dt);
     }
 
     for(int it = 0; it < nt; it ++) {
         this->iterate_time_dispatch(it, true);
 
         // save snapshot
-        if(param.SAVE_SNAPSHOT && ((it + 1) % param.NT_SNAP == 0 || it == nt-1)) {
+        if(param_->SAVE_SNAPSHOT && ((it + 1) % param_->NT_SNAP == 0 || it == nt-1)) {
             this->write_snapshot(it);
         }
 
         // check stability and print info
-        if(it == 4 || (it + 1) % param.NT_CHECK == 0 || it == nt-1) {
+        if(it == 4 || (it + 1) % param_->NT_CHECK == 0 || it == nt-1) {
             auto end = std::chrono::steady_clock::now();
             const Real maxnorm = this->check_stability();
             if(myrank == 0) {
@@ -373,7 +372,7 @@ forward_simulation()
                 fmt::print("average running time for each step is {} seconds\n",
                            time_elapsed);
                 fmt::print("max |theta| = {}\n", maxnorm);
-                if(param.TIME_SCHEME == TimeSchemeOption::CRANK_NICOLSON) {
+                if(param_->TIME_SCHEME == TimeSchemeOption::CRANK_NICOLSON) {
                     fmt::print("CG iterations on the last step = {}\n", cg_iters_last);
                 }
             }

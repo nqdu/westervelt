@@ -76,7 +76,7 @@ WavefieldIO::~WavefieldIO() {
 
 void WavefieldIO::open(int64_t row_size, const std::string& filename,
                        int nstep, int nstep_dump, char mode,
-                       int layout, char order)
+                       int layout, char order, int64_t row_offset)
 {
     if (mode != 'r' && mode != 'w')
         fail_("open(): mode must be 'r' or 'w'");
@@ -90,8 +90,11 @@ void WavefieldIO::open(int64_t row_size, const std::string& filename,
         fail_("open(): row_size must be >= 0");
     if (nstep <= 0 || nstep_dump <= 0)
         fail_("open(): nstep and nstep_dump must be > 0");
+    if (row_offset < 0)
+        fail_("open(): row_offset must be >= 0");
 
     row_size_ = row_size;
+    row_offset_ = row_offset;
     nt_     = nstep;
     ndump_  = nstep_dump;
     layout_ = layout;
@@ -162,7 +165,8 @@ void WavefieldIO::open(int64_t row_size, const std::string& filename,
 }
 
 int64_t WavefieldIO::calc_offset_(int b) const {
-    return static_cast<int64_t>(b) * size * static_cast<int64_t>(sizeof(Real));
+    return (row_offset_ * row_size_ + static_cast<int64_t>(b) * size) *
+           static_cast<int64_t>(sizeof(Real));
 }
 
 void WavefieldIO::pwrite_all_(const Real* ptr, int64_t nbytes, int64_t offset) const {

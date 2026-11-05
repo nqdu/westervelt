@@ -79,7 +79,7 @@ void GASISolver::solve_dynamic_potential()
  */
 void GASISolver::iterate_time(int it, bool interp_seismograms)
 {
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
 
     if(param.TIME_SCHEME != TimeSchemeOption::NEWMARK) {
@@ -91,10 +91,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
         return;
     }
 
-    Real dt = param.dt, t = param.t0 + it * dt;
     if(backward) {
-        t = param.t0 + (param.forward_step(it) - 1) * dt;
-        dt = -dt;
         acsol->read_state(it);
         elsol->read_state(it);
     }
@@ -107,7 +104,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
         this->write_checkpoint_();
     }
 
-    this->advance_step(dt, t);
+    this->advance_step(it);
 
     if(interp_seismograms && SIMU_TYPE == 'F') {
         acsol->compute_seismograms(it);
@@ -128,7 +125,7 @@ void GASISolver::iterate_time(int it, bool interp_seismograms)
  */
 void GASISolver::reconstruct_step_(int it)
 {
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
         this->read_state(it);
         acsol->read_state(it);
@@ -136,19 +133,27 @@ void GASISolver::reconstruct_step_(int it)
         return;
     }
 
-    const int f = param.forward_step(it);
-    if(param.ckpt_enters_segment(f)) {
+    // reverse-walk step it stands for forward step f. Segment k runs forward steps
+    // k*NT_SAMP .. min((k+1)*NT_SAMP,nt)-1 from the state saved before its first step,
+    // so it is replayed on reaching its last step, and f is row f % NT_SAMP of it
+    const int f = param.nt - 1 - it;
+    if(f == param.nt - 1 || (f + 1) % param.NT_SAMP == 0) {
         acsol->read_checkpoint();
         elsol->read_checkpoint();
         this->read_checkpoint_();
-        for(int s = param.ckpt_segment_first(f); s <= f; ++s) {
-            this->advance_step(param.dt, param.t0 + s * param.dt);
-            acsol->store_ckpt_row(param.ckpt_row(s));
-            elsol->store_ckpt_row(param.ckpt_row(s));
+        // segment 0 starts at window 0, which later segments have replaced
+        if(f < param.NT_SAMP) {
+            acsol->stf_window(0);
+            elsol->stf_window(0);
+        }
+        for(int s = f / param.NT_SAMP * param.NT_SAMP; s <= f; ++s) {
+            this->advance_step(s);
+            acsol->store_ckpt_row(s % param.NT_SAMP);
+            elsol->store_ckpt_row(s % param.NT_SAMP);
         }
     }
-    acsol->load_ckpt_row(param.ckpt_row(f));
-    elsol->load_ckpt_row(param.ckpt_row(f));
+    acsol->load_ckpt_row(f % param.NT_SAMP);
+    elsol->load_ckpt_row(f % param.NT_SAMP);
 }
 
 /**
@@ -160,8 +165,19 @@ void GASISolver::reconstruct_step_(int it)
  * solid prestress/gravity loads before the solid mass solve, followed by the
  * mass-lumped Coriolis block inverse.
  */
-void GASISolver::advance_step(Real dt, Real t)
+void GASISolver::advance_step(int it)
 {
+    // step it: forward at sample it_begin + it; a backward walk steps forward state
+    // f = nt-1-it back to f-1 with -dt, so its forces are at sample f-1
+    const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
+    const Real dt = backward ? -dt_ : dt_;
+    const Real t = t0_ + (param_->it_begin + (backward ? param_->nt - 2 - it : it)) * dt_;
+
+    // the source windows of the next NT_STF steps; the first is loaded by initialize()
+    if(it % param_->NT_STF == 0 && it >= param_->NT_STF) {
+        acsol->stf_window(it);
+        elsol->stf_window(it);
+    }
     using namespace constants;
 
     auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
@@ -376,10 +392,16 @@ void GASISolver::advance_step(Real dt, Real t)
 
 void GASISolver::forward_simulation()
 {
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     const int nt = param.nt;
     const int myrank = mpi::rank();
     auto start = std::chrono::steady_clock::now();
+
+    // a job of a split run (simulation.it_begin > 0) continues from the state the
+    // job before it dumped
+    if(SIMU_TYPE == 'F' && param_->it_begin > 0) {
+        this -> read_restart();
+    }
 
     for(int it = 0; it < nt; ++it) {
         this->iterate_time(it, true);
@@ -407,6 +429,11 @@ void GASISolver::forward_simulation()
                 fmt::print("max norm pressure = {}\n", maxnorm_p);
             }
         }
+    }
+
+    // dump the final state for the next job of a split run
+    if(SIMU_TYPE == 'F' && param_->LONGTIME_CKPT) {
+        this -> write_restart();
     }
 }
 

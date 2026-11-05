@@ -151,7 +151,7 @@ prepare_arrays()
     this -> prepare_comm_arrays();
 
     // set unique_ptr for newmark/rk data
-    bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    bool is_rk = (param_->TIME_SCHEME == TimeSchemeOption::RK);
     if(!is_rk) {
         nk_ptr = std::make_unique<NewmarkTimeScheme>(ndof*NDIM);
 
@@ -219,15 +219,11 @@ prepare_arrays()
         std::vector<Real> h_mask_vec(ndof*NDIM, (Real)1.0);
         View<Real,2> h_mask(h_mask_vec.data(), ndof, NDIM);
         std::fill(h_mask_vec.begin(), h_mask_vec.end(), (Real)1.0);
-        for(int ispec_abs = 0; ispec_abs < nspec_abs; ispec_abs ++) {
-            int ispec = 0;
-            if(ispec_abs < cnt_pml_mpi_) {
-                ispec = ispec_abs + cnt_reg_mpi_;
-            }
-            else {
-                ispec = ispec_abs + cnt_reg_mpi_ + cnt_reg_inner_;
-            }
+        // the sponge elements are sorted as regular ones (only PML elements form the
+        // pml_mpi/pml_inner blocks, and nspec_abs counts those), so find them by is_abs
+        for(int ispec = 0; ispec < nspec; ispec ++) {
             int ielem = ispec + elem_offset_;
+            if(!mesh_->is_abs[ielem]) continue;
             int ielem_pml = mesh_->g2abs_map[ielem];
             // h_conn/sponge_taper are NGLLEM-wide; N is the padded device width
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
@@ -261,10 +257,10 @@ prepare_pml_arrays()
     // int myrank = mpi::rank();
 
     // no need to prepare PML arrays when the PML is not run
-    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) return;
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE != CheckpointOption::CKPOINTING) return;
 
     // time scheme
-    const bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
+    const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
 
     int N = NGLLEM;
     if(gpu::GPU_MODE) {
@@ -350,7 +346,7 @@ prepare_pml_arrays()
 
         if(!is_rk) {
             get_pml_conv_coefs(
-                iel_abs,*mat_db_,param.dt,
+                iel_abs,*mat_db_,dt_,
                 &pml_bak(ispec_abs,0,0,0)
             );
         }
@@ -399,7 +395,7 @@ prepare_att_arrays()
     if(gpu::GPU_MODE) {
         N = gpu::NGLL3PAD;
     }
-    bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    bool is_rk = (param_->TIME_SCHEME == TimeSchemeOption::RK);
     if(is_rk) {
         // prepare attenuation memory variables for RK method. att_eps is a slice of the
         // rk state vector y, and its time derivative occupies the matching slot of
@@ -430,7 +426,7 @@ prepare_att_arrays()
         // the physical convolution coefficients (c0,c1,c2); c1 weights the previous
         // strain, c2 the current one. ViscoElastic derives the shift c1/c0 it needs
         // for the substituted variable b on the fly.
-        compute_visco_conv_coefs(NSLS, mat_solid_->w_sls.data(), param.dt, h_mem_coef_vec.data());
+        compute_visco_conv_coefs(NSLS, mat_solid_->w_sls.data(), dt_, h_mem_coef_vec.data());
     }
     else {
         for(int isls = 0; isls < NSLS; isls ++) {
@@ -465,7 +461,7 @@ void ElasticSolver ::
 prepare_seismograms()
 {
     using namespace constants;
-    int nt_seis = param.NT_SEISMO;
+    int nt_seis = param_->NT_SEISMO;
 
     // macros to reduce code repetition
     #define ALLOCATE_SEISMO(flag, var, dim3) \
@@ -482,15 +478,18 @@ prepare_seismograms()
         }
     
     // allocate seismogram arrays
-    ALLOCATE_SEISMO(param.SAVE_SEISMO_DISPL, seismo_d, NDIM);
-    ALLOCATE_SEISMO(param.SAVE_SEISMO_ACCEL, seismo_a, NDIM);
-    ALLOCATE_SEISMO(param.SAVE_SEISMO_VELOC, seismo_v, NDIM);
-    ALLOCATE_SEISMO(param.SAVE_SEISMO_STRAIN, seismo_st, 6);
+    ALLOCATE_SEISMO(param_->SAVE_SEISMO_DISPL, seismo_d, NDIM);
+    ALLOCATE_SEISMO(param_->SAVE_SEISMO_ACCEL, seismo_a, NDIM);
+    ALLOCATE_SEISMO(param_->SAVE_SEISMO_VELOC, seismo_v, NDIM);
+    ALLOCATE_SEISMO(param_->SAVE_SEISMO_STRAIN, seismo_st, 6);
 
     // ADJOINT source time function
     if(SIMU_TYPE == 'A') {
-        stf_adj = pool_.addDevice<Real>("ElasticSolver/stf_adj", nrecvs, NDIM, nt_seis);
-        detail::fill(stf_adj, 0);
+        // one window of the adjoint sources, NT_STF + 2 samples, see stf_window()
+        stf_adj = pool_.addDevice<Real>("ElasticSolver/stf_adj", nrecvs, NDIM, param_->NT_STF + 2);
+        h_stf_adj_ = gpu_mode_ ? pool_.addHost<Real>("ElasticSolver/h_stf_adj", nrecvs, NDIM,
+                                                     param_->NT_STF + 2)
+                               : stf_adj;
     }
 
     #undef ALLOCATE_SEISMO
@@ -511,17 +510,17 @@ prepare_boundary_conditions()
 
     // rk stage times assume gamma[0] = 0, see BCManager::read()
     int nstage = 1;
-    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) {
         nstage = rk_ptr->nstages;
     }
     bc_ptr->initialize(
-        *mesh_,static_cast<int>(MaterialType::SOLID),
-        SIMU_TYPE,(param.SAVE_STATE == CheckpointOption::SUBSAMPLE),3,nullptr,nstage
+        *mesh_,*param_,static_cast<int>(MaterialType::SOLID),
+        SIMU_TYPE,3,nullptr,nstage
     );
     bc_ptr->prepare_arrays(h_conn);
 
     // a segment replay jumps backward in time, and the files only read one way
-    if(SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::CKPOINTING &&
        bc_ptr->has_external_fields()) {
         mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = checkpointing does not "
                    "support boundary fields from a file yet!\n");

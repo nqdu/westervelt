@@ -701,12 +701,10 @@ struct GpuModeGuard {
     ~GpuModeGuard() { gpu::GPU_MODE = saved; }
 };
 
-// true when the device path can actually be exercised here
+// true when the device path can actually be exercised here. Device suites only
+// run under `make test-device`, which expects a GPU, so its absence is a failure.
 bool gpu_available()
 {
-    // CI builds the .cu sources on runners with no device attached, which is as
-    // far as compile-and-link coverage goes there. Skip rather than fail, but
-    // only when the runtime genuinely reports no device.
     return gpu::device_count() > 0;
 }
 
@@ -729,9 +727,9 @@ void ensure_gpu_initialized()
 
 } // namespace
 
-TEST(ThermoelasticKernelGpu, VolumeOperatorsMatchHost)
+TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
 {
-    if(!gpu_available()) GTEST_SKIP() << "no CUDA-capable device available";
+    ASSERT_TRUE(gpu_available()) << "no CUDA-capable device available";
 
     using gpu::NGLL3PAD;
     libgll::initialize();
@@ -843,9 +841,9 @@ TEST(ThermoelasticKernelGpu, VolumeOperatorsMatchHost)
 // coefficient, Q_theta_u passes a real one. The device has to branch on
 // kappa.extent(0) without ever indexing it, so getting that wrong would show up
 // only in the empty case.
-TEST(ThermoelasticKernelGpu, InterfaceOperatorsMatchHost)
+TEST(ThermoelasticKernelDevice, InterfaceOperatorsMatchHost)
 {
-    if(!gpu_available()) GTEST_SKIP() << "no CUDA-capable device available";
+    ASSERT_TRUE(gpu_available()) << "no CUDA-capable device available";
 
     using gpu::NGLL3PAD;
     libgll::initialize();

@@ -4,6 +4,7 @@
 #include "mesh/Mesh.hpp"
 #include "mesh/MaterialType.hpp"
 #include "share/io/WavefieldIO.hpp"
+#include "solver/utils/config.hpp"
 
 #include <array>
 #include <utility>
@@ -87,8 +88,8 @@ struct BCManager {
     BCManager() = default;
     ~BCManager() = default;
 
-    void initialize(const Mesh &mesh,int physics_id,char simu_type_in, bool save_fwd_in,int ncomp_in,
-                    const uint8_t *enable_phys = nullptr, int nstages_in = 1);
+    void initialize(const Mesh &mesh,const SolverConfig &param,int physics_id,char simu_type_in,
+                    int ncomp_in,const uint8_t *enable_phys = nullptr, int nstages_in = 1);
     void prepare_arrays(View<const int,2> h_conn);
 
     // Load the fields of the next stage. See read() in BCManager.cpp for the times
@@ -99,6 +100,7 @@ struct BCManager {
         return need_external_file_ &&
                (!dirichlet_bcs.empty() || !neumann_bcs.empty() || discontinuity_bc.is_enabled);
     }
+
     void apply_dirichlet(View<Real,2> field, View<const int,2> conn, int deriv=0);
     void apply_neumann(View<Real,2> field, View<const int,2> conn);
     void apply_fixed(View<Real,2> field, View<const int,2> conn);
@@ -110,10 +112,10 @@ private:
     // save a copy of Mesh pointer 
     const Mesh* mesh_ = nullptr;
     int nt_, nt_dump_; // number of time steps and dump interval for this boundary condition
+    int it_begin_ = 0; // global step of this job's first step, its rows start at it_begin_*nstages_
     int nstages_ = 1; // read() calls per time step, each with its own row on disk
     int nread_ = 0; // read() calls so far
     char simu_type_; // simulation type, 'F' for forward, 'C' for reconstruction and 'A' for adjoint
-    bool save_fwd_; // whether the forward wavefield was saved as a whole, so no bc is needed to rebuild it
     int physics_id_; // physics id for this boundary condition
     int ncomp_; // number of components for this boundary condition, e.g., 3
     bool need_external_file_ = false; // whether to read boundary condition fields from external file, if false, we will read from the forward wavefield file

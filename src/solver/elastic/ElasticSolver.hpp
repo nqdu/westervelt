@@ -23,8 +23,11 @@ public:
     // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
     char SIMU_TYPE = 'F';
 
-    // configs
-    SolverConfig param;
+    // configs, owned by the caller and shared by every solver of the run
+    const SolverConfig *param_ = nullptr;
+
+    // dimensionless time step and source time origin, set in build()/initialize()
+    Real dt_ = 0, t0_ = 0;
 
     // constants
     int nspec; // number of elements
@@ -44,7 +47,7 @@ public:
     // events
     int nevts; // local number of events
     View<int,1> evts_elemnts; // shape nevts
-    View<Real,3> stf_func; // shape(nevts,NDIM,nt)
+    View<Real,3> stf_func; // storage for one window of the stf axis, shape(nevts,NDIM,NT_STF+2), see stf_window()
     View<Real,3> evts_terms; // shape(nevts,NDIM,NGLLEM)
 
     // recievers
@@ -53,7 +56,7 @@ public:
     View<int,1> recv_elemnts;  // receiver elements  shape(nrecvs)
     int nrecvs;
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
-    View<Real,3> stf_adj; // adjoint source time function, shape(nrecvs,NDIM,nt)
+    View<Real,3> stf_adj; // storage for one window of the adjoint sources, shape(nrecvs,NDIM,NT_STF+2), see stf_window()
 
     // seismograms
     View<Real,3> seismo_d,seismo_a,seismo_v; // shape(nt_seismo,nrecvs_loc,NDIM)
@@ -118,10 +121,6 @@ private:
     // convolutional memory variables, shared by Newmark and RK time schemes
     View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
 
-    // The contiguous blocks that make up this solver's restart state, in a fixed
-    // order shared by the buffer sizing and both CKPOINTING paths so the three can
-    // never drift apart. See checkpoint.cpp.
-    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
 
     // checkpointing for forward wavefield
     std::unique_ptr<WavefieldIO> wfio_ptr;
@@ -178,6 +177,10 @@ public:
     // solver can ask for the load on its own; compute_forces() calls it at the
     // send stage so the halo assembles the loads along with -K u.
     void add_external_loads(Real t, View<Real,2> field);
+
+    // load the source window (adjoint sources for 'A') of steps it .. it+NT_STF-1,
+    // it % NT_STF == 0
+    void stf_window(int it);
     void invert_mass_matrix();
 
     // iteration
@@ -192,7 +195,7 @@ public:
 
     // advance the wavefield one step of size dt (negative to replay backward), with
     // nothing recorded or saved. A coupled solver drives its own step instead.
-    void advance_step(Real dt, Real t);
+    void advance_step(int it);
 
     // synchronize
     void exchange_send();
@@ -202,7 +205,6 @@ public:
     void write_snapshot(int it);
     void sync_snapshot();
     void write_seismograms(int it) const;
-    void read_adj_source();
 
     // field operations
     void assemble_global_field(const std::string &name, Real *glob_field) const;
@@ -219,6 +221,18 @@ public:
     void write_final_slice() const;
     void read_final_slice();
 
+    // The contiguous blocks that make up this solver's restart state, in a fixed
+    // order shared by the buffer sizing, both CKPOINTING paths and the long-time
+    // restart, so they can never drift apart. Public for the coupled solvers, whose
+    // restart file holds their sub-solvers' state too. See checkpoint.cpp.
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
+
+    // long-time checkpointing of a split run (simulation.it_begin, longtime_checkpointing):
+    // write_restart() dumps checkpoint_blocks() at global step it_begin + nt - 1,
+    // read_restart() loads the one at it_begin - 1; both build the file themselves.
+    void write_restart() const;
+    void read_restart();
+
     // stability function
     Real check_stability() const;
 
@@ -231,6 +245,18 @@ public:
     void finalize();
 
 private:
+    // Source time functions, one window (chunk of param_->NT_STF steps, NT_STF + 2
+    // samples) at a time, computed by seis_ as the run reaches it; adjoint sources the
+    // same, read from their files. Sample g of the forward axis is at t0_ + g*dt_, global
+    // over a split run. h_stf_func_/h_stf_adj_ are the host side of stf_func/stf_adj:
+    // a staging copy on the GPU, the same arrays on the CPU. stf_g0_ is the
+    // first sample of the window loaded, forward or adjoint (the kernels' it_offset).
+    const SeisOBS *seis_ = nullptr;
+    View<Real,3> h_stf_func_, h_stf_adj_;
+    int stf_g0_ = 0;
+
+    void adj_window_(int g0);
+
     // prepare functions
     void compute_mass_matrix();
     void prepare_comm_arrays();

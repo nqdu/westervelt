@@ -142,17 +142,12 @@ TEST(HeatKernel, RecoversTheLaplacianOnAQuadratic)
 // staging, and nothing else in the suite runs it: it once shipped with two
 // missing __syncthreads() and a dropped w*J factor, which only showed up as a
 // diverging simulation. Compare it against the host kernel on the same input.
-TEST(HeatKernel, GpuMatchesHostOnAQuadratic)
+TEST(HeatKernelDevice, MatchesHostOnAQuadratic)
 {
     using gpu::NGLL3PAD;
 
-    // CI builds the .cu sources on hosted runners that have no device attached,
-    // which is as far as compile-and-link coverage can go there. Skip instead of
-    // failing, but only when the runtime genuinely reports no device: on any
-    // machine with a GPU this test still runs in full.
-    if(gpu::device_count() == 0) {
-        GTEST_SKIP() << "no CUDA-capable device available";
-    }
+    // device suites only run under `make test-device`, which expects a GPU
+    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
 
     libgll::initialize();
 

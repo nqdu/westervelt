@@ -23,8 +23,11 @@ public:
     // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
     char SIMU_TYPE = 'F';
 
-    // configs
-    SolverConfig param;
+    // configs, owned by the caller and shared by every solver of the run
+    const SolverConfig *param_ = nullptr;
+
+    // dimensionless time step and source time origin, set in build()/initialize()
+    Real dt_ = 0, t0_ = 0;
 
     // constants
     int nspec = 0; // number of elements
@@ -58,7 +61,7 @@ public:
     // pressure source is filtered by the compliance, so this selects the branch in
     // add_forward_source_visco_ac(). A predicate, not an index -- hence one byte.
     View<uint8_t,1> evts_is_force;
-    View<Real,3> stf_func; // shape(nevts,nstf_src,nt)
+    View<Real,3> stf_func; // storage for one window of the stf axis, shape(nevts,nstf_src,NT_STF+2), see stf_window()
     View<Real,2> evts_terms; // shape(nevts,NGLLEM)
     // displacement source F, already divided by w_q*jacodet so that adding it to
     // displ reproduces the point force exactly, shape(nevts,NDIM,N)
@@ -69,7 +72,7 @@ public:
     View<int,1> recv_elemnts;  // receiver elements  shape(nrecvs)
     int nrecvs = 0;
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
-    View<Real,3> stf_adj; // adjoint source time function, shape(nrecvs,NDIM,nt)
+    View<Real,3> stf_adj; // storage for one window of the adjoint sources, shape(nrecvs,NDIM,NT_STF+2), see stf_window()
 
     // Attenuation memory variables g^p of CPML.pdf (7.11), ELEMENT-WISE. (7.12) alone
     // would make them nodal -- it drives them with ddchi at unit coefficient, so g^p
@@ -194,6 +197,10 @@ public:
     // into `field` at time t. No stiffness, no state advanced; compute_forces()
     // calls it at the send stage. See ElasticSolver::add_external_loads.
     void add_external_loads(Real t, View<Real,1> field);
+
+    // load the source window (adjoint sources for 'A') of steps it .. it+NT_STF-1,
+    // it % NT_STF == 0
+    void stf_window(int it);
     void invert_mass_matrix();
 
     // iteration
@@ -208,7 +215,7 @@ public:
 
     // advance the wavefield one step of size dt (negative to replay backward), with
     // nothing recorded or saved. A coupled solver drives its own step instead.
-    void advance_step(Real dt, Real t);
+    void advance_step(int it);
 
     // synchronize
     void exchange_send();
@@ -218,7 +225,6 @@ public:
     void write_snapshot(int it);
     void sync_snapshot();
     void write_seismograms(int it) const;
-    void read_adj_source();
 
     // field operations
     void assemble_global_field(const std::string &name, Real *glob_field) const;
@@ -235,6 +241,18 @@ public:
     void write_final_slice() const;
     void read_final_slice();
 
+    // The contiguous blocks that make up this solver's restart state, in a fixed
+    // order shared by the buffer sizing, both CKPOINTING paths and the long-time
+    // restart, so they can never drift apart. Public for the coupled solvers, whose
+    // restart file holds their sub-solvers' state too. See checkpoint.cpp.
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
+
+    // long-time checkpointing of a split run (simulation.it_begin, longtime_checkpointing):
+    // write_restart() dumps checkpoint_blocks() at global step it_begin + nt - 1,
+    // read_restart() loads the one at it_begin - 1; both build the file themselves.
+    void write_restart() const;
+    void read_restart();
+
 
     // displ/
     void compute_displ();
@@ -248,6 +266,21 @@ public:
     void finalize();
 
 private:
+    // Source time functions, one window (chunk of param_->NT_STF steps, NT_STF + 2
+    // samples) at a time, computed by seis_ as the run reaches it; adjoint sources the
+    // same, read from their files. Sample g of the forward axis is at t0_ + g*dt_, global
+    // over a split run. h_stf_func_/h_stf_adj_ are the host side of stf_func/stf_adj:
+    // a staging copy on the GPU, the same arrays on the CPU. stf_g0_ is the
+    // first sample of the window loaded, forward or adjoint (the kernels' it_offset).
+    const SeisOBS *seis_ = nullptr;
+    View<Real,3> h_stf_func_, h_stf_adj_;
+    int stf_g0_ = 0;
+    // the G_p recurrence of the pressure sources at the first sample of each chunk c,
+    // (nchunks,nevts,nstf_src): S of the sample before, then G_1..G_NSLS
+    std::vector<double> gp_state_;
+
+    void adj_window_(int g0);
+
     // prepare functions
     void compute_mass_matrix();
     void prepare_comm_arrays();
@@ -269,9 +302,6 @@ private:
     // prepare files for dumping/fetching forward wavefield
     void prepare_checkpointing();
 
-    // The contiguous blocks that make up this solver's restart state, in a fixed
-    // order shared by the buffer sizing and both CKPOINTING paths. See checkpoint.cpp.
-    std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
 
     // SIMU_TYPE 'C' without any stepping back: restore or re-simulate step `it`
     void reconstruct_step_(int it);

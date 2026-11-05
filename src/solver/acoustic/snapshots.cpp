@@ -6,6 +6,7 @@
 #include "share/gpu/gpu.hpp"
 #include "constants.hpp"
 
+#include <fmt/format.h>
 #include <fmt/base.h>
 #include <cmath>
 
@@ -91,7 +92,7 @@ void AcousticSolver::sync_snapshot()
         N = gpu::NGLL3PAD;
     }
 
-    for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+    for(const auto &field_name : param_->SNAPSHOT_FIELDS) {
         if(field_name == "pressure") {
             detail::deep_copy(h_ddchi, ddchi);
         }
@@ -141,7 +142,7 @@ void AcousticSolver::write_snapshot(int it)
 {
     using constants::NGLLEM;
 
-    if(!param.SAVE_SNAPSHOT) {
+    if(!param_->SAVE_SNAPSHOT) {
         return;
     }
 
@@ -152,26 +153,26 @@ void AcousticSolver::write_snapshot(int it)
     std::vector<Real> buffer_vec(mesh_->nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), mesh_->nelmnts, NGLLEM);
 
-    int num = static_cast<int>(std::pow(10, 6)) + it;
-    std::string app = std::to_string(num).erase(0, 1);
+    // named by the global step, so the jobs of a split run do not overwrite each other
+    std::string app = fmt::format("{:0{}d}", param_->it_begin + it, IO::FORMATTED_SNAPSHOT_BASE);
     const std::string basename = IO::OUTPUT_DIR + "/snap_it" + app;
 
-    if(param.SAVE_SNAP_AS_VTK) {
+    if(param_->SAVE_SNAP_AS_VTK) {
         const std::string filename = basename + ".vtkhdf";
         VTKWriter vtkwriter(mesh_->nelmnts, mesh_->ndof,
                             mesh_->conn.data_handle(),
                             mesh_->globcoord.data_handle(),
                             mesh_->SCALE_LENGTH);
-        vtkwriter.write_header_volume(filename, param.SNAPSHOT_HIGH_RESOLUTION);
+        vtkwriter.write_header_volume(filename, param_->SNAPSHOT_HIGH_RESOLUTION);
 
-        for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+        for(const auto &field_name : param_->SNAPSHOT_FIELDS) {
             this->assemble_global_field(field_name, buffer.data_handle());
-            vtkwriter.write_data_volume(buffer.data_handle(), field_name, filename, param.SNAPSHOT_HIGH_RESOLUTION);
+            vtkwriter.write_data_volume(buffer.data_handle(), field_name, filename, param_->SNAPSHOT_HIGH_RESOLUTION);
         }
     } else {
         const std::string filename = basename + ".h5";
         HDF5File fs(filename, "w");
-        for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+        for(const auto &field_name : param_->SNAPSHOT_FIELDS) {
             this->assemble_global_field(field_name, buffer.data_handle());
             fs.put_var(field_name, buffer.data_handle(), {mesh_->nelmnts, NGLLEM});
         }

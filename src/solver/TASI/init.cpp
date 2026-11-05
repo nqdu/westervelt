@@ -126,6 +126,8 @@ void TASISolver::build(
         acsol = std::make_unique<AcousticSolver>();
         acsol->build(mesh_, mat_db_, param_in);
     }
+    param_ = &param_in;
+    dt_ = elsol->dt_;
 
     // ---- element ranges -----------------------------------------------------
     // Only the REGULAR elements, and with no absorbing layer they are all of
@@ -253,6 +255,10 @@ void TASISolver::initialize()
     if(SIMU_TYPE == 'C') {
         mpi::abort("TASISolver: SIMU_TYPE = C is not supported.\n");
     }
+    // its own time loop and state, no long-time restart yet
+    if(param_->it_begin > 0 || param_->LONGTIME_CKPT) {
+        mpi::abort("TASISolver: simulation.it_begin and longtime_checkpointing are not supported.\n");
+    }
 
     // the sub-solvers read their own copy
     elsol->SIMU_TYPE = SIMU_TYPE;
@@ -265,7 +271,7 @@ void TASISolver::initialize()
     // ---- integration constants, heat.pdf (27) and (28) ---------------------
     // set_params() allocates nothing: the state lives in the sub-solvers, and
     // these objects supply only the constants and the update rules.
-    const Real dt = elsol->param.dt;
+    const Real dt = dt_;
     nk_.set_params(newmark_beta, newmark_gamma, dt);
     cn_.set_params(dt);
     T0_ = mat_heat_->T0;
@@ -314,23 +320,23 @@ void TASISolver::check_simu_parameters()
         vmax = std::max<Real>(vmax, info["max_vp"]);
     }
 
-    const auto &param = elsol->param;
+    const SolverConfig &param = *param_;
     if(mpi::rank() == 0) {
         const double scale_t = mesh_->SCALE_LENGTH *
                                std::sqrt(mat_db_->SCALE_RHO / mat_db_->SCALE_MODULUS);
 
         fmt::print("\nThermo-Acoustic-Solid (TASI) Simulation Parameters Check:\n");
         fmt::print("----------------------------\n");
-        fmt::print("Time step dt = {:g}\n", param.dt * scale_t);
+        fmt::print("Time step dt = {:g}\n", dt_ * scale_t);
         fmt::print("No. of time steps nt = {}\n", param.nt);
-        fmt::print("Start time t0 = {:g}\n", param.t0 * scale_t);
+        fmt::print("Start time t0 = {:g}\n", t0_ * scale_t);
 
         // Newmark here is IMPLICIT and unconditionally stable, so this number does
         // not have to be below 1 -- it is reported because a CFL far above 1 means
         // the step is no longer resolving the elastic wave, whatever the solver
         // does with it.
         fmt::print("CFL  = {:g}   (accuracy only: the implicit step is "
-                   "unconditionally stable)\n", vmax * param.dt / dmin);
+                   "unconditionally stable)\n", vmax * dt_ / dmin);
 
         using constants::NGLLX;
         const double avg_size = elsize_max / (NGLLX - 1);

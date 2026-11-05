@@ -136,14 +136,14 @@ void HeatSolver::iterate_time(int it,bool interp_seismograms)
     // NOTE the source time is absolute, t0 + it*dt, as in ElasticSolver: the stf
     // table is indexed by (t - t0)/dt, so passing it*dt would start sampling the
     // wavelet at t = 0 -- its peak -- and throw away the whole rising limb.
-    const Real t_src = t0 + it * dt;
+    const Real t_src = t0_ + it * dt_;
     this -> compute_forces(t_src, true);
     this -> exchange_send(force_);
     this -> compute_forces(t_src, false);
     this -> exchange_recv(force_);
 
     // theta <- theta + dt * C^-1 (F - K theta), forward Euler on heat.pdf (21) row 3
-    kernels::spmat_scal(dt, force_, gpu::GPU_MODE);
+    kernels::spmat_scal(dt_, force_, gpu::GPU_MODE);
     kernels::apply_massinv(
         force_,
         rmassinv_,
@@ -186,7 +186,7 @@ void HeatSolver::add_source_terms_(View<Real,1> field, Real t)
         evts_elemnts,
         evts_terms,
         stf_func,
-        t, t0, dt, nstep,
+        t, t0_, dt_, nstep, 0,   // the whole table, from sample 0
         gpu::GPU_MODE
     );
 }
@@ -241,7 +241,7 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     this -> exchange_recv(force_);
 
     // force_ holds -K theta_n, so this is rhs_ += -dt/2 K theta_n
-    kernels::spmat_axpy(dt/2.0, force_, rhs_, gpu::GPU_MODE);
+    kernels::spmat_axpy(dt_/2.0, force_, rhs_, gpu::GPU_MODE);
     // The heat loads, sampled at t_{n+1/2}. They come out of a point-source
     // scatter and a face integral, so each rank holds only a PARTIAL sum at a
     // shared dof and they must be assembled -- a source sitting on a partition
@@ -250,10 +250,10 @@ void HeatSolver::iterate_time_cn(int it,bool interp_seismograms)
     // (The explicit step gets this for free: compute_forces() adds the loads at
     // the send stage, inside the stiffness exchange.)
     detail::fill(force_, 0.0, gpu::stream_compute);
-    this -> add_external_loads(t0 + (it + 0.5) * dt, force_);  // t_{n+1/2}, absolute
+    this -> add_external_loads(t0_ + (it + 0.5) * dt_, force_);  // t_{n+1/2}, absolute
     this -> exchange_send(force_);
     this -> exchange_recv(force_);
-    kernels::spmat_axpy(dt, force_, rhs_, gpu::GPU_MODE);
+    kernels::spmat_axpy(dt_, force_, rhs_, gpu::GPU_MODE);
     if(bc_ptr_) {
         auto rhs_2d = View<Real,2>(rhs_.data_handle(), ndof, 1);
         bc_ptr_->apply_fixed(rhs_2d, conn);

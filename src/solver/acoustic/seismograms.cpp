@@ -60,16 +60,16 @@ void write_seismogram_bin(std::fstream &fs, long &pos,
 
 void AcousticSolver::compute_seismograms(int it)
 {
-    if(param.NT_SEISMO <= 0 || nrecvs == 0) {
+    if(param_->NT_SEISMO <= 0 || nrecvs == 0) {
         return;
     }
 
-    const int it1 = it % param.NT_SEISMO;
+    const int it1 = it % param_->NT_SEISMO;
 
-    if(param.SAVE_SEISMO_DISPL) {
+    if(param_->SAVE_SEISMO_DISPL) {
         kernels::compute_seismogram_elemwise(it1, displ, recv_elemnts, recv_terms, seismo_d, gpu::GPU_MODE);
     }
-    if(param.SAVE_SEISMO_PRESSURE) {
+    if(param_->SAVE_SEISMO_PRESSURE) {
         View<Real,2> ddchi_2d(ddchi.data_handle(), ndof, 1);
         View<Real,3> seismo_p_3d(seismo_p.data_handle(), seismo_p.extent(0), seismo_p.extent(1), 1);
         kernels::compute_seismogram_dof(it1, ddchi_2d, conn, recv_elemnts, recv_terms, seismo_p_3d, gpu::GPU_MODE);
@@ -83,34 +83,40 @@ void AcousticSolver::write_seismograms(int it) const
     // open/close in the serial fallback, and rank 0's per-rank mpi::recv loop),
     // so a receiver-less rank returning early deadlocks the others. Ranks with
     // no receivers must fall through and participate (they send nrecvs=0).
-    if(param.NT_SEISMO <= 0) {
+    if(param_->NT_SEISMO <= 0) {
         return;
     }
-    if(!acoustic::detail::should_write_seismogram_chunk(it, param.nt, param.NT_SEISMO)) {
+    if(!acoustic::detail::should_write_seismogram_chunk(it, param_->nt, param_->NT_SEISMO)) {
         return;
     }
 
-    const auto chunk_info = acoustic::detail::get_seismogram_chunk_info(it, param.nt, param.NT_SEISMO);
+    const auto chunk_info = acoustic::detail::get_seismogram_chunk_info(it, param_->nt, param_->NT_SEISMO);
     if(chunk_info.nt_save <= 0 || chunk_info.offset < 0) {
         return;
     }
 
-    const bool use_h5 = param.SEISMO_FORMAT_AS_H5;
+    const bool use_h5 = param_->SEISMO_FORMAT_AS_H5;
     const int nt_save = chunk_info.nt_save;
     const int offset = chunk_info.offset;
     const bool first_chunk = chunk_info.first_chunk;
 
-    const Real scale_displ = param.SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH, 2) / SCALE_MODULUS;
-    const Real scale_pressure = param.SCALE_FORCE * mesh_->SCALE_LENGTH;
+    const Real scale_displ = param_->SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH, 2) / SCALE_MODULUS;
+    const Real scale_pressure = param_->SCALE_FORCE * mesh_->SCALE_LENGTH;
 
-    const bool save_d = param.SAVE_SEISMO_DISPL;
-    const bool save_p = param.SAVE_SEISMO_PRESSURE;
+    const bool save_d = param_->SAVE_SEISMO_DISPL;
+    const bool save_p = param_->SAVE_SEISMO_PRESSURE;
     const int per_recv = ((save_d ? constants::NDIM : 0) + (save_p ? 1 : 0)) * nt_save;
 
     const int myrank = mpi::rank();
     const int nprocs = mpi::size();
     int nrecvs_glob = 0;
     mpi::sum(&nrecvs, &nrecvs_glob, 1, 0);
+
+    // physical sample interval and time of this job's first sample: the config's dt,
+    // and t0_ moved to global step it_begin, rescaled out of the solver's units
+    const Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+    const Real delta_phys = param_->dt;
+    const Real t0_phys = (t0_ + param_->it_begin * dt_) * scale_t;
 
     HDF5File fs;
     std::fstream fbin;
@@ -123,9 +129,9 @@ void AcousticSolver::write_seismograms(int it) const
         if(first_chunk) {
             fs.open(h5name, "w");
             fs.create_group("header");
-            fs.put_attr("header/delta", &param.dt, 1);
-            fs.put_attr("header/t0", &param.t0, 1);
-            fs.put_attr("header/npts", &param.nt, 1);
+            fs.put_attr("header/delta", &delta_phys, 1);
+            fs.put_attr("header/t0", &t0_phys, 1);
+            fs.put_attr("header/npts", &param_->nt, 1);
             fs.put_attr("header/nrecvs", &nrecvs_glob, 1);
         } else {
             fs.open(h5name, "rw");
@@ -133,9 +139,9 @@ void AcousticSolver::write_seismograms(int it) const
     } else if(myrank == 0) {
         if(first_chunk) {
             fbin.open(binname, std::ios::out | std::ios::binary | std::ios::trunc);
-            fbin.write(reinterpret_cast<const char*>(&param.dt), sizeof(Real));
-            fbin.write(reinterpret_cast<const char*>(&param.t0), sizeof(Real));
-            fbin.write(reinterpret_cast<const char*>(&param.nt), sizeof(int));
+            fbin.write(reinterpret_cast<const char*>(&delta_phys), sizeof(Real));
+            fbin.write(reinterpret_cast<const char*>(&t0_phys), sizeof(Real));
+            fbin.write(reinterpret_cast<const char*>(&param_->nt), sizeof(int));
             fbin.write(reinterpret_cast<const char*>(&nrecvs_glob), sizeof(int));
         } else {
             fbin.open(binname, std::ios::in | std::ios::out | std::ios::binary);
@@ -150,9 +156,9 @@ void AcousticSolver::write_seismograms(int it) const
             for(int idim = 0; idim < constants::NDIM; ++idim) {
                 const std::string dset = name + ".BH" + comp[idim] + ".semd";
                 if(use_h5) {
-                    write_seismogram_h5(fs, dset, p, param.nt, offset, nt_save);
+                    write_seismogram_h5(fs, dset, p, param_->nt, offset, nt_save);
                 } else {
-                    write_seismogram_bin(fbin, pos, dset, p, param.nt, offset, nt_save, first_chunk);
+                    write_seismogram_bin(fbin, pos, dset, p, param_->nt, offset, nt_save, first_chunk);
                 }
                 p += nt_save;
             }
@@ -161,9 +167,9 @@ void AcousticSolver::write_seismograms(int it) const
         if(save_p) {
             const std::string dset = name + ".BXP.semp";
             if(use_h5) {
-                write_seismogram_h5(fs, dset, p, param.nt, offset, nt_save);
+                write_seismogram_h5(fs, dset, p, param_->nt, offset, nt_save);
             } else {
-                write_seismogram_bin(fbin, pos, dset, p, param.nt, offset, nt_save, first_chunk);
+                write_seismogram_bin(fbin, pos, dset, p, param_->nt, offset, nt_save, first_chunk);
             }
         }
     };

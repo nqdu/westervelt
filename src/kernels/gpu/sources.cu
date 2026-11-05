@@ -15,7 +15,7 @@ namespace {
 
 /** @brief floor((t - t0)/dt) as the lower sample index for lerp, or -1 if t falls outside [t0, t0+(nt-1)*dt) */
 __device__ __forceinline__
-int stf_index(Real t, Real t0, Real dt, int nt)
+int stf_index(Real t, Real t0, Real dt, int nt, int it_offset)
 {
     if(dt <= 0.0 || nt < 2) {
         return -1;
@@ -34,18 +34,23 @@ int stf_index(Real t, Real t0, Real dt, int nt)
     return it;
 }
 
-/** @brief linearly interpolate stf(isrc,idim,:) at time t; 0 outside the sampled range */
+/** @brief linearly interpolate stf at time t on the global grid of nt samples, stf
+ *         holding the window from sample it_offset; 0 outside the grid or the window */
 __device__ __forceinline__
-Real interpolate_stf(Real t, Real t0, Real dt, int nt,
+Real interpolate_stf(Real t, Real t0, Real dt, int nt, int it_offset,
                      View<const Real,3> stf, int isrc, int idim)
 {
     const int it = stf_index(t, t0, dt, nt);
     if(it < 0) {
         return 0.0;
     }
+    const int il = it - it_offset;
+    if(il < 0 || il + 1 >= static_cast<int>(stf.extent(2))) {
+        return 0.0;
+    }
 
     const Real coef = (t - (t0 + it * dt)) / dt;
-    return stf(isrc,idim,it) + coef * (stf(isrc,idim,it + 1) - stf(isrc,idim,it));
+    return stf(isrc,idim,il) + coef * (stf(isrc,idim,il + 1) - stf(isrc,idim,il));
 }
 
 
@@ -59,7 +64,7 @@ __global__ void add_forward_source_kernel(
     View<const int,1> evts_elemnts,
     View<const Real,3> evts_terms,
     View<const Real,3> stf_func,
-    Real t, Real t0, Real dt, int nt,
+    Real t, Real t0, Real dt, int nt, int it_offset,
     int nevts, int ncomp)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -75,7 +80,7 @@ __global__ void add_forward_source_kernel(
 
     // evts_terms / stf_func are shaped (nevts, ncomp, ...) to match field.extent(1),
     // so each output component reads its own source component.
-    const Real stf = interpolate_stf(t, t0, dt, nt, stf_func, iev, icomp);
+    const Real stf = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, icomp);
     atomicAdd(&field(inode,icomp), evts_terms(iev,icomp,igll) * stf);
 }
 
@@ -104,7 +109,7 @@ __global__ void add_forward_source_visco_ac_kernel(
     View<const Real,3> stf_func,
     View<const Real,2> scale_kappa,
     View<const Real,3> Dfactor_k,
-    Real t, Real t0, Real dt, int nt,
+    Real t, Real t0, Real dt, int nt, int it_offset,
     int nevts, int nsls)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -115,7 +120,7 @@ __global__ void add_forward_source_visco_ac_kernel(
 
     const int ispec = evts_elemnts(iev);
     const int inode = conn(ispec, igll);
-    const Real S = interpolate_stf(t, t0, dt, nt, stf_func, iev, 0);
+    const Real S = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, 0);
 
     // unfiltered when there is nothing to filter with (nsls == 0), or when the
     // event is a force source
@@ -126,7 +131,7 @@ __global__ void add_forward_source_visco_ac_kernel(
 
     Real acc = scale_kappa(ispec,igll) * S;
     for(int p = 0; p < nsls; ++p) {
-        const Real gp = interpolate_stf(t, t0, dt, nt, stf_func, iev, 1 + p);
+        const Real gp = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, 1 + p);
         acc += Dfactor_k(ispec,p,igll) * gp;
     }
     atomicAdd(&field(inode), evts_terms(iev,igll) * acc);
@@ -139,7 +144,7 @@ __global__ void add_adjoint_source_kernel(
     View<const int,1> recv_elemnts,
     View<const Real,2> recv_terms,
     View<const Real,3> stf_adj,
-    Real t, Real t0, Real dt, int nt,
+    Real t, Real t0, Real dt, int nt, int it_offset,
     int nrecvs, int ncomp)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -155,7 +160,7 @@ __global__ void add_adjoint_source_kernel(
 
     // recv_terms is a scalar spatial weight; each output component reads its own
     // adjoint STF component (stf_adj shaped (nrecvs, ncomp, nt) to match field).
-    const Real stf = interpolate_stf(t, t0, dt, nt, stf_adj, ir, icomp);
+    const Real stf = interpolate_stf(t, t0, dt, nt, it_offset, stf_adj, ir, icomp);
     atomicAdd(&field(inode,icomp), recv_terms(ir,igll) * stf);
 }
 
@@ -167,7 +172,7 @@ void add_forward_source_gpu(View<Real,2> field,
                         View<const int,1> evts_elemnts,
                         View<const Real,3> evts_terms,
                         View<const Real,3> stf_func,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt, int it_offset)
 {
 
 
@@ -186,7 +191,7 @@ void add_forward_source_gpu(View<Real,2> field,
 
     add_forward_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, evts_elemnts, evts_terms, stf_func,
-        t, t0, dt, nt, nevts, ncomp);
+        t, t0, dt, nt, it_offset, nevts, ncomp);
 }
 
 
@@ -200,7 +205,7 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
                         View<const Real,3> stf_func,
                         View<const Real,2> scale_kappa,
                         View<const Real,3> Dfactor_k,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt, int it_offset)
 {
     const int nevts = static_cast<int>(evts_elemnts.extent(0));
     if (nevts <= 0) return;
@@ -217,7 +222,7 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
 
     add_forward_source_visco_ac_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
-        scale_kappa, Dfactor_k, t, t0, dt, nt, nevts, nsls);
+        scale_kappa, Dfactor_k, t, t0, dt, nt, it_offset, nevts, nsls);
 }
 
 
@@ -227,7 +232,7 @@ void add_adjoint_source_gpu(View<Real,2> field,
                         View<const int,1> recv_elemnts,
                         View<const Real,2> recv_terms,
                         View<const Real,3> stf_adj,
-                        Real t, Real t0, Real dt, int nt)
+                        Real t, Real t0, Real dt, int nt, int it_offset)
 {
     const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
@@ -244,7 +249,7 @@ void add_adjoint_source_gpu(View<Real,2> field,
 
     add_adjoint_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
         field, conn, recv_elemnts, recv_terms, stf_adj,
-        t, t0, dt, nt, nrecvs, ncomp);
+        t, t0, dt, nt, it_offset, nrecvs, ncomp);
 }
 
 } // namespace kernels

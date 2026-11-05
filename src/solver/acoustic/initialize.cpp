@@ -11,6 +11,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -45,7 +46,7 @@ void AcousticSolver::build(
     if(mat_fluid_ == nullptr) {
         throw std::runtime_error("AcousticSolver::build could not access fluid material properties");
     }
-    param = param_in;
+    param_ = &param_in;
 
     // copy mesh info to this class
     nspec = mesh_->elem_counts[mat_type]; // fluid elements
@@ -98,7 +99,7 @@ void AcousticSolver::build(
 
     // scale dt to dimensionless
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-    param.dt /= scale_t;
+    dt_ = param_->dt / scale_t;
 }
 
 AcousticSolver:: AcousticSolver(
@@ -137,12 +138,12 @@ check_simu_parameters() const
 
         // print dt/nt/t0 in physical unit
         double scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-        printf("Time step dt = %g\n",param.dt * scale_t);
-        printf("No. of time steps nt = %d\n",param.nt);
-        printf("Start time t0 = %g\n",param.t0 * scale_t);
+        printf("Time step dt = %g\n",dt_ * scale_t);
+        printf("No. of time steps nt = %d\n",param_->nt);
+        printf("Start time t0 = %g\n",t0_ * scale_t);
 
         // compute CFL
-        double cflcoef = vmax * param.dt / dmin;
+        double cflcoef = vmax * dt_ / dmin;
         printf("CFL  = %g\n", cflcoef);
 
         // compute the minimum period resolved
@@ -262,7 +263,7 @@ setup_sources_receivers(const SeisOBS &system)
 
     // get dt in physical unit
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-    Real dt = param.dt * scale_t;
+    Real dt = dt_ * scale_t;
     const int mat_type = static_cast<int>(MaterialType::FLUID);
 
     // get padded row length for device event/receiver terms
@@ -275,46 +276,29 @@ setup_sources_receivers(const SeisOBS &system)
     nevts = system.get_local_evts_count(*mesh_, mat_type);
 
     // subslice source terms for the fluid material (all components)
-    std::vector<Real> h_stf_func_vec(nevts * NDIM * param.nt);
     std::vector<Real> h_evts_terms_all_vec(nevts * NDIM * NGLLEM);
     std::vector<int> h_evts_elemnts_vec(nevts);
-    auto h_stf_func = View(h_stf_func_vec.data(), nevts, NDIM, param.nt);
     auto h_evts_terms_all = View(h_evts_terms_all_vec.data(), nevts, NDIM, NGLLEM);
     auto h_evts_elemnts = View(h_evts_elemnts_vec.data(), nevts);
     system.locate_sources_in_material(
         *mesh_,
         mat_type,
-        dt,param.nt,
         h_evts_elemnts,
-        param.t0,
-        h_stf_func,
         h_evts_terms_all
     );
-    param.t0 /= scale_t;
 
-    // sync
-    mpi::barrier_all();
-
-    // keep only the pressure/force component of the source time function
-    std::vector<Real> h_stf_temp_vec(nevts * param.nt);
-    auto h_stf_temp = View(h_stf_temp_vec.data(), nevts, param.nt);
-    for(int ie = 0; ie < nevts; ie ++) {
-        for(int it = 0; it < param.nt; it ++) {
-            h_stf_temp(ie,it) = h_stf_func(ie,0,it);
-        }
-    }
-
-    // get the global indices of the events that are located in this slice
+    // the global indices of the events located in this slice, in the same order
     std::vector<int> evts_index_glob;
-    int myrank = mpi::rank();
-    evts_index_glob.reserve(system.nevts);
+    const int myrank = mpi::rank();
     for(int ie = 0; ie < system.nevts; ie ++) {
-        if(system.evts_ranks[ie] != myrank) continue;
-        int ielem = system.evts_map[ie];
-        bool is_in_media = (ielem >= elem_offset_) && (ielem < elem_offset_ + nspec);
-        if(!is_in_media) continue;
+        if(system.evts_ranks[ie] != myrank || system.seisrcs[ie].type == 3) continue;
+        const int ielem = system.evts_map[ie];
+        if(ielem < elem_offset_ || ielem >= elem_offset_ + nspec) continue;
         evts_index_glob.push_back(ie);
     }
+
+    seis_ = &system;
+    t0_ = system.get_stf_t0() / scale_t;
 
     // build per-source terms (pressure/force + optional displacement source)
     std::vector<Real> h_evts_terms_vec(nevts * NGLLEM, (Real)0.0);
@@ -399,7 +383,7 @@ setup_sources_receivers(const SeisOBS &system)
     //
     // Coefficients are recomputed here rather than taken from h_mem_coef because
     // setup_sources_receivers() runs BEFORE initialize() -> prepare_arrays() ->
-    // prepare_att_arrays(). w_sls is paired with the non-dimensional param.dt
+    // prepare_att_arrays(). w_sls is paired with the non-dimensional dt_
     // exactly as it is there, NOT with the physical dt used to sample the source.
     //
     // Without attenuation nstf_src is 1 and the layout is exactly as it was.
@@ -410,48 +394,80 @@ setup_sources_receivers(const SeisOBS &system)
     const int NSLS = filter_src ? mat_fluid_->nsls_att : 0;
     nstf_src = NSLS + 1;
 
-    std::vector<Real> h_src_stf_vec((size_t)nevts * nstf_src * param.nt, (Real)0.0);
-    auto h_src_stf = View(h_src_stf_vec.data(), nevts, nstf_src, param.nt);
+    // The source time functions live on the global axis of a split run, sample g at
+    // t0 + g*dt from step 0, so a job with it_begin > 0 sees the same samples as one
+    // straight run. The device holds one window of them, a fixed NT_STF + 2 samples
+    // computed when the run reaches it, stf_window(): row 0 the raw stf S, rows
+    // 1..NSLS the G_p of a pressure source. G_p is a recurrence over every sample from
+    // 0, which a window can not see, so one pass here over the job's axis records its
+    // state at each chunk's first sample, and a window restarts it from there (the
+    // same arithmetic, so the same bits). Collective for an external stf file.
+    stf_func = pool_.addDevice<Real>("AcousticSolver/stf_func", nevts, nstf_src, param_->NT_STF + 2);
+    h_stf_func_ = gpu::GPU_MODE ? pool_.addHost<Real>("AcousticSolver/h_stf_func", nevts, nstf_src,
+                                                      param_->NT_STF + 2)
+                                : stf_func;
 
-    std::vector<Real> coef_vec((size_t)std::max(NSLS,1) * 3, (Real)0.0);
-    if(filter_src) {
-        compute_visco_conv_coefs(NSLS, mat_fluid_->w_sls.data(), param.dt,
-                                 coef_vec.data());
+    // an external file has to cover the job, up to sample it_begin + nt (collective)
+    if(system.use_external_stf() && system.get_external_stf_nt() < param_->it_begin + param_->nt) {
+        mpi::abort(fmt::format("source.stf_file: {} samples, but this job runs to global step {} "
+                               "and needs at least {}", system.get_external_stf_nt(),
+                               param_->it_begin + param_->nt - 1, param_->it_begin + param_->nt));
     }
-    auto coef = View(coef_vec.data(), std::max(NSLS,1), 3);
 
-    std::vector<double> g(std::max(NSLS,1), 0.);
-    for(int ie = 0; ie < nevts; ie ++) {
-        const bool is_pressure = h_evts_is_force(ie) == 0;
+    gp_state_.clear();
+    if(filter_src) {
+        std::vector<Real> coef((size_t)NSLS * 3, (Real)0.0);
+        compute_visco_conv_coefs(NSLS, mat_fluid_->w_sls.data(), dt_, coef.data());
 
-        // row 0 always carries the raw stf; a force source stops there
-        for(int it = 0; it < param.nt; it ++) {
-            h_src_stf(ie,0,it) = h_stf_temp(ie,it);
+        // window c, loaded at step c*NT_STF, starts at the sample stf_window() gives it;
+        // before sample 0 the state is 0, so a window starting there takes that of 0
+        const int NT = param_->NT_STF, nchunks = (param_->nt + NT - 1) / NT;
+        const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
+        std::vector<std::pair<int,int>> starts(nchunks);     // (start sample, c), ascending
+        for(int c = 0; c < nchunks; c ++) {
+            const int g0 = backward ? param_->it_begin + param_->nt - 2 - c * NT - NT
+                                    : param_->it_begin + c * NT - 1;
+            starts[c] = {std::max(g0, 0), c};
         }
-        if(!(filter_src && is_pressure)) continue;
+        std::sort(starts.begin(), starts.end());
+        const int g_last = param_->it_begin + param_->nt;
+        gp_state_.assign((size_t)nchunks * nevts * nstf_src, 0.);
 
-        // rows 1..NSLS carry G_p = exp(-w_p t) H * S, one recurrence per event
-        for(int p = 0; p < NSLS; p ++) g[p] = 0.;
-        double s_prev = 0.;
-        for(int it = 0; it < param.nt; it ++) {
-            const double s_cur = h_stf_temp(ie,it);
-            for(int p = 0; p < NSLS; p ++) {
-                g[p] = coef(p,0) * g[p] + coef(p,1) * s_prev + coef(p,2) * s_cur;
-                h_src_stf(ie,1 + p,it) = (Real)g[p];
+        // state of each event: S of the previous sample, then G_1..G_NSLS
+        std::vector<double> st((size_t)nevts * nstf_src, 0.);
+        const int block = 1 << 16;
+        std::vector<Real> s_vec;
+        int k = 0;
+        for(int b0 = 0; b0 <= g_last && k < nchunks; b0 += block) {
+            const int len = std::min(block, g_last - b0 + 1);
+            s_vec.assign((size_t)nevts * NDIM * len, 0);
+            auto s = View(s_vec.data(), nevts, NDIM, len);
+            system.get_stf_window(*mesh_, mat_type, dt, t0_ * scale_t, b0, len, s);
+            for(int j = 0; j < len && k < nchunks; j ++) {
+                while(k < nchunks && b0 + j == starts[k].first) {
+                    std::copy(st.begin(), st.end(), gp_state_.begin() + (size_t)starts[k].second * nevts * nstf_src);
+                    k ++;
+                }
+                for(int ie = 0; ie < nevts; ie ++) {
+                    if(h_evts_is_force(ie)) continue;     // only pressure sources, see above
+                    double *e = st.data() + (size_t)ie * nstf_src;
+                    const double s_cur = s(ie,0,j);
+                    for(int p = 0; p < NSLS; p ++) {
+                        e[1+p] = coef[p*3+0] * e[1+p] + coef[p*3+1] * e[0] + coef[p*3+2] * s_cur;
+                    }
+                    e[0] = s_cur;
+                }
             }
-            s_prev = s_cur;
         }
     }
 
     // copy to device
-    stf_func = pool_.addDevice<Real>("AcousticSolver/stf_func", nevts, nstf_src, param.nt);
     evts_terms = pool_.addDevice<Real>("AcousticSolver/evts_terms", nevts, N);
     evts_elemnts = pool_.addDevice<int>("AcousticSolver/evts_elemnts", nevts);
     evts_is_force = pool_.addDevice<uint8_t>("AcousticSolver/evts_is_force", nevts);
     evts_displ_terms = pool_.addDevice<Real>("AcousticSolver/evts_displ_terms", nevts, NDIM, N);
     detail::fill(evts_terms, 0);
     detail::fill(evts_displ_terms, 0);
-    detail::deep_copy(stf_func, h_src_stf);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
     detail::deep_copy(evts_is_force, h_evts_is_force);
@@ -490,7 +506,7 @@ void AcousticSolver::
 prepare_checkpointing()
 {
     // do nothing if no forward state is saved
-    if(param.SAVE_STATE == CheckpointOption::NONE) {
+    if(param_->SAVE_STATE == CheckpointOption::NONE) {
         return;
     }
 
@@ -501,7 +517,7 @@ prepare_checkpointing()
 
     // create tmp directory. The wavefield is cached on node-local disks, so
     // each node's leader must create the directory on its own local storage.
-    if (mpi::rank(mpi::NODE_COMM) == 0) IO::sys_mkdir(param.FWD_TMP_DIR);
+    if (mpi::rank(mpi::NODE_COMM) == 0) IO::sys_mkdir(param_->FWD_TMP_DIR);
     mpi::barrier_all();
 
     // create a unique ptr to WavefieldIO
@@ -521,13 +537,13 @@ prepare_checkpointing()
 
     // get no. of time steps to save
     int nstage = 1;
-    if(param.TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
         nstage = rk_ptr->nstages;
     }
 
     // when caching ABS field, we need to create the files
     int phyid = static_cast<int>(MaterialType::FLUID);
-    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(param_->SAVE_STATE == CheckpointOption::BACKWARD) {
         // create interfaces
         auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
         int npts_abs_inner = 0;
@@ -551,45 +567,48 @@ prepare_checkpointing()
 
         // filename (rank-free: open() opens one file per node collectively).
         // Collated layout: every step saved, read back to front.
-        std::string file = param.FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phyid] + ".bin";
+        std::string file = param_->FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phyid] + ".bin";
         int64_t item = npts_abs_inner * 3; // per step: chi,dchi,ddchi
         // forward run writes it in time order; backward run reads it back to front
 
         wfio_ptr -> open(
             item,
             file.data(),
-            param.nt * nstage,
-            param.NT_SAMP * nstage, // steps per block
+            param_->nt * nstage,
+            param_->NT_SAMP * nstage, // steps per block
             mode,
             0,   // collated
             order
         );
     }
-    else if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+    else if(param_->SAVE_STATE == CheckpointOption::SUBSAMPLE) {
         // decimated: one snapshot per NT_SAMP steps
-        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
+        std::string file = param_->FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
         wfio_ptr->open(
             ndof,
             file.data(),
-            param.nt,
-            param.NT_SAMP,
+            param_->nt,
+            param_->NT_SAMP,
             mode,
             1,   // decimated
             order
         );
     }
-    else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
+    else if(param_->SAVE_STATE == CheckpointOption::CKPOINTING) {
         // write the whole state once per segment. The buffer has to hold exactly what
         // write_checkpoint/read_checkpoint move, so take the size from the same block
         // list they walk rather than re-deriving it here.
         size_t item = 0;
         for(const auto &[ptr, len] : this->checkpoint_blocks()) item += len;
-        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
+        std::string file = param_->FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
+        // one row per segment, rounded up: WavefieldIO keeps floor(nstep/NT_SAMP)
+        // records and a short last segment still needs one
+        const int nstep_ckpt = (param_->nt + param_->NT_SAMP - 1) / param_->NT_SAMP * param_->NT_SAMP;
         wfio_ptr->open(
             (int64_t)item,
             file.data(),
-            param.ckpt_file_nstep(),
-            param.NT_SAMP,
+            nstep_ckpt,
+            param_->NT_SAMP,
             mode,
             1,   // decimated
             order
@@ -597,7 +616,7 @@ prepare_checkpointing()
 
         // the replay of one segment
         if(SIMU_TYPE == 'C') {
-            buf_ckpt = pool_.addDevice<Real>("AcousticSolver/buf_ckpt", param.NT_SAMP, ndof);
+            buf_ckpt = pool_.addDevice<Real>("AcousticSolver/buf_ckpt", param_->NT_SAMP, ndof);
         }
     }
     else {
@@ -620,10 +639,8 @@ initialize()
         fmt::print("\ninitialize acoustic solver, Simulation type = {}\n", SIMU_TYPE);
     }
 
-    // initialize params
-    param.initialize();
-    param.check_simu_type(SIMU_TYPE);
-    const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
+    param_->check_simu_type(SIMU_TYPE);
+    const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
 
     // the final slice holds no memory variables, and they decay in the forward run
     if(backward && mat_fluid_->ATTENUATION) {
@@ -637,10 +654,8 @@ initialize()
     // create checkpoint files if required
     this -> prepare_checkpointing();
 
-    // read adjoint sources if adjoint simulation
-    if(SIMU_TYPE == 'A') {
-        this -> read_adj_source();
-    }
+    // the source window of the first NT_STF steps (adjoint sources for 'A')
+    this -> stf_window(0);
 
     // read final slice if backward simulation reconstructs from the abs field
     if(backward) {

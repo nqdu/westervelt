@@ -87,10 +87,12 @@ public:
      * @param layout      0 collated (stage/load), 1 decimated (put/get)
      * @param order       read order: 'F' forward, 'B' backward (read mode only;
      *                    decimated supports 'B' only)
+     * @param row_offset  rows of the file before this window: the nstep rows used are
+     *                    rows row_offset .. row_offset + nstep - 1 of the file
      */
     void open(int64_t row_size, const std::string& filename,
               int nstep, int nstep_dump, char mode,
-              int layout = 0, char order = 'B');
+              int layout = 0, char order = 'B', int64_t row_offset = 0);
 
     // Unified access (behaviour set by the layout/order given to open()):
     //   collated  -> call once per step; write advances forward, read follows order
@@ -120,6 +122,7 @@ public:
 private:
     int myrank_;
     int64_t row_size_;             // per-step element count (this rank)
+    int64_t row_offset_ = 0;       // rows of the file before the first one used
     int nt_, ndump_, nblocks_, last_rows_;
     int nrows_;                    // rows per block (== size / row_size_): ndump_ collated, 1 decimated
     int layout_;                   // 0 collated, 1 decimated

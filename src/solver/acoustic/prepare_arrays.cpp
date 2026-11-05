@@ -96,7 +96,7 @@ void AcousticSolver::compute_mass_matrix()
     using libgll::wgll_elem;
 
     const bool att = mat_fluid_->ATTENUATION;
-    const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    const bool is_rk = (param_->TIME_SCHEME == TimeSchemeOption::RK);
     const int NSLS = att ? mat_fluid_->nsls_att : 0;
 
     std::vector<Real> temp(mesh_->ndof, (Real)0.0);
@@ -190,7 +190,7 @@ void AcousticSolver::prepare_discontinuity_mass_()
 
     const auto &bdry = *bc.bdry_ptr;
     const bool att = mat_fluid_->ATTENUATION;
-    const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
+    const bool is_rk = (param_->TIME_SCHEME == TimeSchemeOption::RK);
     const int NSLS = att ? mat_fluid_->nsls_att : 0;
 
     std::vector<Real> h_mass_vec((size_t)bc.nfaces * NGLLSF, (Real)0.0);
@@ -273,7 +273,7 @@ void AcousticSolver::prepare_arrays()
     // branch below, where get_coefs() aborts. ElasticSolver::prepare_arrays
     // takes the same !is_rk form, and the two must agree: TASI maps both fields
     // out of their nk_ptr.
-    if(param.TIME_SCHEME != TimeSchemeOption::RK) {
+    if(param_->TIME_SCHEME != TimeSchemeOption::RK) {
         // set unique_ptr for newmark data and map chi/dchi/ddchi onto its vectors
         nk_ptr = std::make_unique<NewmarkTimeScheme>(ndof);
         chi = View(nk_ptr->u.data_handle(), ndof);
@@ -351,16 +351,11 @@ void AcousticSolver::prepare_arrays()
     if(mesh_->ENABLE_SPONGE) {
         std::vector<Real> h_mask_vec(ndof, (Real)1.0);
         View<Real,1> h_mask(h_mask_vec.data(), ndof);
-        for(int ispec_abs = 0; ispec_abs < nspec_abs; ispec_abs ++) {
-            int ispec = 0;
-            // elements are [reg_mpi, pml_mpi, reg_inner, pml_inner]
-            if(ispec_abs < cnt_pml_mpi_) {
-                ispec = ispec_abs + cnt_reg_mpi_;
-            }
-            else {
-                ispec = ispec_abs + cnt_reg_mpi_ + cnt_reg_inner_;
-            }
+        // the sponge elements are sorted as regular ones (only PML elements form the
+        // pml_mpi/pml_inner blocks, and nspec_abs counts those), so find them by is_abs
+        for(int ispec = 0; ispec < nspec; ispec ++) {
             int ielem = ispec + elem_offset_;
+            if(!mesh_->is_abs[ielem]) continue;
             int ielem_pml = mesh_->g2abs_map[ielem];
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
                 int inode = h_conn(ispec,igll3);
@@ -385,17 +380,17 @@ void AcousticSolver::prepare_boundary_conditions()
 
     // rk stage times assume gamma[0] = 0, see BCManager::read()
     int nstage = 1;
-    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) {
         nstage = rk_ptr->nstages;
     }
     bc_ptr->initialize(
-        *mesh_, static_cast<int>(MaterialType::FLUID),
-        SIMU_TYPE, (param.SAVE_STATE == CheckpointOption::SUBSAMPLE), 1, nullptr, nstage
+        *mesh_, *param_, static_cast<int>(MaterialType::FLUID),
+        SIMU_TYPE, 1, nullptr, nstage
     );
     bc_ptr->prepare_arrays(h_conn);
 
     // a segment replay jumps backward in time, and the files only read one way
-    if(SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::CKPOINTING &&
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::CKPOINTING &&
        bc_ptr->has_external_fields()) {
         mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = checkpointing does not "
                    "support boundary fields from a file yet!\n");
@@ -425,12 +420,12 @@ void AcousticSolver::prepare_comm_arrays()
 void AcousticSolver::prepare_seismograms()
 {
     using namespace constants;
-    const int nt_seis = param.NT_SEISMO;
+    const int nt_seis = param_->NT_SEISMO;
     if(nt_seis <= 0) {
         return;
     }
 
-    if(param.SAVE_SEISMO_PRESSURE) {
+    if(param_->SAVE_SEISMO_PRESSURE) {
         seismo_p = pool_.addDevice<Real>("AcousticSolver/seismo_p", nt_seis, nrecvs);
         detail::fill(seismo_p, 0);
         if(gpu::GPU_MODE) {
@@ -442,7 +437,7 @@ void AcousticSolver::prepare_seismograms()
         detail::deep_copy(h_seismo_p, seismo_p);
     }
 
-    if(param.SAVE_SEISMO_DISPL) {
+    if(param_->SAVE_SEISMO_DISPL) {
         seismo_d = pool_.addDevice<Real>("AcousticSolver/seismo_d", nt_seis, nrecvs, NDIM);
         detail::fill(seismo_d, 0);
         if(gpu::GPU_MODE) {
@@ -455,15 +450,18 @@ void AcousticSolver::prepare_seismograms()
     }
 
     if(SIMU_TYPE == 'A') {
-        stf_adj = pool_.addDevice<Real>("AcousticSolver/stf_adj", nrecvs, NDIM, param.nt);
-        detail::fill(stf_adj, 0);
+        // one window of the adjoint sources, NT_STF + 2 samples, see stf_window()
+        stf_adj = pool_.addDevice<Real>("AcousticSolver/stf_adj", nrecvs, 1, param_->NT_STF + 2);
+        h_stf_adj_ = gpu::GPU_MODE ? pool_.addHost<Real>("AcousticSolver/h_stf_adj", nrecvs, 1,
+                                                         param_->NT_STF + 2)
+                                   : stf_adj;
     }
 }
 
 void AcousticSolver::prepare_pml_coefs()
 {
     // no need to prepare the PML when it is not run
-    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) return;
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE != CheckpointOption::CKPOINTING) return;
 
     using constants::NDIM;
     using constants::NGLLEM;
@@ -489,7 +487,7 @@ void AcousticSolver::prepare_pml_coefs()
     detail::fill(pml_grad, (Real)0.0);
     
     // allocate space for rk/newmark variables in PML
-    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         pml_time_coef = pool_.addDevice<Real>("AcousticSolver/pml_time_coef", nspec_abs, 3, NDIM, N);
         pml_M_rhs = pool_.addDevice<Real>("AcousticSolver/pml_M_rhs", nspec_abs, NDIM, N);
         pml_M = pool_.addDevice<Real>("AcousticSolver/pml_M", nspec_abs, NDIM, N);
@@ -521,7 +519,7 @@ void AcousticSolver::prepare_pml_coefs()
     pml_spatial_vec.resize(nspec_abs * NDIM * 2 * NGLLEM, (Real)0.0);
     View<Real,4> pml_spatial(pml_spatial_vec.data(), nspec_abs, NDIM, 2, NGLLEM);
     View<Real,4> pml_bak;
-    if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         pml_bak_vec.resize(nspec_abs * 3 * NDIM * NGLLEM, (Real)0.0);
         pml_bak = View(pml_bak_vec.data(), nspec_abs, 3, NDIM, NGLLEM);
     }
@@ -543,9 +541,9 @@ void AcousticSolver::prepare_pml_coefs()
         if(!mesh_->is_abs[iel]) continue;
         int iel_abs = mesh_->g2abs_map[iel];
 
-        if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+        if(param_->TIME_SCHEME == TimeSchemeOption::NEWMARK) {
             get_pml_conv_coefs(
-                iel_abs,*mat_db_,param.dt,
+                iel_abs,*mat_db_,dt_,
                 &pml_bak(ispec_abs,0,0,0)
             );
         }
@@ -613,7 +611,7 @@ void AcousticSolver::prepare_att_arrays()
 
     const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : constants::NGLLEM;
 
-    if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) {
         // g^p is an rk variable: y = [chi,dchi,att_ddchi,pml_M,pml_N], so it
         // sits between [chi,dchi] and the PML block, with d(g^p)/dt in the
         // matching slot of y_rhs -- the pairing pml_M/pml_M_rhs also uses.
@@ -646,13 +644,13 @@ void AcousticSolver::prepare_att_arrays()
     }
 
     if(mat_db_ != nullptr && mat_db_->HAS_ATT) {
-        if(param.TIME_SCHEME == TimeSchemeOption::RK) {
+        if(param_->TIME_SCHEME == TimeSchemeOption::RK) {
             for(int p = 0; p < NSLS; p ++) {
                 h_mem_coef(p,0) = mat_fluid_->w_sls[p];
             }
         }
         else {
-            compute_visco_conv_coefs(NSLS, mat_fluid_->w_sls.data(), param.dt,
+            compute_visco_conv_coefs(NSLS, mat_fluid_->w_sls.data(), dt_,
                                      h_mem_coef.data_handle());
         }
         detail::deep_copy(mem_coef, h_mem_coef);

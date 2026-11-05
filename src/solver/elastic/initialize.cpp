@@ -31,7 +31,7 @@ void ElasticSolver::build(
     mesh_ = mesh_in;
     mat_db_ = matdb_in;
     mat_solid_ = dynamic_cast<const MaterialSolid*>(matdb_in->get(MaterialType::SOLID));
-    param = param_in;
+    param_ = &param_in;
 
     // get gpu mode
     gpu_mode_ = gpu::GPU_MODE;
@@ -89,7 +89,7 @@ void ElasticSolver::build(
     
     // scale dt to dimensionless
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-    param.dt /= scale_t;
+    dt_ = param_->dt / scale_t;
 }
 
 ElasticSolver:: ElasticSolver(
@@ -128,12 +128,12 @@ check_simu_parameters() const
 
         // print dt/nt/t0 in physical unit
         double scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-        printf("Time step dt = %g\n",param.dt * scale_t);
-        printf("No. of time steps nt = %d\n",param.nt);
-        printf("Start time t0 = %g\n",param.t0 * scale_t);
+        printf("Time step dt = %g\n",dt_ * scale_t);
+        printf("No. of time steps nt = %d\n",param_->nt);
+        printf("Start time t0 = %g\n",t0_ * scale_t);
 
         // compute CFL
-        double cflcoef = vmax * param.dt / dmin;
+        double cflcoef = vmax * dt_ / dmin;
         printf("CFL  = %g\n", cflcoef);
 
         // compute the minimum period resolved
@@ -159,31 +159,41 @@ setup_sources_receivers(const SeisOBS &system)
     if(mpi::rank() == 0) {
         fmt::print("\n");
     }
-    // get dt in physical unit
     Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-    Real dt = param.dt * scale_t;
     const int mat_type = static_cast<int>(MaterialType::SOLID);
 
     // get local source count for the solid material
     nevts = system.get_local_evts_count(*mesh_, mat_type);
 
     // subslice source terms for the solid material
-    std::vector<Real> h_stf_func_vec(nevts * constants::NDIM * param.nt);
     std::vector<Real> h_evts_terms_vec(nevts * constants::NDIM * constants::NGLLEM);
     std::vector<int> h_evts_elemnts_vec(nevts);
-    auto h_stf_func = View(h_stf_func_vec.data(), nevts, constants::NDIM, param.nt);
     auto h_evts_terms = View(h_evts_terms_vec.data(), nevts, constants::NDIM, constants::NGLLEM);
     auto h_evts_elemnts = View(h_evts_elemnts_vec.data(), nevts);
     int nevts_bak = system.locate_sources_in_material(
         *mesh_,
         mat_type,
-        dt,param.nt,
         h_evts_elemnts,
-        param.t0,
-        h_stf_func,
         h_evts_terms
     );
-    param.t0 /= scale_t;
+
+    // The source time functions live on the global axis of a split run, sample g at
+    // t0 + g*dt from step 0, so a job with it_begin > 0 sees the same samples as one
+    // straight run. The device holds one window of them, a fixed NT_STF + 2 samples
+    // that system computes when the run reaches it, stf_window()
+    seis_ = &system;
+    t0_ = system.get_stf_t0() / scale_t;
+    stf_func = pool_.addDevice<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param_->NT_STF + 2);
+    h_stf_func_ = gpu_mode_ ? pool_.addHost<Real>("ElasticSolver/h_stf_func", nevts, constants::NDIM,
+                                                  param_->NT_STF + 2)
+                            : stf_func;
+
+    // an external file has to cover the job, up to sample it_begin + nt (collective)
+    if(system.use_external_stf() && system.get_external_stf_nt() < param_->it_begin + param_->nt) {
+        mpi::abort(fmt::format("source.stf_file: {} samples, but this job runs to global step {} "
+                               "and needs at least {}", system.get_external_stf_nt(),
+                               param_->it_begin + param_->nt - 1, param_->it_begin + param_->nt));
+    }
 
     // sync
     mpi::barrier_all();
@@ -200,11 +210,9 @@ setup_sources_receivers(const SeisOBS &system)
     }
 
     // copy to device
-    stf_func = pool_.addDevice<Real>("ElasticSolver/stf_func", nevts, constants::NDIM, param.nt);
     evts_terms = pool_.addDevice<Real>("ElasticSolver/evts_terms", nevts, constants::NDIM, N);
     evts_elemnts = pool_.addDevice<int>("ElasticSolver/evts_elemnts", nevts);
     detail::fill(evts_terms, 0);
-    detail::deep_copy(stf_func, h_stf_func);
     detail::deep_copy2D(evts_terms, h_evts_terms);
     detail::deep_copy(evts_elemnts, h_evts_elemnts);
 
@@ -252,7 +260,7 @@ void ElasticSolver::
 prepare_checkpointing()
 {
     // do nothing if no forward state is saved
-    if(param.SAVE_STATE == CheckpointOption::NONE) {
+    if(param_->SAVE_STATE == CheckpointOption::NONE) {
         return;
     }
 
@@ -263,7 +271,7 @@ prepare_checkpointing()
 
     // create tmp directory. The wavefield is cached on node-local disks, so
     // each node's leader must create the directory on its own local storage.
-    if (mpi::rank(mpi::NODE_COMM) == 0) IO::sys_mkdir(param.FWD_TMP_DIR);
+    if (mpi::rank(mpi::NODE_COMM) == 0) IO::sys_mkdir(param_->FWD_TMP_DIR);
     mpi::barrier_all();
 
     // create a unique ptr to WavefieldIO
@@ -283,13 +291,13 @@ prepare_checkpointing()
 
     // get no. of time steps to save
     int nstage = 1;
-    if(param.TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) { // RK scheme, we need to save 4 times more steps
         nstage = rk_ptr->nstages;
     }
 
     // when caching ABS field, we need to create the files
     int phys_id = static_cast<int>(MaterialType::SOLID);
-    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(param_->SAVE_STATE == CheckpointOption::BACKWARD) {
 
         // create interfaces
         auto &bdry_inner = mesh_->boundary_nodes.at("abs_inner");
@@ -313,45 +321,48 @@ prepare_checkpointing()
         }
 
         // filename. Collated layout: every step saved, read back to front.
-        std::string file = param.FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
+        std::string file = param_->FWD_TMP_DIR + "abs_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         int64_t item = npts_abs_inner * 3 * constants::NDIM; // per step: displ,veloc,accel
         // forward run writes it in time order; backward run reads it back to front
         
         wfio_ptr -> open(
             item,
             file.data(),
-            param.nt * nstage,
-            param.NT_SAMP * nstage, // steps per block
+            param_->nt * nstage,
+            param_->NT_SAMP * nstage, // steps per block
             mode,
             0,   // collated
             order
         );
     }
-    else if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
+    else if(param_->SAVE_STATE == CheckpointOption::SUBSAMPLE) {
         // initialize
-        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
+        std::string file = param_->FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
         wfio_ptr-> open(
             ndof * NDIM,
             file.data(),
-            param.nt,
-            param.NT_SAMP,
+            param_->nt,
+            param_->NT_SAMP,
             mode,
             1,   // decimated
             order
         );
     }
-    else if(param.SAVE_STATE == CheckpointOption::CKPOINTING) {
+    else if(param_->SAVE_STATE == CheckpointOption::CKPOINTING) {
         // write the whole state once per segment. The buffer has to hold exactly what
         // write_checkpoint/read_checkpoint move, so take the size from the same block
         // list they walk rather than re-deriving it here.
         size_t item = 0;
         for(const auto &[ptr, len] : this->checkpoint_blocks()) item += len;
-        std::string file = param.FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
+        std::string file = param_->FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phys_id] + ".bin";
+        // one row per segment, rounded up: WavefieldIO keeps floor(nstep/NT_SAMP)
+        // records and a short last segment still needs one
+        const int nstep_ckpt = (param_->nt + param_->NT_SAMP - 1) / param_->NT_SAMP * param_->NT_SAMP;
         wfio_ptr-> open(
             (int64_t)item,
             file.data(),
-            param.ckpt_file_nstep(),
-            param.NT_SAMP,
+            nstep_ckpt,
+            param_->NT_SAMP,
             mode,
             1,   // decimated
             order
@@ -359,7 +370,7 @@ prepare_checkpointing()
 
         // the replay of one segment
         if(SIMU_TYPE == 'C') {
-            buf_ckpt = pool_.addDevice<Real>("ElasticSolver/buf_ckpt", param.NT_SAMP, ndof * NDIM);
+            buf_ckpt = pool_.addDevice<Real>("ElasticSolver/buf_ckpt", param_->NT_SAMP, ndof * NDIM);
         }
     }
     else {
@@ -384,10 +395,8 @@ initialize()
         fmt::print("\ninitialize elastic solver, Simulation type = {}\n", SIMU_TYPE);
     }
 
-    // initialize params 
-    param.initialize();
-    param.check_simu_type(SIMU_TYPE);
-    const bool backward = SIMU_TYPE == 'C' && param.SAVE_STATE == CheckpointOption::BACKWARD;
+    param_->check_simu_type(SIMU_TYPE);
+    const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
 
     // the final slice holds no memory variables, and they decay in the forward run
     if(backward && mat_solid_->ATTENUATION) {
@@ -401,10 +410,8 @@ initialize()
     // create checkpoint files if required
     this -> prepare_checkpointing();
 
-    // read adjoint sources if adjoint simulation
-    if(SIMU_TYPE == 'A') {
-        this -> read_adj_source();
-    }
+    // the source window of the first NT_STF steps (adjoint sources for 'A')
+    this -> stf_window(0);
 
     // read final slice if backward simulation reconstructs from the abs field
     if(backward) {

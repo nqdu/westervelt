@@ -1,10 +1,16 @@
 #include "solver/elastic/ElasticSolver.hpp"
+#include "mesh/MaterialType.hpp"
+#include "share/io/IO.hpp"
+#include "share/io/hdf5io.hpp"
 #include "share/gpu/gpu.hpp"
 #include "kernels/elastic.hpp"
 #include "kernels/sources.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/mpi/mpi.hpp"
 #include "kernels/utils.hpp"
+
+#include <cmath>
+#include <fstream>
 
 namespace WaveSem3D
 {
@@ -16,7 +22,7 @@ void ElasticSolver::
 compute_strain()
 {
     bool keep_pml = true;
-    const bool is_rk = (param.TIME_SCHEME ==  TimeSchemeOption::RK);
+    const bool is_rk = (param_->TIME_SCHEME ==  TimeSchemeOption::RK);
     if(SIMU_TYPE == 'C') keep_pml = false; // the reconstructed field is only used outside the PML
     for(int istage = 0; istage < 2; ++istage) {
         int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
@@ -50,9 +56,9 @@ void ElasticSolver::
 compute_forces(Real t,bool send_stage)
 {
     bool keep_pml = true;
-    const bool is_rk = (param.TIME_SCHEME ==  TimeSchemeOption::RK);
+    const bool is_rk = (param_->TIME_SCHEME ==  TimeSchemeOption::RK);
     // the PML only runs when its state matters: forward, adjoint and segment replays
-    if(SIMU_TYPE == 'C' && param.SAVE_STATE != CheckpointOption::CKPOINTING) keep_pml = false;
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE != CheckpointOption::CKPOINTING) keep_pml = false;
 
     int ispec_start = 0, ispec_start_pml = cnt_reg_mpi_;
     int nspec_used = cnt_reg_mpi_, nspec_used_pml = cnt_pml_mpi_;
@@ -159,6 +165,124 @@ compute_forces(Real t,bool send_stage)
 }
 
 /**
+ * @brief put the source windows of the next NT_STF steps on the device, at step it
+ *
+ * Called at it % NT_STF == 0 (initialize() and advance_step()), for steps
+ * it .. it+NT_STF-1. Column j = 0 .. NT_STF+1 of the window is the sample at
+ *
+ *     t0_ + (it_begin + it - 1 + j) * dt_,
+ *
+ * the chunk's NT_STF steps (columns 1 .. NT_STF) and one more sample on each side:
+ * the rk stages of the first step, inside (t_{g-1}, t_g), interpolate from column 0,
+ * and an evaluation at t_g that floors to g reads g+1, column NT_STF+1 at the last
+ * step. Step it of a backward walk evaluates them in [t_g, t_{g+1}),
+ * g = nt-2-it, so its window ends at sample nt-1-it. A CKPOINTING replay steps
+ * forward, its segments start at multiples of NT_SAMP, and NT_SAMP is a multiple of
+ * NT_STF (SolverConfig), so a segment starts a window.
+ *
+ * Forward: computed by SeisOBS::get_stf_window() into h_stf_func_; adjoint
+ * (SIMU_TYPE 'A'): read by adj_window_(). Copied to the device on the GPU (the same
+ * array on the CPU). Every rank reaches a new window at the same time, which an
+ * external stf file and the h5 adjoint file need: reading them is collective.
+ *
+ * @param it the local step, 0 .. nt-1
+ */
+void ElasticSolver::
+stf_window(int it)
+{
+    const int NT = param_->NT_STF;
+    const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
+    const int g0 = backward ? param_->it_begin + param_->nt - 2 - it - NT
+                            : param_->it_begin + it - 1;
+    stf_g0_ = g0;
+    if(SIMU_TYPE == 'A') {
+        this -> adj_window_(g0);
+        return;
+    }
+
+    const Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+    seis_->get_stf_window(*mesh_, static_cast<int>(MaterialType::SOLID), dt_ * scale_t,
+                          t0_ * scale_t, g0, (int)stf_func.extent(2), h_stf_func_);
+    if(gpu_mode_) detail::deep_copy(stf_func, h_stf_func_);
+}
+
+/**
+ * @brief the adjoint window from sample g0, see stf_window()
+ *
+ * The files hold each trace forward in time and the adjoint run starts at the end, so
+ * sample g of the window is disk sample nt-1-g (0 outside the trace). Read into
+ * h_stf_adj_ and copied to stf_adj (the same array on the CPU). Reading the h5 file is
+ * collective: every rank calls get_var() for every receiver of this material, in the
+ * order of SeisOBS, with the receiver's owner as the reading rank.
+ */
+void ElasticSolver::
+adj_window_(int g0)
+{
+    using constants::NDIM;
+    const int nt = param_->nt;
+
+    const int len = (int)stf_adj.extent(2);
+    detail::fill(h_stf_adj_, 0);
+    // disk samples of the window, nt-1-(g0+len-1) .. nt-1-g0, clipped to the trace
+    const int d_lo = std::max(nt - g0 - len, 0), d_hi = std::min(nt - 1 - g0, nt - 1);
+    const std::vector<char> comp{'X','Y','Z'};
+
+    if(!param_->SEISMO_FORMAT_AS_H5) {
+        if(d_hi < d_lo) return;
+        // two columns per sample, time and value
+        std::vector<Real> buffer((size_t)(d_hi - d_lo + 1) * 2);
+        for(int ir = 0; ir < nrecvs; ir ++) {
+        for(int idim = 0; idim < NDIM; idim ++) {
+            const std::string filename = IO::OUTPUT_DIR + "/" + recv_names[ir]
+                                       + ".BX" + comp[idim] + ".adj.bin";
+            std::ifstream fp(filename, std::ios::binary);
+            if(!fp.is_open()) {
+                mpi::abort_rank(mpi::rank(), "Cannot open adjoint source file " + filename);
+            }
+            fp.seekg((std::streamoff)d_lo * 2 * sizeof(Real));
+            fp.read((char*)buffer.data(), buffer.size() * sizeof(Real));
+            for(int d = d_lo; d <= d_hi; d ++) {
+                h_stf_adj_(ir,idim,nt - 1 - d - g0) = buffer[(size_t)(d - d_lo) * 2 + 1];
+            }
+        }}
+    }
+    else {
+        const int myrank = mpi::rank();
+        const int phyid = static_cast<int>(MaterialType::SOLID);
+        const int offset = mesh_->elem_offset[phyid], nelem = mesh_->elem_counts[phyid];
+
+        // the receivers of this material, known to their owner only: share the flags
+        const int nr = seis_->nrecvs;
+        std::vector<int> mine(nr, 0), used(nr, 0);
+        for(int ir = 0; ir < nr; ir ++) {
+            mine[ir] = seis_->recv_ranks[ir] == myrank && seis_->recvs_map[ir] >= offset &&
+                       seis_->recvs_map[ir] < offset + nelem;
+        }
+        if(nr > 0) mpi::sum_all(mine.data(), used.data(), nr);
+
+        HDF5File fs(IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5", "r");
+        std::vector<Real> buffer(nt);
+        int irloc = 0;
+        for(int ir = 0; ir < nr; ir ++) {
+            if(!used[ir]) continue;
+            const int owner = seis_->recv_ranks[ir];
+            const std::string name = seis_->network[ir] + "." + seis_->staname[ir];
+            for(int idim = 0; idim < NDIM; idim ++) {
+                fs.get_var(name + "/BX" + comp[idim], buffer.data(),
+                           {owner == myrank ? nt : 0, 1}, owner);
+                if(owner != myrank) continue;
+                for(int d = d_lo; d <= d_hi; d ++) {
+                    h_stf_adj_(irloc,idim,nt - 1 - d - g0) = buffer[d];
+                }
+            }
+            if(owner == myrank) irloc ++;
+        }
+        fs.close();
+    }
+    if(gpu_mode_) detail::deep_copy(stf_adj, h_stf_adj_);
+}
+
+/**
  * @brief accumulate the external loads at time t into `field`
  *
  * Everything that sits on the right of M u.. + K u = F: the point sources (the
@@ -173,13 +297,16 @@ compute_forces(Real t,bool send_stage)
 void ElasticSolver::
 add_external_loads(Real t, View<Real,2> field)
 {
+    // the window of this step, loaded by stf_window(); the forward axis runs over the
+    // whole split run, samples 0 .. it_begin + nt
     if(SIMU_TYPE != 'A') {
         kernels::add_forward_source(field, conn, evts_elemnts, evts_terms,
-                                    stf_func, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
+                                    stf_func, t, t0_, dt_, param_->it_begin + param_->nt + 1,
+                                    stf_g0_, gpu::GPU_MODE);
     }
     else {
         kernels::add_adjoint_source(field, conn, recv_elemnts, recv_terms,
-                                    stf_adj, t, param.t0, param.dt, param.nt, gpu::GPU_MODE);
+                                    stf_adj, t, t0_, dt_, param_->nt, stf_g0_, gpu::GPU_MODE);
     }
 
     // surface integrals: Neumann traction and the driven discontinuity
@@ -203,6 +330,12 @@ apply_sponge_taper()
     kernels::apply_massinv(View(displ.data_handle(),displ.size()), taper, gpu::GPU_MODE);
     kernels::apply_massinv(View(veloc.data_handle(),veloc.size()), taper, gpu::GPU_MODE);
     kernels::apply_massinv(View(accel.data_handle(),accel.size()), taper, gpu::GPU_MODE);
+
+    // rk: accel is the a slot of y_rhs, and the v slot is a copy of veloc taken
+    // before this taper, so the rhs the next update uses gets the same mask
+    if(param_->TIME_SCHEME == TimeSchemeOption::RK) {
+        kernels::apply_massinv(View(rk_ptr->y_rhs.data_handle(),veloc.size()), taper, gpu::GPU_MODE);
+    }
 }
 
 void ElasticSolver::

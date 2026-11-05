@@ -35,6 +35,14 @@ inline const std::string MESH_FILE = OUTPUT_DIR + "/mesh.h5";
 // boundary condition filenames
 inline const std::string BCFIELD_DIR = "BC_FIELD/";
 
+// long-time restart files, <physics>_it<step>.h5 (acoustic, elastic, asi, gasi), see
+// AcousticSolver::write_restart()
+inline const std::string RESTART_DIR = OUTPUT_DIR + "RESTART/";
+
+// digits of the step in snapshot and restart file names, e.g. snap_it00000149.h5 and
+// acoustic_it00000149.h5; a larger step just gets more digits
+const int FORMATTED_SNAPSHOT_BASE = 8;
+
 const inline std::unordered_set<std::string> VALID_FIELD_NAMES = {
     "displ_x","displ_y","displ_z",
     "veloc_x","veloc_y","veloc_z",

@@ -397,9 +397,9 @@ constexpr Real kGpuTol = 1e-4;   // float build, atomics, a different summation 
 
 } // namespace
 
-TEST(TASIBlocksGpu, ElasticBlockAdotxAndCgMatchHost)
+TEST(TASIBlocksDevice, ElasticBlockAdotxAndCgMatchHost)
 {
-    if(!gpu_available()) GTEST_SKIP() << "no CUDA-capable device available";
+    ASSERT_TRUE(gpu_available()) << "no CUDA-capable device available";
 
     libgll::initialize();
     const int64_t n = (int64_t)NGLLEM * NDIM;
