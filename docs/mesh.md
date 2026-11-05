@@ -489,9 +489,10 @@ BC_FIELD/<surface_name>_<physics>.bin.rank.<mpi_rank>
 files depend on the partition and must be regenerated whenever `NPROC` changes. A
 rank owning no face of a surface needs no file at all.
 
-Write **exactly `nstep * nstages` records, back to back**, in time order
-(`nstages` = 1 except under RK, see below). One record is everything that surface
-needs for one step, or for one stage under RK,
+A file is a sequence of **records, back to back, in time order**, one per step
+under Newmark and one per stage under RK (`nstages` = 1 unless
+`simulation.time_scheme` is `RK`, see below). One record is everything the surface
+needs at one time,
 
 ```text
 nfaces_local * NGLLSF * ncomp * nfield
@@ -499,29 +500,59 @@ nfaces_local * NGLLSF * ncomp * nfield
 
 reals, the fields stored one after another: `[u][v][a]` for `dirichlet`
 (`nfield` = 3), `[traction]` for `neumann` (`nfield` = 1), `[u][a][traction]` for
-`discontinuity` (`nfield` = 3). The file is therefore exactly
+`discontinuity` (`nfield` = 3). A run of `nstep` steps reads `nstep * nstages`
+records, so a file written for it alone is
 
 ```text
 nstep * nstages * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)
 ```
 
-bytes, with `nstages` = 1 unless `simulation.time_scheme` is `RK`, and `BCManager`
-checks that at start-up, aborting with the expected and actual byte counts if it
-disagrees — usually a stale `nstep`, a file written for another time scheme, or a
-partition the files were not regenerated for.
+bytes. A file may also be longer than the run. A job of a split run (see
+[Long runs in several jobs](example.md#long-runs-in-several-jobs)) reads only its own
+records, `it_begin * nstages` up to `(it_begin + nstep) * nstages - 1`, so the files
+of a split run are written once for its total length. `BCManager` checks at start-up
+that the file holds a whole number of records and at least
+`(it_begin + nstep) * nstages` of them, and aborts with both counts if not. That
+catches a stale `nstep`, a file written for another time scheme, or a partition the
+files were not regenerated for. It cannot catch a file written for another `dt`,
+`gamma` or `t0`.
 
-Record `it * nstages + istage` holds the fields at the *end* of that stage:
+#### Time axis of the records
+
+`it` below is the **global** step, `it_begin` plus the job's local step, and `t0` is the
+start time of the run: the physical `header/t0` of the seismograms of a straight
+run or of the first job of a split one (job `k` writes `t0 + it_begin * dt`). It is the
+earliest start of the point sources (`-1.5/f0 + timeshift`, or `-1.2/f0 + timeshift`
+for a Ricker wavelet, minimised over the sources). It is 0 for a run without point
+sources, such as the typhoon examples, and for an external source time function
+(`source.use_external_stf`). Step `it` ends at `t0 + it * dt`, the time of
+seismogram sample `it`.
+
+Record `it * nstages + istage` holds the fields at the *end* of stage `istage` of
+step `it`:
 
 ```text
-t0 + (it - 1) * dt + gamma[istage + 1] * dt,    gamma[nstages] = 1
+t = t0 + (it - 1) * dt + gamma[istage + 1] * dt,    gamma[nstages] = 1
 ```
 
-For Newmark that is record `it` at `t0 + it * dt`. Under RK the records run from just
-after `t0 - dt` up to `t0 + (nt - 1) * dt`. The fields at `t0 - dt` are not stored:
-they must be zero. The solver loads a record right after the update that reaches its
-time, imposes `u` and `v`, and uses `a`, `traction` and the discontinuity fields in the
-next stage's forces. A file is only valid for the `dt` and `gamma` it was written with,
-and the size check cannot catch a change in either.
+- **Newmark** (`nstages` = 1): record `it` is at `t0 + it * dt`.
+- **RK**: the records of step `it` are at `gamma[1], …, gamma[nstages-1]` and 1 of
+  the way from `t0 + (it - 1) * dt` to `t0 + it * dt`, so the last stage lands on the
+  sample time. The first step's records (`it` = 0) are at
+  `t0 - dt + gamma[1] * dt, …, t0 - dt + gamma[nstages-1] * dt, t0`.
+
+The state before the first step is at `t0 - dt`, `gamma[0]` = 0, and it is the rest
+state, so the fields there have to be zero; they have no record, under either scheme.
+Records start just after `t0 - dt` and end at `t0 + (it_begin + nstep - 1) * dt`.
+
+The solver loads a record at the top of its stage. Each RK stage first advances the
+state with the right-hand side of the previous evaluation, which reaches the
+record's time, then imposes `u` and `v` and evaluates the forces there, using `a`,
+`traction` and the discontinuity fields. So after a step the displacement, velocity
+and acceleration (and the pressure) are all at the sample's time. A job starting at
+`it_begin > 0` does not need the record before its window: under RK, the loads the
+previous job evaluated last are part of the right-hand side the restart file
+restores.
 
 `nstages` and `gamma` are `simulation.RK.stages` and `simulation.RK.gamma` in
 `config.yaml`. `gamma[0]` has to be 0, or the solver aborts when it opens a boundary
@@ -543,14 +574,17 @@ With these, record `it * 6 + istage` is at `t0 + (it + s) * dt`, where `s` is:
 |---|---|---|---|---|---|---|
 | `s` = `gamma[istage+1] - 1` | -0.967081394854 | -0.750648276657 | -0.533088294945 | -0.417969585956 | -0.152747016217 | 0 |
 
-So a generator writes, in this order,
+So a generator writes, in this order (`nstep` the total length of a split run),
 
 ```text
-for it in 0 .. nstep-1:
+gamma_ext = gamma + [1]                                  # gamma[nstages] = 1
+for it in 0 .. nstep-1:                                  # global step
     for istage in 0 .. nstages-1:
-        t = t0 + (it - 1) * dt + gamma[istage + 1] * dt      # gamma[nstages] = 1
+        t = t0 + (it - 1) * dt + gamma_ext[istage + 1] * dt
         write the record of the fields at t
 ```
+
+with `nstages` = 1 and `gamma_ext` = `[0, 1]` for Newmark, which gives `t0 + it * dt`.
 
 [Examples with boundary fields](example.md#examples-with-boundary-fields) lists
 which example generators write which layout.

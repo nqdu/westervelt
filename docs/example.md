@@ -117,6 +117,58 @@ python3 step2_benchmark.py
 The script writes one record per step, so its files only work with
 `time_scheme: "Newmark"`.
 
+## Long runs in several jobs
+
+A forward run can be split into consecutive jobs, each one shorter than the
+allocation limit. Two optional keys of the `simulation` block control it:
+
+```yaml
+simulation:
+  nstep: 5000                    # steps of THIS job
+  it_begin: 0                    # global index of this job's first step, default 0
+  longtime_checkpointing: true   # dump the state after the last step, default false
+```
+
+- A job with `longtime_checkpointing: true` writes its state after its last step,
+  global step `it_begin + nstep - 1`, to `OUTPUT_FILES/RESTART/<physics>_it%08d.h5`,
+  where `<physics>` is `acoustic` (`xfwd_ac`), `elastic` (`xfwd_el`), `asi` (`xasi`)
+  or `gasi` (`xgasi`).
+- A job with `it_begin > 0` loads `<physics>_it<it_begin - 1>.h5` before its first step,
+  and aborts if that file is missing or was written with another `dt`, time scheme
+  or number of ranks.
+- Sources are evaluated, and boundary fields read, at the global step
+  `it_begin + it`. So the jobs together give the same traces as one straight run;
+  on the same binary and partition they agree bit for bit.
+- Each job writes its own seismograms, with `header/t0` the physical time of its
+  first sample. Move them away before the next job, which overwrites them.
+  Snapshots are named by the global step, so they do not collide.
+
+For example, 10000 steps in two jobs of 5000:
+
+```bash
+# job 1: it_begin: 0,    nstep: 5000, longtime_checkpointing: true
+mpirun -np $NPROC ./bin/xasi
+mv OUTPUT_FILES/seismograms_* job1/
+# job 2: it_begin: 5000, nstep: 5000 (and longtime_checkpointing: true to continue)
+mpirun -np $NPROC ./bin/xasi
+```
+
+Boundary-field files have to cover the total length: generate them with `nstep` set
+to the total, here 10000, then set `nstep` back to the job length. The same holds
+for an external source time function (`source.use_external_stf`): every job reads
+the one file, which needs at least `it_begin + nstep` samples, so the total length,
+and may be longer. The solvers evaluate the source time functions on this global axis, but keep only
+one chunk of `source.nt_chunk` steps of it on the device at a time (0, the default,
+is the whole job), so a late job of a long run does not hold the samples of the
+jobs before it. Adjoint sources are chunked the same way. With
+`adjoint.save_state.type: "checkpointing"`, `nt_chunk` is lowered to a divisor of
+`nt_dump`, so each replayed segment starts a chunk. The typhoon
+`run.sh` regenerates `BC_FIELD/` whenever `nstep` changes, so run the solver of
+each job directly as above. Only
+`SIMU_TYPE = F` with `adjoint.save_state.type: "none"` can use `it_begin > 0`.
+`xfwd_el`, `xfwd_ac`, `xasi` and `xgasi` support it; `xtasi` and `xfwd_heat` refuse
+both keys.
+
 ## Curvilinear examples
 
 `cube2sph` and `typhoon_sphere` need a `WSEM_USE_CURVSYS=ON` build and run the
