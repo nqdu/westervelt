@@ -72,6 +72,8 @@ receivers:
 simulation:
   dt: 0.14                  # Time step size
   nstep: 1500              # Total number of time steps
+  it_begin: 0                  # split run: global index of this job's first step, see docs/example.md
+  longtime_checkpointing: false # split run: dump the final state to OUTPUT_FILES/RESTART for the next job
   
   # Time Integration Scheme
   # Options: "Newmark", "RK" (>100 wavelength)

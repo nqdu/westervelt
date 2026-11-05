@@ -79,6 +79,8 @@ simulation:
   # not the water. 5000 steps is 100 s, five times the cyclone's growth time.
   dt: 0.02
   nstep: 5000
+  it_begin: 0                  # split run: global index of this job's first step, see docs/example.md
+  longtime_checkpointing: false # split run: dump the final state to OUTPUT_FILES/RESTART for the next job
 
   time_scheme: "Newmark"
 
