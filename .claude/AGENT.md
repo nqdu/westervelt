@@ -23,7 +23,7 @@ Cartesian coordinates, default linear 8-node elements):
     mkdir -p build && cd build
     cmake .. -DCMAKE_BUILD_TYPE=Release -DWSEM_BUILD_TESTING=ON
     make -j$(nproc)
-    ctest --output-on-failure
+    make test-host        # make test-device in a GPU build, on a GPU node
 
 Run pipeline:
 

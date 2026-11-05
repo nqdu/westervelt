@@ -99,8 +99,13 @@ These are built once and survive `make clean`. To rebuild from scratch, remove `
 cd build
 cmake .. -DWSEM_BUILD_TESTING=ON
 make -j$(nproc)
-ctest --output-on-failure
+make test-host      # every test that runs on the CPU
+make test-device    # the GPU tests, only in a -DWSEM_ENABLE_GPU=ON build, needs a GPU
 ```
+
+A gtest suite whose name ends in `Device` is a GPU test: `test-host` leaves it out
+and `test-device` runs only those suites. CI runs `test-host` alone, since its
+runners have no GPU.
 
 ## Executables
 
