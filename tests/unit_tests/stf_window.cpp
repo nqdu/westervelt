@@ -5,8 +5,8 @@
 //   * SeisOBS::get_stf_window() gives the same samples whatever window asks for them,
 //   * the source kernels give the same field, bit for bit, from a window as from the
 //     whole table,
-//   * the GPU kernels add the sources in the host's order: the same field, bit for
-//     bit, with several sources sharing nodes (StfWindowDevice, make test-device).
+//   * the GPU kernels give the host's field, with several sources sharing nodes, up to
+//     the order atomicAdd sums them in (StfWindowDevice, make test-device).
 #include "gtest/gtest.h"
 #include "mesh/SeisOBS.hpp"
 #include "mesh/MaterialType.hpp"
@@ -17,6 +17,7 @@
 #include "MemoryPool.hpp"
 #include "share/gpu/gpu.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -199,9 +200,9 @@ TEST(StfWindow, KernelsGiveTheSameFieldFromAWindow)
 }
 
 #ifdef WSEM_USE_GPU
-// The GPU kernels add the sources event by event, in the host loop's order, so
-// sources sharing nodes give the host's field bit for bit, run after run.
-TEST(StfWindowDevice, KernelsAddSourcesInHostOrder)
+// The GPU kernels give the host's field. Sources sharing a node are summed by atomicAdd
+// in no fixed order, so they agree to rounding, not bit for bit.
+TEST(StfWindowDevice, KernelsMatchTheHost)
 {
     ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
     struct GpuModeGuard {
@@ -274,7 +275,10 @@ TEST(StfWindowDevice, KernelsAddSourcesInHostOrder)
             gpu::sync_compute_stream();
             std::vector<Real> g(h.size());
             detail::deep_copy(View<Real,1>(g.data(), g.size()), View<Real,1>(d.data_handle(), g.size()));
-            EXPECT_EQ(g, h) << (which ? "adjoint" : "forward");
+            for(size_t i = 0; i < h.size(); i ++) {
+                EXPECT_NEAR(g[i], h[i], 1e-5f * std::max((Real)1, std::abs(h[i])))
+                    << (which ? "adjoint" : "forward") << " at " << i;
+            }
             pool.eraseDevice(which ? "stfdev/fa" : "stfdev/ff");
         }
 
@@ -290,7 +294,10 @@ TEST(StfWindowDevice, KernelsAddSourcesInHostOrder)
         gpu::sync_compute_stream();
         std::vector<Real> g(h.size());
         detail::deep_copy(View<Real,1>(g.data(), g.size()), View<Real,1>(d.data_handle(), g.size()));
-        EXPECT_EQ(g, h) << "viscoacoustic";
+        for(size_t i = 0; i < h.size(); i ++) {
+            EXPECT_NEAR(g[i], h[i], 1e-5f * std::max((Real)1, std::abs(h[i])))
+                << "viscoacoustic at " << i;
+        }
         pool.eraseDevice("stfdev/fv");
     }
 }
