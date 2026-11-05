@@ -4,7 +4,9 @@
 //     steps reads, forward and backward,
 //   * SeisOBS::get_stf_window() gives the same samples whatever window asks for them,
 //   * the source kernels give the same field, bit for bit, from a window as from the
-//     whole table.
+//     whole table,
+//   * the GPU kernels add the sources in the host's order: the same field, bit for
+//     bit, with several sources sharing nodes (StfWindowDevice, make test-device).
 #include "gtest/gtest.h"
 #include "mesh/SeisOBS.hpp"
 #include "mesh/MaterialType.hpp"
@@ -12,6 +14,8 @@
 #include "kernels/sources.hpp"
 #include "constants.hpp"
 #include "tensor.hpp"
+#include "MemoryPool.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -193,6 +197,104 @@ TEST(StfWindow, KernelsGiveTheSameFieldFromAWindow)
         }
     }
 }
+
+#ifdef WSEM_USE_GPU
+// The GPU kernels add the sources event by event, in the host loop's order, so
+// sources sharing nodes give the host's field bit for bit, run after run.
+TEST(StfWindowDevice, KernelsAddSourcesInHostOrder)
+{
+    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
+    struct GpuModeGuard {
+        bool saved;
+        GpuModeGuard() : saved(gpu::GPU_MODE) {}
+        ~GpuModeGuard() { gpu::GPU_MODE = saved; }
+    } guard;
+    gpu::initialize(true);
+
+    // two elements sharing half their nodes; five events, three in element 0 and
+    // two in element 1, so most nodes take several contributions
+    const int half = NGLLEM / 2, ndof = NGLLEM + half, nel = 2, nev = 5, nsls = 3;
+    std::vector<int> conn_vec(nel * NGLLEM);
+    for(int q = 0; q < NGLLEM; q ++) { conn_vec[q] = q; conn_vec[NGLLEM + q] = half + q; }
+    std::vector<int> elem_vec{0, 1, 0, 1, 0};
+    std::vector<uint8_t> force_vec{0, 1, 0, 0, 1};
+
+    auto fill = [](std::vector<Real> &v, double a) {
+        for(size_t i = 0; i < v.size(); i ++) v[i] = (Real)(std::sin(a * (i + 1)) + 0.25 * std::cos(3 * a * i));
+    };
+    std::vector<Real> terms3((size_t)nev * NDIM * NGLLEM), terms2((size_t)nev * NGLLEM);
+    std::vector<Real> table((size_t)nev * NDIM * 40), table_ac((size_t)nev * (nsls + 1) * 40);
+    std::vector<Real> skappa((size_t)nel * NGLLEM), dfac((size_t)nel * nsls * NGLLEM);
+    fill(terms3, 0.37); fill(terms2, 0.21); fill(table, 0.05); fill(table_ac, 0.07);
+    fill(skappa, 0.11); fill(dfac, 0.13);
+    std::vector<Real> base3((size_t)ndof * NDIM), base1(ndof);
+    fill(base3, 0.017); fill(base1, 0.019);
+
+    MemoryPool pool;
+    auto up = [&](const std::string &n, auto &v, auto... dims) {
+        using T = typename std::decay_t<decltype(v)>::value_type;
+        auto d = pool.addDevice<T>("stfdev/" + n, dims...);
+        detail::deep_copy(View<T,1>(d.data_handle(), v.size()), View<T,1>(v.data(), v.size()));
+        return d;
+    };
+    auto d_conn = up("conn", conn_vec, nel, NGLLEM);
+    auto d_elem = up("elem", elem_vec, nev);
+    auto d_force = up("force", force_vec, nev);
+    auto d_terms3 = up("terms3", terms3, nev, NDIM, NGLLEM);
+    auto d_terms2 = up("terms2", terms2, nev, NGLLEM);
+    auto d_table = up("table", table, nev, NDIM, 40);
+    auto d_table_ac = up("table_ac", table_ac, nev, nsls + 1, 40);
+    auto d_skappa = up("skappa", skappa, nel, NGLLEM);
+    auto d_dfac = up("dfac", dfac, nel, nsls, NGLLEM);
+
+    View<const int,2> h_conn(conn_vec.data(), nel, NGLLEM);
+    View<const int,1> h_elem(elem_vec.data(), nev);
+    View<const uint8_t,1> h_force(force_vec.data(), nev);
+
+    const Real t0 = -0.4f, dt = 0.02f;
+    const int nt = 60, it_offset = 17;      // the tables hold samples 17 .. 56
+    for(Real t : {t0 + 20 * dt, t0 + 20 * dt + 0.33f * dt, t0 + 35 * dt + 0.87f * dt}) {
+        SCOPED_TRACE(::testing::Message() << "t " << t);
+
+        // vector forward and adjoint sources
+        for(int which = 0; which < 2; which ++) {
+            std::vector<Real> h = base3;
+            auto d = up(which ? "fa" : "ff", h, ndof, NDIM);
+            View<Real,2> hv(h.data(), ndof, NDIM);
+            if(which == 0) {
+                kernels::add_forward_source(hv, h_conn, h_elem, View<const Real,3>(terms3.data(), nev, NDIM, NGLLEM),
+                    View<const Real,3>(table.data(), nev, NDIM, 40), t, t0, dt, nt, it_offset, false);
+                kernels::add_forward_source(d, d_conn, d_elem, d_terms3, d_table, t, t0, dt, nt, it_offset, true);
+            }
+            else {
+                kernels::add_adjoint_source(hv, h_conn, h_elem, View<const Real,2>(terms2.data(), nev, NGLLEM),
+                    View<const Real,3>(table.data(), nev, NDIM, 40), t, t0, dt, nt, it_offset, false);
+                kernels::add_adjoint_source(d, d_conn, d_elem, d_terms2, d_table, t, t0, dt, nt, it_offset, true);
+            }
+            gpu::sync_compute_stream();
+            std::vector<Real> g(h.size());
+            detail::deep_copy(View<Real,1>(g.data(), g.size()), View<Real,1>(d.data_handle(), g.size()));
+            EXPECT_EQ(g, h) << (which ? "adjoint" : "forward");
+            pool.eraseDevice(which ? "stfdev/fa" : "stfdev/ff");
+        }
+
+        // viscoacoustic, pressure and force sources mixed
+        std::vector<Real> h = base1;
+        auto d = up("fv", h, ndof);
+        kernels::add_forward_source_visco_ac(View<Real,1>(h.data(), ndof), h_conn, h_elem, h_force,
+            View<const Real,2>(terms2.data(), nev, NGLLEM), View<const Real,3>(table_ac.data(), nev, nsls + 1, 40),
+            View<const Real,2>(skappa.data(), nel, NGLLEM), View<const Real,3>(dfac.data(), nel, nsls, NGLLEM),
+            t, t0, dt, nt, it_offset, false);
+        kernels::add_forward_source_visco_ac(d, d_conn, d_elem, d_force, d_terms2, d_table_ac, d_skappa, d_dfac,
+            t, t0, dt, nt, it_offset, true);
+        gpu::sync_compute_stream();
+        std::vector<Real> g(h.size());
+        detail::deep_copy(View<Real,1>(g.data(), g.size()), View<Real,1>(d.data_handle(), g.size()));
+        EXPECT_EQ(g, h) << "viscoacoustic";
+        pool.eraseDevice("stfdev/fv");
+    }
+}
+#endif // WSEM_USE_GPU
 
 // own main: SeisOBS asks for the MPI rank
 int main(int argc, char **argv)

@@ -15,7 +15,7 @@ namespace {
 
 /** @brief floor((t - t0)/dt) as the lower sample index for lerp, or -1 if t falls outside [t0, t0+(nt-1)*dt) */
 __device__ __forceinline__
-int stf_index(Real t, Real t0, Real dt, int nt, int it_offset)
+int stf_index(Real t, Real t0, Real dt, int nt)
 {
     if(dt <= 0.0 || nt < 2) {
         return -1;
@@ -57,7 +57,19 @@ Real interpolate_stf(Real t, Real t0, Real dt, int nt, int it_offset,
 
 constexpr int SRC_BLOCK = 256;
 
-/** @brief scatter-add the interpolated source time function, weighted by evts_terms, into field at each event's element */
+/*
+ * The kernels below add the sources in the order of the host loops in sources.cpp:
+ * one block walks the events (receivers) in turn, and its threads cover the
+ * (component, GLL point) pairs of the current one. Inside one event those pairs hit
+ * distinct dof entries (conn has no repeated node in an element), so a plain += is
+ * safe, and the __syncthreads() between events makes every dof receive its
+ * contributions in event order, as on the host. Atomics would add them in
+ * whatever order the threads ran, so two events sharing a node would give
+ * run-to-run noise. The serial event loop costs nothing measurable: there are few
+ * sources and receivers, and NGLLEM*ncomp threads per event.
+ */
+
+/** @brief add evts_terms * stf(t) to field, event by event, see above */
 __global__ void add_forward_source_kernel(
     View<Real,2> field,
     View<const int,2> conn,
@@ -67,38 +79,31 @@ __global__ void add_forward_source_kernel(
     Real t, Real t0, Real dt, int nt, int it_offset,
     int nevts, int ncomp)
 {
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nevts * ncomp * NGLLEM) return;
-
-    // decode flat index into (iev, icomp, igll)
-    const int igll = tid % NGLLEM;
-    const int icomp = (tid / NGLLEM) % ncomp;
-    const int iev = tid / (NGLLEM * ncomp);
-
-    const int ispec = evts_elemnts(iev);
-    const int inode = conn(ispec, igll);
-
-    // evts_terms / stf_func are shaped (nevts, ncomp, ...) to match field.extent(1),
-    // so each output component reads its own source component.
-    const Real stf = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, icomp);
-    atomicAdd(&field(inode,icomp), evts_terms(iev,icomp,igll) * stf);
+    const int npair = ncomp * NGLLEM;
+    for(int iev = 0; iev < nevts; ++iev) {
+        const int ispec = evts_elemnts(iev);
+        for(int k = threadIdx.x; k < npair; k += blockDim.x) {
+            // k = icomp*NGLLEM + igll, the host loop order
+            const int icomp = k / NGLLEM, igll = k % NGLLEM;
+            // evts_terms / stf_func are shaped (nevts, ncomp, ...) to match
+            // field.extent(1), so each output component reads its own source component
+            const Real stf = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, icomp);
+            field(conn(ispec,igll),icomp) += evts_terms(iev,icomp,igll) * stf;
+        }
+        __syncthreads();
+    }
 }
 
 /**
- * @brief viscoacoustic forward source: adds scale_kappa*S + sum_p Dfactor_k_p*G_p
+ * @brief viscoacoustic forward source: adds scale_kappa*S + sum_p Dfactor_k_p*G_p,
+ *        event by event, see above
  *
- * see add_forward_source_visco_ac() in sources.cpp for the formulation. One
- * thread per (event, GLL point): the NSLS+1 stf rows are shared by the whole
- * element, so every thread of an event interpolates the same S and G_p -- a
- * few redundant loads in exchange for keeping the kernel flat and atomic-free
- * of any cross-thread state.
- *
- * Unlike the host routine this does NOT hoist the G_p into a per-thread array.
- * nsls is a runtime bound, so gp[] would be dynamically indexed and land in
- * local memory: the "cache" would cost a spill store plus a spill load per
- * mechanism, to save an interpolation that is two coalesced loads and a lerp
- * off a row every thread of the event is already reading. Folding it into the
- * accumulation keeps one live scalar.
+ * See add_forward_source_visco_ac() in sources.cpp for the formulation. Each thread
+ * takes one GLL point of the current event and accumulates in the host's order:
+ * scale_kappa*S first, then the G_p terms p = 0 .. nsls-1. The host hoists the G_p
+ * of an event into an array first; here they are interpolated inside the loop
+ * (nsls is a runtime bound, so a per-thread array would sit in local memory), with
+ * the same arithmetic, so the same values.
  */
 __global__ void add_forward_source_visco_ac_kernel(
     View<Real,1> field,
@@ -112,32 +117,30 @@ __global__ void add_forward_source_visco_ac_kernel(
     Real t, Real t0, Real dt, int nt, int it_offset,
     int nevts, int nsls)
 {
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nevts * NGLLEM) return;
+    for(int iev = 0; iev < nevts; ++iev) {
+        const int ispec = evts_elemnts(iev);
+        const Real S = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, 0);
 
-    const int igll = tid % NGLLEM;
-    const int iev = tid / NGLLEM;
-
-    const int ispec = evts_elemnts(iev);
-    const int inode = conn(ispec, igll);
-    const Real S = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, 0);
-
-    // unfiltered when there is nothing to filter with (nsls == 0), or when the
-    // event is a force source
-    if(nsls == 0 || evts_is_force(iev)) {
-        atomicAdd(&field(inode), evts_terms(iev,igll) * S);
-        return;
+        // unfiltered when there is nothing to filter with (nsls == 0), or when the
+        // event is a force source
+        const bool plain = (nsls == 0 || evts_is_force(iev));
+        for(int igll = threadIdx.x; igll < NGLLEM; igll += blockDim.x) {
+            if(plain) {
+                field(conn(ispec,igll)) += evts_terms(iev,igll) * S;
+                continue;
+            }
+            Real acc = scale_kappa(ispec,igll) * S;
+            for(int p = 0; p < nsls; ++p) {
+                const Real gp = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, 1 + p);
+                acc += Dfactor_k(ispec,p,igll) * gp;
+            }
+            field(conn(ispec,igll)) += evts_terms(iev,igll) * acc;
+        }
+        __syncthreads();
     }
-
-    Real acc = scale_kappa(ispec,igll) * S;
-    for(int p = 0; p < nsls; ++p) {
-        const Real gp = interpolate_stf(t, t0, dt, nt, it_offset, stf_func, iev, 1 + p);
-        acc += Dfactor_k(ispec,p,igll) * gp;
-    }
-    atomicAdd(&field(inode), evts_terms(iev,igll) * acc);
 }
 
-/** @brief scatter-add the interpolated adjoint source time function, weighted by recv_terms, into field at each receiver's element */
+/** @brief add recv_terms * stf_adj(t) to field, receiver by receiver, see above */
 __global__ void add_adjoint_source_kernel(
     View<Real,2> field,
     View<const int,2> conn,
@@ -147,26 +150,30 @@ __global__ void add_adjoint_source_kernel(
     Real t, Real t0, Real dt, int nt, int it_offset,
     int nrecvs, int ncomp)
 {
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nrecvs * ncomp * NGLLEM) return;
+    const int npair = ncomp * NGLLEM;
+    for(int ir = 0; ir < nrecvs; ++ir) {
+        const int ispec = recv_elemnts(ir);
+        for(int k = threadIdx.x; k < npair; k += blockDim.x) {
+            const int icomp = k / NGLLEM, igll = k % NGLLEM;
+            // recv_terms is a scalar spatial weight; each output component reads its
+            // own adjoint STF component (stf_adj shaped (nrecvs, ncomp, nt))
+            const Real stf = interpolate_stf(t, t0, dt, nt, it_offset, stf_adj, ir, icomp);
+            field(conn(ispec,igll),icomp) += recv_terms(ir,igll) * stf;
+        }
+        __syncthreads();
+    }
+}
 
-    // decode flat index into (ir, icomp, igll)
-    const int igll = tid % NGLLEM;
-    const int icomp = (tid / NGLLEM) % ncomp;
-    const int ir = tid / (NGLLEM * ncomp);
-
-    const int ispec = recv_elemnts(ir);
-    const int inode = conn(ispec, igll);
-
-    // recv_terms is a scalar spatial weight; each output component reads its own
-    // adjoint STF component (stf_adj shaped (nrecvs, ncomp, nt) to match field).
-    const Real stf = interpolate_stf(t, t0, dt, nt, it_offset, stf_adj, ir, icomp);
-    atomicAdd(&field(inode,icomp), recv_terms(ir,igll) * stf);
+// threads of the single block: one per (component, GLL point) of an event, capped at
+// SRC_BLOCK (the kernels stride over the rest)
+inline int src_threads(int npair)
+{
+    return npair < SRC_BLOCK ? ((npair + 31) / 32) * 32 : SRC_BLOCK;
 }
 
 } // namespace
 
-/** @brief launch add_forward_source_kernel over all (event,component,GLL) triples */
+/** @brief launch add_forward_source_kernel, one block in event order */
 void add_forward_source_gpu(View<Real,2> field,
                         View<const int,2> conn,
                         View<const int,1> evts_elemnts,
@@ -174,29 +181,19 @@ void add_forward_source_gpu(View<Real,2> field,
                         View<const Real,3> stf_func,
                         Real t, Real t0, Real dt, int nt, int it_offset)
 {
-
-
     const int nevts = static_cast<int>(evts_elemnts.extent(0));
     const int ncomp = static_cast<int>(field.extent(1));
+    // a rank can legitimately hold no source; an empty launch is invalid and its
+    // sticky error would surface in the next unrelated CUDA call
     if (nevts <= 0 || ncomp <= 0) return;
 
     auto stream = (cudaStream_t)gpu::stream_compute;
-
-    const int total = nevts * ncomp * NGLLEM;
-    const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
-    // a rank can legitimately hold no work of this kind (no source, no receivers,
-    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
-    if (grid <= 0) return;
-
-    add_forward_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
+    add_forward_source_kernel<<<1, src_threads(ncomp * NGLLEM), 0, stream>>>(
         field, conn, evts_elemnts, evts_terms, stf_func,
         t, t0, dt, nt, it_offset, nevts, ncomp);
 }
 
-
-
-/** @brief launch add_forward_source_visco_ac_kernel over all (event,GLL) pairs */
+/** @brief launch add_forward_source_visco_ac_kernel, one block in event order */
 void add_forward_source_visco_ac_gpu(View<Real,1> field,
                         View<const int,2> conn,
                         View<const int,1> evts_elemnts,
@@ -212,21 +209,12 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
 
     const int nsls = static_cast<int>(Dfactor_k.extent(1));
     auto stream = (cudaStream_t)gpu::stream_compute;
-
-    const int total = nevts * NGLLEM;
-    const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
-    // a rank can legitimately hold no work of this kind (no source, no receivers,
-    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
-    if (grid <= 0) return;
-
-    add_forward_source_visco_ac_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
+    add_forward_source_visco_ac_kernel<<<1, src_threads(NGLLEM), 0, stream>>>(
         field, conn, evts_elemnts, evts_is_force, evts_terms, stf_func,
         scale_kappa, Dfactor_k, t, t0, dt, nt, it_offset, nevts, nsls);
 }
 
-
-/** @brief launch add_adjoint_source_kernel over all (receiver,component,GLL) triples */
+/** @brief launch add_adjoint_source_kernel, one block in receiver order */
 void add_adjoint_source_gpu(View<Real,2> field,
                         View<const int,2> conn,
                         View<const int,1> recv_elemnts,
@@ -239,15 +227,7 @@ void add_adjoint_source_gpu(View<Real,2> field,
     if (nrecvs <= 0 || ncomp <= 0) return;
 
     auto stream = (cudaStream_t)gpu::stream_compute;
-
-    const int total = nrecvs * ncomp * NGLLEM;
-    const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
-    // a rank can legitimately hold no work of this kind (no source, no receivers,
-    // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
-    if (grid <= 0) return;
-
-    add_adjoint_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
+    add_adjoint_source_kernel<<<1, src_threads(ncomp * NGLLEM), 0, stream>>>(
         field, conn, recv_elemnts, recv_terms, stf_adj,
         t, t0, dt, nt, it_offset, nrecvs, ncomp);
 }

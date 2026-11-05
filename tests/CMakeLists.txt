@@ -67,7 +67,7 @@ wsem_add_test(unit_locate_points unit_locate_points)
 # unit_stf_window : source time functions kept on the device one window at a time
 add_executable(unit_stf_window unit_tests/stf_window.cpp)
 target_link_libraries(unit_stf_window mesh kernels shared ${EXTERNAL_LIBS} GTest::gtest ${MPI_C_LIBRARIES})
-wsem_add_test(unit_stf_window unit_stf_window)
+wsem_add_test(unit_stf_window unit_stf_window DEVICE)
 
 # unit_hdf5io : HDF5 I/O wrapper (separate main.cpp manages MPI init)
 add_executable(unit_hdf5io unit_tests/hdf5io_main.cpp unit_tests/hdf5io.cpp)
