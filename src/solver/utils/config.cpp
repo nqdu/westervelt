@@ -88,8 +88,8 @@ read()
         dt = simu_node["dt"].as<Real>();
         nt = simu_node["nstep"].as<int>();
         if(simu_node["it_begin"]) it_begin = simu_node["it_begin"].as<int>();
-        if(simu_node["longtime_checkpointing"])
-            LONGTIME_CKPT = simu_node["longtime_checkpointing"].as<bool>();
+        if(simu_node["save_restart"])
+            SAVE_RESTART = simu_node["save_restart"].as<bool>();
         std::string time_scheme = simu_node["time_scheme"].as<std::string>();
         bool scheme_ok = true;
         TIME_SCHEME = time_scheme_from_string(time_scheme,scheme_ok);
@@ -218,7 +218,7 @@ read()
     int save_state_id = static_cast<int>(SAVE_STATE);
     int time_scheme_id = static_cast<int>(TIME_SCHEME);
     mpi::bcast_from_root(
-        mpi::GLOB_COMM,dt,nt,it_begin,LONGTIME_CKPT,
+        mpi::GLOB_COMM,dt,nt,it_begin,SAVE_RESTART,
         SAVE_SEISMO_DISPL,SAVE_SEISMO_ACCEL,
         SAVE_SEISMO_VELOC,SAVE_SEISMO_PRESSURE,
         SAVE_SEISMO_STRAIN,
@@ -267,9 +267,9 @@ read()
         }
         NT_STF = n;
     }
-    if(myrank == 0 && (it_begin > 0 || LONGTIME_CKPT)) {
-        fmt::print("\nlong run: this job starts at global step {}, longtime checkpointing {}\n",
-                   it_begin, LONGTIME_CKPT ? "on" : "off");
+    if(myrank == 0 && (it_begin > 0 || SAVE_RESTART)) {
+        fmt::print("\nlong run: this job starts at global step {}, save_restart {}\n",
+                   it_begin, SAVE_RESTART ? "on" : "off");
     }
 }
 

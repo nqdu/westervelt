@@ -35,7 +35,7 @@ inline const std::string MESH_FILE = OUTPUT_DIR + "/mesh.h5";
 // boundary condition filenames
 inline const std::string BCFIELD_DIR = "BC_FIELD/";
 
-// long-time restart files, <physics>_it<step>.h5 (acoustic, elastic, asi, gasi), see
+// restart files of a split run, <physics>_it<step>.h5 (acoustic, elastic, asi, gasi), see
 // AcousticSolver::write_restart()
 inline const std::string RESTART_DIR = OUTPUT_DIR + "RESTART/";
 

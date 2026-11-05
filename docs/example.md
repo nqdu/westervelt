@@ -126,10 +126,10 @@ allocation limit. Two optional keys of the `simulation` block control it:
 simulation:
   nstep: 5000                    # steps of THIS job
   it_begin: 0                    # global index of this job's first step, default 0
-  longtime_checkpointing: true   # dump the state after the last step, default false
+  save_restart: true             # write the state after the last step, default false
 ```
 
-- A job with `longtime_checkpointing: true` writes its state after its last step,
+- A job with `save_restart: true` writes its state after its last step,
   global step `it_begin + nstep - 1`, to `OUTPUT_FILES/RESTART/<physics>_it%08d.h5`,
   where `<physics>` is `acoustic` (`xfwd_ac`), `elastic` (`xfwd_el`), `asi` (`xasi`)
   or `gasi` (`xgasi`).
@@ -146,10 +146,10 @@ simulation:
 For example, 10000 steps in two jobs of 5000:
 
 ```bash
-# job 1: it_begin: 0,    nstep: 5000, longtime_checkpointing: true
+# job 1: it_begin: 0,    nstep: 5000, save_restart: true
 mpirun -np $NPROC ./bin/xasi
 mv OUTPUT_FILES/seismograms_* job1/
-# job 2: it_begin: 5000, nstep: 5000 (and longtime_checkpointing: true to continue)
+# job 2: it_begin: 5000, nstep: 5000 (and save_restart: true to continue)
 mpirun -np $NPROC ./bin/xasi
 ```
 

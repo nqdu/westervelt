@@ -311,7 +311,7 @@ forward_simulation()
     }
 
     // dump the final state for the next job of a split run
-    if(SIMU_TYPE == 'F' && param_->LONGTIME_CKPT) {
+    if(SIMU_TYPE == 'F' && param_->SAVE_RESTART) {
         this -> write_restart();
     }
 }

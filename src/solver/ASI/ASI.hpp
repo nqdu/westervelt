@@ -104,7 +104,7 @@ public:
 
     void forward_simulation(); // forward simulation
 
-    // long-time checkpointing of a split run: one file holding the fluid's, the solid's
+    // restart file of a split run: one file holding the fluid's, the solid's
     // and this solver's own checkpoint blocks, see AcousticSolver::write_restart()
     void write_restart() const;
     void read_restart();

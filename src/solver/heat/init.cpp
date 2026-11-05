@@ -66,10 +66,10 @@ void HeatSolver::initialize()
     if(SIMU_TYPE == 'C') {
         throw std::runtime_error("HeatSolver::initialize: SIMU_TYPE = C is not supported");
     }
-    // its own time loop and state, no long-time restart yet
-    if(param_->it_begin > 0 || param_->LONGTIME_CKPT) {
+    // its own time loop and state, no restart files yet
+    if(param_->it_begin > 0 || param_->SAVE_RESTART) {
         throw std::runtime_error("HeatSolver::initialize: simulation.it_begin and "
-                                 "longtime_checkpointing are not supported");
+                                 "save_restart are not supported");
     }
 
     if(theta.extent(0) != static_cast<size_t>(ndof)) {

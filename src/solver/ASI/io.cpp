@@ -151,7 +151,7 @@ write_restart() const
     if(mpi::rank() == 0) {
         IO::sys_mkdir(IO::OUTPUT_DIR);
         IO::sys_mkdir(IO::RESTART_DIR);
-        fmt::print("\nwriting long-time checkpoint {}\n", filename);
+        fmt::print("\nwriting restart file {}\n", filename);
     }
     mpi::barrier_all();
 
@@ -185,7 +185,7 @@ read_restart()
     if(!std::filesystem::exists(filename)) {
         mpi::abort(fmt::format("simulation.it_begin = {} starts from {}, which does not "
                                "exist; run the job before it with "
-                               "simulation.longtime_checkpointing = true\n",
+                               "simulation.save_restart = true\n",
                                param.it_begin, filename));
     }
 
@@ -232,7 +232,7 @@ read_restart()
         detail::deep_copy(View(ptr, len), View<const Real,1>(host.data() + offset, len));
         offset += len;
     }
-    if(mpi::rank() == 0) fmt::print("\nstarting from long-time checkpoint {}\n", filename);
+    if(mpi::rank() == 0) fmt::print("\nstarting from restart file {}\n", filename);
 }
 
 } // namespace WaveSem3D

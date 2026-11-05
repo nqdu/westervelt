@@ -31,10 +31,10 @@ struct SolverConfig
     Real dt;
 
     // long runs split into consecutive jobs: this job's first step is global step
-    // it_begin, and an F job with LONGTIME_CKPT dumps its final state, global step
+    // it_begin, and an F job with SAVE_RESTART dumps its final state, global step
     // it_begin + nt - 1, to OUTPUT_FILES/RESTART for the next one to load
     int it_begin = 0;
-    bool LONGTIME_CKPT = false;
+    bool SAVE_RESTART = false;
 
     // simulation parameters
     TimeSchemeOption TIME_SCHEME = TimeSchemeOption::NEWMARK;

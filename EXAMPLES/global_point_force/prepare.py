@@ -166,7 +166,7 @@ simulation:
   dt: {dt}
   nstep: {nstep}
   it_begin: 0
-  longtime_checkpointing: false
+  save_restart: false
   rotation: [0.0, 0.0, {omega:.12e}]
   time_scheme: "Newmark"
   stability_check_interval: 100

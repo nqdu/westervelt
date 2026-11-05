@@ -255,9 +255,9 @@ void TASISolver::initialize()
     if(SIMU_TYPE == 'C') {
         mpi::abort("TASISolver: SIMU_TYPE = C is not supported.\n");
     }
-    // its own time loop and state, no long-time restart yet
-    if(param_->it_begin > 0 || param_->LONGTIME_CKPT) {
-        mpi::abort("TASISolver: simulation.it_begin and longtime_checkpointing are not supported.\n");
+    // its own time loop and state, no restart files yet
+    if(param_->it_begin > 0 || param_->SAVE_RESTART) {
+        mpi::abort("TASISolver: simulation.it_begin and save_restart are not supported.\n");
     }
 
     // the sub-solvers read their own copy

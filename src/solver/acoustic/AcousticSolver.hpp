@@ -242,12 +242,12 @@ public:
     void read_final_slice();
 
     // The contiguous blocks that make up this solver's restart state, in a fixed
-    // order shared by the buffer sizing, both CKPOINTING paths and the long-time
+    // order shared by the buffer sizing, both CKPOINTING paths and the split-run
     // restart, so they can never drift apart. Public for the coupled solvers, whose
     // restart file holds their sub-solvers' state too. See checkpoint.cpp.
     std::vector<std::pair<Real*,size_t>> checkpoint_blocks() const;
 
-    // long-time checkpointing of a split run (simulation.it_begin, longtime_checkpointing):
+    // restart files of a split run (simulation.it_begin, save_restart):
     // write_restart() dumps checkpoint_blocks() at global step it_begin + nt - 1,
     // read_restart() loads the one at it_begin - 1; both build the file themselves.
     void write_restart() const;

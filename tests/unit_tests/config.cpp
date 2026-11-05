@@ -71,16 +71,16 @@ TEST(SolverConfig, ReadsTheSimulationBlockInPhysicalUnits)
     EXPECT_FALSE(param.SAVE_SEISMO_VELOC);
     EXPECT_EQ(param.NT_SEISMO, 40);   // nt_chunk absent: the whole record
     EXPECT_EQ(param.it_begin, 0);     // a run from step 0 unless it_begin says otherwise
-    EXPECT_FALSE(param.LONGTIME_CKPT);
+    EXPECT_FALSE(param.SAVE_RESTART);
 }
 
 TEST(SolverConfig, ReadsTheSplitRunKeys)
 {
     const auto param = read_config(config_yaml("RK", "    type: \"none\"\n",
         "  it_begin: 1200\n"
-        "  longtime_checkpointing: true\n"));
+        "  save_restart: true\n"));
     EXPECT_EQ(param.it_begin, 1200);
-    EXPECT_TRUE(param.LONGTIME_CKPT);
+    EXPECT_TRUE(param.SAVE_RESTART);
 }
 
 // NT_SAMP comes from kernel_f0 and points_per_period against the physical dt: a

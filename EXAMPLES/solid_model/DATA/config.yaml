@@ -77,7 +77,7 @@ simulation:
   dt: 0.07                  # Time step size
   nstep: 350              # Total number of time steps
   it_begin: 0                  # split run: global index of this job's first step, see docs/example.md
-  longtime_checkpointing: false # split run: dump the final state to OUTPUT_FILES/RESTART for the next job
+  save_restart: false          # split run: write the final state to OUTPUT_FILES/RESTART for the next job
   
   # Time Integration Scheme
   # Options: "Newmark", "RK" (>100 wavelength)
