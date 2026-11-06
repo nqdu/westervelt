@@ -139,19 +139,27 @@ simulation:
 - Sources are evaluated, and boundary fields read, at the global step
   `it_begin + it`. So the jobs together give the same traces as one straight run;
   on the same binary and partition they agree bit for bit.
-- Each job writes its own seismograms, with `header/t0` the physical time of its
-  first sample. Move them away before the next job, which overwrites them.
-  Snapshots are named by the global step, so they do not collide.
+- Each job writes its own seismogram files, so a job never overwrites those of
+  the jobs before it. The first job, `it_begin: 0`, writes the usual
+  `seismograms_<el|ac>.{h5,bin}`; a later job adds its first global step to the
+  name, `seismograms_<el|ac>_it%08d.{h5,bin}`. Each file holds `npts = nstep`
+  samples per trace, with `t0` the physical time of the first sample and `it_begin`
+  its global step: the h5 attributes `header/t0` and `header/it_begin`, or in a
+  `.bin` file the header `dt, t0` (`Real`), `npts, nrecvs, it_begin` (`int`), before
+  the records `[name length (int), name, npts samples]`. Rerunning a job overwrites
+  only its own file. Snapshots are named by the global step, so they do not collide either.
 
 For example, 10000 steps in two jobs of 5000:
 
 ```bash
 # job 1: it_begin: 0,    nstep: 5000, save_restart: true
-mpirun -np $NPROC ./bin/xasi
-mv OUTPUT_FILES/seismograms_* job1/
+mpirun -np $NPROC ./bin/xasi      # -> seismograms_el.h5, seismograms_ac.h5
 # job 2: it_begin: 5000, nstep: 5000 (and save_restart: true to continue)
-mpirun -np $NPROC ./bin/xasi
+mpirun -np $NPROC ./bin/xasi      # -> seismograms_el_it00005000.h5, seismograms_ac_it00005000.h5
 ```
+
+The whole record of a trace is the per-job traces concatenated in order of
+`it_begin`.
 
 Boundary-field files have to cover the total length: generate them with `nstep` set
 to the total, here 10000, then set `nstep` back to the job length. The same holds

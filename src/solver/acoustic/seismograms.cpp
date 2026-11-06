@@ -8,6 +8,7 @@
 #include "share/io/hdf5io.hpp"
 
 #include <cmath>
+#include <fmt/format.h>
 #include <fstream>
 #include <type_traits>
 #include <vector>
@@ -120,10 +121,15 @@ void AcousticSolver::write_seismograms(int it) const
 
     HDF5File fs;
     std::fstream fbin;
-    long pos = 2 * static_cast<long>(sizeof(Real)) + 2 * static_cast<long>(sizeof(int));
+    // global header: [dt, t0, npts, nrecvs, it_begin], then the records
+    long pos = 2 * static_cast<long>(sizeof(Real)) + 3 * static_cast<long>(sizeof(int));
     int phyid = static_cast<int>(MaterialType::FLUID);
-    std::string h5name = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
-    std::string binname = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid] + ".bin";
+    // a later job of a split run (it_begin > 0) writes its own file, named by its
+    // first global step, so it does not overwrite the files of the jobs before it
+    const std::string stem = IO::OUTPUT_DIR + "/seismograms_" + IO::PHYSICS_SUFFIX[phyid]
+        + (param_->it_begin > 0 ? fmt::format("_it{:0{}d}", param_->it_begin, IO::FORMATTED_SNAPSHOT_BASE) : "");
+    const std::string h5name = stem + ".h5";
+    const std::string binname = stem + ".bin";
     if(use_h5) {
         
         if(first_chunk) {
@@ -133,6 +139,7 @@ void AcousticSolver::write_seismograms(int it) const
             fs.put_attr("header/t0", &t0_phys, 1);
             fs.put_attr("header/npts", &param_->nt, 1);
             fs.put_attr("header/nrecvs", &nrecvs_glob, 1);
+            fs.put_attr("header/it_begin", &param_->it_begin, 1);
         } else {
             fs.open(h5name, "rw");
         }
@@ -143,6 +150,7 @@ void AcousticSolver::write_seismograms(int it) const
             fbin.write(reinterpret_cast<const char*>(&t0_phys), sizeof(Real));
             fbin.write(reinterpret_cast<const char*>(&param_->nt), sizeof(int));
             fbin.write(reinterpret_cast<const char*>(&nrecvs_glob), sizeof(int));
+            fbin.write(reinterpret_cast<const char*>(&param_->it_begin), sizeof(int));
         } else {
             fbin.open(binname, std::ios::in | std::ios::out | std::ios::binary);
         }
