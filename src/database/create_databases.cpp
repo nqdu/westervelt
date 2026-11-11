@@ -182,53 +182,48 @@ check_heat_model(const ModelSource &src)
 }
 
 /**
- * @brief which mechanical regions the heat operator acts on, from config.yaml
+ * @brief which materials the heat operator acts on, from config.yaml
  *
  *     heat:
- *       physics: ["fluid", "solid"]   # absent or empty => heat disabled
+ *       materials: ["fluid", "solid"]   # absent or empty => heat disabled
  *
- * The selection is a run-time property, not a mesh one: a plain heat run or a
- * TASI coupling takes every region, while using heat as a smoothing operator
+ * The names are those of IO::MATERIAL_TYPE_NAMES (fluid, solid, porous), nothing
+ * else. The selection is a run-time property, not a mesh one: a plain heat run or
+ * a TASI coupling takes every material, while using heat as a smoothing operator
  * often takes just one. See mesh/MaterialType.hpp.
  *
  * @param config parsed config.yaml
- * @param enable_heat output, true if any region is selected
+ * @param enable_heat output, true if any material is selected
  * @return mask over MaterialType, shape(MaterialType::SIZE)
  */
 static std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)>
-read_heat_physics(const YAML::Node &config, bool &enable_heat)
+read_heat_materials(const YAML::Node &config, bool &enable_heat)
 {
     std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> mask{};
     enable_heat = false;
 
     const auto node = config["heat"];
-    if(!node || !node["physics"]) return mask;
+    if(!node) return mask;
 
-    // accept either the MaterialType spelling or the IO physics naming, since
-    // both appear in the config files and the two vocabularies differ
-    // (MaterialType::FLUID vs IO::PHYSICS_NAMES "acoustic")
-    static const std::map<std::string,MaterialType> aliases = {
-        {"fluid",       MaterialType::FLUID},
-        {"acoustic",    MaterialType::FLUID},
-        {"ac",          MaterialType::FLUID},
-        {"solid",       MaterialType::SOLID},
-        {"elastic",     MaterialType::SOLID},
-        {"el",          MaterialType::SOLID},
-        {"porous",      MaterialType::POROUS},
-        {"poroelastic", MaterialType::POROUS},
-        {"poro",        MaterialType::POROUS},
-    };
+    // the key was heat.physics; left in place it would silently disable heat
+    if(node["physics"]) {
+        throw std::runtime_error(
+            "MaterialDatabase::build error: heat.physics is now heat.materials, "
+            "with material names (fluid, solid, porous)"
+        );
+    }
+    if(!node["materials"]) return mask;
 
-    const auto names = node["physics"].as<std::vector<std::string>>();
+    const auto names = node["materials"].as<std::vector<std::string>>();
     for(const auto &name : names) {
-        const auto it = aliases.find(name);
-        if(it == aliases.end()) {
+        const int itype = IO::material_type(name);
+        if(itype < 0 || itype == static_cast<int>(MaterialType::GRAVITY)) {
             throw std::runtime_error(
-                "MaterialDatabase::build error: heat.physics has unknown region '" +
+                "MaterialDatabase::build error: heat.materials has unknown material '" +
                 name + "', expected one of fluid/solid/porous"
             );
         }
-        mask[static_cast<int>(it->second)] = 1;
+        mask[itype] = 1;
         enable_heat = true;
     }
 
@@ -346,7 +341,7 @@ build(
 
     // which regions, if any, the heat operator runs over
     bool enable_heat = false;
-    const auto heat_phys = read_heat_physics(config, enable_heat);
+    const auto heat_phys = read_heat_materials(config, enable_heat);
 
     // first check all material file, let me know if it contains att/aniso
     int nmat_ids = mesh.mat_id_list.size();
@@ -442,7 +437,7 @@ build(
                     // `heat` is the same pair of keys for the heat model, and is
                     // read here for every entry that carries one. Whether it was
                     // needed is decided further down, once the regions selected
-                    // by heat.physics are known.
+                    // by heat.materials are known.
                     if(item["heat"]) {
                         if(!item["heat_type"]) {
                             throw std::runtime_error(
@@ -523,8 +518,8 @@ build(
 
     int nsls_solid = 5, nsls_fluid = 5;
     if(att && node_att) {
-        nsls_solid = read_att_nsls(node_att, "solid", user_att);
-        nsls_fluid = read_att_nsls(node_att, "fluid", user_att);
+        nsls_solid = read_att_nsls(node_att, IO::material_name(MaterialType::SOLID), user_att);
+        nsls_fluid = read_att_nsls(node_att, IO::material_name(MaterialType::FLUID), user_att);
     }
     if(att && (nsls_solid < 1 || nsls_fluid < 1)) {
         throw std::runtime_error("MaterialDatabase::build error: nsls must be >= 1");
@@ -534,7 +529,7 @@ build(
     for(int imat = 0; imat < static_cast<int>(MaterialType::SIZE); imat ++) {
         if(mesh.has_material[imat]) {
             if(myrank == 0) {
-                std::string mat_name = IO::PHYSICS_NAMES[imat];
+                std::string mat_name = IO::material_name(imat);
                 fmt::print("MaterialDatabase::build info: material type {} ({}) will be created.\n",imat, mat_name);
             }
 
@@ -626,14 +621,14 @@ build(
 
     // ------------------------------------------------------------------
     // heat. Runs after the mechanical loop above: heat owns no elements of
-    // its own, so it is built over whichever regions heat.physics selects,
+    // its own, so it is built over whichever materials heat.materials selects,
     // reading one "<mechanical file>.heat" sibling per selected region.
     // ------------------------------------------------------------------
     if(enable_heat) {
         if(myrank == 0) {
             fmt::print("\nMaterialDatabase::build info: heat enabled over region(s)");
             for(int iph = 0; iph < static_cast<int>(MaterialType::SIZE); iph ++) {
-                if(heat_phys[iph]) fmt::print(" {}", IO::PHYSICS_NAMES[iph]);
+                if(heat_phys[iph]) fmt::print(" {}", IO::material_name(iph));
             }
             fmt::print("\n");
         }
@@ -662,8 +657,8 @@ build(
             const auto it_heat = heat_files.find(mat_id);
             if(it_heat == heat_files.end()) {
                 throw std::runtime_error(
-                    "MaterialDatabase::build error: heat.physics selects " +
-                    IO::PHYSICS_NAMES[itype] + ", so the materials.domain entry for "
+                    "MaterialDatabase::build error: heat.materials selects " +
+                    IO::material_name(itype) + ", so the materials.domain entry for "
                     "tag " + std::to_string(mat_id) + " needs a 'heat' key (with its "
                     "'heat_type'): a \"3 aniso_k rhocv k ... alpha\" property string, or a "
                     "heat tomography file."
@@ -726,8 +721,7 @@ build(
         this -> for_each_att_material([&](auto &mat) {
             if(!user_att) return;
 
-            const std::string key =
-                (mat.type == MaterialType::SOLID) ? "solid" : "fluid";
+            const std::string &key = IO::material_name(mat.type);
             const auto node = node_att[key];
 
             // omega_c of eq. (6.37) is the centre of this band
@@ -876,7 +870,7 @@ check(const Mesh &mesh) const
         std::string info = "";
         for(int i = 0; i < static_cast<int>(MaterialType::SIZE); i ++) {
             if(map_[i] != nullptr) {
-                info += IO::PHYSICS_NAMES[i] + " + ";
+                info += IO::material_name(i) + " + ";
             }
         }
         if(heat_ != nullptr) {

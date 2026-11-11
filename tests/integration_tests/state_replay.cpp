@@ -1,15 +1,19 @@
 // Compares a reconstruction run (SIMU_TYPE 'C') with the forward field it rebuilds.
 // Needs a meshed model in the working directory, so it is not registered with ctest.
 //
-//   state_replay --solver el|ac|asi --simu F [--gpu_mode]   records the field of every step
-//   state_replay --solver el|ac|asi --simu C [--gpu_mode]   compares with that record
-//   state_replay --solver el|ac|asi --simu F --last_only    records the last step only
-//   state_replay --solver el|ac|asi --simu C --trace        also prints where each step differs
+//   state_replay --solver el|ac|asi|gasi|tasi --simu F [--gpu_mode]   records the field of every step
+//   state_replay --solver el|ac|asi|gasi|tasi --simu C [--gpu_mode]   compares with that record
+//   state_replay --solver ... --simu F --last_only    records the last step only
+//   state_replay --solver ... --simu C --trace        also prints where each step differs
 //
 // adjoint.save_state in config.yaml picks the mode. Only dofs of elements outside the
-// PML are compared, since a backward replay does not run the PML at all.
+// PML are compared, since a backward replay does not run the PML at all. gasi also
+// compares the auxiliary fluid field w (gravity enabled), tasi the temperature theta.
 
 #include "solver/ASI/ASI.hpp"
+#include "solver/GASI/GASI.hpp"
+#include "solver/TASI/TASI.hpp"
+#include "share/quadrature/libgrl.hpp"
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/gpu/gpu.hpp"
@@ -21,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -108,6 +113,40 @@ Field acoustic_field(const wsem::Mesh &mesh, wsem::AcousticSolver &ac)
     f.to_host = [&ac]() { wsem::detail::deep_copy(ac.h_chi, ac.chi); };
     locate(f, mesh, ac.h_conn, ac.nspec, offset, 1, ac.ndof);
     return f;
+}
+
+// a device field with no host mirror of its own: the Field keeps one
+Field mirrored_field(const std::string &name, Real *device, size_t n, std::vector<size_t> mask)
+{
+    Field f;
+    auto host = std::make_shared<std::vector<Real>>(n);
+    f.name = name;
+    f.host = host->data();
+    f.n = n;
+    f.mask = std::move(mask);
+    f.to_host = [host, device, n]() {
+        wsem::detail::deep_copy(wsem::View<Real,1>(host->data(), n), wsem::View<const Real,1>(device, n));
+    };
+    f.inner.assign(n, 0);
+    f.xyz.assign(n * 3, 0);
+    return f;
+}
+
+// GASI's auxiliary fluid field w, shape(ndof_ac, NDIM), outside the PML
+Field gasi_w_field(const wsem::Mesh &mesh, wsem::GASISolver &s)
+{
+    auto &ac = *s.acsol;
+    const int offset = mesh.elem_offset[static_cast<int>(wsem::MaterialType::FLUID)];
+    return mirrored_field("w", s.w.data_handle(), s.w.size(),
+                          physical_dofs(mesh, ac.h_conn, ac.nspec, offset, wsem::constants::NDIM, ac.ndof));
+}
+
+// the temperature, every dof: TASI runs without a PML
+Field theta_field(wsem::HeatSolver &ht)
+{
+    std::vector<size_t> all(ht.theta.size());
+    for(size_t i = 0; i < all.size(); ++i) all[i] = i;
+    return mirrored_field("theta", ht.theta.data_handle(), ht.theta.size(), std::move(all));
 }
 
 void open_record(Field &f, char simu)
@@ -232,6 +271,7 @@ int main(int argc, char **argv)
         wsem::gpu::initialize(gpu_mode);
         if(mpi::rank() == 0) wsem::IO::sys_mkdir(wsem::IO::OUTPUT_DIR);
         wsem::libgll::initialize();
+        if(kind == "gasi") wsem::libgrl::initialize();
 
         wsem::Mesh mesh;
         wsem::MaterialDatabase matdb;
@@ -267,6 +307,36 @@ int main(int argc, char **argv)
             solver.check_simu_parameters();
             std::vector<Field> fields;
             fields.push_back(acoustic_field(mesh, solver));
+            run(solver, simu, last_only, trace, fields);
+            solver.finalize();
+        }
+        else if(kind == "gasi") {
+            wsem::GASISolver solver;
+            solver.build(&mesh, &matdb, param);
+            solver.setup_sources_receivers(seisobs);
+            solver.SIMU_TYPE = simu;
+            solver.initialize();
+            solver.check_simu_parameters();
+            std::vector<Field> fields;
+            fields.reserve(3);
+            fields.push_back(acoustic_field(mesh, *solver.acsol));
+            fields.push_back(elastic_field(mesh, *solver.elsol));
+            if(solver.w_wfio_) fields.push_back(gasi_w_field(mesh, solver));
+            run(solver, simu, last_only, trace, fields);
+            solver.finalize();
+        }
+        else if(kind == "tasi") {
+            wsem::TASISolver solver;
+            solver.build(&mesh, &matdb, param);
+            solver.setup_sources_receivers(seisobs);
+            solver.SIMU_TYPE = simu;
+            solver.initialize();
+            solver.check_simu_parameters();
+            std::vector<Field> fields;
+            fields.reserve(3);
+            if(solver.acsol) fields.push_back(acoustic_field(mesh, *solver.acsol));
+            fields.push_back(elastic_field(mesh, *solver.elsol));
+            fields.push_back(theta_field(*solver.htsol));
             run(solver, simu, last_only, trace, fields);
             solver.finalize();
         }

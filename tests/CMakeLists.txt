@@ -96,6 +96,12 @@ target_link_libraries(unit_frechet kernels database shared
                       ${MPI_C_LIBRARIES} fmt GTest::gtest_main)
 wsem_add_test(unit_frechet unit_frechet)
 
+# unit_cij_kernel_rotation : the cij kernel goes to the local frame by the transpose
+add_executable(unit_cij_kernel_rotation unit_tests/cij_kernel_rotation.cpp)
+target_link_libraries(unit_cij_kernel_rotation adjoint solver kernels database mesh shared
+                      ${EXTERNAL_LIBS} GTest::gtest_main)
+wsem_add_test(unit_cij_kernel_rotation unit_cij_kernel_rotation)
+
 # unit_reconstruction : which steps a SIMU_TYPE 'C' run reads, replays and weighs (header-only)
 add_executable(unit_reconstruction unit_tests/reconstruction.cpp)
 target_link_libraries(unit_reconstruction shared fmt GTest::gtest_main)

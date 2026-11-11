@@ -805,7 +805,7 @@ materials:
       heat: "./tomo_files/crust_heat.xyz"
       heat_type: "tomo"
 heat:
-  physics: ["solid"]
+  materials: ["solid"]
 ```
 
 A heat model is `tag_mat = 3`, and its second header field is not attenuation but
@@ -829,15 +829,15 @@ or smoothing run never reads it, but the column is still required — one layout
 per `aniso_k` — so give 0 when it does not apply. A file one column short is
 rejected by name rather than read with every row shifted.
 
-The keys are required on exactly the regions `heat.physics` selects, and
+The keys are required on exactly the regions `heat.materials` selects, and
 `heat_type` is required whenever `heat` is present. A selected region without
 them is an error naming the tag, as is a mechanical model given to `heat` or a
 heat model given to `fileorstr` — the two tag sets are disjoint, so neither can
 stand in for the other.
 
-Note that the selection is by *physics type*, not by tag: with
-`physics: ["solid"]`, every solid tag needs its own `heat` key. That is
-deliberate — regions sharing a physics may well differ in $\rho c_v$ and $k$, so
+Note that the selection is by *material*, not by tag: with
+`materials: ["solid"]`, every solid tag needs its own `heat` key. That is
+deliberate — regions of one material may well differ in $\rho c_v$ and $k$, so
 there is nothing global to fall back on.
 
 ### Tomography file format

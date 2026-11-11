@@ -87,8 +87,7 @@ def run(alpha):
         u = radial[RECV]
 
     with h5py.File("OUTPUT_FILES/seismograms_heat.h5", "r") as f:
-        T0 = float(np.atleast_1d(f.attrs["header/T0"])[0])
-        theta = f[RECV + ".T"][:].ravel() - T0   # the file carries the total T
+        theta = f[RECV + ".T"][:].ravel()   # the file carries theta = T - T0
 
     return (t0 + dt * np.arange(npts), u, theta,
             (iters[-1] if iters else np.nan), peak, radial)

@@ -222,7 +222,7 @@ SpMatOpHeatBlock::SpMatOpHeatBlock(
     if(db_->heat() == nullptr) {
         throw std::runtime_error(
             "SpMatOpHeatBlock error: the database carries no heat model. Add a `heat` "
-            "entry to every region heat.physics selects in config.yaml.");
+            "entry to every region heat.materials selects in config.yaml.");
     }
 
     nrows = ncols = rmass_.extent(0);

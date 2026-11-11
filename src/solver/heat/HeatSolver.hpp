@@ -23,7 +23,7 @@ namespace WaveSem3D
  * iphase 0 takes the elements on the MPI boundary, 1 the interior, so a caller
  * can overlap the halo exchange with the interior assembly. `enable_phys`
  * selects which mechanical regions the heat operator acts on (config.yaml
- * heat.physics).
+ * heat.materials).
  *
  * Free rather than a member because three different operators need exactly this
  * assembly -- the explicit step, SpMatOpHeat, and the TASI thermal block -- and
@@ -107,13 +107,19 @@ public:
     View<Real,2> recv_terms; // receiver interpolation weights, shape(nrecvs,NGLLEM)
     View<Real,3> seismo_theta; // receiver theta time series, shape(nstep,nrecvs,1)
 
+    // SIMU_TYPE 'A': the temperature adjoint sources, reversed in time, at the
+    // receivers, shape(nrecvs,1,nstep); sample g is the file's sample nstep-1-g.
+    // Read by initialize() from OUTPUT_FILES/seismograms_adj_heat.h5.
+    View<Real,3> stf_adj;
+
 
 public:
     HeatSolver(const Mesh &mesh, const MaterialDatabase &db);
 
     // solver configuration, owned by the caller. dt_/nstep above are copies of
     // param_->dt/param_->nt, kept because the kernels take them directly.
-    // simulation type, 'F' forward, 'A' adjoint ('C' is not supported here); set before initialize()
+    // simulation type, 'F' forward, 'A' adjoint (only as part of TASISolver, which
+    // also restores the forward temperature for 'C'); set before initialize()
     char SIMU_TYPE = 'F';
 
     const SolverConfig *param_ = nullptr;
@@ -151,7 +157,7 @@ public:
     BCManager *bc() const { return bc_ptr_.get(); }
 
     // time loop, seismograms, snapshots and progress reporting
-    void forward_simulation();
+    void run();
 
     // CG iterations taken by the last Crank-Nicolson step. The operator
     // C + dt/2 K is solved unpreconditioned, so this is the dominant cost of an
@@ -204,6 +210,7 @@ private:
     void compute_forces(Real t, bool send_stage);
     void initialize_mass_matrix_();
     void add_source_terms_(View<Real,1> field, Real t);
+    void read_adjoint_sources_();
 
     // assemble a nodal field across ranks, matching AcousticSolver/ElasticSolver.
     // Takes the field because both the explicit and the Crank-Nicolson step

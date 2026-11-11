@@ -178,6 +178,16 @@ void HeatSolver::compute_seismograms(int it)
 
 void HeatSolver::add_source_terms_(View<Real,1> field, Real t)
 {
+    // the adjoint run is driven by the temperature adjoint sources at the
+    // receivers, on the same time axis as the forward table
+    if(SIMU_TYPE == 'A') {
+        if(nrecvs <= 0) return;
+        kernels::add_adjoint_source(
+            View<Real,2>(field.data_handle(), ndof, 1),
+            conn, recv_elemnts, recv_terms, stf_adj,
+            t, t0_, dt_, nstep, 0, gpu::GPU_MODE);
+        return;
+    }
     if(nevts <= 0) return;
 
     kernels::add_forward_source(

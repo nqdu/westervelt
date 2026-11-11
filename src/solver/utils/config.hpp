@@ -80,6 +80,10 @@ struct SolverConfig
     Real DUMP_F0 = 0.;
     std::string FWD_TMP_DIR; // directory to save temporary wavefield files
 
+    // adjoint.boundary_kernels: an adjoint run also computes the interface kernels
+    // (solid-solid, and fluid-solid for ASI), see src/adjoint
+    bool BOUNDARY_KERNELS = false;
+
     // read config.yaml on rank 0, broadcast it, then check() it and fix NT_SAMP
     void read();
 

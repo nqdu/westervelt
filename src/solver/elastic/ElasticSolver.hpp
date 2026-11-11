@@ -74,6 +74,17 @@ public:
     // boundary conditions
     std::unique_ptr<BCManager> bc_ptr;
 
+    // attenuation memory variables, public for the adjoint kernels (src/adjoint),
+    // advanced inside ViscoElastic::compute_stress
+    // (kernels/constituitive.hpp) rather than by a pass of their own. Under Newmark
+    // att_eps stores the SHIFTED variable b = att + (c1/c0)*strain, which makes it the
+    // complete attenuation state; under RK it is a slice of the rk state vector.
+    View<Real,4> att_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
+    // rk d(att)/dt slot of y_rhs, shape(nspec,NSLS,6,NGLLEM); empty under Newmark,
+    // where the shifted variable b needs no previous-strain buffer
+    View<Real,4> att_eps_rhs;
+    View<Real,2> mem_coef; // shape(NSLS,3) = (c0,c1,c2) Newmark; (NSLS,1) = w_sls RK
+
 private: 
     const Mesh *mesh_;
     const MaterialSolid *mat_solid_;
@@ -108,15 +119,6 @@ private:
     View<Real,4> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NDIM,NGLLEM)
     View<Real,4> pml_N_rhs; // rk residual slot for the N memory variable, empty under Newmark
 
-    // attenuation memory variables, advanced inside ViscoElastic::compute_stress
-    // (kernels/constituitive.hpp) rather than by a pass of their own. Under Newmark
-    // att_eps stores the SHIFTED variable b = att + (c1/c0)*strain, which makes it the
-    // complete attenuation state; under RK it is a slice of the rk state vector.
-    View<Real,4> att_eps; // shape(nspec,NSLS,6,NGLLEM) // xx yy zz zx zy xy
-    // rk d(att)/dt slot of y_rhs, shape(nspec,NSLS,6,NGLLEM); empty under Newmark,
-    // where the shifted variable b needs no previous-strain buffer
-    View<Real,4> att_eps_rhs;
-    View<Real,2> mem_coef; // shape(NSLS,3) = (c0,c1,c2) Newmark; (NSLS,1) = w_sls RK
 
     // convolutional memory variables, shared by Newmark and RK time schemes
     View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
@@ -166,7 +168,7 @@ public:
     void setup_sources_receivers(const SeisOBS &system);
 
     // forward functions
-    void forward_simulation();
+    void run();
 
     // force function
     void compute_forces(Real t,bool send_stage);

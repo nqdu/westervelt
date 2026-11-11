@@ -40,13 +40,12 @@ private:
     View<Real,4> pml_coupl_xi; // shape((nfaces_pml, NDIM, NDIM, NGLLSF)
     View<Real,3> pml_coupl_zeta; // shape(nfaces_pml, NDIM,NGLLSF)
 
-    // memory variables for fluid, previous-step source of the Newmark
-    // convolution recurrence; unused (and unallocated) under RK
-    View<Real,2> pml_ddchi;
-
-    // memory variables for solid, previous-step source of the Newmark
-    // convolution recurrence; unused (and unallocated) under RK
-    View<Real,3> pml_displ;
+    // previous-step input of the Newmark convolution recurrences, unused (and
+    // unallocated) under RK. pml_prev_ac is the fluid field ac2el reads (chi.. in a
+    // forward run, the adjoint potential in 'A'), pml_prev_el the solid field el2ac
+    // reads (displacement forward, acceleration in 'A'); see advance_step()
+    View<Real,2> pml_prev_ac; // shape(nfaces_pml, NGLLSF)
+    View<Real,3> pml_prev_el; // shape(nfaces_pml, NDIM, NGLLSF)
 
     // Under LDDRK the coupling memory variables are ODE unknowns rather than
     // analytic convolutions, so they get their own 2N-storage integrator with
@@ -102,7 +101,7 @@ public:
     // compute seismograms on stations
     void compute_seismograms(int it);
 
-    void forward_simulation(); // forward simulation
+    void run(); // the whole time loop, as SIMU_TYPE asks for
 
     // restart file of a split run: one file holding the fluid's, the solid's
     // and this solver's own checkpoint blocks, see AcousticSolver::write_restart()
@@ -114,6 +113,8 @@ private:
     void setup_coupling_pml(); // setup PML variables for ASI
     void rk_update(int istage,Real dt); // advance the coupling memory variables one LDDRK stage
     void advance_step(int it); // coupled step it, with nothing recorded or saved
+    void couple_el2ac_(View<const Real,2> u, bool adjoint); // solid -> fluid interface term
+    void couple_ac2el_(View<const Real,1> p, bool adjoint); // fluid -> solid interface term
     void reconstruct_step_(int it);     // SIMU_TYPE 'C' without any stepping back
 
     // CKPOINTING: the interface memory variables are this solver's own state, so

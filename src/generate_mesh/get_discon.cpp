@@ -95,12 +95,9 @@ get_coupling_surfaces(Mesh &mesh) const
     int nmat_ids = material_types.size();
     if(nmat_ids == 1) return;
 
-    // physics names
-    const std::vector<std::string> &phy_names = IO::PHYSICS_NAMES;
-    if(phy_names.size() != (size_t)MaterialType::SIZE) {
-        mpi::abort(fmt::format("phy_names.size() != MaterialType::SIZE: {} {}\n",
-                    phy_names.size(),(size_t)MaterialType::SIZE));
-    }
+    // a coupling surface is named after the two materials it separates
+    // (IO::coupling_surface_name): fluid_solid, solid_solid, ...
+    const std::vector<std::string> &phy_names = IO::MATERIAL_TYPE_NAMES;
 
     // loop all discon elements to find the number of ac_el and el_el faces
     int nphys = (int)MaterialType::SIZE;
@@ -166,7 +163,8 @@ get_coupling_surfaces(Mesh &mesh) const
         }
 
         // get boundary from coupling_surfaces
-        const std::string name = name1 + "_" + name2;
+        const std::string name = IO::coupling_surface_name(
+            static_cast<MaterialType>(iphy1), static_cast<MaterialType>(iphy2));
         mesh.coupling_surfaces.insert({name,CouplingFaces()});
         auto &bdry = mesh.coupling_surfaces[name];
         bdry.initialize(nfaces);

@@ -229,7 +229,7 @@ public:
     Real SCALE_LENGTH = 1;
 
     // Which mechanical regions the heat operator runs over (config.yaml
-    // heat.physics), shape(MaterialType::SIZE). Carried on the material and
+    // heat.materials), shape(MaterialType::SIZE). Carried on the material and
     // persisted so the solver cannot disagree with the regions the database was
     // actually built for.
     std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> phys_mask{};

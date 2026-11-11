@@ -55,6 +55,31 @@ void AcousticSolver::compute_displ()
     }
 }
 
+/**
+ * @brief element-wise fluid acceleration grad(ddchi)/rho at the regular elements
+ *
+ * compute_displ_ac() applied to ddchi, with the acceleration jump of a wavefield
+ * discontinuity in place of the potential jump. Nothing in the solver's state is
+ * touched, so the adjoint kernels (src/adjoint) can call it on any solver; PML
+ * elements are left as they are, their entries are not meaningful.
+ *
+ * @param accel OUT, shape(nspec,NDIM,N)
+ */
+void AcousticSolver::compute_grad_elem(View<const Real,1> field, View<Real,3> out) const
+{
+    for(int istage = 0; istage < 2; ++istage) {
+        const int ispec_start = (istage == 0) ? 0 : cnt_reg_mpi_ + cnt_pml_mpi_;
+        const int nspec_used = (istage == 0) ? cnt_reg_mpi_ : cnt_reg_inner_;
+        kernels::compute_displ_ac(
+            field, mat_fluid_->d_xrho,
+            mesh_->d_jacomat, conn,
+            View<const int,1>{}, View<const int,2>{}, View<const Real,2>{},
+            out, ispec_start, nspec_used, elem_offset_,
+            gpu::GPU_MODE
+        );
+    }
+}
+
 void AcousticSolver::compute_forces(Real t, bool send_stage)
 {
     const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
@@ -279,6 +304,21 @@ void AcousticSolver::adj_window_(int g0)
         }
         fs.close();
     }
+
+    // The adjoint run integrates the adjoint potential mu itself (see
+    // src/adjoint/AcousticKernel.hpp), whose source for a pressure misfit
+    // g = dchi/dp is -d2g/dt2 (P = -chi..), which tests/adjoint_fd/misfit.py writes in
+    // physical units. The pressure is p = -scale_pressure * chi'' in the solver's
+    // units, so -g integrated twice needs the factor scale_pressure * scale_t (with
+    // chi_phys = scale_pressure * scale_t^2 * chi), and its second derivative in the
+    // solver's time t_phys / scale_t two more factors of scale_t. With it the adjoint
+    // field, and the kernels built from it, come out in the solver's own units.
+    const Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+    const Real scale_pressure = param_->SCALE_FORCE * mesh_->SCALE_LENGTH;
+    const Real adj_scale = scale_pressure * scale_t * scale_t * scale_t;
+    Real *adj = h_stf_adj_.data_handle();
+    for(size_t i = 0; i < h_stf_adj_.size(); i ++) adj[i] *= adj_scale;
+
     if(gpu::GPU_MODE) detail::deep_copy(stf_adj, h_stf_adj_);
 }
 

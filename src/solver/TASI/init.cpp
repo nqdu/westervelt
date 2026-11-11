@@ -1,11 +1,13 @@
 #include "solver/TASI/TASI.hpp"
 
+#include "kernels/spmat_blas.hpp"
 #include "share/gpu/gpu.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
 #include <fmt/base.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -96,7 +98,7 @@ void TASISolver::build(
     if(mat_heat_ == nullptr) {
         throw std::runtime_error(
             "TASISolver error: the database carries no heat model. Give every region "
-            "heat.physics selects a `heat` entry in config.yaml, and rebuild the "
+            "heat.materials selects a `heat` entry in config.yaml, and rebuild the "
             "database.");
     }
     if(mat_solid_->ATTENUATION) {
@@ -181,6 +183,44 @@ void TASISolver::build_masses_()
 }
 
 
+/**
+ * @brief the heat capacity C^ of heat.pdf (34)
+ *
+ * The heat solver's lumped capacity int h N dV plus, over the fluid elements,
+ * int (gamma_f^2 T0 / kappa_f) N dV, which with gamma_f = 3 kappa_f alpha is
+ * 9 alpha^2 kappa_f T0 at each point. The fluid term is accumulated element by
+ * element and summed across ranks like the heat solver's own mass, so at a node
+ * shared by fluid elements of different coefficients it is the assembled moment
+ * of the elementwise coefficient, not a nodal value.
+ */
+void TASISolver::build_capacity_()
+{
+    using namespace constants;
+
+    const int64_t nth = htsol->ndof;
+    chat_ = pool_.addDevice<Real>("TASISolver/chat", nth);
+    detail::deep_copy(chat_, htsol->mass());
+    if(!acsol) return;
+
+    std::vector<Real> acc((size_t)nth, Real(0));
+    for(int ispec = 0; ispec < nspec_ac_; ++ispec) {
+        const int ielem = ispec + offset_ac_;
+        for(int q = 0; q < NGLLEM; ++q) {
+            const Real alpha = mat_heat_->xalpha_T(ielem, q);
+            const Real kappa = mat_fluid_->xkappa(ispec, q);
+            // the host connectivity: htsol->conn is the device one under gpu_mode
+            acc[(size_t)mesh_->conn(ielem, q)] += mesh_->jacodet(ielem, q) *
+                libgll::wgll_elem[q] * 9 * alpha * alpha * kappa * T0_;
+        }
+    }
+    mesh_->synchronize(acc.data(), 1);
+
+    auto extra = pool_.addDevice<Real>("TASISolver/chat_fluid", nth);
+    detail::deep_copy(extra, View<const Real,1>(acc.data(), nth));
+    kernels::spmat_axpy(Real(1), extra, chat_, gpu::GPU_MODE);
+}
+
+
 void TASISolver::build_operator_()
 {
     using namespace constants;
@@ -200,7 +240,7 @@ void TASISolver::build_operator_()
     }
 
     block_t_ = std::make_unique<SpMatOpHeatBlock>(
-        mesh_, mat_db_, htsol->enable_phys.data(), htsol->mass(), cn_.b0,
+        mesh_, mat_db_, htsol->enable_phys.data(), chat_, cn_.b0,
         htsol->halo());
 
     TASICouplingData cdata;
@@ -218,8 +258,6 @@ void TASISolver::build_operator_()
     cdata.solid_offset    = offset_el_;
 
     if(acsol) {
-        cdata.kappa_fluid = mat_fluid_->d_xkappa;
-        cdata.rho_fluid   = mat_fluid_->d_xrho;
         cdata.fluid_start     = 0;
         cdata.fluid_count     = nspec_ac_;
         cdata.fluid_count_mpi = nspec_ac_mpi_;
@@ -239,21 +277,24 @@ void TASISolver::build_operator_()
     cdata.bc_ac    = acsol ? acsol->bc_ptr.get() : nullptr;
     cdata.bc_theta = htsol->bc();
 
+    // the adjoint run steps the transposed system, heat.pdf (93)-(94)
     spmat_ptr_ = std::make_unique<SpMatOpTASI>(
-        block_u_.get(), block_x_.get(), block_t_.get(), cdata, nk_.a0, nk_.a1, T0_);
+        block_u_.get(), block_x_.get(), block_t_.get(), cdata, nk_.a0, cn_.b0, T0_,
+        SIMU_TYPE == 'A');
 
     prec_ptr_ = std::make_unique<BlockJacobiPrec>(
         spmat_ptr_->diagonal_blocks(), prec_rtol, prec_maxiter);
 }
 
-
 void TASISolver::initialize()
 {
     using namespace constants;
 
-    // no saved state to rebuild from: this solver neither writes nor reads one
-    if(SIMU_TYPE == 'C') {
-        mpi::abort("TASISolver: SIMU_TYPE = C is not supported.\n");
+    // the implicit step and conduction cannot be run backward in time, so a
+    // reconstruction either reads the saved fields or replays from a checkpoint
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD) {
+        mpi::abort("TASISolver: SIMU_TYPE = C with adjoint.save_state.type = backward "
+                   "is not supported, use subsample or checkpointing!\n");
     }
     // its own time loop and state, no restart files yet
     if(param_->it_begin > 0 || param_->SAVE_RESTART) {
@@ -268,7 +309,7 @@ void TASISolver::initialize()
     htsol->initialize();
     if(acsol) acsol->initialize();
 
-    // ---- integration constants, heat.pdf (27) and (28) ---------------------
+    // ---- integration constants, heat.pdf (42) and b0 = 2/dt -------------------
     // set_params() allocates nothing: the state lives in the sub-solvers, and
     // these objects supply only the constants and the update rules.
     const Real dt = dt_;
@@ -277,6 +318,7 @@ void TASISolver::initialize()
     T0_ = mat_heat_->T0;
 
     this->build_masses_();
+    this->build_capacity_();
     this->build_operator_();
 
     // ---- work vectors -------------------------------------------------------
@@ -285,11 +327,39 @@ void TASISolver::initialize()
     sol_  = pool_.addDevice<Real>("TASISolver/sol", n);
     bar_  = pool_.addDevice<Real>("TASISolver/bar", n);
     hat_  = pool_.addDevice<Real>("TASISolver/hat", n);
-    theta_dot_ = pool_.addDevice<Real>("TASISolver/theta_dot", mesh_->ndof);
-
     detail::fill(rhs_, 0.0);
     detail::fill(sol_, 0.0);
-    detail::fill(theta_dot_, 0.0);
+
+    // Every run starts from rest at the step before sample 0, where no load acts
+    // yet (the stf tables start at sample 0), so the consistent initial
+    // accelerations of heat.pdf (43)-(44) and the rate Z. = F - K Theta are all
+    // zero, as are the adjoint's (99)-(102) for a source that vanishes at the end of
+    // the record (misfit.py tapers it).
+    if(SIMU_TYPE != 'A') {
+        zdot_ = pool_.addDevice<Real>("TASISolver/zdot", htsol->ndof);
+        detail::fill(zdot_, 0.0);
+    }
+    else {
+        eta_dot_ = pool_.addDevice<Real>("TASISolver/eta_dot", htsol->ndof);
+        detail::fill(eta_dot_, 0.0);
+        if(acsol) {
+            y_      = pool_.addDevice<Real>("TASISolver/y", acsol->ndof);
+            y_dot_  = pool_.addDevice<Real>("TASISolver/y_dot", acsol->ndof);
+            y_ddot_ = pool_.addDevice<Real>("TASISolver/y_ddot", acsol->ndof);
+            detail::fill(y_, 0.0);
+            detail::fill(y_dot_, 0.0);
+            detail::fill(y_ddot_, 0.0);
+        }
+    }
+
+    // a segment replay jumps backward in time, and the heat solver's boundary
+    // files only read forward (the sub-solvers check their own)
+    if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::CKPOINTING &&
+       htsol->bc() != nullptr && htsol->bc()->has_external_fields()) {
+        mpi::abort("TASISolver: SIMU_TYPE = C with adjoint.save_state.type = checkpointing "
+                   "does not support temperature boundary fields from a file yet!\n");
+    }
+    this->open_state_();
 }
 
 
@@ -342,7 +412,7 @@ void TASISolver::check_simu_parameters()
         const double avg_size = elsize_max / (NGLLX - 1);
         const double maxf = 1.0 / (avg_size / vmin * 5) / scale_t;
         fmt::print("Maximum Frequency Resolved {:g}\n", maxf);
-        const auto it = mesh_->coupling_surfaces.find(TASICouplingData::COUPLING_SURFACE);
+        const auto it = mesh_->coupling_surfaces.find(TASICouplingData::coupling_surface());
         const bool interface = acsol && it != mesh_->coupling_surfaces.end() &&
                                it->second.nfaces > 0;
         fmt::print("Coupling: solid elements {}, fluid elements {}, "

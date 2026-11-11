@@ -263,41 +263,38 @@ TEST(ThermoelasticKernel, ThermoAcousticCouplingIsDiagonal)
     }
 }
 
-// C_thetachi is a grad-grad operator: symmetric, and annihilating a constant.
-TEST(ThermoelasticKernel, FluidStrainRateHeatIsSymmetric)
+// B_f^T is the exact transpose of B_f, with fields on DIFFERENT numberings: a
+// mismatch of the two connectivities would break <t, B_f x> = <x, B_f^T t>.
+// D = T0 B_f^T of heat.pdf (34) is this with T0 in the scale.
+TEST(ThermoelasticKernel, ThermoAcousticCouplingTransposeIsExact)
 {
     libgll::initialize();
     OneElement el(0.9);
 
-    std::vector<Real> kappa(NGLLEM), rho(NGLLEM), alpha(NGLLEM);
-    for(int q = 0; q < NGLLEM; ++q) {
-        kappa[q] = 1.0 + 0.05 * q; rho[q] = 0.9 + 0.02 * (q % 3); alpha[q] = 0.3 + 0.01 * q;
-    }
-    auto kappa_v = View<const Real,2>(kappa.data(), 1, NGLLEM);
-    auto rho_v   = View<const Real,2>(rho.data(), 1, NGLLEM);
+    std::vector<Real> alpha(NGLLEM);
+    for(int q = 0; q < NGLLEM; ++q) alpha[q] = 0.3 + 0.01 * q;
     auto alpha_v = View<const Real,2>(alpha.data(), 1, NGLLEM);
 
-    const auto a = random_vec(NGLLEM, 44);
-    const auto b = random_vec(NGLLEM, 55);
+    // a renumbered connectivity for the fluid side
+    std::vector<int> perm(NGLLEM);
+    for(int q = 0; q < NGLLEM; ++q) perm[q] = (q * 7 + 3) % NGLLEM;
+    auto conn_x = View<const int,2>(perm.data(), 1, NGLLEM);
 
-    std::vector<Real> Ca(NGLLEM, 0.0), Cb(NGLLEM, 0.0);
-    kernels::add_strain_rate_heat_fluid(
-        View<const Real,1>(a.data(), NGLLEM), el.conn, el.conn, el.jacodet, el.jacomat,
-        kappa_v, rho_v, alpha_v, 1.0, 0, 1, 0, View<Real,1>(Ca.data(), NGLLEM));
-    kernels::add_strain_rate_heat_fluid(
-        View<const Real,1>(b.data(), NGLLEM), el.conn, el.conn, el.jacodet, el.jacomat,
-        kappa_v, rho_v, alpha_v, 1.0, 0, 1, 0, View<Real,1>(Cb.data(), NGLLEM));
+    const auto t = random_vec(NGLLEM, 44);
+    const auto x = random_vec(NGLLEM, 55);
 
-    Real bCa = 0, aCb = 0;
-    for(int q = 0; q < NGLLEM; ++q) { bCa += b[q] * Ca[q]; aCb += a[q] * Cb[q]; }
-    EXPECT_NEAR(bCa, aCb, kAdjointTol * std::max<Real>(1.0, std::abs(bCa)));
+    std::vector<Real> Bt(NGLLEM, 0.0), BTx(NGLLEM, 0.0);
+    kernels::add_thermo_acoustic_coupling(
+        View<const Real,1>(t.data(), NGLLEM), el.conn, conn_x, el.jacodet,
+        alpha_v, 1.0, 0, 1, 0, View<Real,1>(Bt.data(), NGLLEM));
+    kernels::add_thermo_acoustic_coupling_transpose(
+        View<const Real,1>(x.data(), NGLLEM), conn_x, el.conn, el.jacodet,
+        alpha_v, 1.0, 0, 1, 0, View<Real,1>(BTx.data(), NGLLEM));
 
-    // constant field -> zero (a grad-grad operator has the constants in its kernel)
-    std::vector<Real> ones(NGLLEM, 1.0), Cone(NGLLEM, 0.0);
-    kernels::add_strain_rate_heat_fluid(
-        View<const Real,1>(ones.data(), NGLLEM), el.conn, el.conn, el.jacodet, el.jacomat,
-        kappa_v, rho_v, alpha_v, 1.0, 0, 1, 0, View<Real,1>(Cone.data(), NGLLEM));
-    for(int q = 0; q < NGLLEM; ++q) EXPECT_NEAR(Cone[q], 0.0, kAdjointTol);
+    Real xBt = 0, tBTx = 0;
+    for(int q = 0; q < NGLLEM; ++q) { xBt += x[q] * Bt[q]; tBTx += t[q] * BTx[q]; }
+    EXPECT_GT(std::abs(xBt), 1e-3);
+    EXPECT_NEAR(xBt, tBTx, kAdjointTol * std::max<Real>(1.0, std::abs(xBt)));
 }
 
 // `scale` must be a plain multiplier and the routines must accumulate, not
@@ -640,13 +637,13 @@ TEST(ThermoelasticKernel, MaterialArraysUseIspecAndAlphaUsesIelem)
             a2, 1.0, 0, 1, 1, View<Real,1>(got.data(), NGLLEM));
         expect_same(ref, got, "add_thermo_acoustic_coupling");
     }
-    {   // C_thetachi
+    {   // C_chitheta^T
         std::vector<Real> ref(NGLLEM, 0), got(NGLLEM, 0);
-        kernels::add_strain_rate_heat_fluid(s1, el.conn, el.conn, el.jacodet, el.jacomat,
-            k1, r1, a1, 1.0, 0, 1, 0, View<Real,1>(ref.data(), NGLLEM));
-        kernels::add_strain_rate_heat_fluid(s1, creg, cmesh, jd_v, jm_v,
-            k2, r2, a2, 1.0, 0, 1, 1, View<Real,1>(got.data(), NGLLEM));
-        expect_same(ref, got, "add_strain_rate_heat_fluid");
+        kernels::add_thermo_acoustic_coupling_transpose(s1, el.conn, el.conn, el.jacodet,
+            a1, 1.0, 0, 1, 0, View<Real,1>(ref.data(), NGLLEM));
+        kernels::add_thermo_acoustic_coupling_transpose(s1, creg, cmesh, jd_v,
+            a2, 1.0, 0, 1, 1, View<Real,1>(got.data(), NGLLEM));
+        expect_same(ref, got, "add_thermo_acoustic_coupling_transpose");
     }
     {   // Q_theta_u: the face names mesh element 1, and kappa is read at 1 - offset
         InterfacePatch p;
@@ -764,9 +761,8 @@ TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
         View<Real,1>(l_host.data(), NGLLEM), false);
     kernels::add_thermo_acoustic_coupling(h_theta, el.conn, el.conn, el.jacodet,
         h_alpha, scale, 0, 1, 0, View<Real,1>(c_host.data(), NGLLEM), false);
-    kernels::add_strain_rate_heat_fluid(h_theta, el.conn, el.conn, el.jacodet,
-        el.jacomat, h_kappa, h_rho, h_alpha, scale, 0, 1, 0,
-        View<Real,1>(g_host.data(), NGLLEM), false);
+    kernels::add_thermo_acoustic_coupling_transpose(h_theta, el.conn, el.conn, el.jacodet,
+        h_alpha, scale, 0, 1, 0, View<Real,1>(g_host.data(), NGLLEM), false);
 
     // ---- device -------------------------------------------------------------
     ensure_gpu_initialized();
@@ -804,8 +800,8 @@ TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
         d_jacomat, d_kappa, d_alpha, scale, 0, 1, 0, d_load, true);
     kernels::add_thermo_acoustic_coupling(d_theta, d_conn, d_conn, d_jacodet,
         d_alpha, scale, 0, 1, 0, d_coup, true);
-    kernels::add_strain_rate_heat_fluid(d_theta, d_conn, d_conn, d_jacodet,
-        d_jacomat, d_kappa, d_rho, d_alpha, scale, 0, 1, 0, d_grad, true);
+    kernels::add_thermo_acoustic_coupling_transpose(d_theta, d_conn, d_conn, d_jacodet,
+        d_alpha, scale, 0, 1, 0, d_grad, true);
     gpu::sync_compute_stream();
 
     std::vector<Real> f_gpu(NGLLEM * NDIM), l_gpu(NGLLEM);
@@ -821,7 +817,7 @@ TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
     EXPECT_GT(peak(f_host), 1e-3) << "add_thermal_stress_force produced nothing";
     EXPECT_GT(peak(l_host), 1e-3) << "add_strain_rate_heat_solid produced nothing";
     EXPECT_GT(peak(c_host), 1e-3) << "add_thermo_acoustic_coupling produced nothing";
-    EXPECT_GT(peak(g_host), 1e-3) << "add_strain_rate_heat_fluid produced nothing";
+    EXPECT_GT(peak(g_host), 1e-3) << "add_thermo_acoustic_coupling_transpose produced nothing";
 
     for(int i = 0; i < NGLLEM * NDIM; ++i) {
         EXPECT_NEAR(f_gpu[i], f_host[i], gpu_tol(f_host[i]))
@@ -833,7 +829,7 @@ TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
         EXPECT_NEAR(c_gpu[q], c_host[q], gpu_tol(c_host[q]))
             << "add_thermo_acoustic_coupling at " << q;
         EXPECT_NEAR(g_gpu[q], g_host[q], gpu_tol(g_host[q]))
-            << "add_strain_rate_heat_fluid at " << q;
+            << "add_thermo_acoustic_coupling_transpose at " << q;
     }
 }
 

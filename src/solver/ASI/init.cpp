@@ -1,4 +1,5 @@
 #include "solver/ASI/ASI.hpp"
+#include "share/io/IO.hpp"
 #include "solver/utils/memory_variables.hpp"
 #include <cmath>
 
@@ -128,7 +129,7 @@ void ASISolver::initialize()
     using namespace constants;
 
     // get coupling surfaces and find nfaces_pml  
-    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
+    auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
     nfaces_pml = 0;
     std::vector<int> face2pml_vec(coupl.nfaces,-1);  
     auto h_face2pml = View(face2pml_vec.data(), coupl.nfaces);
@@ -144,17 +145,17 @@ void ASISolver::initialize()
 
     // allocate the coupling memory variables xi (acoustic side) and zeta (elastic
     // side). Newmark owns them outright and needs the previous-step sources
-    // pml_ddchi/pml_displ; RK instead maps them onto its own state vector
+    // pml_prev_ac/pml_prev_el; RK instead maps them onto its own state vector
     // y = [pml_coupl_xi, pml_coupl_zeta] and only needs the rhs slices.
     if(param_->TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         pml_coupl_xi = pool_.addDevice<Real>("pml_couple_xi", nfaces_pml, NDIM, NDIM, NGLLSF);
-        pml_ddchi = pool_.addDevice<Real>("pml_ddchi", nfaces_pml, NGLLSF);
-        detail::fill(pml_ddchi, 0.0);
+        pml_prev_ac = pool_.addDevice<Real>("pml_prev_ac", nfaces_pml, NGLLSF);
+        detail::fill(pml_prev_ac, 0.0);
         detail::fill(pml_coupl_xi, 0.0);
 
         pml_coupl_zeta = pool_.addDevice<Real>("pml_coupl_zeta", nfaces_pml, NDIM, NGLLSF);
-        pml_displ = pool_.addDevice<Real>("pml_displ", nfaces_pml, NDIM, NGLLSF);
-        detail::fill(pml_displ, 0.0);
+        pml_prev_el = pool_.addDevice<Real>("pml_prev_el", nfaces_pml, NDIM, NGLLSF);
+        detail::fill(pml_prev_el, 0.0);
         detail::fill(pml_coupl_zeta, 0.0);
     }
     else {
@@ -211,7 +212,7 @@ void ASISolver::setup_coupling_pml()
     // elastic-side term (el2ac, tracking the solid displacement u) must use
     // face_ielem2/gll_nodes2. With per-material vpmax the two sides' pml_beta
     // differ, so this side choice matters.
-    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
+    auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
     auto build_side = [&](View<const int,1> face_ielem, View<const int,2> gll_nodes,
                           const char *name) {
         std::fill(pml_bak_vec.begin(), pml_bak_vec.end(), (Real)0.0);

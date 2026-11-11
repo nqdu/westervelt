@@ -1,3 +1,4 @@
+#include "adjoint/AdjointOpt.hpp"
 #include "solver/TASI/TASI.hpp"
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
@@ -20,12 +21,18 @@ int main(int argc, char **argv) {
 
     // parse input arguments
     bool gpu_mode = false;
+    bool adjoint = false;
     for(int i = 1; i < argc; i++) {
         if(std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             if(myrank == 0) {
                 fmt::print("Usage: {} [options]\n", argv[0]);
                 fmt::print("Options:\n");
                 fmt::print("  --gpu_mode   run the simulation on GPU\n");
+                fmt::print("  --adjoint    sensitivity kernels instead of a forward run: needs the forward\n");
+                fmt::print("               state (adjoint.save_state subsample or checkpointing) and the\n");
+                fmt::print("               adjoint sources in OUTPUT_FILES (see tests/adjoint_fd/misfit.py);\n");
+                fmt::print("               writes OUTPUT_FILES/frechet.h5. Holds two solvers, about twice\n");
+                fmt::print("               the memory of a forward run\n");
                 fmt::print("  -h, --help   show this help message and exit\n");
             }
             mpi::finalize();
@@ -33,6 +40,9 @@ int main(int argc, char **argv) {
         }
         else if(std::strcmp(argv[i], "--gpu_mode") == 0) {
             gpu_mode = true;
+        }
+        else if(std::strcmp(argv[i], "--adjoint") == 0) {
+            adjoint = true;
         }
         else {
             if(myrank == 0) {
@@ -65,38 +75,56 @@ int main(int argc, char **argv) {
         auto tend = std::chrono::steady_clock::now();
 
         // read config
-        wsem::TASISolver solver;
         wsem::SolverConfig param;
         param.read();
         mpi::barrier_all();
-
-        // copy pointers and build solver
-        solver.build(&mesh,&matdb,param);
 
         // setup sources/stations
         wsem::SeisOBS seisobs;
         seisobs.read();
         seisobs.locate(mesh,true);
-        solver.setup_sources_receivers(seisobs);
 
-        // initialize solver
-        solver.initialize();
+        if(adjoint) {
+            // reconstruction + adjoint solvers stepped together, see src/adjoint
+            wsem::AdjointOpt<wsem::TASISolver> adj;
+            adj.build(&mesh,&matdb,param,seisobs);
+            adj.initialize();
 
-        // check simulation parameters
-        solver.check_simu_parameters();
-
-        // forward simulation
-        if(myrank == 0) printf("\nforward thermo-acoustic-solid simulation ...\n");
-        tstart = std::chrono::steady_clock::now();
-        solver.forward_simulation();
-        tend = std::chrono::steady_clock::now();
-        if(myrank == 0) {
-            float t_elapse = std::chrono::duration<float>(tend-tstart).count();
-            fmt::print("time elapsed = {}\n", t_elapse);
+            if(myrank == 0) printf("\nadjoint thermo-acoustic-solid simulation ...\n");
+            tstart = std::chrono::steady_clock::now();
+            adj.run();
+            tend = std::chrono::steady_clock::now();
+            if(myrank == 0) {
+                float t_elapse = std::chrono::duration<float>(tend-tstart).count();
+                fmt::print("time elapsed = {}\n", t_elapse);
+            }
+            adj.finalize();
         }
+        else {
+            // copy pointers and build solver
+            wsem::TASISolver solver;
+            solver.build(&mesh,&matdb,param);
+            solver.setup_sources_receivers(seisobs);
 
-        // finalize
-        solver.finalize();
+            // initialize solver
+            solver.initialize();
+
+            // check simulation parameters
+            solver.check_simu_parameters();
+
+            // forward simulation
+            if(myrank == 0) printf("\nforward thermo-acoustic-solid simulation ...\n");
+            tstart = std::chrono::steady_clock::now();
+            solver.run();
+            tend = std::chrono::steady_clock::now();
+            if(myrank == 0) {
+                float t_elapse = std::chrono::duration<float>(tend-tstart).count();
+                fmt::print("time elapsed = {}\n", t_elapse);
+            }
+
+            // finalize
+            solver.finalize();
+        }
     }
 
     // finialize

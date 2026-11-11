@@ -1,0 +1,18 @@
+# SOURCE INPUT FILE -- thermo-acoustic-solid demo, the thermal driver
+#
+# One heat pulse 2 units below the seafloor. It is the only driver: the heat it
+# releases diffuses, the thermal stress -gamma*theta of heat.pdf (9) lifts the
+# solid, and the lift radiates into the water across Gamma_I. With alpha = 0
+# every one of those paths is dead and nothing moves at all, which is the first
+# check in benchmark.py.
+1  # no. of sources
+
+# ============ SOURCE BEGIN =================
+0.0 0.0 -2.0  # xs, ys, zs -- in the solid, 2 units under the seafloor
+5.0           # main frequency f0 (hdur = 1/f0 = 0.2)
+0.0           # time shift
+1.0           # factor, multiplies the component below
+3             # source type: 0 pressure, 1 force, 2 moment, 3 heat
+1.0           # heat injection rate Q [W]; total released energy is Q (unit-area stf)
+1             # stf: 0 heaviside, 1 gaussian, 2 dgaussian, 3 ricker
+############ end here

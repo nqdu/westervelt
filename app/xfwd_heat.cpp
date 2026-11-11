@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
         mpi::barrier_all();
 
         // copy pointers and build solver. The regions the heat operator runs
-        // over come from the database (config.yaml heat.physics), not from here.
+        // over come from the database (config.yaml heat.materials), not from here.
         solver.build(&mesh,&matdb,param);
 
         // setup sources/stations
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
         // forward simulation
         if(myrank == 0) printf("\nforward heat simulation ...\n");
         tstart = std::chrono::steady_clock::now();
-        solver.forward_simulation();
+        solver.run();
         tend = std::chrono::steady_clock::now();
         if(myrank == 0) {
             float t_elapse = std::chrono::duration<float>(tend-tstart).count();

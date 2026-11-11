@@ -106,8 +106,8 @@ std::vector<std::pair<Real*,size_t>> AcousticSolver::checkpoint_blocks() const
 /**
  * @brief save the forward state of step `it`, as required by param_->SAVE_STATE
  *
- * Only meaningful for a forward run, after the step. For SUBSAMPLE the whole wavefield
- * is dumped at it = NT_SAMP-1, 2*NT_SAMP-1, ..., for BACKWARD the abs inner field is
+ * Only meaningful for a forward run, after the step. For SUBSAMPLE chi and chi.. are
+ * dumped at it = NT_SAMP-1, 2*NT_SAMP-1, ..., for BACKWARD the abs inner field is
  * cached every step. CKPOINTING saves before the step instead, see write_checkpoint().
  */
 void AcousticSolver::write_state(int it)
@@ -119,7 +119,10 @@ void AcousticSolver::write_state(int it)
     switch(param_->SAVE_STATE) {
         case CheckpointOption::SUBSAMPLE:
             if((it + 1) % param_->NT_SAMP == 0) {
-                detail::deep_copy(wfio_ptr->buffer(), View(chi.data_handle(), chi.size()));
+                const size_t n = chi.size();
+                Real *buf = wfio_ptr->buffer().data_handle();
+                detail::deep_copy(View(buf, n), View(chi.data_handle(), n));
+                detail::deep_copy(View(buf + n, n), View(ddchi.data_handle(), n));
                 wfio_ptr->write();
             }
             break;
@@ -136,7 +139,7 @@ void AcousticSolver::write_state(int it)
 /**
  * @brief restore the forward state for reverse-walk step `it`, as required by param_->SAVE_STATE
  *
- * SUBSAMPLE restores the field at the saved samples, forward steps f with
+ * SUBSAMPLE restores chi and chi.. at the saved samples, forward steps f with
  * (f + 1) % NT_SAMP == 0, and does nothing in between. BACKWARD loads the abs inner row of the state this step
  * arrives at, f-1: the row of f = nt-1 is the final slice over again, and before the
  * first step the field is at rest, so that state has no row.
@@ -152,7 +155,10 @@ void AcousticSolver::read_state(int it)
         case CheckpointOption::SUBSAMPLE:
             if((f + 1) % param_->NT_SAMP == 0) {
                 wfio_ptr->read();
-                detail::deep_copy(View(chi.data_handle(), chi.size()), wfio_ptr->buffer());
+                const size_t n = chi.size();
+                const Real *buf = wfio_ptr->buffer().data_handle();
+                detail::deep_copy(View(chi.data_handle(), n), View(buf, n));
+                detail::deep_copy(View(ddchi.data_handle(), n), View(buf + n, n));
 
                 // we don't compute forces in the PML for a backward simulation, so
                 // compute the displacement here to update the PML memory variables
@@ -208,19 +214,26 @@ void AcousticSolver::read_checkpoint()
     }
 }
 
+/**
+ * @brief keep chi and chi.. of the replayed step as row `irow` of buf_ckpt
+ */
 void AcousticSolver::store_ckpt_row(int irow)
 {
     const size_t n = chi.size();
-    detail::deep_copy(View(buf_ckpt.data_handle() + irow * n, n), View(chi.data_handle(), n));
+    Real *row = buf_ckpt.data_handle() + irow * 2 * n;
+    detail::deep_copy(View(row, n), View(chi.data_handle(), n));
+    detail::deep_copy(View(row + n, n), View(ddchi.data_handle(), n));
 }
 
 /**
- * @brief put row `irow` of the replay into chi, and its displacement into displ
+ * @brief put row `irow` of the replay into chi and chi.., and its displacement into displ
  */
 void AcousticSolver::load_ckpt_row(int irow)
 {
     const size_t n = chi.size();
-    detail::deep_copy(View(chi.data_handle(), n), View(buf_ckpt.data_handle() + irow * n, n));
+    const Real *row = buf_ckpt.data_handle() + irow * 2 * n;
+    detail::deep_copy(View(chi.data_handle(), n), View(row, n));
+    detail::deep_copy(View(ddchi.data_handle(), n), View(row + n, n));
     this -> compute_displ();
 }
 

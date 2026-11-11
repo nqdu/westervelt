@@ -8,7 +8,7 @@ which is what it takes to reach the other half.
 ```
    z = +4   free surface
             ~~~~~~~~~~~~~~~~  water, rho = 1, vp = 2
-   z =  0   seafloor  =  Gamma_I, the "acoustic_elastic" coupling surface
+   z =  0   seafloor  =  Gamma_I, the "fluid_solid" coupling surface
             ################  solid, rho = 2, vp = 3, vs = 1.5
    z = -2   * heat source
    z = -8   bottom
@@ -17,22 +17,28 @@ which is what it takes to reach the other half.
 16 × 16 × 12 units, 10 × 10 × 12 elements, closed on every side. A heat pulse
 2 units under the seafloor: the temperature diffuses, the thermal stress
 `-gamma theta` lifts the seafloor, the lift radiates into the water, and the
-water's own dilatation rate feeds back into the thermal field. Displacement,
+water's pressure changes feed back into the thermal field. Displacement,
 acoustic potential and temperature are solved together each step.
+
+The fluid heat equation is the selected one of heat.pdf section 3: capacity
+`h_f + gamma_f^2 T0 / kappa_f` and the acoustic acceleration coupling
+`D = T0 B_f^T`, integrated over a step through the difference of the Newmark
+accelerations (45). There is no fluid dilatation flux and no thermal interface
+term any more.
 
 ## Why it exists
 
-Six coupling kernels implement eq. (24)–(25). The solid-only deck runs two of
-them end to end. This one runs all six:
+The coupling kernels implement heat.pdf (32)-(34). The solid-only deck runs two
+of them end to end. This one runs them all:
 
 | term | kernel | reached here by |
 |---|---|---|
-| `C_utheta` | `add_thermal_stress_force` | the solid, as in `../thermoelastic` |
-| `T0 C_utheta^T` | `add_strain_rate_heat_solid` | the solid |
-| `C_thetachi` | `add_thermo_acoustic_coupling` | **the water** — `heat.physics` names `fluid` |
-| `T0 C_thetachi^T` | `add_strain_rate_heat_fluid` | **the water** |
-| `Q_uchi` | `add_interface_normal_scatter` | **the seafloor** |
-| `Q_theta_u` | `add_interface_normal_gather` | **the seafloor** |
+| `C_s` | `add_thermal_stress_force` | the solid, as in `../thermoelastic` |
+| `H_s = T0 C_s^T` | `add_strain_rate_heat_solid` | the solid |
+| `B_f` | `add_thermo_acoustic_coupling` | **the water** — `heat.materials` names `fluid` |
+| `D = T0 B_f^T` | `add_thermo_acoustic_coupling_transpose` | **the water** |
+| `Q` | `add_interface_normal_scatter` | **the seafloor** |
+| `Q^T` | `add_interface_normal_gather` | **the seafloor** |
 
 It is also the first deck to run `xtasi` with a fluid at all, which is how the
 two solver bugs recorded in `.claude/AGENT.md` were found.

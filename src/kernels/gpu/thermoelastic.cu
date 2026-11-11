@@ -271,94 +271,40 @@ __global__ void thermo_acoustic_coupling_kernel(
 }
 
 // ---------------------------------------------------------------------------
-//  add_strain_rate_heat_fluid -- grad-grad with an isotropic coefficient
+//  add_thermo_acoustic_coupling_transpose -- diagonal, the other direction
 // ---------------------------------------------------------------------------
 /**
- * @brief one block per element: out += scale * (C_thetachi / T_0) * chi (heat.pdf 24)
+ * @brief one block per element: out += scale * C_chitheta^T * chi (heat.pdf 32, 34)
  *
- * The same shape as compute_forces_heat_kernel -- physical gradient, scale by
- * gamma_f/rho_f, weak divergence back -- but with a scalar coefficient instead
- * of a conductivity tensor, and accumulating + rather than -.
+ * thermo_acoustic_coupling_kernel with the two fields swapped: read on the fluid
+ * dofs, accumulated on the temperature dofs.
  */
-__global__ void strain_rate_heat_fluid_kernel(
+__global__ void thermo_acoustic_coupling_transpose_kernel(
     View<const Real,1> chi,
     View<const int,2> conn_chi,
     View<const int,2> conn_theta,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<const Real,2> kappa,
-    View<const Real,2> rho,
     View<const Real,2> alpha_T,
-    const Real* __restrict hprime,
-    const Real* __restrict hprimeT,
     const Real* __restrict wgll3d,
     Real scale,
     int ispec_start, int offset,
     View<Real,1> out)
 {
-    extern __shared__ Real shmem[];
-    auto sh_u  = ViewFixed<Real, NGLL3PAD>(shmem);
-    auto sh_h  = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size());
-    auto sh_hT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_u.size() + sh_h.size());
-
     const int ispec = blockIdx.x + ispec_start;
     const int ielem = ispec + offset;
     const int q = threadIdx.x;
-    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
-    const int k  = igll3 / NGLL2;
-    const int ij = igll3 - k * NGLL2;
+    if(q >= NGLLEM) return;
+
+    const int k  = q / NGLL2;
+    const int ij = q - k * NGLL2;
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
 
-    sh_u(q) = (q < NGLLEM) ? chi(conn_chi(ispec, igll3)) : Real(0);
-    if(q < NGLL2) {
-        const int r = q / NGLL, s = q % NGLL;
-        sh_h(r,s)  = hprime[r * NGLL + s];
-        sh_hT(r,s) = hprimeT[r * NGLL + s];
-    }
-    __syncthreads();
-
-    Real du[NDIM];
-    for(int a = 0; a < NDIM; ++a) {
-        detail::compute_dchidxi_single(
-            sh_u.data_handle(), sh_h.data_handle(), i, j, k, a, du[a]);
-    }
-
-    // physical gradient times the isotropic coefficient gamma_f/rho_f
-    const Real c = (q < NGLLEM)
-        ? gamma_at(kappa, alpha_T, ispec, ielem, q) / rho(ispec, q) : Real(0);
-    Real f[NDIM];
-    for(int ic = 0; ic < NDIM; ++ic) {
-        f[ic] = c * (du[0] * jacomat(ielem, 0, ic, q) +
-                     du[1] * jacomat(ielem, 1, ic, q) +
-                     du[2] * jacomat(ielem, 2, ic, q));
-    }
-
-    const Real J = (q < NGLLEM)
-        ? scale * wgll3d[q] * jacodet(ielem, q) : Real(0);
-
-    Real res = 0, part;
-    for(int a = 0; a < NDIM; ++a) {
-        __syncthreads();   // orders this overwrite against the previous pass's reads
-        sh_u(q) = (q < NGLLEM)
-            ? J * (f[0] * jacomat(ielem, a, 0, q) +
-                   f[1] * jacomat(ielem, a, 1, q) +
-                   f[2] * jacomat(ielem, a, 2, q))
-            : Real(0);
-        __syncthreads();
-
-        detail::compute_dchidxi_single(
-            sh_u.data_handle(), sh_hT.data_handle(), i, j, k, a, part);
-        res += part;
-    }
-
-    if(q < NGLLEM) {
-        accumulate(&out(conn_theta(ielem, igll3)), res, on_element_edge(i, j, k));
-    }
+    const Real v = scale * wgll3d[q] * jacodet(ielem, q) *
+                   3 * alpha_T(ielem, q) * chi(conn_chi(ispec, q));
+    accumulate(&out(conn_theta(ielem, q)), v, on_element_edge(i, j, k));
 }
 
-// ---------------------------------------------------------------------------
-//  interface scatter / gather -- one thread per face point
 // ---------------------------------------------------------------------------
 /** @brief force += scale * Q_uchi * in, along the face normal (heat.pdf 25) */
 __global__ void interface_normal_scatter_kernel(
@@ -511,15 +457,12 @@ void add_thermo_acoustic_coupling_gpu(
         scale, ispec_start, offset, out);
 }
 
-/** @brief launch strain_rate_heat_fluid_kernel; see the host wrapper for shapes */
-void add_strain_rate_heat_fluid_gpu(
+/** @brief launch thermo_acoustic_coupling_transpose_kernel; see the host wrapper for shapes */
+void add_thermo_acoustic_coupling_transpose_gpu(
     View<const Real,1> chi,
     View<const int,2> conn_chi,
     View<const int,2> conn_theta,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<const Real,2> kappa,
-    View<const Real,2> rho,
     View<const Real,2> alpha_T,
     Real scale,
     int ispec_start, int nspec_used, int offset,
@@ -527,10 +470,8 @@ void add_strain_rate_heat_fluid_gpu(
 {
     if(nspec_used <= 0) return;
     auto stream = (cudaStream_t) gpu::stream_compute;
-    const size_t shmem = (NGLL3PAD + 2 * NGLL2) * sizeof(Real);
-    strain_rate_heat_fluid_kernel<<<nspec_used, NGLL3PAD, shmem, stream>>>(
-        chi, conn_chi, conn_theta, jacodet, jacomat, kappa, rho, alpha_T,
-        libgll::d_hprime.data_handle(), libgll::d_hprimeT.data_handle(),
+    thermo_acoustic_coupling_transpose_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
+        chi, conn_chi, conn_theta, jacodet, alpha_T,
         libgll::d_wgll_elem.data_handle(),
         scale, ispec_start, offset, out);
 }

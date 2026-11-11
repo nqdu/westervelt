@@ -78,9 +78,9 @@ private:
  * Right rather than left preconditioning because it leaves the residual GMRES
  * minimises equal to the TRUE residual b - A x: the iteration count and the
  * printed history then mean what they say, and the stopping test is not
- * distorted by the preconditioner's own scaling. The price is one extra
- * preconditioner application to recover x at the end, which
- * gmres_preconditioned() does for you.
+ * distorted by the preconditioner's own scaling -- PROVIDED M is a fixed linear
+ * operator. An inexact inner solve is not; gmres_preconditioned() (flexible
+ * GMRES) does not use this class for that reason.
  *
  * Holds pointers to both; neither is owned.
  */
@@ -105,26 +105,22 @@ private:
 };
 
 /**
- * @brief Solve A x = b with right-preconditioned restarted GMRES.
+ * @brief Solve A x = b with right-preconditioned restarted flexible GMRES.
  *
- * Runs the base-class GMRES on A*M^-1, then maps the result back with one final
- * preconditioner application. The residual history reported by that solve is the
- * true residual of the original system (see RightPreconditionedOp).
+ * FGMRES rather than GMRES on A*M^-1: when M is a BlockJacobiPrec, each
+ * application runs an inner Krylov solve to a relative tolerance, so M is not a
+ * fixed linear operator. FGMRES keeps the preconditioned basis vectors
+ * z_j = M^-1 v_j and forms the correction from them, so the residual it stops on
+ * is the true residual b - A x of the original system, to rtol relative to |b|,
+ * whatever the inner tolerance. (Plain GMRES would rebuild x with one more inner
+ * solve and leave a true residual of the order of the INNER tolerance.) The
+ * price is m more stored vectors.
  *
  * @param A        the system operator; not modified
  * @param M        preconditioner, driven by the solve
  * @param b        right-hand side, shape(n)
- * @param x        in: initial guess, out: solution, shape(n)
- * @return number of outer GMRES iterations
- *
- * @note INEXACT PRECONDITIONING. When M is a BlockJacobiPrec, each application
- *       runs an inner Krylov solve, so M is not a fixed linear operator: the
- *       inner iteration count varies with the input vector. Standard GMRES
- *       assumes a fixed operator, so its projected residual drifts from the true
- *       one and the returned x can sit slightly outside the requested tolerance
- *       -- typically by a small factor, not an order of magnitude. Check the
- *       true residual if it matters, tighten the inner rtol, or move to FGMRES
- *       (which stores the preconditioned basis vectors and is the rigorous fix).
+ * @param x        in: initial guess (warm start), out: solution, shape(n)
+ * @return number of outer iterations
  */
 int gmres_preconditioned(const SpMatOpBase &A, PreconditionerBase &M,
                          View<const Real,1> b, View<Real,1> x,

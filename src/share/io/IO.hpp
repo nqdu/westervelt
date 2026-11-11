@@ -10,6 +10,9 @@
 #include <unordered_set>
 #include <string>
 #include <vector>
+#include <utility>
+
+#include "mesh/MaterialType.hpp"
 
 namespace WaveSem3D {
 
@@ -83,7 +86,10 @@ const inline std::unordered_set<std::string> VALID_BC_NAMES = {
     "robin",
 };
 
-// supported physics types, indexed by MaterialType
+// The physics: what a solver produces is named after it (seismogram files, the
+// abs_/forward_ state files, the solver apps). Each material has exactly one
+// solver today, so these are indexed by MaterialType for now; a material with a
+// second solver (Westervelt in a fluid, ...) will need a physics index of its own.
 const inline std::vector<std::string> PHYSICS_SUFFIX = {
     "ac",
     "el",
@@ -97,6 +103,50 @@ const inline std::vector<std::string> PHYSICS_NAMES = {
     "poroelastic",
     "gravity"
 };
+
+// The media, indexed by MaterialType. Everything that belongs to the elements is
+// named after the material, not the physics run on it: the database.h5 and
+// frechet.h5 groups (fluid/, solid/), the materials.attenuation and heat.materials
+// config keys, and the coupling surfaces between two materials (fluid_solid).
+const inline std::vector<std::string> MATERIAL_TYPE_NAMES = {
+    "fluid",
+    "solid",
+    "porous",
+    "gravity"
+};
+static_assert(static_cast<int>(MaterialType::SIZE) == 4,
+              "MATERIAL_TYPE_NAMES, PHYSICS_NAMES and PHYSICS_SUFFIX list every MaterialType");
+
+// the name of a material, MATERIAL_TYPE_NAMES[t]
+inline const std::string &material_name(MaterialType t)
+{
+    return MATERIAL_TYPE_NAMES[static_cast<int>(t)];
+}
+inline const std::string &material_name(int t) { return MATERIAL_TYPE_NAMES[t]; }
+
+// the HDF5 group holding a material's per-element data, "<name>/"
+inline std::string material_group(MaterialType t) { return material_name(t) + "/"; }
+
+// the MaterialType a name means (exactly one of MATERIAL_TYPE_NAMES), -1 if none
+inline int material_type(const std::string &name)
+{
+    for(size_t i = 0; i < MATERIAL_TYPE_NAMES.size(); i ++) {
+        if(MATERIAL_TYPE_NAMES[i] == name) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// the coupling surface between two materials, lower MaterialType first:
+// fluid_solid, solid_solid, ... (generate_mesh/get_discon.cpp builds them)
+inline std::string coupling_surface_name(MaterialType a, MaterialType b)
+{
+    if(static_cast<int>(a) > static_cast<int>(b)) std::swap(a, b);
+    return material_name(a) + "_" + material_name(b);
+}
+
+// the coupling surfaces the solvers and kernels look up by name
+inline const std::string FLUID_SOLID = coupling_surface_name(MaterialType::FLUID, MaterialType::SOLID);
+inline const std::string SOLID_SOLID = coupling_surface_name(MaterialType::SOLID, MaterialType::SOLID);
 
 // Heat is not a MaterialType (it owns no elements, see mesh/MaterialType.hpp),
 // so it cannot be indexed out of the tables above. Its output filenames use

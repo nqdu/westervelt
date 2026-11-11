@@ -146,7 +146,7 @@ private:
     // pointers for checkpointing
     std::unique_ptr<WavefieldIO> wfio_ptr;
 
-    // chi of every step of the segment being replayed, shape(nt_dump,ndof)
+    // [chi, chi..] of every step of the segment being replayed, shape(nt_dump,2*ndof)
     View<Real,2> buf_ckpt;
 
 
@@ -187,7 +187,7 @@ public:
     void setup_sources_receivers(const SeisOBS &system);
 
     // forward functions
-    void forward_simulation();
+    void run();
 
     // force function
     void compute_forces(Real t,bool send_stage);
@@ -256,6 +256,11 @@ public:
 
     // displ/
     void compute_displ();
+
+    // element-wise grad(field)/rho at the regular elements, into `out` (shape
+    // (nspec,NDIM,N)), for any potential-like field of shape(ndof); no injected
+    // discontinuity, no PML. For the adjoint kernels: changes no state
+    void compute_grad_elem(View<const Real,1> field, View<Real,3> out) const;
 
     // stability function
     Real check_stability() const;

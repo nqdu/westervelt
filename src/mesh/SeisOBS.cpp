@@ -1192,7 +1192,7 @@ locate_sources_in_material(
     int nevts_used;
     mpi::sum_all(&nevts_loc,&nevts_used,1);
     if(myrank == 0) {
-        std::string name = IO::PHYSICS_NAMES[media_type];
+        std::string name = IO::material_name(media_type);
         fmt::print("{} of {} sources are used in material {} ({})\n",
                    nevts_used, nevts, media_type, name);
     }
@@ -1286,7 +1286,7 @@ locate_receivers_in_material(
     int nrecv_used;
     mpi::sum_all(&nrecvs_loc,&nrecv_used,1);
     if(myrank == 0) {
-        std::string name = IO::PHYSICS_NAMES[media_type];
+        std::string name = IO::material_name(media_type);
         fmt::print("{} of {} receivers are used in material {} ({})\n",
                    nrecv_used, nrecvs, media_type, name);
     }

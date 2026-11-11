@@ -1,4 +1,5 @@
 #include "share/io/hdf5io.hpp"
+#include "share/io/IO.hpp"
 #include "share/quadrature/PolyTools.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "tensor.hpp"
@@ -68,37 +69,28 @@ int main(int argc,char *argv[]){
     }
     fio.close();
 
-    // get nspec_all for each rank
-    int matid = -1;
+    // get nspec_all for each rank. A dataset under a material's group
+    // (solid/mu, fluid/kappa, as database.h5 and frechet.h5 store them) holds that
+    // material's elements only; any other dataset spans the whole mesh.
+    std::string group = name;
+    while(group.rfind("./", 0) == 0) group.erase(0, 2);
+    while(!group.empty() && group[0] == '/') group.erase(0, 1);
+    const auto slash = group.find('/');
+    group = (slash == std::string::npos) ? std::string() : group.substr(0, slash);
+    const int matid = group.empty() ? -1 : IO::material_type(group);
+
     std::vector<int> nspec_all(nprocs);
-    if(name.find("Solid/") != std::string::npos){
-        for(int iproc = 0; iproc < nprocs; iproc ++){
-            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(MaterialType::SOLID),1);
+    for(int iproc = 0; iproc < nprocs; iproc ++){
+        if(matid != -1) {
+            nspec_all[iproc] = ielem_offset(iproc,matid,1);
         }
-        matid = static_cast<int>(MaterialType::SOLID);
-    }
-    else if(name.find("Fluid/") != std::string::npos){
-        for(int iproc = 0; iproc < nprocs; iproc ++){
-            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(MaterialType::FLUID),1);
-        }
-        matid = static_cast<int>(MaterialType::FLUID);
-    }
-    else if (name.find("Porous/") != std::string::npos){
-        for(int iproc = 0; iproc < nprocs; iproc ++){
-            nspec_all[iproc] = ielem_offset(iproc,static_cast<int>(MaterialType::POROUS),1);
-        }
-        matid = static_cast<int>(MaterialType::POROUS);
-    }
-    else {
-        // sum everything
-        for(int iproc = 0; iproc < nprocs; iproc ++){
+        else {
             int nspec = 0;
             for(int imat = 0; imat < nmat; imat ++){
                 nspec += ielem_offset(iproc,imat,1);
             }
             nspec_all[iproc] = nspec;
         }
-        matid = -1;
     }
 
     // interpolating
@@ -154,7 +146,11 @@ int main(int argc,char *argv[]){
             int ielem = ielem_loc(i,0);
             int myrank = ielem_loc(i,1);
 
-            if(myrank != irank || (matid != -1 && ielem_loc(i,2) != matid)) continue;
+            if(myrank != irank || (matid != -1 && mat_types[i] != matid)) continue;
+
+            // a material's file holds only its own elements, which are the
+            // contiguous range starting at ielem_offset(rank,mat,0) of the mesh
+            if(matid != -1) ielem -= ielem_offset(irank,matid,0);
 
             // get interpolate weights
             double polyx[NGLLX],polyy[NGLLY],polyz[NGLLZ];

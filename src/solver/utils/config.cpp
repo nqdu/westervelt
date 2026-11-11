@@ -179,6 +179,11 @@ read()
                 SAVE_STATE == CheckpointOption::CKPOINTING) {
             NT_SAMP = state_node["nt_dump"].as<int>();
         }
+        // interface kernels of an adjoint run, off unless asked for
+        if(adj_node["boundary_kernels"].IsDefined()) {
+            BOUNDARY_KERNELS = adj_node["boundary_kernels"].as<bool>();
+        }
+
         FWD_TMP_DIR = IO::OUTPUT_DIR + "/TMP/";
         if(state_node["tmp_dir"].IsDefined()) {
             FWD_TMP_DIR = state_node["tmp_dir"].as<std::string>();
@@ -230,7 +235,8 @@ read()
         SNAPSHOT_HIGH_RESOLUTION,
         SAVE_SNAP_AS_VTK,
         GRAVITY_ENABLED,GRAVITY_TOL,GRAVITY_MAXITER,
-        OMEGA[0],OMEGA[1],OMEGA[2]
+        OMEGA[0],OMEGA[1],OMEGA[2],
+        BOUNDARY_KERNELS
     );
     SAVE_STATE = static_cast<CheckpointOption>(save_state_id);
     TIME_SCHEME = static_cast<TimeSchemeOption>(time_scheme_id);
@@ -285,7 +291,8 @@ void SolverConfig::compute_ntsamp()
     int sit = std::floor(period / samp / dt);
     Real dt_c = std::max(dt,dt * sit);
     samp = (int)(period / dt_c);
-    NT_SAMP = std::floor(period / samp / dt);
+    // a step longer than period / points_per_period leaves samp = 0: save every step
+    NT_SAMP = samp > 0 ? std::max(1, (int)std::floor(period / samp / dt)) : 1;
 }
 
 /**

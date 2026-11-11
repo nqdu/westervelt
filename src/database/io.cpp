@@ -50,7 +50,7 @@ write_gll() const
     }
 
     // check if the group is existing
-    const std::string group_name = "solid/";
+    const std::string group_name = IO::material_group(MaterialType::SOLID);
     std::vector<std::string> obj_names;
     fs.inquire_grp(group_name, obj_names);
     if(obj_names.size() > 0) {
@@ -128,7 +128,7 @@ void MaterialFluid::write_gll() const
     }
 
     // check if the group is existing
-    const std::string group_name = "./fluid/";
+    const std::string group_name = IO::material_group(MaterialType::FLUID);
     std::vector<std::string> obj_names;
     fs.inquire_grp(group_name, obj_names);
     if(obj_names.size() > 0) {
@@ -298,7 +298,7 @@ void MaterialSolid::read_gll()
     }
 
     // read data here
-    const std::string group_name = "./solid/";
+    const std::string group_name = IO::material_group(MaterialType::SOLID);
 
     // read flags
     fs.get_attr("ANISOTROPY", &ANISOTROPY, 1, group_name);
@@ -374,7 +374,7 @@ void MaterialFluid::read_gll()
     }
 
     // read data here
-    const std::string group_name = "./fluid/";
+    const std::string group_name = IO::material_group(MaterialType::FLUID);
 
     // read flags
     fs.get_attr("ATTENUATION", &ATTENUATION, 1, group_name);

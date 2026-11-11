@@ -329,27 +329,28 @@ TEST(TASIBlocks, MonolithicSolveWithRealDiagonalBlocks)
     d.alpha_T     = View<const Real,2>(alpha.data(), 1, NGLLEM);
     d.kappa_solid = View<const Real,2>(solid->xkappa.data_handle(), 1, NGLLEM);
     d.solid_count = 1;
-    d.kappa_fluid = View<const Real,2>(fluid->xkappa.data_handle(), 1, NGLLEM);
-    d.rho_fluid   = View<const Real,2>(fluid->xrho.data_handle(), 1, NGLLEM);
     d.fluid_count = 1;
     d.conn_el = d.conn_ac = d.conn_theta = conn;
 
-    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, 1.4, 290.0);
-    BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
+    // the forward step matrix, and its transpose (the adjoint step's)
+    for(bool transpose : {false, true}) {
+        SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, 1.4, 290.0, transpose);
+        BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
 
-    const auto b = random_vec(A.ncols, 9);
-    std::vector<Real> x(A.ncols, 0);
-    gmres_preconditioned(A, M, View<const Real,1>(b.data(), A.ncols),
-                         View<Real,1>(x.data(), A.ncols), 1e-5, 3000, 50);
+        const auto b = random_vec(A.ncols, 9);
+        std::vector<Real> x(A.ncols, 0);
+        gmres_preconditioned(A, M, View<const Real,1>(b.data(), A.ncols),
+                             View<Real,1>(x.data(), A.ncols), 1e-5, 3000, 50);
 
-    std::vector<Real> Ax(A.ncols);
-    A.Adotx(View<const Real,1>(x.data(), A.ncols), View<Real,1>(Ax.data(), A.ncols));
-    double rn = 0, bn = 0;
-    for(int64_t i = 0; i < A.ncols; ++i) {
-        const double r = (double)b[i] - Ax[i];
-        rn += r * r; bn += (double)b[i] * b[i];
+        std::vector<Real> Ax(A.ncols);
+        A.Adotx(View<const Real,1>(x.data(), A.ncols), View<Real,1>(Ax.data(), A.ncols));
+        double rn = 0, bn = 0;
+        for(int64_t i = 0; i < A.ncols; ++i) {
+            const double r = (double)b[i] - Ax[i];
+            rn += r * r; bn += (double)b[i] * b[i];
+        }
+        EXPECT_LT(std::sqrt(rn / bn), 1e-3) << "transpose = " << transpose;
     }
-    EXPECT_LT(std::sqrt(rn / bn), 1e-3);
 }
 
 int main(int argc, char** argv) {

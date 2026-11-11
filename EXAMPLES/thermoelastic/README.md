@@ -19,8 +19,8 @@ seismograms and snapshots all work the usual way. `TASISolver` owns the step and
 drives `ElasticSolver` and `HeatSolver` as state containers rather than through
 their own time loops.
 
-Outputs: `seismograms_el.h5` (displacement), `seismograms_heat.h5` (the **total**
-`T₀ + θ`), `snap_it*.h5` (mechanical) and `snap_heat_it*.h5` (temperature).
+Outputs: `seismograms_el.h5` (displacement), `seismograms_heat.h5` (the
+perturbation `θ = T − T₀`; `T₀` is in `header/T0`), `snap_it*.h5` (mechanical) and `snap_heat_it*.h5` (temperature).
 
 ## Restrictions the deck is built around
 

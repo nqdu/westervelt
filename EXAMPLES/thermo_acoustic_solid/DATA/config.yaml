@@ -3,10 +3,10 @@
 #
 # A heat pulse 2 units below the seafloor. The temperature diffuses; the thermal
 # stress -gamma*theta lifts the seafloor; the seafloor radiates into the water
-# through the interface operator Q_uchi; and the water's own dilatation rate
-# feeds back into the thermal field through C_thetachi. All three fields --
+# through the interface operator Q; and the water's pressure rate feeds back
+# into the thermal field through D = T0 B_f^T. All three fields --
 # displacement, acoustic potential, temperature -- are solved together each step
-# as the monolithic system of heat.pdf (29).
+# as the monolithic system of heat.pdf (47).
 #
 # Every number reads literally: all scaling.* are 1.
 #
@@ -22,10 +22,10 @@ materials:
   #     tag_mat: 0 acoustic "rho vp", 1 isotropic "rho vp vs",
   #              2 anisotropic "rho c11..c66"
   #     tag_att: 1 appends "Qk" for tag_mat 0, "Qk Qmu" for tag_mat 1 and 2
-  # Every region heat.physics selects must also give `heat` + `heat_type`:
+  # Every region heat.materials selects must also give `heat` + `heat_type`:
   # "3 aniso_k rhocv k alpha", alpha being the thermal expansion coefficient.
-  # BOTH regions carry one here, because heat.physics names both -- the fluid's
-  # alpha is what drives C_thetachi, the thermo-acoustic volume term.
+  # BOTH regions carry one here, because heat.materials names both -- the fluid's
+  # alpha is what drives B_f and D, the thermo-acoustic volume terms.
   domain:
     - tag: 0
       fileorstr: "0 0 1.0 2.0"            # water: rho vp
@@ -60,7 +60,7 @@ materials:
 # domain -- and naming "fluid" is what makes the thermo-acoustic coupling term
 # non-trivial instead of a kernel that is called over zero elements.
 heat:
-  physics: ["solid", "fluid"]
+  materials: ["solid", "fluid"]
 
 cube2sph:
   enabled: false

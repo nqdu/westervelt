@@ -41,7 +41,7 @@ void HeatSolver::build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
     // local mesh does not have is masked off too.
     if(!mat_db_->has_heat_material()) {
         throw std::runtime_error("HeatSolver::build: MaterialHeat is required, "
-                                 "set heat.physics in config.yaml");
+                                 "set heat.materials in config.yaml");
     }
     const auto &phys_mask = mat_db_->heat()->phys_mask;
     int nphys = static_cast<int>(MaterialType::SIZE);
@@ -63,9 +63,8 @@ void HeatSolver::initialize()
     if(!mat_db_->has_heat_material()) {
         throw std::runtime_error("HeatSolver::initialize: MaterialHeat is required");
     }
-    if(SIMU_TYPE == 'C') {
-        throw std::runtime_error("HeatSolver::initialize: SIMU_TYPE = C is not supported");
-    }
+    // SIMU_TYPE 'C' only as part of TASISolver, which saves and restores theta
+    // itself: this solver keeps no state file of its own
     // its own time loop and state, no restart files yet
     if(param_->it_begin > 0 || param_->SAVE_RESTART) {
         throw std::runtime_error("HeatSolver::initialize: simulation.it_begin and "
@@ -85,10 +84,14 @@ void HeatSolver::initialize()
 
     if(std::filesystem::exists(IO::CONFIG_PAR_FILE)) {
         bc_ptr_ = std::make_unique<BCManager>();
+        // 'C' replays forward in time (TASISolver), so it reads its boundary data
+        // like a forward run; 'A' drops the Dirichlet values and the Neumann flux
         bc_ptr_->initialize(*mesh_, *param_, PHYSICS_ID_GLOBAL,
-                            'F', 1, enable_phys.data());
+                            SIMU_TYPE == 'A' ? 'A' : 'F', 1, enable_phys.data());
         bc_ptr_->prepare_arrays(mesh_->conn);
     }
+
+    if(SIMU_TYPE == 'A') this->read_adjoint_sources_();
 
     initialize_mass_matrix_();
     spmat_ptr_->initialize(dt_, rmass_, enable_phys.data(), halo_ptr_.get(),

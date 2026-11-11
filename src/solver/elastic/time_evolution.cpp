@@ -259,7 +259,7 @@ advance_step(int it)
  * @brief forward simulation function, including time iteration and seismogram computation
  */
 void ElasticSolver::
-forward_simulation()
+run()
 {
     const int nt = param_->nt;
     int myrank = mpi::rank();

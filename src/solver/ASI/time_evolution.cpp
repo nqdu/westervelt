@@ -1,4 +1,5 @@
 #include "solver/ASI/ASI.hpp"
+#include "share/io/IO.hpp"
 
 #include "kernels/coupling_impl.hpp"
 
@@ -52,8 +53,8 @@ std::vector<std::pair<Real*,size_t>> ASISolver::checkpoint_blocks_() const
 
     add(pml_coupl_xi);
     add(pml_coupl_zeta);
-    add(pml_ddchi);
-    add(pml_displ);
+    add(pml_prev_ac);
+    add(pml_prev_el);
 
     return blocks;
 }
@@ -184,13 +185,83 @@ void ASISolver::reconstruct_step_(int it)
 }
 
 /**
+ * @brief add the solid-to-fluid interface term n.u to the fluid force (ddchi)
+ *
+ * Forward: u is the solid displacement, the stretched normal R*n and the recurrence
+ * coefficients those of the elastic side (CPML.pdf 3.26 commits the solid term to
+ * the elastic-side R). Adjoint ('A'): u is the adjoint acceleration, and the term is
+ * the transpose of the forward ac2el one, so it takes that term's side, the acoustic
+ * one. The kernel negates u in 'A'. Pure reads of the other field go through the
+ * shared global node, so either side's face list works.
+ *
+ * @param u        solid field, shape(ndof_el,NDIM)
+ * @param adjoint  take the transposed (acoustic-side) PML data
+ */
+void ASISolver::couple_el2ac_(View<const Real,2> u, bool adjoint)
+{
+    const auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
+    const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
+    // the adjoint has no injected discontinuity (BCManager skips it in 'A')
+    const auto &jump = elsol->bc_ptr->discontinuity_bc;
+    kernels::add_coupling_forces_el2ac(
+        SIMU_TYPE,
+        adjoint ? coupl.d_face_ielem1 : coupl.d_face_ielem2,
+        adjoint ? coupl.d_gll_nodes1 : coupl.d_gll_nodes2,
+        coupl.d_norm, coupl.d_jacoSFw,
+        mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+        jump.elem_lookup, jump.conn, jump.u,
+        mesh_->elem_offset[static_cast<int>(MaterialType::SOLID)],
+        mesh_->ENABLE_PML,
+        d_g2abs_map,
+        mat_db_->d_Rsum, mat_db_->d_Rtrans,
+        u, face2pml, adjoint ? coefs_coupl_ac : coefs_coupl_el,
+        pml_coupl_xi, pml_coupl_xi_rhs, pml_prev_el, acsol->ddchi,
+        is_rk, gpu::GPU_MODE
+    );
+}
+
+/**
+ * @brief add the fluid-to-solid interface term -p n to the solid force (accel)
+ *
+ * Forward: p is chi.., with the acoustic side's stretched normal and coefficients.
+ * Adjoint ('A'): p is the adjoint potential mu, and the term is the transpose of the
+ * forward el2ac one, so it takes the elastic side. The kernel negates p in 'A'.
+ *
+ * @param p        fluid field, shape(ndof_ac)
+ * @param adjoint  take the transposed (elastic-side) PML data
+ */
+void ASISolver::couple_ac2el_(View<const Real,1> p, bool adjoint)
+{
+    const auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
+    const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
+    const auto &jump = acsol->bc_ptr->discontinuity_bc;
+    kernels::add_coupling_forces_ac2el(
+        SIMU_TYPE,
+        adjoint ? coupl.d_face_ielem2 : coupl.d_face_ielem1,
+        adjoint ? coupl.d_gll_nodes2 : coupl.d_gll_nodes1,
+        coupl.d_norm, coupl.d_jacoSFw,
+        mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+        jump.elem_lookup, jump.conn, jump.a,
+        mesh_->elem_offset[static_cast<int>(MaterialType::FLUID)],
+        mesh_->ENABLE_PML,
+        d_g2abs_map,
+        mat_db_->d_Rsum, mat_db_->d_Rtrans,
+        p, face2pml, adjoint ? coefs_coupl_el : coefs_coupl_ac,
+        pml_coupl_zeta, pml_coupl_zeta_rhs, pml_prev_ac, elsol->accel,
+        is_rk, gpu::GPU_MODE
+    );
+}
+
+/**
  * @brief advance one coupled fluid-solid step, with either Newmark or LDDRK
  *
  * Both sub-solvers and the interface memory variables march on the same scheme
  * and, under LDDRK, on the same stage nodes: each stage advances all three state
  * vectors with the previous evaluation's rhs, then evaluates the whole coupled
- * right hand side (fluid forces, el2ac flux, solid forces, ac2el traction) at the
- * node they reached.
+ * right hand side at the node they reached. Forward: fluid forces and el2ac flux,
+ * then solid forces and ac2el traction. Adjoint ('A'): the other way round, the
+ * solid loaded with the adjoint potential, then the fluid with the solid's
+ * acceleration.
  */
 void ASISolver::advance_step(int it)
 {
@@ -206,9 +277,6 @@ void ASISolver::advance_step(int it)
         elsol -> stf_window(it);
     }
     const SolverConfig &param = *param_;
-
-    // get coupling surfaces
-    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
 
     // timescheme
     const bool is_rk = (param.TIME_SCHEME == TimeSchemeOption::RK);
@@ -249,75 +317,43 @@ void ASISolver::advance_step(int it)
             elsol->newmark_update(0,dt);
         }
 
-        // compute internal forces on fluid
-        acsol-> compute_forces(t_stage,true);
+        if(SIMU_TYPE != 'A') {
+            // fluid first: el2ac needs the solid displacement, which the predictor
+            // (newmark) or the stage update (rk) has already advanced
+            acsol->compute_forces(t_stage,true);
+            this->couple_el2ac_(elsol->displ, false);
+            acsol->exchange_send();
+            elsol->compute_forces(t_stage,true);
+            acsol->compute_forces(t_stage,false);
+            acsol->exchange_recv();
+            acsol->invert_mass_matrix();
 
-        // Reconstruct the owning element's field on each physical face. At
-        // injection intersections the shared global node stores only one trace;
-        // the inside element also needs its prescribed displacement/acceleration.
-        const auto &solid_jump = elsol->bc_ptr->discontinuity_bc;
-        const auto &fluid_jump = acsol->bc_ptr->discontinuity_bc;
-        // Both coupling terms contract with the SAME stretched normal R*n so that C and
-        // C^T are exact transposes (energy-conserving coupling). CPML.pdf 3.26 commits the
-        // solid term to the elastic-side R, so el2ac (acoustic surface integral
-        // u_i R_ij n_j) must also use the elastic side -> face_ielem2/gll_nodes2 and
-        // coefs_coupl_el. The solid displacement u is read via the shared node (ig2local_el).
-        kernels::add_coupling_forces_el2ac(
-            SIMU_TYPE,
-            coupl.d_face_ielem2, coupl.d_gll_nodes2,
-            coupl.d_norm, coupl.d_jacoSFw,
-            mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
-            solid_jump.elem_lookup, solid_jump.conn, solid_jump.u,
-            mesh_->elem_offset[static_cast<int>(MaterialType::SOLID)],
-            mesh_->ENABLE_PML,
-            d_g2abs_map,
-            mat_db_->d_Rsum, mat_db_->d_Rtrans,
-            elsol->displ, face2pml,coefs_coupl_el,
-            pml_coupl_xi, pml_coupl_xi_rhs, pml_displ, acsol->ddchi,
-            is_rk, gpu::GPU_MODE
-        );
+            // then the solid, loaded with the chi.. just solved for
+            this->couple_ac2el_(acsol->ddchi, false);
+            elsol->exchange_send();
+            elsol->compute_forces(t_stage,false);
+            elsol->exchange_recv();
+            elsol->invert_mass_matrix();
+        }
+        else {
+            // The adjoint couples the other way round (heat.pdf 72 without the heat
+            // terms): the solid takes the adjoint potential mu itself, sigma.n = -mu n,
+            // and the fluid the solid's acceleration, rho^-1 d_n mu = -n.lambda.. .
+            // mu is already advanced, the acceleration is not, so the solid goes first.
+            elsol->compute_forces(t_stage,true);
+            this->couple_ac2el_(acsol->chi, true);
+            elsol->exchange_send();
+            acsol->compute_forces(t_stage,true);
+            elsol->compute_forces(t_stage,false);
+            elsol->exchange_recv();
+            elsol->invert_mass_matrix();
 
-        // send data for halo exchange
-        acsol->exchange_send();
-
-        // compute internal forces on solid
-        elsol-> compute_forces(t_stage,true);
-
-        // compute internal forces on fluid for inner elements
-        acsol-> compute_forces(t_stage,false);
-
-        // receive data for halo exchange
-        acsol->exchange_recv();
-
-        // update fluid forces
-        acsol->invert_mass_matrix();
-
-        // ac2el traction term sigma_ij R_jk n_k = p R_ik n_k carries the FLUID pressure p,
-        // so its stretched normal R uses the acoustic side -> face_ielem1/gll_nodes1 and the
-        // fluid recurrence coefs. The solid force is written via the shared node (ig2local_el).
-        kernels::add_coupling_forces_ac2el(
-            SIMU_TYPE,
-            coupl.d_face_ielem1, coupl.d_gll_nodes1,
-            coupl.d_norm, coupl.d_jacoSFw,
-            mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
-            fluid_jump.elem_lookup, fluid_jump.conn, fluid_jump.a,
-            mesh_->elem_offset[static_cast<int>(MaterialType::FLUID)],
-            mesh_->ENABLE_PML,
-            d_g2abs_map,
-            mat_db_->d_Rsum, mat_db_->d_Rtrans,
-            acsol->ddchi, face2pml,coefs_coupl_ac,
-            pml_coupl_zeta, pml_coupl_zeta_rhs, pml_ddchi, elsol->accel,
-            is_rk, gpu::GPU_MODE
-        );
-
-
-        // update solid forces
-        elsol->exchange_send();
-        elsol->compute_forces(t_stage,false);
-        elsol->exchange_recv();
-
-        // apply inverse mass matrix for solid
-        elsol->invert_mass_matrix();
+            this->couple_el2ac_(elsol->accel, true);
+            acsol->exchange_send();
+            acsol->compute_forces(t_stage,false);
+            acsol->exchange_recv();
+            acsol->invert_mass_matrix();
+        }
 
         // newmark: second phase advances dchi/veloc. rk: complete both rhs at t_stage
         if(is_rk) {
@@ -337,7 +373,7 @@ void ASISolver::advance_step(int it)
     elsol->apply_sponge_taper();
 }
 
-void ASISolver::forward_simulation()
+void ASISolver::run()
 {
     const SolverConfig &param = *param_;
     const int nt = param.nt;

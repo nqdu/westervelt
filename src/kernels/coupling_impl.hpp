@@ -40,7 +40,7 @@ void add_coupling_forces_el2ac(
     View<const Real,4> coefs,
     View<Real,4> pml_coupl_xi,
     View<Real,4> pml_coupl_xi_rhs,
-    View<Real,3> pml_displ,
+    View<Real,3> pml_prev_el,
     View<Real,1> force_ac,
     const bool is_rk,
     bool gpu_mode);
@@ -71,7 +71,7 @@ void add_coupling_forces_ac2el(
     View<const Real,4> coefs,
     View<Real,3> pml_coupl_zeta,
     View<Real,3> pml_coupl_zeta_rhs,
-    View<Real,2> pml_ddchi,
+    View<Real,2> pml_prev_ac,
     View<Real,2> force_el,
     const bool is_rk,
     bool gpu_mode);
@@ -82,7 +82,7 @@ void add_coupling_forces_ac2el(
 //  */
 // void update_memory_variables_coupling_ac(
 //     View<const Real,4> coefs,
-//     View<Real,2> pml_ddchi,
+//     View<Real,2> pml_prev_ac,
 //     View<Real,2> pml_ddchi_prev,
 //     View<Real,3> pml_coupl_xi,bool gpu_mode = false);
 
@@ -92,7 +92,7 @@ void add_coupling_forces_ac2el(
 //  */
 // void update_memory_variables_coupling_el(
 //     View<const Real,4> coefs,
-//     View<Real,3> pml_displ,
+//     View<Real,3> pml_prev_el,
 //     View<Real,3> pml_displ_prev,
 //     View<Real,4> pml_coupl_zeta,bool gpu_mode = false);
 

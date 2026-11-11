@@ -21,7 +21,7 @@ materials:
   #     tag_att: 1 appends "Qk" for tag_mat 0, "Qk Qmu" for tag_mat 1 and 2
   # `type:` is required and says which form the entry is:
   #   "tomo" (a file path), "str" (a property string), or "auto" (infer it).
-  # Every region selected by heat.physics must also give `heat` + `heat_type`,
+  # Every region selected by heat.materials must also give `heat` + `heat_type`,
   # in the same two forms: "3 aniso_k rhocv k alpha" (aniso_k 1 -> "rhocv kx ky kz
   # alpha"), alpha being the thermal expansion coefficient (1/K).
   # the heat model here is uniform, so it is equivalent to:
@@ -53,7 +53,7 @@ materials:
 # so this run-time selection is what defines its domain -- everything here, but
 # a smoothing run would typically name a single region.
 heat:
-  physics: ["solid"]
+  materials: ["solid"]
 
 cube2sph:
   enabled: false

@@ -582,10 +582,11 @@ prepare_checkpointing()
         );
     }
     else if(param_->SAVE_STATE == CheckpointOption::SUBSAMPLE) {
-        // decimated: one snapshot per NT_SAMP steps
+        // decimated: one snapshot [chi, chi..] per NT_SAMP steps; chi.. is what the
+        // kappa kernel pairs with the adjoint potential (AcousticKernel)
         std::string file = param_->FWD_TMP_DIR + "forward_" + IO::PHYSICS_NAMES[phyid] + ".bin";
         wfio_ptr->open(
-            ndof,
+            2 * (int64_t)ndof,
             file.data(),
             param_->nt,
             param_->NT_SAMP,
@@ -616,7 +617,7 @@ prepare_checkpointing()
 
         // the replay of one segment
         if(SIMU_TYPE == 'C') {
-            buf_ckpt = pool_.addDevice<Real>("AcousticSolver/buf_ckpt", param_->NT_SAMP, ndof);
+            buf_ckpt = pool_.addDevice<Real>("AcousticSolver/buf_ckpt", param_->NT_SAMP, 2 * ndof);
         }
     }
     else {

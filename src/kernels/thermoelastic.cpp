@@ -60,14 +60,11 @@ void add_thermo_acoustic_coupling_gpu(
 ;
 #endif
 
-void add_strain_rate_heat_fluid_gpu(
+void add_thermo_acoustic_coupling_transpose_gpu(
     View<const Real,1> chi,
     View<const int,2> conn_chi,
     View<const int,2> conn_theta,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<const Real,2> kappa,
-    View<const Real,2> rho,
     View<const Real,2> alpha_T,
     Real scale,
     int ispec_start, int nspec_used, int offset,
@@ -351,34 +348,30 @@ void add_thermo_acoustic_coupling(
 
 
 /**
- * @brief Fluid strain-rate heating, out += scale * (C_thetachi / T_0) * chi (heat.pdf 24).
+ * @brief Transposed fluid coupling, out += scale * C_chitheta^T * chi (heat.pdf 32, 34).
  *
- * A grad-grad operator with the isotropic coefficient gamma_f/rho_f =
- * 3*kappa*alpha_T/rho; T_0 is left to `scale`.
+ * The other direction of add_thermo_acoustic_coupling: the same per-point weight
+ * w*J*3*alpha_T, read on the fluid dofs and accumulated on the temperature dofs.
+ * C_chitheta is the B_f of heat.pdf (32), so this applies B_f^T, and with T_0 in
+ * `scale` the acceleration coupling D_thetachi = T_0 B_f^T of heat.pdf (34).
  *
  * @param chi array of shape (ndof_ac) of acoustic potential-level field (input)
  * @param conn_chi array of shape (nspec_ac, NGLLEM) mapping (ispec, igll3) to fluid dof, indexed by material-local element (AcousticSolver::conn)
  * @param conn_theta array of shape (nelmnts, NGLLEM) mapping (ielem, igll3) to temperature dof, indexed by mesh element (HeatSolver::conn)
  * @param jacodet array of shape (nelmnts, NGLLEM) of jacobian determinants, indexed by mesh element
- * @param jacomat array of shape (nelmnts, NDIM, NDIM, NGLLEM) of inverse jacobians d(xi_a)/d(x_i), indexed by mesh element
- * @param kappa array of shape (nspec_ac, NGLLEM) of fluid bulk modulus, indexed by material-local element
- * @param rho array of shape (nspec_ac, NGLLEM) of fluid density, indexed by material-local element
  * @param alpha_T array of shape (nelmnts, NGLLEM) of thermal expansion coefficient, indexed by mesh element
- * @param scale scalar multiplier applied to the result (carries T_0, the sign and the Newmark factor)
+ * @param scale scalar multiplier applied to the result (carries T_0 and the step constants)
  * @param ispec_start first material-local element processed
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
  * @param out array of shape (ndof_theta) of thermal load, accumulated (output)
  * @param gpu_mode dispatch to the device kernel in gpu/thermoelastic.cu
  */
-void add_strain_rate_heat_fluid(
+void add_thermo_acoustic_coupling_transpose(
     View<const Real,1> chi,
     View<const int,2> conn_chi,
     View<const int,2> conn_theta,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<const Real,2> kappa,
-    View<const Real,2> rho,
     View<const Real,2> alpha_T,
     Real scale,
     int ispec_start, int nspec_used, int offset,
@@ -386,53 +379,20 @@ void add_strain_rate_heat_fluid(
     bool gpu_mode)
 {
     if(gpu_mode) {
-        add_strain_rate_heat_fluid_gpu(
-            chi, conn_chi, conn_theta, jacodet, jacomat, kappa, rho, alpha_T,
+        add_thermo_acoustic_coupling_transpose_gpu(
+            chi, conn_chi, conn_theta, jacodet, alpha_T,
             scale, ispec_start, nspec_used, offset, out);
         return;
     }
 
     using namespace constants;
-    const Real* __restrict hp = libgll::hprime.data();
-    const Real* __restrict hpT = libgll::hprimeT.data();
     const Real* __restrict wgll3D = libgll::wgll_elem.data();
-
-    alignas(32) Real u[NGLLEM], grad[NDIM][NGLLEM];
-    alignas(32) Real tempx[NGLLEM], tempy[NGLLEM], tempz[NGLLEM];
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
-        auto jm = ViewFixed<const Real, NDIM, NDIM, NGLLEM>(&jacomat(ielem, 0, 0, 0));
-
         for(int q = 0; q < NGLLEM; ++q) {
-            u[q] = chi[conn_chi(ispec, q)];
-        }
-        detail::compute_du_3comps(u, hp, tempx, tempy, tempz);
-
-        // physical gradient, times the isotropic coefficient
-        for(int q = 0; q < NGLLEM; ++q) {
-            const Real du0 = tempx[q], du1 = tempy[q], du2 = tempz[q];
-            const Real c = gamma_at(kappa, alpha_T, ispec, ielem, q) / rho(ispec, q);
-            tempx[q] = c * (du0 * jm(0,0,q) + du1 * jm(1,0,q) + du2 * jm(2,0,q));
-            tempy[q] = c * (du0 * jm(0,1,q) + du1 * jm(1,1,q) + du2 * jm(2,1,q));
-            tempz[q] = c * (du0 * jm(0,2,q) + du1 * jm(1,2,q) + du2 * jm(2,2,q));
-        }
-
-        // weak divergence, back to reference space
-        for(int q = 0; q < NGLLEM; ++q) {
-            const Real J = scale * wgll3D[q] * jacodet(ielem, q);
-            const Real f[NDIM] = { tempx[q], tempy[q], tempz[q] };
-            for(int a = 0; a < NDIM; ++a) {
-                grad[a][q] = J * (f[0] * jm(a,0,q) + f[1] * jm(a,1,q) + f[2] * jm(a,2,q));
-            }
-        }
-
-        detail::compute_dchidxi_single(grad[0], hpT, 0, tempx);
-        detail::compute_dchidxi_single(grad[1], hpT, 1, tempy);
-        detail::compute_dchidxi_single(grad[2], hpT, 2, tempz);
-
-        for(int q = 0; q < NGLLEM; ++q) {
-            out[conn_theta(ielem, q)] += tempx[q] + tempy[q] + tempz[q];
+            out[conn_theta(ielem, q)] += scale * wgll3D[q] * jacodet(ielem, q) *
+                                         3 * alpha_T(ielem, q) * chi[conn_chi(ispec, q)];
         }
     }
 }

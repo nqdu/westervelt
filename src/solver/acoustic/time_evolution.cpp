@@ -269,7 +269,7 @@ void AcousticSolver::advance_step(int it)
 /**
  * @brief forward simulation function, including time iteration and seismogram computation
  */
-void AcousticSolver::forward_simulation()
+void AcousticSolver::run()
 {
     const int nt = param_->nt;
     const int myrank = mpi::rank();

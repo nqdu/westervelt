@@ -279,6 +279,19 @@ adj_window_(int g0)
         }
         fs.close();
     }
+
+    // The files hold dchi/du in physical units: the derivative of the misfit with
+    // respect to the physical displacement, per physical second. The solver's
+    // displacement is the physical one over scale_displ and its time step is the
+    // physical one over scale_t, so the force the adjoint equation needs is the
+    // file's value times scale_displ * scale_t. With it the adjoint field, and the
+    // kernels built from it, come out in the solver's own units (see src/adjoint).
+    const Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+    const Real scale_displ = param_->SCALE_FORCE * std::pow(mesh_->SCALE_LENGTH,2) / SCALE_MODULUS;
+    const Real adj_scale = scale_displ * scale_t;
+    Real *adj = h_stf_adj_.data_handle();
+    for(size_t i = 0; i < h_stf_adj_.size(); i ++) adj[i] *= adj_scale;
+
     if(gpu_mode_) detail::deep_copy(stf_adj, h_stf_adj_);
 }
 
