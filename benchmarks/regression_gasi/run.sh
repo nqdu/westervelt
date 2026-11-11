@@ -123,9 +123,10 @@ python3 check_gasi.py out_np1 out_npN "gravity ON: NP=1 == NP=$NP" 2e-2
 #     a float build. It cannot be resolved here whatever the tolerance.
 #
 # The Coriolis kernels are pinned analytically instead, in
-# tests/unit_tests/gravity_poisson.cpp: AuxiliaryLoadUsesTheGradientOfChiDot and
-# AuxiliaryLoadIncludesTheAuxiliaryVelocity check -2 (Omega x [grad(chi_dot) +
-# w_dot]) pointwise against the closed form, on every node.
+# tests/unit_tests/gravity_poisson.cpp: GasiFluid.AuxAccelerationUsesTheCorrectedChiDot
+# and AuxAccelerationIncludesTheAuxiliaryVelocity check the node-local
+# (I + dt[Omega]x)^-1 (-2 Omega x [grad(chi_dot_{n+1}) + v*]) against the closed
+# form, on every node.
 echo "== D: rotation on, NP=1 vs NP=$NP (guard: no worse than check C)"
 ROT="0.0, 0.0, 7.292e-5"
 run_case rot1 1     true 6.67430e-11 "$ROT"

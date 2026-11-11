@@ -227,17 +227,189 @@ void hydrostatic_residual(
     int ispec_start, int nspec_used, bool gpu_mode = false);
 
 /**
- * @brief Form the element-wise fluid vector q = grad(chi) + w = rho0 s, which
- *        every fluid gravity term consumes.
+ * @brief Form the element-wise fluid vector q = grad(chi) + u = rho0 s, which
+ *        every fluid gravity term consumes (Elasto_Gravity.pdf Eq. 80).
  *
+ * grad(chi) is taken from the acoustic displacement, rho0^-1 grad(chi), so
+ * q = rho0 * ac_displ + u. u is ELEMENT-LOCAL (Eq. 85 has no spatial
+ * derivative of u), with the same layout as fluid_q.
+ *
+ * @param rho      density in MESH element order, shape(nspec_mesh,N)
+ * @param ac_displ acoustic displacement rho^-1 grad(chi), (nspec_ac,NDIM,N)
+ * @param w        auxiliary field u, (nspec_ac,NDIM,N)
  * @param fluid_q  output, indexed by the ACOUSTIC element, (nspec_ac,NDIM,N)
  */
 void gasi_fluid_source(
     View<const Real,2> rho,
     View<const Real,3> ac_displ,
-    View<const int,2>  conn_ac,
-    View<const Real,2> w,
+    View<const Real,3> w,
     View<Real,3>       fluid_q,
+    int fluid_offset, int nspec_ac, bool gpu_mode = false);
+
+/**
+ * @brief Host-only setup of the fluid coefficients of Elasto_Gravity.pdf
+ *        Eqs. (81), (84)-(85), at every fluid GLL point:
+ *
+ *          kg = kappa^-1 g,     A = grad(ln rho) - b g = grad(ln rho) - rho kg,
+ *
+ *        with b = rho/kappa (so b g = rho kg). grad(ln rho) is differentiated
+ *        inside each element, i.e. materialwise: a density jump on an element
+ *        face never enters A.
+ *
+ * @param rho_ac, kappa_ac  fluid density and bulk modulus, ACOUSTIC element
+ *                          order, shape(nspec_ac,NGLLEM), host
+ * @param g_node     nodal reference gravity, shape(ndof,NDIM), host
+ * @param mesh_conn  host mesh connectivity, shape(nspec_mesh,NGLLEM)
+ * @param jacomat    host jacobian, shape(nspec_mesh,NDIM,NDIM,NGLLEM)
+ * @param kg, A      output, shape(nspec_ac,NDIM,NGLLEM), host
+ */
+void gasi_fluid_coefficients(
+    View<const Real,2> rho_ac,
+    View<const Real,2> kappa_ac,
+    View<const Real,2> g_node,
+    View<const int,2>  mesh_conn,
+    View<const Real,4> jacomat,
+    View<Real,3>       kg,
+    View<Real,3>       A,
+    int fluid_offset, int nspec_ac);
+
+/**
+ * @brief The gravity half of the fluid scalar equation, Elasto_Gravity.pdf
+ *        Eq. (91):
+ *
+ *   0 = M chi.. + int rho^-1 (grad(chi) + u).grad(psi) - int kappa^-1 (q.g) psi
+ *       - <s_n, psi>,      q = grad(chi) + u.
+ *
+ * AcousticSolver::compute_forces supplies the grad(chi) part of the second
+ * term. This adds the rest, with the accumulator's sign (it holds the
+ * negative of the weak-form terms, so that ddchi = rmassinv * force):
+ *
+ *   force -= int rho^-1 u . grad(psi) dV,
+ *   force += int (kappa^-1 g) . (grad(chi) + u) psi dV.
+ *
+ * grad(chi) is formed here from the nodal chi, so the kernel does not depend
+ * on when AcousticSolver fills its displacement.
+ *
+ * @param chi      chi at the predicted positions, shape(ndof_ac)
+ * @param w        element-local u, shape(nspec_ac,NDIM,N)
+ * @param rho      density in MESH element order, shape(nspec_mesh,N)
+ * @param kg       kappa^-1 g at the fluid GLL points, shape(nspec_ac,NDIM,N)
+ * @param conn_ac  acoustic connectivity, shape(nspec_ac,NGLLEM)
+ * @param jacodet,jacomat  geometry in MESH element order
+ * @param force    acoustic force accumulator, shape(ndof_ac)
+ * @param ispec_start, nspec_used  ACOUSTIC element range
+ * @param offset   mesh index of the first fluid element
+ */
+void add_fluid_scalar_gravity_force(
+    View<const Real,1> chi,
+    View<const Real,3> w,
+    View<const Real,2> rho,
+    View<const Real,3> kg,
+    View<const int,2>  conn_ac,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
+
+/**
+ * @brief Acceleration of the element-local auxiliary field u,
+ *        Elasto_Gravity.pdf Eqs. (92), (141)-(143). Node-local:
+ *
+ *   r   = -2 Omega x (grad(chi_dot_{n+1}) + v*) - b g chi_ddot_{n+1}
+ *         - g (A . q_{n+1}) - rho grad(phi_{n+1}),
+ *   u.. = (I + dt [Omega]x)^-1 r,
+ *
+ * with chi_dot_{n+1} = dchi + half_dt * ddchi (dchi still holds the
+ * predictor when this runs), v* the predictor velocity of u, b g = rho kg.
+ * The lumped vector mass is unweighted and identical on both sides, so it
+ * cancels: no mass division, no assembly.
+ *
+ * @param dchi, ddchi  predictor chi_dot and the new chi_ddot, shape(ndof_ac)
+ * @param half_dt      dt/2 (signed for backward stepping)
+ * @param w_dot        predictor velocity v* of u, shape(nspec_ac,NDIM,N)
+ * @param fluid_q      q_{n+1}, shape(nspec_ac,NDIM,N)
+ * @param kg, A        from gasi_fluid_coefficients, shape(nspec_ac,NDIM,N)
+ * @param rho          density in MESH element order
+ * @param g            NODAL reference gravity, shape(ndof,NDIM)
+ * @param grad_phi     grad(phi_{n+1}) in MESH element order, (nspec_mesh,NDIM,N)
+ * @param w_ddot       output, shape(nspec_ac,NDIM,N)
+ */
+void gasi_aux_acceleration(
+    View<const Real,1> dchi,
+    View<const Real,1> ddchi,
+    Real half_dt,
+    View<const Real,3> w_dot,
+    View<const Real,3> fluid_q,
+    View<const Real,3> kg,
+    View<const Real,3> A,
+    View<const Real,2> rho,
+    View<const Real,2> g,
+    View<const Real,3> grad_phi,
+    View<const int,2>  conn_ac,
+    View<const int,2>  mesh_conn,
+    View<const Real,4> jacomat,
+    const Real omega[3],
+    Real dt,
+    View<Real,3>       w_ddot,
+    int fluid_offset, int nspec_ac, bool gpu_mode = false);
+
+/**
+ * @brief Gravity part of the fluid traction on the solid,
+ *        Elasto_Gravity.pdf Eqs. (63), (90):
+ *
+ *   <chi_ddot n - rho_F (n.s_S) g, psi_s>_{Sigma_FS}  on the left,
+ *
+ * of which the chi_ddot n half is add_coupling_forces_ac2el's. This adds the
+ * other half to the solid force accumulator (right-hand side):
+ *
+ *   force_el += rho_F (n . s_S) g jacow.
+ *
+ * It reads only the SOLID displacement: q_n = rho_F s_n is substituted, so the
+ * auxiliary field u has no trace in the solid equation.
+ *
+ * @param faces      fluid-side element (mesh index) of each coupling face
+ * @param gll_nodes  face -> volume GLL index
+ * @param norm       normals from fluid into solid, (nfaces,NGLLSF,NDIM)
+ * @param jacoSFw    surface jacobian * weight, (nfaces,NGLLSF)
+ * @param ibool      mesh connectivity (global node at the GLL point)
+ * @param ig2local_el  global node -> solid local dof
+ * @param displ_el   solid displacement, shape(ndof_el,NDIM)
+ * @param rho        density in MESH element order (read on the fluid side)
+ * @param g          NODAL reference gravity, shape(ndof,NDIM)
+ * @param force_el   solid force accumulator, shape(ndof_el,NDIM)
+ */
+void add_interface_gravity_force_ac2el(
+    View<const int,1>  faces,
+    View<const int,2>  gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2>  ibool,
+    View<const int,1>  ig2local_el,
+    View<const Real,2> displ_el,
+    View<const Real,2> rho,
+    View<const Real,2> g,
+    View<Real,2>       force_el,
+    int nfaces, bool gpu_mode = false);
+
+/**
+ * @brief Element-wise fluid observables for the receivers: q.g, and
+ *        optionally u / rho.
+ *
+ * The acoustic receivers record -chi_ddot = p_E (Eq. 80) and rho^-1 grad(chi).
+ * The Lagrangian pressure is p = p_E + q.g, and the fluid displacement is
+ * rho^-1 (grad(chi) + u); these two fields are what has to be added.
+ *
+ * @param qg          output q.g, shape(nspec_ac,1,N)
+ * @param u_over_rho  output u/rho, shape(nspec_ac,NDIM,N); skipped when empty
+ */
+void gasi_fluid_observables(
+    View<const Real,3> fluid_q,
+    View<const Real,3> w,
+    View<const Real,2> rho,
+    View<const Real,2> g,
+    View<const int,2>  mesh_conn,
+    View<Real,3>       qg,
+    View<Real,3>       u_over_rho,
     int fluid_offset, int nspec_ac, bool gpu_mode = false);
 
 /**
@@ -298,128 +470,6 @@ void add_prestress_force_el(
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
 
 /**
- * @brief Fluid gravity force of Elasto_Gravity.pdf Eq. (117), evaluated on the
- *        acoustic displacement s = rho^-1 (grad(chi) + u).
- *
- * The acoustic displacement is ELEMENT-WISE (nspec,NDIM,NGLLEM), the layout
- * AcousticSolver::displ has, so it is read at the GLL points directly rather
- * than gathered through conn (unlike the solid displacement). Forming
- * q = rho*s makes the terms the solid ones,
- *   GammaF_ij = (q.g) delta_ij - q_i g_j = rho[(s.g) delta_ij - s_i g_j],
- *   q_j H_ji  = rho s_j H_ji,   body = rho d_i phi,
- * but q is assembled point-wise here from the element-wise s.
- *
- * @param displ   acoustic displacement s, shape(nspec,NDIM,N) element order
- * @param rho     fluid density, shape(nspec,N) element order
- * @param g       NODAL reference gravity, shape(ndof,NDIM); gathered through
- *                conn at each GLL point
- * @param H,grad_phi  reference gravity fields, element order
- * @param force   accumulated right-hand side, shape(ndof,NDIM)
- */
-void add_gravity_force_fluid_u(
-    View<const Real,3> displ,
-    View<const Real,2> rho,
-    View<const Real,2> g,
-    View<const Real,4> H,
-    View<const Real,3> grad_phi,
-    View<const int,2>  conn,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<Real,2>       force,
-    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
-
-/**
- * @brief The u-half of the fluid scalar equation, Elasto_Gravity.pdf Eq. (95).
- *
- * Eq. (95) is
- *   0 = int kappa^-1 chi.. psi + int rho^-1 (d_j chi + u_j) d_j psi
- *       - int_{Sigma_FS} n_j s_j psi,
- * and AcousticSolver::compute_forces supplies only the `d_j chi` half of the
- * middle term. This adds the `u_j` half,
- *   force -= int rho^-1 u_j d_j psi dV,
- * with the sign the acoustic force accumulator uses (it holds the negative of
- * the weak-form terms, so that ddchi = rmassinv * force). Without it the
- * auxiliary field w never acts back on chi and the fluid coupling is one-way.
- *
- * @param w        nodal auxiliary field u, shape(ndof_ac,NDIM)
- * @param rho      density in MESH element order, shape(nspec_mesh,NGLLEM)
- * @param conn_ac  acoustic dof of each GLL point, shape(nspec_ac,NGLLEM)
- * @param jacodet,jacomat  geometry in MESH element order
- * @param force    acoustic force accumulator (ddchi before the mass solve),
- *                 shape(ndof_ac)
- * @param offset   mesh index of the first fluid element
- */
-void add_fluid_chi_u_force(
-    View<const Real,2> w,
-    View<const Real,2> rho,
-    View<const int,2>  conn_ac,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<Real,1>       force,
-    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
-
-/**
- * @brief Auxiliary fluid-vector gravity force, Elasto_Gravity.pdf Eq. (96):
- *
- *   f_w = - int GammaF_ji d_j psi + int (q . H) psi - int rho d_i phi psi,
- *   q = grad(chi) + w,   GammaF_ji = (q.g) delta_ji - q_j g_i.
- *
- * The reference gravity g is NODAL on the mesh nodes (gathered through
- * `mesh_conn` at the fluid element `ispec + offset`); `fluid_q` is the
- * element-wise q written by gasi_fluid_source. The force is scattered into the
- * acoustic dofs through `ac_conn`. The Sigma_FS boundary flux is added by the interface kernel.
- */
-void add_aux_fluid_gravity_force(
-    View<const Real,3> fluid_q,
-    View<const Real,2> rho,
-    View<const Real,2> g,
-    View<const Real,4> H,
-    View<const Real,3> grad_phi,
-    View<const int,2>  ac_conn,
-    View<const int,2>  mesh_conn,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<Real,2>       force,
-    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
-
-/**
- * @brief GammaF part of the fluid-solid interface traction,
- *        Elasto_Gravity.pdf Eq. (94).
- *
- * Eq. (94) is  chi_ddot n_i + n_j GammaF_ji, with
- *   n_j GammaF_ji = (q . g) n_i - q_i (n . g),   q = grad(chi) + w,
- * and it enters the solid weak form on the LEFT, so the force accumulator gets
- * its negative.
- *
- * This kernel adds ONLY the GammaF half. The chi_ddot n_i half is the ordinary
- * acoustic pressure traction and is already supplied by
- * add_coupling_forces_ac2el, which writes -chi_ddot n_i jacow on these very
- * faces; adding it here too once cancelled that term exactly, so switching
- * gravity on silently removed the fluid pressure traction on the solid.
- *
- * @param faces      acoustic-side element of each coupling face
- * @param gll_nodes  face -> volume GLL index
- * @param norm       outward normals, (nfaces,NGLLSF,NDIM)
- * @param jacoSFw    surface jacobian * weight, (nfaces,NGLLSF)
- * @param ibool      mesh connectivity (global node at the GLL point)
- * @param ig2local_el     global node -> solid local dof
- * @param q_elem     element-wise q on the acoustic batch, (nspec_ac,NDIM,NGLLEM)
- * @param g          NODAL reference gravity, shape(ndof,NDIM)
- * @param force_el   solid force accumulator, shape(ndof_el,NDIM)
- */
-void add_interface_gravity_force_ac2el(
-    View<const int,1>  faces,
-    View<const int,2>  gll_nodes,
-    View<const Real,3> norm,
-    View<const Real,2> jacoSFw,
-    View<const int,2>  ibool,
-    View<const int,1>  ig2local_el,
-    View<const Real,3> q_elem,
-    View<const Real,2> g,
-    View<Real,2>       force_el,
-    int fluid_offset, int nfaces, bool gpu_mode = false);
-
-/**
  * @brief Apply (I + dt [Omega]x)^-1 to every 3-vector node-wise, the exact
  *        mass-lumped Coriolis inverse of Elasto_Gravity.pdf Eq. (136):
  *
@@ -454,67 +504,6 @@ void add_coriolis_force_el(
     View<const Real,2> jacodet,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
-
-/**
- * @brief Coriolis load of the fluid auxiliary equation, Eq. (96).
- *
- * Adds -2 (Omega x [grad(chi_dot) + w_dot]) to the auxiliary residual, i.e.
- * the explicit -C_uchi chi_dot - C_uu u_dot pair of Eq. (115). The implicit
- * half of the Coriolis operator is supplied separately by
- * apply_coriolis_block_inverse; this is the part that acts on the PREDICTOR
- * velocities and cannot be folded into that 3x3 solve.
- *
- * Unlike the solid Coriolis term there is no density weight: M_uu is the plain
- * lumped mass int psi psi dV, matching the undensitied int u_ddot psi dV of
- * Eq. (96).
- *
- * grad(chi_dot) is formed element-wise here rather than taken from
- * AcousticSolver::displ, which holds rho^-1 grad(chi) and not grad(chi_dot).
- *
- * @param dchi     chi_dot on ACOUSTIC dofs, shape(ndof_ac)
- * @param w_dot    auxiliary velocity, shape(ndof_ac,NDIM)
- * @param ac_conn  acoustic connectivity, shape(nspec_ac,NGLLEM)
- * @param force    auxiliary force accumulator, shape(ndof_ac,NDIM)
- */
-void add_aux_coriolis_force(
-    View<const Real,1> dchi,
-    View<const Real,2> w_dot,
-    const Real omega[3],
-    View<const int,2>  ac_conn,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<const uint8_t,1> is_inf_elem,
-    View<Real,2>       force,
-    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
-
-/**
- * @brief Fluid-side GammaF interface trace of the auxiliary equation, Eq. (96).
- *
- * The auxiliary weak form retains its own fluid-side n.GammaF boundary
- * integral -- "included in Kuu and Kuchi" in the notation of Eq. (99) -- which
- * is evaluated entirely from fluid unknowns and introduces no solid traction
- * block. This is the counterpart of add_interface_gravity_force_ac2el, over the
- * same faces and with the same integrand, but scattered onto the ACOUSTIC dofs
- * and with the opposite sign: the fluid outward normal is +n while the solid
- * one is -n.
- *
- * @param ac_conn   acoustic connectivity, used to reach the auxiliary dof
- * @param q_elem    element-wise q = grad(chi) + w, (nspec_ac,NDIM,NGLLEM)
- * @param g         NODAL reference gravity, shape(ndof,NDIM)
- * @param ibool     mesh connectivity, used only to sample g
- * @param force_ac  auxiliary force accumulator, shape(ndof_ac,NDIM)
- */
-void add_interface_gravity_force_ac2ac(
-    View<const int,1>  faces,
-    View<const int,2>  gll_nodes,
-    View<const Real,3> norm,
-    View<const Real,2> jacoSFw,
-    View<const int,2>  ac_conn,
-    View<const Real,3> q_elem,
-    View<const Real,2> g,
-    View<const int,2>  ibool,
-    View<Real,2>       force_ac,
-    int fluid_offset, int nfaces, bool gpu_mode = false);
 
 } // namespace kernels
 } // namespace WaveSem3D

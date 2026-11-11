@@ -33,6 +33,14 @@ int main(int argc, char **argv) {
         else if(std::strcmp(argv[i], "--gpu_mode") == 0) {
             gpu_mode = true;
         }
+        else if(std::strcmp(argv[i], "--adjoint") == 0) {
+            // AdjointOpt has no GASI specialisation: its kernels must be re-derived first
+            if(myrank == 0) {
+                fmt::print("--adjoint: adjoint kernels are not available for GASI\n");
+            }
+            mpi::finalize();
+            return 1;
+        }
         else {
             if(myrank == 0) {
                 fmt::print("Unknown argument: {}\n", argv[i]);
@@ -76,7 +84,7 @@ int main(int argc, char **argv) {
 
         if(myrank == 0) printf("\nforward simulation ...\n");
         tstart = std::chrono::steady_clock::now();
-        solver.forward_simulation();
+        solver.run();
         tend = std::chrono::steady_clock::now();
         if(myrank == 0) {
             float t_elapse = std::chrono::duration<float>(tend-tstart).count();

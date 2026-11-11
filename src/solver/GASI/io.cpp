@@ -3,6 +3,9 @@
 #include "share/io/hdf5io.hpp"
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
+#include "kernels/gravity.hpp"
+#include "kernels/seismograms.hpp"
+#include "kernels/spmat_blas.hpp"
 
 #include <fmt/format.h>
 #include <filesystem>
@@ -31,10 +34,49 @@ void GASISolver::write_seismograms(int it) const
     elsol->write_seismograms(it);
 }
 
+/**
+ * @brief sample the receivers at step `it`
+ *
+ * With the Eulerian-pressure potential (Elasto_Gravity.pdf Eq. 80) the acoustic
+ * receivers, left unchanged, record -chi_ddot = p_E and rho^-1 grad(chi). The
+ * fluid seismograms are the Lagrangian pressure p = p_E + q.g and the fluid
+ * displacement s = rho^-1 (grad(chi) + u), so q.g and u/rho are sampled with the
+ * same interpolation and added. seismo_p holds chi_ddot (the writer negates
+ * it), so q.g is SUBTRACTED there.
+ */
 void GASISolver::compute_seismograms(int it)
 {
     acsol->compute_seismograms(it);
     elsol->compute_seismograms(it);
+
+    if(!gravsol->enabled() || acsol->nrecvs == 0 || param_->NT_SEISMO <= 0) return;
+
+    const int fo = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index;
+    const int it1 = it % param_->NT_SEISMO;
+    const int nrecvs = acsol->nrecvs;
+
+    kernels::gasi_fluid_observables(fluid_q_, w, gravsol->rho_elements(),
+                                    gravsol->gravity(), mesh_->d_conn,
+                                    obs_qg_, obs_urho_, fo, acsol->nspec,
+                                    gpu::GPU_MODE);
+
+    if(param_->SAVE_SEISMO_PRESSURE) {
+        kernels::compute_seismogram_elemwise(it1, obs_qg_, acsol->recv_elemnts,
+                                             acsol->recv_terms, seis_qg_, gpu::GPU_MODE);
+        kernels::spmat_axpy(-1.0,
+            View<const Real,1>(seis_qg_.data_handle() + (size_t)it1 * nrecvs, nrecvs),
+            View<Real,1>(acsol->seismo_p.data_handle() + (size_t)it1 * nrecvs, nrecvs),
+            gpu::GPU_MODE);
+    }
+    if(param_->SAVE_SEISMO_DISPL) {
+        const size_t n = (size_t)nrecvs * constants::NDIM;
+        kernels::compute_seismogram_elemwise(it1, obs_urho_, acsol->recv_elemnts,
+                                             acsol->recv_terms, seis_u_, gpu::GPU_MODE);
+        kernels::spmat_axpy(1.0,
+            View<const Real,1>(seis_u_.data_handle() + (size_t)it1 * n, n),
+            View<Real,1>(acsol->seismo_d.data_handle() + (size_t)it1 * n, n),
+            gpu::GPU_MODE);
+    }
 }
 
 /**
@@ -93,6 +135,11 @@ void GASISolver::open_state_()
     w_wfio_->open(item, file.data(), ckpt ? nstep_ckpt : param.nt, param.NT_SAMP, mode,
                   1,   // decimated: one record per NT_SAMP steps
                   order);
+
+    // the replay of one segment
+    if(ckpt && SIMU_TYPE == 'C') {
+        w_ckpt_ = pool_.addDevice<Real>("GASISolver/w_ckpt", param.NT_SAMP, (int64_t)w.size());
+    }
 }
 
 /**

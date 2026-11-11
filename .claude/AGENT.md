@@ -42,23 +42,28 @@ GPU is out of scope for the new elasto-gravity physics: those kernels abort
 under `gpu_mode`, and CPU-only validation is the contract for them. This is no
 longer true of thermoelastic/TASI -- see section 12.
 
-## 3. Theory → code map (Eq. 119)
+## 3. Theory → code map (Elasto_Gravity.pdf of 2026-11-11, Eqs. 90-93)
 
 Unknowns: `s` (solid), `chi,u` (fluid, `q := grad(chi)+u = rho*s`), `phi`
-(all domains). Reference fields: `g := -grad(Phi+Psi)`, `H := grad(g)`,
-`Gamma := rho[(s.g)I - s(x)g]`.
+(all domains). The fluid potential is the Eulerian-pressure one,
+`chi.. = -p_E = -p + q.g` (Eq. 59); `u` is ELEMENT-LOCAL (`GASISolver::w`,
+shape (nspec_ac,NDIM,N)), because its equation (85) has no spatial derivative of
+`u`. Reference fields: `g := -grad(Phi+Psi)` (nodal), `H := grad(g)`,
+`p0` (solid), and in the fluid `kg = kappa^-1 g`, `A = grad(ln rho) - rho kg`.
 
-| Eq. 119 term | where |
+| Eq. term | where |
 |---|---|
-| `rho[s.. + 2 Omega x s.]` | mass (exists) + `kernels/rotation.*` |
-| `(T^L1_ji + GammaS_ji) d_j psi` | `compute_internal_force_el` + `add_gravity_force_solid` |
-| `- rho s_j H_ji psi`, `+ rho d_i phi psi` | `add_gravity_force_solid` |
-| `Sigma_FS (chi.. n_i + n_j GammaS_ji) psi` | `add_coupling_forces_ac2el` (chi.. n) + `add_interface_gravity_force_ac2el` (GammaF) |
-| `kappa^-1 chi.. psi + rho^-1(d_j chi + u_j) d_j psi` | `AcousticSolver` (chi) + `kernels::add_fluid_chi_u_force` (Eq. 95 u-half) |
-| `- Sigma_FS n_j s_j psi_chi` | `solver/GASI/interface.cpp` |
-| `u.. psi + 2[Omega x (grad chi. + u.)] psi` | new `u` field in `AcousticSolver` + `kernels/rotation.*` |
-| `GammaF_ji d_j psi - (d_j chi+u_j) H_ji psi + rho d_i phi psi` | `add_gravity_force_fluid_u` |
-| `grad phi . grad psi + 4 pi G rho s.grad psi + 4 pi G (grad chi+u).grad psi` | `GravitySolver` + `add_poisson_rhs` |
+| `rho[s.. + 2 Omega x s.]` | mass (exists) + `add_coriolis_force_el` + `apply_coriolis_block_inverse` |
+| `(T^L1_ji + Gamma^p,S_ji) d_j psi`, `- rho s_j H_ji psi`, `+ rho d_i phi psi` | `compute_internal_force_el` + `add_prestress_force_el` + `add_gravity_force_el` |
+| `Sigma_FS <chi.. n - rho_F s_n g, psi_s>` (90) | `add_coupling_forces_ac2el` (chi.. n) + `add_interface_gravity_force_ac2el` (rho_F s_n g) |
+| `kappa^-1 chi.. psi + rho^-1 q.grad psi - kappa^-1 (q.g) psi - <s_n,psi>` (91) | `AcousticSolver` (chi, s_n) + `add_fluid_scalar_gravity_force` (u half, q.g) |
+| `u.. + 2 Omega x u. + 2 Omega x grad chi. + b g chi.. + g(A.q) + rho grad phi` (92) | `gasi_aux_acceleration` (node-local, Coriolis inverse inside) |
+| `grad phi . grad psi + 4 pi G rho s.grad psi + 4 pi G q.grad psi` (93) | `GravitySolver` + `assemble_poisson_{solid,grad}_source` |
+| receivers: `p = q.g - chi..`, `s_F = rho^-1 q` | `GASISolver::compute_seismograms` + `gasi_fluid_observables` |
+
+No fluid density jump between fluid elements and no fluid surface on the vacuum:
+both need duplicated chi traces (Eqs. 65, 137), not implemented;
+`GASISolver::check_fluid_model_` aborts on them.
 
 Exterior domain (Section 6.4 option 3): a finite vacuum buffer capped by a single
 layer of mapped infinite elements (`is_inf_elem`, Gauss-Radau-Legendre radial

@@ -899,7 +899,9 @@ interp_radial_from_file(
         }}}
 
         for(int q = 0; q < NGLLEM; q ++) {
-            const double r = RadialProfile::clamp(radius(ielem, q), rmin, rmax);
+            // the corner clamp only where it picks the side of a discontinuity,
+            // so a node shared inside a smooth layer gets one value
+            const double r = prof.element_radius(radius(ielem, q), rmin, rmax);
 
             const double d = prof.interp(prof.rho, r);
             const double p = prof.interp(prof.vp, r);

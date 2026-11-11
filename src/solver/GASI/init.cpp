@@ -5,6 +5,9 @@
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
+#include "database/material.hpp"
+
+#include <cmath>
 #include <vector>
 
 namespace WaveSem3D
@@ -72,87 +75,167 @@ void GASISolver::initialize()
             0, mesh_->nelmnts, gpu::GPU_MODE);
     }
 
-    // auxiliary fluid vector field w (rho s = grad(chi) + w). The shared
-    // NewmarkTimeScheme owns w as its displacement u, w_dot its velocity v and
-    // w_ddot its acceleration a; the flat (ndof_ac*NDIM) arrays are aliased to
-    // (ndof_ac,NDIM) views for the coupling kernels. w_rhs is the per-step force
-    // scratch and w_massinv the lumped mass inverse.
-    const int ndof_ac = acsol->ndof;
+    // auxiliary fluid vector field u (rho s = grad(chi) + u), ELEMENT-LOCAL:
+    // Eq. (85) has no spatial derivative of u, so every fluid GLL point of every
+    // element carries its own value and the update needs no assembly, no mass
+    // matrix and no halo. The shared NewmarkTimeScheme owns u as its
+    // displacement, w_dot its velocity and w_ddot its acceleration; the flat
+    // arrays are aliased to the (nspec_ac,NDIM,N) layout of fluid_q_.
+    const int nspec_ac = acsol->nspec;
     w_nk = std::make_unique<NewmarkTimeScheme>();
-    w_nk->init(static_cast<size_t>(ndof_ac) * constants::NDIM);
-    w      = View<Real,2>(w_nk->u.data_handle(), ndof_ac, constants::NDIM);
-    w_dot  = View<Real,2>(w_nk->v.data_handle(), ndof_ac, constants::NDIM);
-    w_ddot = View<Real,2>(w_nk->a.data_handle(), ndof_ac, constants::NDIM);
+    w_nk->init(static_cast<size_t>(nspec_ac) * constants::NDIM * N);
+    w      = View<Real,3>(w_nk->u.data_handle(), nspec_ac, constants::NDIM, N);
+    w_dot  = View<Real,3>(w_nk->v.data_handle(), nspec_ac, constants::NDIM, N);
+    w_ddot = View<Real,3>(w_nk->a.data_handle(), nspec_ac, constants::NDIM, N);
 
-    w_rhs     = pool_.addDevice<Real>("GASI/w_rhs",     ndof_ac, constants::NDIM);
-    w_massinv = pool_.addDevice<Real>("GASI/w_massinv", ndof_ac, constants::NDIM);
-    fluid_q_  = pool_.addDevice<Real>("GASI/fluid_q",   acsol->nspec, constants::NDIM, N);
-    detail::fill(w_rhs, 0.0);
-    detail::fill(w_massinv, 0.0);
+    fluid_q_ = pool_.addDevice<Real>("GASI/fluid_q", nspec_ac, constants::NDIM, N);
+    kg_      = pool_.addDevice<Real>("GASI/kg",      nspec_ac, constants::NDIM, N);
+    A_       = pool_.addDevice<Real>("GASI/A",       nspec_ac, constants::NDIM, N);
+    detail::fill(fluid_q_, 0.0);
+    detail::fill(kg_, 0.0);
+    detail::fill(A_, 0.0);
 
-    // lumped mass of the auxiliary field (diagonal of int psi psi over the
-    // fluid), assembled locally and summed on shared dofs with the acoustic
-    // halo; its inverse multiplies the auxiliary force each step
-    {
-        const Real* wg = libgll::wgll_elem.data();
-        const int fo = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index;
-        // h_conn, not conn: this is a host loop and conn is device memory under
-        // GPU_MODE. mesh_->jacodet is host in both modes.
-        std::vector<Real> hm(static_cast<size_t>(ndof_ac), 0.0);
-        for(int fs = 0; fs < acsol->nspec; ++fs) {
-            const int ie = fo + fs;
-            for(int q = 0; q < constants::NGLLEM; ++q) {
-                hm[acsol->h_conn(fs,q)] += mesh_->jacodet(ie,q) * wg[q];
-            }
-        }
-        // The acoustic halo, not Mesh::synchronize(): hm is indexed by ACOUSTIC
-        // dof while the mesh gather uses mesh-level node numbering, so the two
-        // are not interchangeable. Under GPU_MODE the halo packs on the device,
-        // so the host buffer is staged through device memory for the exchange.
-        if(acsol->halo_ptr) {
-            if(gpu::GPU_MODE) {
-                auto d_tmp = pool_.addDevice<Real>("GASI/w_mass_tmp", ndof_ac, 1);
-                View<const Real,2> h_in(hm.data(), ndof_ac, 1);
-                detail::deep_copy(d_tmp, h_in);
-                acsol->halo_ptr->sync_data(d_tmp);
-                View<Real,2> h_out(hm.data(), ndof_ac, 1);
-                detail::deep_copy(h_out, d_tmp);
-                pool_.eraseDevice("GASI/w_mass_tmp");
-            }
-            else {
-                View<Real,2> hm2(hm.data(), ndof_ac, 1);
-                acsol->halo_ptr->sync_data(hm2);
-            }
-        }
-        else {
-            mesh_->synchronize(hm.data(), 1);
-        }
-
-        std::vector<Real> hmv(static_cast<size_t>(ndof_ac) * constants::NDIM);
-        for(int d = 0; d < ndof_ac; ++d) {
-            const Real inv = (hm[d] > 0.0) ? 1.0 / hm[d] : 0.0;
-            for(int i = 0; i < constants::NDIM; ++i) hmv[static_cast<size_t>(d)*constants::NDIM + i] = inv;
-        }
-        View<Real,2> vm(hmv.data(), ndof_ac, constants::NDIM);
-        // deep_copy, NOT deep_copy2D: the 2-D path assumes the device row is
-        // padded to alignUp(row_bytes), which is only true for element-sized
-        // arrays (NGLL3PAD*sizeof(Real) == alignUp(NGLLEM*sizeof(Real))). This
-        // is dof-sized and packed on both sides, so the 2-D path would stride
-        // 128 bytes through 12-byte rows.
-        detail::deep_copy(w_massinv, vm);
+    if(gravsol->enabled()) {
+        this->check_fluid_model_();
+        this->setup_fluid_gravity_();
     }
-
-    // vector halo for w_rhs: its per-step force has to be summed on dofs shared
-    // between ranks, exactly like the acoustic and elastic forces are
-    w_halo_ = std::make_unique<PhysicsHalo>();
-    w_halo_->build(constants::NDIM, mesh_->num_nbrs,
-                   acsol->h_dof_lookup.data_handle(),
-                   mesh_->nbr_ranks.data(),
-                   mesh_->nbr_ptr.data(),
-                   mesh_->nbr_indices.data());
 
     // w is this solver's own state, so it needs its own checkpoint
     this->open_state_();
+}
+
+/**
+ * @brief reject the fluid models the Eulerian-pressure potential cannot take yet
+ *
+ * With chi_ddot = -p_E (Elasto_Gravity.pdf Eq. 59), chi jumps by
+ * [chi_ddot] = [rho_F] g_n d across a fluid density interface (Eq. 65), and a
+ * fluid surface on the vacuum has p = 0, i.e. chi_ddot = q.g rather than
+ * chi = 0. Both need duplicated chi traces and the interface mass blocks of
+ * Eqs. (89), (137), which are not implemented: a continuous chi would impose
+ * the wrong interface law there without any error. So both are refused here.
+ *
+ * Both tests are nodal and therefore see every partition: per mesh node, the
+ * sum and count of the fluid density over the fluid elements that touch it,
+ * and whether a fluid and a vacuum element touch it, assembled across ranks.
+ */
+void GASISolver::check_fluid_model_() const
+{
+    using namespace constants;
+    const auto &fb = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)];
+    const auto &gb = mesh_->material_batches[static_cast<int>(MaterialType::GRAVITY)];
+    const int fo = fb.start_index;
+    const int nspec_ac = acsol->nspec;
+    const int ngrav = gb.cnt_reg_mpi + gb.cnt_pml_mpi + gb.cnt_reg_inner + gb.cnt_pml_inner;
+
+    const auto *mf = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
+    if(nspec_ac > 0 && mf == nullptr) {
+        mpi::abort("GASISolver: the fluid elements have no fluid material\n");
+    }
+
+    // per node: [sum rho, count, touches fluid, touches vacuum]
+    const int ndof = mesh_->ndof;
+    std::vector<Real> acc(static_cast<size_t>(ndof) * 4, 0.0);
+    for(int fs = 0; fs < nspec_ac; ++fs) {
+        for(int q = 0; q < NGLLEM; ++q) {
+            const int n = mesh_->conn(fo + fs, q);
+            acc[4*n + 0] += mf->xrho(fs, q);
+            acc[4*n + 1] += 1.0;
+            acc[4*n + 2] = 1.0;
+        }
+    }
+    for(int e = gb.start_index; e < gb.start_index + ngrav; ++e) {
+        for(int q = 0; q < NGLLEM; ++q) {
+            acc[4*mesh_->conn(e, q) + 3] = 1.0;
+        }
+    }
+    mesh_->synchronize(acc.data(), 4);
+
+    int bad[2] = {0, 0};      // [density jump, fluid on the vacuum]
+    Real worst = 0;
+    for(int fs = 0; fs < nspec_ac; ++fs) {
+        for(int q = 0; q < NGLLEM; ++q) {
+            const int n = mesh_->conn(fo + fs, q);
+            const Real mean = acc[4*n] / acc[4*n + 1];
+            const Real rel = std::abs(mf->xrho(fs, q) - mean) / std::abs(mean);
+            if(rel > worst) worst = rel;
+        }
+    }
+    if(worst > 1.0e-5) bad[0] = 1;
+    for(int n = 0; n < ndof; ++n) {
+        if(acc[4*n + 2] > 0 && acc[4*n + 3] > 0) { bad[1] = 1; break; }
+    }
+    int bad_all[2] = {0, 0};
+    mpi::max_all(bad, bad_all, 2);
+
+    if(bad_all[0]) {
+        mpi::abort("GASISolver: the fluid density jumps between fluid elements. With the "
+                   "Eulerian-pressure potential (Elasto_Gravity.pdf Eq. 65) chi is "
+                   "discontinuous there and needs duplicated traces with an interface "
+                   "mass, which is not implemented. Use a fluid density that is "
+                   "continuous across element faces.\n");
+    }
+    if(bad_all[1]) {
+        mpi::abort("GASISolver: a fluid element touches the vacuum. A fluid free surface "
+                   "needs p = 0, i.e. chi_ddot = q.g (Elasto_Gravity.pdf Eq. 59), which "
+                   "is not implemented. Cover the fluid with solid.\n");
+    }
+}
+
+/**
+ * @brief fluid coefficients kg_ = kappa^-1 g, A_ = grad(ln rho) - rho kg_
+ *        (Eqs. 84-85), and the scratch for the fluid receivers
+ */
+void GASISolver::setup_fluid_gravity_()
+{
+    using namespace constants;
+    const int fo = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index;
+    const int nspec_ac = acsol->nspec;
+
+    if(nspec_ac > 0) {
+        const auto *mf = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
+        // host arrays packed to NGLLEM; the device copies are padded
+        std::vector<Real> hk(static_cast<size_t>(nspec_ac) * NDIM * NGLLEM);
+        std::vector<Real> ha(hk.size());
+        View<Real,3> h_kg(hk.data(), nspec_ac, NDIM, NGLLEM);
+        View<Real,3> h_A(ha.data(), nspec_ac, NDIM, NGLLEM);
+        kernels::gasi_fluid_coefficients(mf->xrho, mf->xkappa, gravsol->h_g_node,
+                                         mesh_->conn, mesh_->jacomat, h_kg, h_A,
+                                         fo, nspec_ac);
+        if(gpu::GPU_MODE) {
+            detail::deep_copy2D(kg_, h_kg);
+            detail::deep_copy2D(A_, h_A);
+        }
+        else {
+            detail::deep_copy(kg_, h_kg);
+            detail::deep_copy(A_, h_A);
+        }
+    }
+
+    // fluid receivers: the acoustic receivers record -chi_ddot = p_E and
+    // rho^-1 grad(chi); compute_seismograms() adds q.g and u/rho to them
+    if(acsol->nrecvs > 0 && param_->NT_SEISMO > 0) {
+        const int N = gpu::GPU_MODE ? gpu::NGLL3PAD : NGLLEM;
+        const int nt_seismo = static_cast<int>(acsol->seismo_p.extent(0) > 0
+                                               ? acsol->seismo_p.extent(0)
+                                               : acsol->seismo_d.extent(0));
+        if(param_->SAVE_SEISMO_PRESSURE) {
+            obs_qg_  = pool_.addDevice<Real>("GASI/obs_qg", nspec_ac, 1, N);
+            seis_qg_ = pool_.addDevice<Real>("GASI/seis_qg", nt_seismo, acsol->nrecvs, 1);
+            detail::fill(obs_qg_, 0.0);
+            detail::fill(seis_qg_, 0.0);
+        }
+        if(param_->SAVE_SEISMO_DISPL) {
+            obs_urho_ = pool_.addDevice<Real>("GASI/obs_urho", nspec_ac, NDIM, N);
+            seis_u_   = pool_.addDevice<Real>("GASI/seis_u", nt_seismo, acsol->nrecvs, NDIM);
+            detail::fill(obs_urho_, 0.0);
+            detail::fill(seis_u_, 0.0);
+        }
+        // the q.g field needs a destination even when only u/rho is recorded
+        if(obs_qg_.size() == 0) {
+            obs_qg_ = pool_.addDevice<Real>("GASI/obs_qg", nspec_ac, 1, N);
+            detail::fill(obs_qg_, 0.0);
+        }
+    }
 }
 
 void GASISolver::check_simu_parameters()

@@ -5,6 +5,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -297,83 +298,6 @@ TEST(GravityForceKernel, GammaDivergenceConservesTotalForce)
     EXPECT_NEAR(total, 0.0, 1e-4);
 }
 
-TEST(GravityForceKernel, FluidPotentialGradientIsADiagonalLoad)
-{
-    libgll::initialize();
-    UnitElement e;
-    GravityFields f;
-
-    const Real rho = 1.7;
-    std::fill(f.rho.begin(), f.rho.end(), rho);
-    for(int q = 0; q < NGLLEM; ++q) {
-        f.grad_phi[0*NGLLEM + q] = 1.0;
-        f.grad_phi[1*NGLLEM + q] = 2.0;
-        f.grad_phi[2*NGLLEM + q] = 3.0;
-    }
-
-    std::vector<Real> displ(NDIM * NGLLEM, 0.0);  // s = 0 => q = rho*s = 0
-    std::vector<Real> force(NDIM * NGLLEM, 0.0);
-
-    kernels::add_gravity_force_fluid_u(
-        View<Real,3>(displ.data(), 1, NDIM, NGLLEM),
-        View<Real,2>(f.rho.data(), 1, NGLLEM),
-        View<Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,2>(force.data(), NGLLEM, NDIM),
-        0, 1, 0, false);
-
-    const Real gp[NDIM] = {1.0, 2.0, 3.0};
-    for(int q = 0; q < NGLLEM; ++q) {
-        for(int i = 0; i < NDIM; ++i) {
-            EXPECT_NEAR(force[q*NDIM + i], -rho * libgll::wgll_elem[q] * gp[i], 1e-5)
-                << "component " << i << " node " << q;
-        }
-    }
-}
-
-TEST(GravityForceKernel, FluidGammaDivergenceConservesTotalForce)
-{
-    libgll::initialize();
-    UnitElement e;
-    GravityFields f;
-
-    std::fill(f.rho.begin(), f.rho.end(), 2.0);
-    for(int q = 0; q < NGLLEM; ++q) {
-        f.g[q*NDIM + 0] = 1.0;
-        f.g[q*NDIM + 1] = -2.0;
-        f.g[q*NDIM + 2] = 0.5;
-    }
-
-    // constant acoustic displacement a, so q = rho*s is constant and the
-    // Gamma divergence integrates to zero
-    const Real a[NDIM] = {1.0, -1.0, 2.0};
-    std::vector<Real> displ(NDIM * NGLLEM, 0.0);
-    for(int q = 0; q < NGLLEM; ++q) {
-        for(int i = 0; i < NDIM; ++i) displ[i*NGLLEM + q] = a[i];  // element-wise layout
-    }
-    std::vector<Real> force(NDIM * NGLLEM, 0.0);
-
-    kernels::add_gravity_force_fluid_u(
-        View<Real,3>(displ.data(), 1, NDIM, NGLLEM),
-        View<Real,2>(f.rho.data(), 1, NGLLEM),
-        View<Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,2>(force.data(), NGLLEM, NDIM),
-        0, 1, 0, false);
-
-    Real total = 0.0;
-    for(size_t i = 0; i < force.size(); ++i) total += force[i];
-    EXPECT_NEAR(total, 0.0, 1e-3);
-}
-
 TEST(Coriolis, BlockInverseInvertsTheCoriolisOperator)
 {
     libgll::initialize();
@@ -469,53 +393,6 @@ bool is_interior_node(int q)
 
 } // namespace
 
-TEST(GravityForceKernel, FluidGammaDivergenceUsesTheFullNonSymmetricTensor)
-{
-    libgll::initialize();
-    UnitElement e;
-    GravityFields f;
-
-    std::fill(f.rho.begin(), f.rho.end(), 1.0);   // only scales grad_phi, kept 0
-    for(int q = 0; q < NGLLEM; ++q) {
-        f.g[q*NDIM + 0] = 0.0;
-        f.g[q*NDIM + 1] = 1.0;
-        f.g[q*NDIM + 2] = 0.0;
-    }
-
-    // q = grad(chi) + w = (x, 0, 0)
-    std::vector<Real> fluid_q(NDIM * NGLLEM, 0.0);
-    for(int iz = 0; iz < NGLLZ; ++iz)
-        for(int iy = 0; iy < NGLLY; ++iy)
-            for(int ix = 0; ix < NGLLX; ++ix)
-                fluid_q[0*NGLLEM + UnitElement::idx(iz,iy,ix)] =
-                    static_cast<Real>(libgll::knots[ix]);
-
-    std::vector<Real> force(NGLLEM * NDIM, 0.0);
-    kernels::add_aux_fluid_gravity_force(
-        View<Real,3>(fluid_q.data(), 1, NDIM, NGLLEM),
-        View<Real,2>(f.rho.data(), 1, NGLLEM),
-        View<Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<Real,4>(f.H.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,3>(f.grad_phi.data(), 1, NDIM, NGLLEM),
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
-        View<Real,2>(force.data(), NGLLEM, NDIM),
-        0, 1, 0, false);
-
-    int checked = 0;
-    for(int q = 0; q < NGLLEM; ++q) {
-        if(!is_interior_node(q)) continue;
-        const Real wq = libgll::wgll_elem[q];
-        EXPECT_NEAR(force[q*NDIM + 0],  0.0,   1e-5 + 1e-3*wq) << "x at node " << q;
-        EXPECT_NEAR(force[q*NDIM + 1], -1.0*wq, 1e-5 + 1e-3*wq) << "y at node " << q;
-        EXPECT_NEAR(force[q*NDIM + 2],  0.0,   1e-5 + 1e-3*wq) << "z at node " << q;
-        ++checked;
-    }
-    EXPECT_GT(checked, 0);
-}
-
 TEST(GravityForceKernel, SolidGammaDivergenceUsesTheFullNonSymmetricTensor)
 {
     libgll::initialize();
@@ -563,75 +440,214 @@ TEST(GravityForceKernel, SolidGammaDivergenceUsesTheFullNonSymmetricTensor)
     EXPECT_GT(checked, 0);
 }
 
-// The auxiliary Coriolis load is a pointwise quadrature load, not a weak-form
-// divergence, so it holds at EVERY node rather than only the interior ones.
-// grad(chi_dot) is formed inside the kernel, so a linear chi_dot also pins the
-// element gradient.
-TEST(Coriolis, AuxiliaryLoadUsesTheGradientOfChiDot)
+// ---------------------------------------------------------------------------
+//  Eulerian-pressure potential (Elasto_Gravity.pdf of 2026-11-11): the fluid
+//  kernels of Eqs. (84)-(92). The unit element has node id == GLL id, and the
+//  fluid batch starts at mesh element 0.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+Real knot_x(int q) { return static_cast<Real>(libgll::knots[q % NGLLX]); }
+
+struct AuxCase {
+    std::vector<Real> dchi, ddchi, w_dot, q, kg, A, rho, g, grad_phi, w_ddot;
+    AuxCase()
+        : dchi(NGLLEM, 0.0), ddchi(NGLLEM, 0.0), w_dot(NDIM*NGLLEM, 0.0),
+          q(NDIM*NGLLEM, 0.0), kg(NDIM*NGLLEM, 0.0), A(NDIM*NGLLEM, 0.0),
+          rho(NGLLEM, 1.0), g(NGLLEM*NDIM, 0.0), grad_phi(NDIM*NGLLEM, 0.0),
+          w_ddot(NDIM*NGLLEM, -999.0) {}
+
+    void run(const UnitElement &e, Real half_dt, const Real omega[3], Real dt) {
+        kernels::gasi_aux_acceleration(
+            View<Real,1>(dchi.data(), NGLLEM), View<Real,1>(ddchi.data(), NGLLEM), half_dt,
+            View<Real,3>(w_dot.data(), 1, NDIM, NGLLEM), View<Real,3>(q.data(), 1, NDIM, NGLLEM),
+            View<Real,3>(kg.data(), 1, NDIM, NGLLEM), View<Real,3>(A.data(), 1, NDIM, NGLLEM),
+            View<Real,2>(rho.data(), 1, NGLLEM), View<Real,2>(g.data(), NGLLEM, NDIM),
+            View<Real,3>(grad_phi.data(), 1, NDIM, NGLLEM),
+            View<int,2>(const_cast<int*>(e.conn.data()), 1, NGLLEM),
+            View<int,2>(const_cast<int*>(e.conn.data()), 1, NGLLEM),
+            View<Real,4>(const_cast<Real*>(e.jacomat.data()), 1, NDIM, NDIM, NGLLEM),
+            omega, dt, View<Real,3>(w_ddot.data(), 1, NDIM, NGLLEM), 0, 1, false);
+    }
+    Real a(int i, int qq) const { return w_ddot[i*NGLLEM + qq]; }
+};
+
+} // namespace
+
+// Coriolis on the CORRECTED chi_dot_{n+1} = dchi + dt/2 chi_ddot (Eq. 141),
+// followed by the exact (I + dt[Omega]x)^-1 of Eq. (143)
+TEST(GasiFluid, AuxAccelerationUsesTheCorrectedChiDot)
 {
     libgll::initialize();
     UnitElement e;
+    AuxCase c;
+    // dchi = 0, ddchi = x  =>  grad(chi_dot_{n+1}) = (half_dt,0,0); kg = 0 so
+    // chi_ddot enters nowhere else
+    for(int qq = 0; qq < NGLLEM; ++qq) c.ddchi[qq] = knot_x(qq);
+    const Real half_dt = 0.5, dt = 0.1;
+    const Real omega[3] = {0.0, 0.0, 1.0};
+    c.run(e, half_dt, omega, dt);
 
-    // chi_dot = x  =>  grad(chi_dot) = (1,0,0); w_dot = 0
-    std::vector<Real> dchi(NGLLEM, 0.0);
-    for(int iz = 0; iz < NGLLZ; ++iz)
-        for(int iy = 0; iy < NGLLY; ++iy)
-            for(int ix = 0; ix < NGLLX; ++ix)
-                dchi[UnitElement::idx(iz,iy,ix)] = static_cast<Real>(libgll::knots[ix]);
-
-    std::vector<Real> w_dot(NGLLEM * NDIM, 0.0);
-    std::vector<Real> force(NGLLEM * NDIM, 0.0);
-    const Real omega[NDIM] = {0.0, 0.0, 1.0};
-
-    kernels::add_aux_coriolis_force(
-        View<Real,1>(dchi.data(), NGLLEM),
-        View<Real,2>(w_dot.data(), NGLLEM, NDIM),
-        omega,
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
-        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
-        kFinite(),
-        View<Real,2>(force.data(), NGLLEM, NDIM),
-        0, 1, 0, false);
-
-    // v = (1,0,0), Omega x v = (0,1,0), load = -2 Jw (Omega x v)
-    for(int q = 0; q < NGLLEM; ++q) {
-        const Real wq = libgll::wgll_elem[q];
-        EXPECT_NEAR(force[q*NDIM + 0],  0.0,     1e-5) << "x at node " << q;
-        EXPECT_NEAR(force[q*NDIM + 1], -2.0*wq,  1e-4) << "y at node " << q;
-        EXPECT_NEAR(force[q*NDIM + 2],  0.0,     1e-5) << "z at node " << q;
+    // r = -2 Omega x (0.5,0,0) = (0,-1,0); Omega x r = (1,0,0); Omega.r = 0
+    const Real den = 1.0 + dt*dt;
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        EXPECT_NEAR(c.a(0,qq), -dt * 1.0 / den, 1e-5) << "x at node " << qq;
+        EXPECT_NEAR(c.a(1,qq), -1.0 / den,      1e-5) << "y at node " << qq;
+        EXPECT_NEAR(c.a(2,qq),  0.0,            1e-6) << "z at node " << qq;
     }
 }
 
-// w_dot enters the same cross product as grad(chi_dot): with chi_dot constant
-// the load must come entirely from w_dot.
-TEST(Coriolis, AuxiliaryLoadIncludesTheAuxiliaryVelocity)
+// the predictor velocity v* of u enters the same cross product
+TEST(GasiFluid, AuxAccelerationIncludesTheAuxiliaryVelocity)
 {
     libgll::initialize();
     UnitElement e;
+    AuxCase c;
+    for(int qq = 0; qq < NGLLEM; ++qq) c.w_dot[0*NGLLEM + qq] = 1.0;  // v* = (1,0,0)
+    const Real omega[3] = {0.0, 0.0, 2.0};
+    const Real dt = 0.05;
+    c.run(e, 0.025, omega, dt);
 
-    std::vector<Real> dchi(NGLLEM, 4.2);   // constant => grad(chi_dot) = 0
-    std::vector<Real> w_dot(NGLLEM * NDIM, 0.0);
-    for(int q = 0; q < NGLLEM; ++q) w_dot[q*NDIM + 0] = 1.0;   // w_dot = (1,0,0)
+    // r = -2 Omega x v* = (0,-4,0); check (I + dt[Omega]x) a == r
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        const Real a0 = c.a(0,qq), a1 = c.a(1,qq), a2 = c.a(2,qq);
+        const Real r0 = a0 + dt*(omega[1]*a2 - omega[2]*a1);
+        const Real r1 = a1 + dt*(omega[2]*a0 - omega[0]*a2);
+        const Real r2 = a2 + dt*(omega[0]*a1 - omega[1]*a0);
+        EXPECT_NEAR(r0,  0.0, 1e-5) << "node " << qq;
+        EXPECT_NEAR(r1, -4.0, 1e-5) << "node " << qq;
+        EXPECT_NEAR(r2,  0.0, 1e-5) << "node " << qq;
+    }
+}
 
-    std::vector<Real> force(NGLLEM * NDIM, 0.0);
-    const Real omega[NDIM] = {0.0, 0.0, 1.0};
+// without rotation: u.. = -b g chi_ddot - g (A.q) - rho grad(phi), b g = rho kg
+TEST(GasiFluid, AuxAccelerationGravityTerms)
+{
+    libgll::initialize();
+    UnitElement e;
+    AuxCase c;
+    const Real rho = 2.0, kz = 0.3, ax = 0.7, qx = 1.5, g0 = 9.0, cdd = 4.0, px = 0.25;
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        c.rho[qq] = rho;
+        c.ddchi[qq] = cdd;
+        c.kg[2*NGLLEM + qq] = kz;
+        c.A[0*NGLLEM + qq] = ax;
+        c.q[0*NGLLEM + qq] = qx;
+        c.g[qq*NDIM + 2] = -g0;
+        c.grad_phi[0*NGLLEM + qq] = px;
+    }
+    const Real omega[3] = {0.0, 0.0, 0.0};
+    c.run(e, 0.01, omega, 0.02);
 
-    kernels::add_aux_coriolis_force(
-        View<Real,1>(dchi.data(), NGLLEM),
-        View<Real,2>(w_dot.data(), NGLLEM, NDIM),
-        omega,
-        View<int,2>(e.conn.data(), 1, NGLLEM),
-        View<Real,2>(e.jacodet.data(), 1, NGLLEM),
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        EXPECT_NEAR(c.a(0,qq), -rho * px, 1e-5) << "node " << qq;
+        EXPECT_NEAR(c.a(1,qq), 0.0, 1e-6) << "node " << qq;
+        EXPECT_NEAR(c.a(2,qq), -rho * kz * cdd + g0 * ax * qx, 1e-4) << "node " << qq;
+    }
+}
+
+// Eq. (91): +int kappa^-1 (q.g) psi is a diagonal load; with u = 0 and
+// chi = x it is w_q kg_x at every node
+TEST(GasiFluid, ScalarGravityLoadIsDiagonal)
+{
+    libgll::initialize();
+    UnitElement e;
+    std::vector<Real> chi(NGLLEM), w(NDIM*NGLLEM, 0.0), rho(NGLLEM, 1.3),
+                      kg(NDIM*NGLLEM, 0.0), force(NGLLEM, 0.0);
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        chi[qq] = knot_x(qq);
+        kg[0*NGLLEM + qq] = 0.8;
+        kg[1*NGLLEM + qq] = 5.0;   // grad(chi) has no y part, so this must not show
+    }
+    kernels::add_fluid_scalar_gravity_force(
+        View<Real,1>(chi.data(), NGLLEM), View<Real,3>(w.data(), 1, NDIM, NGLLEM),
+        View<Real,2>(rho.data(), 1, NGLLEM), View<Real,3>(kg.data(), 1, NDIM, NGLLEM),
+        View<int,2>(e.conn.data(), 1, NGLLEM), View<Real,2>(e.jacodet.data(), 1, NGLLEM),
         View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
-        kFinite(),
-        View<Real,2>(force.data(), NGLLEM, NDIM),
-        0, 1, 0, false);
+        View<Real,1>(force.data(), NGLLEM), 0, 1, 0, false);
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        EXPECT_NEAR(force[qq], libgll::wgll_elem[qq] * 0.8, 1e-5) << "node " << qq;
+    }
+}
 
-    for(int q = 0; q < NGLLEM; ++q) {
-        const Real wq = libgll::wgll_elem[q];
-        EXPECT_NEAR(force[q*NDIM + 0],  0.0,    1e-5) << "x at node " << q;
-        EXPECT_NEAR(force[q*NDIM + 1], -2.0*wq, 1e-4) << "y at node " << q;
-        EXPECT_NEAR(force[q*NDIM + 2],  0.0,    1e-5) << "z at node " << q;
+// -int rho^-1 u.grad(psi) = +int rho^-1 div(u) psi at interior nodes; u = (x,0,0)
+TEST(GasiFluid, ScalarGravityTakesTheDivergenceOfU)
+{
+    libgll::initialize();
+    UnitElement e;
+    std::vector<Real> chi(NGLLEM, 0.0), w(NDIM*NGLLEM, 0.0), rho(NGLLEM, 2.0),
+                      kg(NDIM*NGLLEM, 0.0), force(NGLLEM, 0.0);
+    for(int qq = 0; qq < NGLLEM; ++qq) w[0*NGLLEM + qq] = knot_x(qq);
+    kernels::add_fluid_scalar_gravity_force(
+        View<Real,1>(chi.data(), NGLLEM), View<Real,3>(w.data(), 1, NDIM, NGLLEM),
+        View<Real,2>(rho.data(), 1, NGLLEM), View<Real,3>(kg.data(), 1, NDIM, NGLLEM),
+        View<int,2>(e.conn.data(), 1, NGLLEM), View<Real,2>(e.jacodet.data(), 1, NGLLEM),
+        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
+        View<Real,1>(force.data(), NGLLEM), 0, 1, 0, false);
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        if(!is_interior_node(qq)) continue;
+        EXPECT_NEAR(force[qq], 0.5 * libgll::wgll_elem[qq], 1e-5) << "node " << qq;
+    }
+}
+
+// Eq. (90): the solid gets +rho_F (n.s) g jacow on Sigma_FS, from the SOLID s
+TEST(GasiFluid, InterfaceTractionUsesTheSolidNormalDisplacement)
+{
+    libgll::initialize();
+    UnitElement e;
+    std::vector<int> faces = {0}, gll_nodes(NGLLSF), ig2local(NGLLEM);
+    std::vector<Real> norm(NGLLSF*NDIM, 0.0), jacow(NGLLSF, 1.0),
+                      displ(NGLLEM*NDIM, 0.0), rho(NGLLEM, 3.0),
+                      g(NGLLEM*NDIM, 0.0), force(NGLLEM*NDIM, 0.0);
+    for(int i = 0; i < NGLLSF; ++i) {
+        gll_nodes[i] = i;                 // the z = -1 face of the unit element
+        norm[i*NDIM + 2] = 1.0;
+        jacow[i] = 0.5;
+    }
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        ig2local[qq] = qq;
+        displ[qq*NDIM + 0] = 7.0;          // tangential: must not contribute
+        displ[qq*NDIM + 2] = 2.0;
+        g[qq*NDIM + 0] = 1.0;
+        g[qq*NDIM + 2] = -4.0;
+    }
+    kernels::add_interface_gravity_force_ac2el(
+        View<int,1>(faces.data(), 1), View<int,2>(gll_nodes.data(), 1, NGLLSF),
+        View<Real,3>(norm.data(), 1, NGLLSF, NDIM), View<Real,2>(jacow.data(), 1, NGLLSF),
+        View<int,2>(e.conn.data(), 1, NGLLEM), View<int,1>(ig2local.data(), NGLLEM),
+        View<Real,2>(displ.data(), NGLLEM, NDIM), View<Real,2>(rho.data(), 1, NGLLEM),
+        View<Real,2>(g.data(), NGLLEM, NDIM), View<Real,2>(force.data(), NGLLEM, NDIM),
+        1, false);
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        const Real c = (qq < NGLLSF) ? 0.5 * 3.0 * 2.0 : 0.0;
+        EXPECT_NEAR(force[qq*NDIM + 0],  c * 1.0, 1e-6) << "node " << qq;
+        EXPECT_NEAR(force[qq*NDIM + 1],  0.0,     1e-6) << "node " << qq;
+        EXPECT_NEAR(force[qq*NDIM + 2], -c * 4.0, 1e-6) << "node " << qq;
+    }
+}
+
+// Eq. (84): A = grad(ln rho) - rho kappa^-1 g, kg = kappa^-1 g; rho = exp(x)
+TEST(GasiFluid, CoefficientsFromDensityAndBulkModulus)
+{
+    libgll::initialize();
+    UnitElement e;
+    std::vector<Real> rho(NGLLEM), kappa(NGLLEM, 2.0), g(NGLLEM*NDIM, 0.0),
+                      kg(NDIM*NGLLEM), A(NDIM*NGLLEM);
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        rho[qq] = std::exp(knot_x(qq));
+        g[qq*NDIM + 2] = -1.0;
+    }
+    kernels::gasi_fluid_coefficients(
+        View<Real,2>(rho.data(), 1, NGLLEM), View<Real,2>(kappa.data(), 1, NGLLEM),
+        View<Real,2>(g.data(), NGLLEM, NDIM), View<int,2>(e.conn.data(), 1, NGLLEM),
+        View<Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
+        View<Real,3>(kg.data(), 1, NDIM, NGLLEM), View<Real,3>(A.data(), 1, NDIM, NGLLEM),
+        0, 1);
+    for(int qq = 0; qq < NGLLEM; ++qq) {
+        EXPECT_NEAR(kg[2*NGLLEM + qq], -0.5, 1e-6) << "node " << qq;
+        EXPECT_NEAR(A[0*NGLLEM + qq], 1.0, 1e-4) << "node " << qq;
+        EXPECT_NEAR(A[1*NGLLEM + qq], 0.0, 1e-5) << "node " << qq;
+        EXPECT_NEAR(A[2*NGLLEM + qq], 0.5 * rho[qq], 1e-5) << "node " << qq;
     }
 }
