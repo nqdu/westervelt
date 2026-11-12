@@ -19,6 +19,11 @@ the --clip percentile of |K| over the slice's non-zero points (default 99; 100 i
 max|K|): the source and receiver singularities would otherwise set the scale and
 leave the rest white. Values beyond c take the end colours (arrows on the colorbar).
 The kernels vanish in the absorbing layers, which therefore stay white.
+
+Before plotting, each material's kernel is smoothed with a Gaussian of standard
+deviation --smooth (model length units; default 1% of the slice width, 0 for none),
+a normalised convolution over that material's points only, so nothing is smeared
+across the fluid-solid interface or into the absorbing layers.
 """
 import argparse
 import glob
@@ -124,6 +129,18 @@ def _white_centred(name='RdBu_r'):
     return mpl.colors.LinearSegmentedColormap.from_list(name + '_w', base)
 
 
+def _smooth(k, mask, sigma):
+    """Gaussian smoothing of k over the points of mask, sigma = (rows, columns) points"""
+    from scipy.ndimage import gaussian_filter
+    m = mask.astype(float)
+    num = gaussian_filter(k * m, sigma, mode='constant')
+    den = gaussian_filter(m, sigma, mode='constant')
+    out = np.zeros_like(k)
+    ok = mask & (den > 1e-12)
+    out[ok] = num[ok] / den[ok]
+    return out
+
+
 def plot(args):
     import matplotlib
     matplotlib.use('Agg')
@@ -134,6 +151,9 @@ def plot(args):
     extent = (g['s'][0], g['s'][1], g['z'][0], g['z'][1])
     cmap = _white_centred()
     case = os.path.basename(os.getcwd())
+    width_s = extent[1] - extent[0]
+    sig = 0.01 * width_s if args.smooth is None else args.smooth
+    ds, dz = width_s / (ns - 1), (extent[3] - extent[2]) / (nz - 1)
 
     for m in ('l2', 'cc'):
         fields = {}
@@ -142,8 +162,13 @@ def plot(args):
             parts = [fn for fn in parts if os.path.exists(fn)]
             if not parts:
                 continue
-            k = sum(np.loadtxt(fn, usecols=3) for fn in parts)
-            fields[p] = k.reshape(ns, nz).T          # rows z, columns s
+            k = 0.
+            for fn in parts:
+                kg = np.loadtxt(fn, usecols=3).reshape(ns, nz).T    # rows z, columns s
+                if sig > 0:
+                    kg = _smooth(kg, kg != 0, (sig / dz, sig / ds))
+                k = k + kg
+            fields[p] = k
         if not fields:
             continue
 
@@ -171,7 +196,9 @@ def plot(args):
             cb.formatter.set_powerlimits((-2, 2))
             cb.update_ticks()
         clip = '' if args.clip >= 100 else f', colour scale clipped at the {args.clip:g}th percentile of |K|'
-        fig.suptitle(f'{case}: {m} misfit kernels, vertical slice through the source{clip}')
+        smooth = f', Gaussian smoothing sigma = {sig:.3g}' if sig > 0 else ''
+        fig.suptitle(f'{case}: {m} misfit kernels, vertical slice through the source\n'
+                     f'{(smooth + clip)[2:]}', fontsize=10)
         fig.savefig(f'kernels_{m}.png', dpi=150)
         plt.close(fig)
         print(f'kernels_{m}.png')
@@ -188,6 +215,9 @@ def main():
     b = sub.add_parser('plot')
     b.add_argument('--clip', type=float, default=99.0,
                    help='percentile of |K| at which the symmetric colour scale ends')
+    b.add_argument('--smooth', type=float, default=None,
+                   help='Gaussian sigma, model length units (default 1%% of the slice '
+                        'width, 0: none)')
     b.set_defaults(func=plot)
     args = ap.parse_args()
     args.func(args)
