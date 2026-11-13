@@ -290,7 +290,19 @@ async_send(View<const Real, 2> data)
             comm_size * ndim, 1,
             compute_stream
         );
-        gpu::sync_compute_stream(); // ensure the device->host copy has completed before MPI reads it
+    }
+#endif
+
+#ifdef WSEM_USE_GPU
+    // Fence the host on the compute stream before MPI touches either buffer,
+    // staged or CUDA-aware alike. Send side: the pack kernel (and, staged, the
+    // device->host copy) must have finished before MPI reads buf_sd/h_buf_sd.
+    // Receive side: the previous exchange's unpack (and, staged, its
+    // host->device copy) may still be reading buf_rv/h_buf_rv when the receives
+    // are re-armed below. Without this, CUDA-aware runs on more than one GPU
+    // exchanged stale halos and diverged.
+    if(gpu::GPU_MODE) {
+        gpu::sync_compute_stream();
     }
 #endif
 

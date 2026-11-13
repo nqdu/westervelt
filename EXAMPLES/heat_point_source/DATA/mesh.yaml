@@ -32,7 +32,7 @@ layers:
 # Material Definitions
 # ==============================================================================
 # Heat owns no elements of its own (see src/mesh/MaterialType.hpp): the elements
-# are ordinary solid ones, and config.yaml heat.physics selects them for the
+# are ordinary solid ones, and config.yaml heat.materials selects them for the
 # heat operator.
 materials:
   - type: 1         # ac=0, solid=1, poro=2

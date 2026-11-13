@@ -4,8 +4,9 @@
 #include "share/io/IO.hpp"
 
 #include <yaml-cpp/yaml.h>
-#include <fmt/base.h>
+#include <fmt/format.h>
 #include <cmath>
+#include <set>
 
 namespace WaveSem3D
 {
@@ -86,6 +87,9 @@ read()
         const auto &simu_node = config["simulation"];
         dt = simu_node["dt"].as<Real>();
         nt = simu_node["nstep"].as<int>();
+        if(simu_node["it_begin"]) it_begin = simu_node["it_begin"].as<int>();
+        if(simu_node["save_restart"])
+            SAVE_RESTART = simu_node["save_restart"].as<bool>();
         std::string time_scheme = simu_node["time_scheme"].as<std::string>();
         bool scheme_ok = true;
         TIME_SCHEME = time_scheme_from_string(time_scheme,scheme_ok);
@@ -124,6 +128,13 @@ read()
         // if NT_SEISMO is negative or larger than nt, set to nt
         if(NT_SEISMO <= 0 || NT_SEISMO > nt) {
             NT_SEISMO = nt;
+        }
+
+        // source time functions on the device, one chunk of NT_STF steps at a time
+        const YAML::Node src_node = config["source"];
+        NT_STF = (src_node.IsMap() && src_node["nt_chunk"]) ? src_node["nt_chunk"].as<int>() : 0;
+        if(NT_STF <= 0 || NT_STF > nt) {
+            NT_STF = nt;
         }
 
 
@@ -168,6 +179,19 @@ read()
                 SAVE_STATE == CheckpointOption::CKPOINTING) {
             NT_SAMP = state_node["nt_dump"].as<int>();
         }
+        // interface kernels of an adjoint run, off unless asked for
+        if(adj_node["boundary_kernels"].IsDefined()) {
+            BOUNDARY_KERNELS = adj_node["boundary_kernels"].as<bool>();
+        }
+        if(adj_node["reference_fields"].IsDefined()) {
+            const std::string rf = adj_node["reference_fields"].as<std::string>();
+            if(rf != "total" && rf != "frozen") {
+                fmt::print("config.yaml: adjoint.reference_fields must be total or frozen, got {}\n", rf);
+                mpi::abort_rank(0);
+            }
+            REFERENCE_FROZEN = rf == "frozen";
+        }
+
         FWD_TMP_DIR = IO::OUTPUT_DIR + "/TMP/";
         if(state_node["tmp_dir"].IsDefined()) {
             FWD_TMP_DIR = state_node["tmp_dir"].as<std::string>();
@@ -207,19 +231,20 @@ read()
     int save_state_id = static_cast<int>(SAVE_STATE);
     int time_scheme_id = static_cast<int>(TIME_SCHEME);
     mpi::bcast_from_root(
-        mpi::GLOB_COMM,dt,nt,
+        mpi::GLOB_COMM,dt,nt,it_begin,SAVE_RESTART,
         SAVE_SEISMO_DISPL,SAVE_SEISMO_ACCEL,
         SAVE_SEISMO_VELOC,SAVE_SEISMO_PRESSURE,
         SAVE_SEISMO_STRAIN,
         NT_CHECK,PRINT_STF,save_state_id,
         NT_SAMP,
         SAMP_SPP,SAVE_SNAPSHOT,NT_SNAP,
-        NT_SEISMO,SEISMO_FORMAT_AS_H5,
+        NT_SEISMO,SEISMO_FORMAT_AS_H5,NT_STF,
         time_scheme_id,DUMP_F0,
         SNAPSHOT_HIGH_RESOLUTION,
         SAVE_SNAP_AS_VTK,
         GRAVITY_ENABLED,GRAVITY_TOL,GRAVITY_MAXITER,
-        OMEGA[0],OMEGA[1],OMEGA[2]
+        OMEGA[0],OMEGA[1],OMEGA[2],
+        BOUNDARY_KERNELS,REFERENCE_FROZEN
     );
     SAVE_STATE = static_cast<CheckpointOption>(save_state_id);
     TIME_SCHEME = static_cast<TimeSchemeOption>(time_scheme_id);
@@ -234,60 +259,105 @@ read()
     for(int i = 0; i < ntypes; i ++) {
         mpi::bcast(SNAPSHOT_FIELDS[i]);
     }
+
+    // sanity check, then fix NT_SAMP, both on the physical dt
+    this -> check();
+    if(SAVE_STATE == CheckpointOption::SUBSAMPLE && NT_SAMP == 0) {
+        this -> compute_ntsamp();
+        if(myrank == 0) {
+            fmt::print("\nrecompute NT_SAMP ...\n");
+            fmt::print("dumping wavefields every {} step, dt_coarse = {}\n",
+                       NT_SAMP, NT_SAMP * dt);
+        }
+    }
+    // a CKPOINTING replay starts at multiples of NT_SAMP, which must start source
+    // windows: the largest divisor of NT_SAMP not above NT_STF
+    if(SAVE_STATE == CheckpointOption::CKPOINTING && NT_SAMP > 0 && NT_SAMP % NT_STF != 0) {
+        int n = std::min(NT_STF, NT_SAMP);
+        while(NT_SAMP % n != 0) n --;
+        if(myrank == 0) {
+            fmt::print("\nsource.nt_chunk {} -> {}, a divisor of adjoint.save_state.nt_dump = {}\n",
+                       NT_STF, n, NT_SAMP);
+        }
+        NT_STF = n;
+    }
+    if(myrank == 0 && (it_begin > 0 || SAVE_RESTART)) {
+        fmt::print("\nlong run: this job starts at global step {}, save_restart {}\n",
+                   it_begin, SAVE_RESTART ? "on" : "off");
+    }
 }
 
+
 /**
- * @brief estimate NT_SAMP by using # of samples per period
+ * @brief estimate NT_SAMP from the samples per period of kernel_f0, in physical units
  */
-void SolverConfig::
-compute_ntsamp() 
+void SolverConfig::compute_ntsamp()
 {
-    // get period
     Real period = 1. / DUMP_F0;
     int samp = SAMP_SPP;
 
     int sit = std::floor(period / samp / dt);
     Real dt_c = std::max(dt,dt * sit);
     samp = (int)(period / dt_c);
-    NT_SAMP = std::floor(period / samp / dt);
-
+    // a step longer than period / points_per_period leaves samp = 0: save every step
+    NT_SAMP = samp > 0 ? std::max(1, (int)std::floor(period / samp / dt)) : 1;
 }
 
 /**
  * @brief sanity check for simulation parameters
- * 
  */
-void SolverConfig::
-check()  const 
+void SolverConfig::check() const
 {
-    // make sure SIMU_TYPE is in [F,A,B]
-    if(SIMU_TYPE != 'F' && SIMU_TYPE != 'B' && SIMU_TYPE != 'A') {
-        std::string info = "make sure SIMU_TYPE :" + std::string(1,SIMU_TYPE)
-                           + " is in [F,A,B]\n";
-        mpi::abort(info);
-    }
-
     // check if NGLLX == 5 for unroll mode
 #ifdef WSEM_USE_UNROLL
     using constants::NGLLX;
     if(NGLLX != 5) {
-        int myrank = mpi::rank();
-        if(myrank == 0) {
-            fmt::print("The NGLLX = {} should be 5 for UNROLL mode\n", NGLLX);
-        }
-        mpi::abort();
+        mpi::abort("The NGLLX = " + std::to_string(NGLLX) + " should be 5 for UNROLL mode\n");
     }
-#endif 
+#endif
 
     if(dt <= 0) {
-        std::string info = "simulation.dt = " + std::to_string(dt) + " should be positive!\n";
-        mpi::abort(info);
+        mpi::abort("simulation.dt = " + std::to_string(dt) + " should be positive!\n");
     }
     if(nt <= 0) {
-        std::string info = "simulation.nstep = " + std::to_string(nt) + " should be positive!\n";
-        mpi::abort(info);
+        mpi::abort("simulation.nstep = " + std::to_string(nt) + " should be positive!\n");
+    }
+    if(it_begin < 0) {
+        mpi::abort("simulation.it_begin = " + std::to_string(it_begin) + " should be >= 0!\n");
     }
 
+    if(SAVE_STATE == CheckpointOption::BACKWARD || SAVE_STATE == CheckpointOption::CKPOINTING) {
+        if(NT_SAMP <= 0) {
+            mpi::abort("adjoint.save_state.nt_dump = " + std::to_string(NT_SAMP) +
+                       " should be positive when adjoint.save_state.type = backward/checkpointing!\n");
+        }
+    }
+
+    if(NT_CHECK <= 0) {
+        mpi::abort("simulation.stability_check_interval = " + std::to_string(NT_CHECK) +
+                   " should be positive!\n");
+    }
+
+    if(SAVE_SNAPSHOT && NT_SNAP <= 0) {
+        mpi::abort("snapshots.interval = " + std::to_string(NT_SNAP) +
+                   " should be positive when snapshots are enabled!\n");
+    }
+
+    if(SCALE_FORCE <= 0) {
+        mpi::abort("scaling.force = " + std::to_string(SCALE_FORCE) + " should be positive!\n");
+    }
+}
+
+/**
+ * @brief abort if SIMU_TYPE is unknown or cannot run with SAVE_STATE/TIME_SCHEME,
+ * or if TIME_SCHEME is not one a wave solver steps with
+ *
+ * @param SIMU_TYPE 'F' forward, 'A' adjoint, 'C' reconstruct the forward field
+ */
+void SolverConfig::check_simu_type(char SIMU_TYPE) const
+{
+    // Only the wave solvers call this; the heat solver runs CrankNicolson, so the
+    // scheme cannot be checked in check(), which read() runs for every solver.
     // The wave solvers dispatch on NEWMARK/RK only, and anything else would be
     // silently treated as RK. NewmarkImplicit is allowed through because it
     // names the whole COUPLED scheme of heat.pdf section 5 -- TASISolver owns
@@ -295,70 +365,42 @@ check()  const
     // never through their own time loop, which is where they refuse it instead.
     if(TIME_SCHEME != TimeSchemeOption::NEWMARK && TIME_SCHEME != TimeSchemeOption::RK &&
        TIME_SCHEME != TimeSchemeOption::NEWMARK_IMPLICIT) {
-        std::string info = "simulation.time_scheme should be one of "
-                           "[Newmark, RK, NewmarkImplicit]; CrankNicolson is the heat "
-                           "solver's alone!\n";
-        mpi::abort(info);
+        mpi::abort("simulation.time_scheme should be one of "
+                   "[Newmark, RK, NewmarkImplicit]; CrankNicolson is the heat "
+                   "solver's alone!\n");
     }
 
-    if(SAVE_STATE == CheckpointOption::CKPOINTING) {
-        std::string info = "adjoint.save_state.type = checkpointing is not implemented yet!\n";
-        mpi::abort(info);
+    if(SIMU_TYPE != 'F' && SIMU_TYPE != 'C' && SIMU_TYPE != 'A') {
+        mpi::abort("make sure SIMU_TYPE :" + std::string(1,SIMU_TYPE) + " is in [F,A,C]\n");
     }
 
-    if(SAVE_STATE == CheckpointOption::BACKWARD) {
-        if(NT_SAMP <= 0) {
-            std::string info = "adjoint.save_state.nt_dump = " + std::to_string(NT_SAMP) + " should be positive when adjoint.save_state.type = backward!\n";
-            mpi::abort(info);
-        }
+    // a job of a split run continues a forward run only; the forward save it would
+    // make is for a C run, which cannot be split
+    if(it_begin > 0 && SIMU_TYPE != 'F') {
+        mpi::abort("simulation.it_begin = " + std::to_string(it_begin) +
+                   " is only supported for SIMU_TYPE = F!\n");
     }
-
-    if(NT_CHECK <= 0) {
-        std::string info = "simulation.stability_check_interval = " + std::to_string(NT_CHECK) + " should be positive!\n";
-        mpi::abort(info);
+    if(it_begin > 0 && SAVE_STATE != CheckpointOption::NONE) {
+        mpi::abort("simulation.it_begin = " + std::to_string(it_begin) +
+                   " requires adjoint.save_state.type = none!\n");
     }
+    if(SIMU_TYPE != 'C') return;
 
-    if(SAVE_SNAPSHOT && NT_SNAP <= 0) {
-        std::string info = "snapshots.interval = " + std::to_string(NT_SNAP) + " should be positive when snapshots are enabled!\n";
-        mpi::abort(info);
+    if(SAVE_STATE == CheckpointOption::NONE) {
+        mpi::abort("SIMU_TYPE = C reconstructs the saved forward field, but "
+                   "adjoint.save_state.type = none saved nothing!\n");
     }
-
-    if(SCALE_FORCE <= 0) {
-        std::string info = "scaling.force = " + std::to_string(SCALE_FORCE) + " should be positive!\n";
-        mpi::abort(info);
+    // the abs file holds one record per step, and undoing a run through the rk
+    // stages has no implementation yet
+    if(SAVE_STATE == CheckpointOption::BACKWARD && TIME_SCHEME == TimeSchemeOption::RK) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = backward only "
+                   "supports the Newmark time scheme!\n");
+    }
+    if(SAVE_STATE == CheckpointOption::SUBSAMPLE && nt < NT_SAMP) {
+        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = subsample: nt = "
+                   + std::to_string(nt) + " is shorter than the sampling interval "
+                   + std::to_string(NT_SAMP) + ", so no sample was saved!\n");
     }
 }
 
-/**
- * @brief initialize simulation parameters
- * @param mesh Mesh class
- */
-void SolverConfig::
-initialize()
-{
-    // sanity check
-    this -> check();
-
-    // get current rank
-    int myrank = mpi::rank();
-
-    // recompute NT_SAMP if required
-    if(SAVE_STATE == CheckpointOption::SUBSAMPLE){
-        // determine NT_SAMP if required
-        if(NT_SAMP == 0){
-            this -> compute_ntsamp();
-            if(myrank == 0){
-                fmt::print("\nrecompute NT_SAMP ...\n");
-                fmt::print("dumping wavefields every {} step, dt_coarse = {}\n:",
-                           NT_SAMP, NT_SAMP * dt);
-            }
-        }
-    }
-
-    // make sure all procs get here.
-    mpi::barrier_all();
-}
-    
 } // namespace WaveSem3D
-
-

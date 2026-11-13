@@ -1,10 +1,11 @@
-// Integration tests for the monolithic TASI operator of heat.pdf (29).
+// Integration tests for the monolithic TASI operator of heat.pdf (47), and its
+// transpose (the SIMU_TYPE 'A' step matrix).
 //
 // The diagonal blocks are synthetic (their own correctness is not the subject
 // here -- see integration_block_jacobi), while the coupling blocks are the real
 // kernels on a real one-element geometry. What is under test is the ASSEMBLY:
 // that each coupling term lands in the right block row, with the sign and the
-// Newmark factor heat.pdf (29) gives it.
+// step factors heat.pdf (47) gives it.
 //
 // The checks are structural transpose identities rather than comparisons against
 // numbers this same code produced, so they cannot pass by construction:
@@ -110,8 +111,8 @@ struct Geometry {
         if(!with_interface) return;
 
         mesh.coupling_surfaces.insert(
-            {TASICouplingData::COUPLING_SURFACE, CouplingFaces()});
-        auto &cf = mesh.coupling_surfaces.at(TASICouplingData::COUPLING_SURFACE);
+            {TASICouplingData::coupling_surface(), CouplingFaces()});
+        auto &cf = mesh.coupling_surfaces.at(TASICouplingData::coupling_surface());
         cf.initialize(1);
 
         // the xi = 0 face. Both sides get the same (element, GLL) pairs: with one
@@ -139,7 +140,7 @@ struct Geometry {
 
 constexpr Real kTol = sizeof(Real) == 4 ? 5e-4 : 1e-10;
 
-constexpr Real kA0 = 3.7, kA1 = 1.9, kT0 = 290.0;
+constexpr Real kA0 = 3.7, kB0 = 1.9, kT0 = 290.0;   // a0, b0 = 2/dt, T0
 
 struct Problem {
     Geometry g;
@@ -169,8 +170,6 @@ struct Problem {
         d.alpha_T     = View<const Real,2>(alpha.data(), 1, NGLLEM);
         d.kappa_solid = View<const Real,2>(kappa_s.data(), 1, NGLLEM);
         d.solid_start = 0; d.solid_count = 1; d.solid_offset = 0;
-        d.kappa_fluid = View<const Real,2>(kappa_f.data(), 1, NGLLEM);
-        d.rho_fluid   = View<const Real,2>(rho_f.data(), 1, NGLLEM);
         d.fluid_start = 0; d.fluid_count = 1; d.fluid_offset = 0;
         // one element: every field is numbered like the mesh
         d.conn_el = d.conn_ac = d.conn_theta = g.mesh.conn;
@@ -197,7 +196,7 @@ TEST(TASIOperator, ReducesToBlockDiagonalWithoutCoupling)
 
     TASICouplingData d;
     d.mesh = &p.g.mesh;          // no alpha_T, no faces
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d, kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d, kA0, kB0, kT0);
 
     ASSERT_EQ(A.ncols, p.Auu.ncols + p.Axx.ncols + p.Att.ncols);
 
@@ -216,17 +215,16 @@ TEST(TASIOperator, ReducesToBlockDiagonalWithoutCoupling)
     for(int64_t i = 0; i < A.ncols; ++i) EXPECT_NEAR(y[i], ref[i], kTol) << "entry " << i;
 }
 
-// heat.pdf (29) puts -C_utheta at block (1,3) and +a1*T0*C_utheta^T at block
-// (3,1). Since C_utheta^T is the transpose of C_utheta, the two blocks must
-// satisfy, for any U and Theta,
-//     Theta . (block(3,1) U)  ==  -a1*T0 * (U . (block(1,3) Theta))
-// which pins both signs and the a1*T0 factor without rebuilding either block.
-// Run without an interface so Q_theta_u does not enter row 3.
+// heat.pdf (47) puts -Cs at block (1,3) and +b0*Hs = b0*T0*Cs^T at block (3,1).
+// Since Cs^T is the transpose of Cs, the two blocks must satisfy, for any U and
+// Theta,
+//     Theta . (block(3,1) U)  ==  -b0*T0 * (U . (block(1,3) Theta))
+// which pins both signs and the b0*T0 factor without rebuilding either block.
 TEST(TASIOperator, SolidThermalBlocksAreTransposesWithNewmarkFactor)
 {
     libgll::initialize();
     Problem p(false);
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(false), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(false), kA0, kB0, kT0);
 
     const int64_t nu = A.size_u(), nt = A.size_t();
     const auto u  = random_vec(nu, 11);
@@ -243,10 +241,103 @@ TEST(TASIOperator, SolidThermalBlocksAreTransposesWithNewmarkFactor)
     A.Adotx(View<const Real,1>(x2.data(), A.ncols), View<Real,1>(y2.data(), A.ncols));
 
     const Real lhs = dot(th.data(), y1.data() + A.offset_t(), nt);
-    const Real rhs = -kA1 * kT0 * dot(u.data(), y2.data(), nu);
+    const Real rhs = -kB0 * kT0 * dot(u.data(), y2.data(), nu);
 
     EXPECT_GT(std::abs(lhs), 1e-2) << "coupling blocks are not being exercised";
     EXPECT_NEAR(lhs, rhs, kTol * std::max<Real>(1.0, std::abs(lhs)));
+}
+
+// heat.pdf (47) puts +Bf at block (2,3) and a0*b0*D = a0*b0*T0*Bf^T at block
+// (3,2), the acceleration coupling of the selected fluid heat equation, so
+//     Theta . (block(3,2) X)  ==  a0*b0*T0 * (X . (block(2,3) Theta)).
+TEST(TASIOperator, FluidThermalBlocksAreTransposesWithStepFactor)
+{
+    libgll::initialize();
+    Problem p(true);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
+
+    const int64_t nx = A.size_x(), nt = A.size_t();
+    const auto chi = random_vec(nx, 12);
+    const auto th  = random_vec(nt, 23);
+
+    std::vector<Real> x1(A.ncols, 0), y1(A.ncols, 0);
+    for(int64_t i = 0; i < nx; ++i) x1[A.offset_x() + i] = chi[i];
+    A.Adotx(View<const Real,1>(x1.data(), A.ncols), View<Real,1>(y1.data(), A.ncols));
+
+    std::vector<Real> x2(A.ncols, 0), y2(A.ncols, 0);
+    for(int64_t i = 0; i < nt; ++i) x2[A.offset_t() + i] = th[i];
+    A.Adotx(View<const Real,1>(x2.data(), A.ncols), View<Real,1>(y2.data(), A.ncols));
+
+    const Real lhs = dot(th.data(), y1.data() + A.offset_t(), nt);
+    const Real rhs = kA0 * kB0 * kT0 * dot(chi.data(), y2.data() + A.offset_x(), nx);
+
+    EXPECT_GT(std::abs(lhs), 1e-2) << "coupling blocks are not being exercised";
+    EXPECT_NEAR(lhs, rhs, kTol * std::max<Real>(1.0, std::abs(lhs)));
+}
+
+// The adjoint step matrix: with `transpose` the operator must be the exact
+// transpose of the forward one, <y, A x> == <x, A^T y> for any x and y, with every
+// coupling block live (solid, fluid and interface). The diagonal blocks are
+// symmetric, so this pins all six off-diagonal blocks and their factors at once.
+TEST(TASIOperator, TransposeFlagAppliesTheTranspose)
+{
+    libgll::initialize();
+    Problem p(true);
+    SpMatOpTASI A (&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0, false);
+    SpMatOpTASI AT(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0, true);
+
+    const int64_t n = A.ncols;
+    const auto x = random_vec(n, 71);
+    const auto y = random_vec(n, 72);
+    std::vector<Real> Ax(n, 0), ATy(n, 0);
+    A.Adotx(View<const Real,1>(x.data(), n), View<Real,1>(Ax.data(), n));
+    AT.Adotx(View<const Real,1>(y.data(), n), View<Real,1>(ATy.data(), n));
+
+    const Real lhs = dot(y.data(), Ax.data(), n);
+    const Real rhs = dot(x.data(), ATy.data(), n);
+    EXPECT_NEAR(lhs, rhs, kTol * std::max<Real>(1.0, std::abs(lhs)));
+
+    // and the transpose is not the operator itself: the coupling is non-symmetric
+    std::vector<Real> Ay(n, 0);
+    A.Adotx(View<const Real,1>(y.data(), n), View<Real,1>(Ay.data(), n));
+    Real diff = 0;
+    for(int64_t i = 0; i < n; ++i) diff = std::max<Real>(diff, std::abs(Ay[i] - ATy[i]));
+    EXPECT_GT(diff, 1e-3);
+}
+
+// set_block_scale(su, sx, st) applies S A S^-1: the same as scaling the input
+// blocks by 1/s, applying A, and scaling the output blocks by s -- and (1,1,1)
+// restores A itself.
+TEST(TASIOperator, BlockScaleIsASimilarity)
+{
+    libgll::initialize();
+    Problem p(true);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0, false);
+
+    const int64_t n = A.ncols;
+    const int64_t off[4] = {0, A.offset_x(), A.offset_t(), n};
+    const Real s[3] = {2.0, 0.25, 8.0};
+    const auto x = random_vec(n, 81);
+
+    std::vector<Real> xs(x), ref(n, 0), y(n, 0);
+    for(int b = 0; b < 3; ++b)
+        for(int64_t i = off[b]; i < off[b + 1]; ++i) xs[i] /= s[b];
+    A.Adotx(View<const Real,1>(xs.data(), n), View<Real,1>(ref.data(), n));
+    for(int b = 0; b < 3; ++b)
+        for(int64_t i = off[b]; i < off[b + 1]; ++i) ref[i] *= s[b];
+
+    A.set_block_scale(s[0], s[1], s[2]);
+    A.Adotx(View<const Real,1>(x.data(), n), View<Real,1>(y.data(), n));
+    Real scale = 1;
+    for(int64_t i = 0; i < n; ++i) scale = std::max<Real>(scale, std::abs(ref[i]));
+    for(int64_t i = 0; i < n; ++i) EXPECT_NEAR(y[i], ref[i], kTol * scale) << "entry " << i;
+
+    std::vector<Real> y1(n, 0), y0(n, 0);
+    A.set_block_scale(1, 1, 1);
+    A.Adotx(View<const Real,1>(x.data(), n), View<Real,1>(y1.data(), n));
+    SpMatOpTASI B(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0, false);
+    B.Adotx(View<const Real,1>(x.data(), n), View<Real,1>(y0.data(), n));
+    for(int64_t i = 0; i < n; ++i) EXPECT_EQ(y1[i], y0[i]) << "entry " << i;
 }
 
 // The interface pair: block (1,2) is +a0*Q_uchi and block (2,1) is -Q_uchi^T, so
@@ -255,7 +346,7 @@ TEST(TASIOperator, InterfaceBlocksAreTransposesWithNewmarkFactor)
 {
     libgll::initialize();
     Problem p(true);
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
 
     const int64_t nu = A.size_u(), nx = A.size_x();
     const auto u   = random_vec(nu, 33);
@@ -286,9 +377,9 @@ TEST(TASIOperator, InterfaceUsesTheMeshNormalOrientation)
 {
     libgll::initialize();
     Problem p(true);
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
 
-    const auto &cf = p.g.mesh.coupling_surfaces.at(TASICouplingData::COUPLING_SURFACE);
+    const auto &cf = p.g.mesh.coupling_surfaces.at(TASICouplingData::coupling_surface());
 
     // uniform positive potential
     std::vector<Real> x(A.ncols, 0), y(A.ncols, 0);
@@ -311,7 +402,7 @@ TEST(TASIOperator, PreconditionedGmresSolvesTheCoupledSystem)
 {
     libgll::initialize();
     Problem p(true);
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
 
     BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
     ASSERT_EQ(M.size(), A.ncols);
@@ -340,11 +431,11 @@ TEST(TASIOperator, InterfaceMisconfigurationIsRejected)
     // an interface with no fluid connectivity to read X through
     auto d_conn = p.data(true);
     d_conn.conn_ac = {};
-    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d_conn, kA0, kA1, kT0); },
+    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d_conn, kA0, kB0, kT0); },
                  std::runtime_error);
 
     // a mesh with a fluid-solid interface but no fluid block to couple to
-    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, nullptr, &p.Att, p.data(true), kA0, kA1, kT0); },
+    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, nullptr, &p.Att, p.data(true), kA0, kB0, kT0); },
                  std::runtime_error);
 
     // alpha_T sized for a different number of mesh elements: it is indexed by
@@ -352,15 +443,9 @@ TEST(TASIOperator, InterfaceMisconfigurationIsRejected)
     std::vector<Real> wrong(2 * NGLLEM, 1.0);
     auto d_bad = p.data(true);
     d_bad.alpha_T = View<const Real,2>(wrong.data(), 2, NGLLEM);
-    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d_bad, kA0, kA1, kT0); },
+    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d_bad, kA0, kB0, kT0); },
                  std::runtime_error);
 
-    // an interface with alpha_T but no fluid kappa for Q_theta_u's gamma_f
-    auto d_nok = p.data(true);
-    d_nok.fluid_count = 0;
-    d_nok.kappa_fluid = {};
-    EXPECT_THROW({ SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d_nok, kA0, kA1, kT0); },
-                 std::runtime_error);
 }
 
 // A mesh with no acoustic-elastic surface is a solid-only run, not an error:
@@ -371,7 +456,7 @@ TEST(TASIOperator, NoCouplingSurfaceMeansNoInterfaceTerms)
     Problem p(false);
     EXPECT_TRUE(p.g.mesh.coupling_surfaces.empty());
 
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(false), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(false), kA0, kB0, kT0);
 
     // with a pure-X input the solid row can only be fed by Q_uchi, so it must
     // stay exactly zero
@@ -429,8 +514,8 @@ struct TwoElementGeometry {
         mesh.d_jacodet = mesh.jacodet;
         mesh.d_jacomat = mesh.jacomat;
 
-        mesh.coupling_surfaces.insert({TASICouplingData::COUPLING_SURFACE, CouplingFaces()});
-        auto &cf = mesh.coupling_surfaces.at(TASICouplingData::COUPLING_SURFACE);
+        mesh.coupling_surfaces.insert({TASICouplingData::coupling_surface(), CouplingFaces()});
+        auto &cf = mesh.coupling_surfaces.at(TASICouplingData::coupling_surface());
         cf.initialize(1);
         cf.face_ielem1(0) = 0;   // side 1, the fluid
         cf.face_ielem2(0) = 1;   // side 2, the solid
@@ -458,31 +543,29 @@ TEST(TASIOperator, InterfaceReadsEachFieldThroughItsOwnSide)
 {
     libgll::initialize();
     TwoElementGeometry g;
-    const auto &cf = g.mesh.coupling_surfaces.at(TASICouplingData::COUPLING_SURFACE);
+    const auto &cf = g.mesh.coupling_surfaces.at(TASICouplingData::coupling_surface());
 
     DiagOp Auu{ramp(NGLLEM * NDIM, 5.0)};
     DiagOp Axx{ramp(NGLLEM, 3.0)};
     DiagOp Att{ramp(g.ndof, 7.0)};
 
-    // kappa_solid = 0 switches C_utheta off, so with alpha_T set the only thing
-    // an input U can put in the Theta row is Q_theta_u
-    std::vector<Real> alpha(2 * NGLLEM), kappa_s(NGLLEM, 0.0), kappa_f(NGLLEM), rho_f(NGLLEM, 1.0);
+    // kappa_solid = 0 switches Cs off, so with alpha_T set nothing an input U
+    // puts in the Theta row may come from the interface: heat.pdf (47) has no
+    // thermal interface term
+    std::vector<Real> alpha(2 * NGLLEM), kappa_s(NGLLEM, 0.0);
     for(int q = 0; q < 2 * NGLLEM; ++q) alpha[q] = 0.1 + 0.01 * (q % 9);
-    for(int q = 0; q < NGLLEM; ++q) kappa_f[q] = 2.0 + 0.05 * (q % 4);
 
     TASICouplingData d;
     d.mesh = &g.mesh;
     d.alpha_T     = View<const Real,2>(alpha.data(), 2, NGLLEM);
     d.kappa_solid = View<const Real,2>(kappa_s.data(), 1, NGLLEM);
     d.solid_count = 1; d.solid_offset = 1;
-    d.kappa_fluid = View<const Real,2>(kappa_f.data(), 1, NGLLEM);
-    d.rho_fluid   = View<const Real,2>(rho_f.data(), 1, NGLLEM);
-    d.fluid_count = 1; d.fluid_offset = 0;
+    d.fluid_count = 0; d.fluid_offset = 0;   // the volume terms are off, see above
     d.conn_el    = View<const int,2>(g.conn_solid.data(), 1, NGLLEM);
     d.conn_ac    = View<const int,2>(g.conn_fluid.data(), 1, NGLLEM);
     d.conn_theta = g.mesh.conn;
 
-    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kA1, kT0);
+    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kB0, kT0);
     const int64_t n = A.ncols;
 
     for(int igll2 = 0; igll2 < NGLLSF; igll2 += 7) {
@@ -507,8 +590,7 @@ TEST(TASIOperator, InterfaceReadsEachFieldThroughItsOwnSide)
         }
 
         // U = e_iu (component 0) -> row 2 is -jw*n_0 at fluid dof ix, and row 3
-        // is -a1*T0*3*kappa_f*alpha*jw*n_0 at temperature dof it, on the FLUID
-        // element's material point
+        // stays zero
         {
             std::vector<Real> x(n, 0), y(n, 0);
             x[iu * NDIM + 0] = 1;
@@ -518,11 +600,9 @@ TEST(TASIOperator, InterfaceReadsEachFieldThroughItsOwnSide)
                 const Real want = (k == ix) ? -jw * n0 : Real(0);
                 EXPECT_NEAR(y[A.offset_x() + k], want, kTol) << "Q_uchi^T, fluid dof " << k;
             }
-            const Real gamma_f = 3 * kappa_f[q1] * alpha[q1];   // fluid element 0
+            (void)it;
             for(int64_t k = 0; k < A.size_t(); ++k) {
-                const Real want = (k == it) ? -kA1 * kT0 * gamma_f * jw * n0 : Real(0);
-                EXPECT_NEAR(y[A.offset_t() + k], want, kTol * std::max<Real>(1, std::abs(want)))
-                    << "Q_theta_u, temperature dof " << k;
+                EXPECT_EQ(y[A.offset_t() + k], 0.0) << "thermal interface term, dof " << k;
             }
         }
     }
@@ -592,8 +672,8 @@ TEST(TASIOperator, ConstrainedDofsAreIdentityRowsWithColumnsKept)
 
     auto d = p.data(true);
     c.attach(d);
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d, kA0, kA1, kT0);
-    SpMatOpTASI A0(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d, kA0, kB0, kT0);
+    SpMatOpTASI A0(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
 
     const int64_t n = A.ncols;
     const auto x = random_vec(n, 321);
@@ -626,8 +706,8 @@ TEST(TASIOperator, ConstrainedSolveMeetsPrescribedValuesAndFreeEquations)
 
     auto d = p.data(true);
     c.attach(d);
-    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d, kA0, kA1, kT0);
-    SpMatOpTASI A0(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+    SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, d, kA0, kB0, kT0);
+    SpMatOpTASI A0(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
     BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
 
     const int64_t n = A.ncols;
@@ -702,7 +782,7 @@ int main(int argc, char** argv) {
 // That combination is nearly the whole of what xtasi --gpu_mode does per step,
 // and it is the part that was never executed on a device: the only pieces left
 // out are TASISolver's own RHS assembly and the real diagonal blocks (those are
-// covered by integration_tasi_blocks' TASIBlocksGpu case).
+// covered by integration_tasi_blocks' TASIBlocksDevice case).
 namespace {
 
 struct GpuModeGuard {
@@ -738,9 +818,9 @@ struct DiagOpGpu : SpMatOpBase {
 
 } // namespace
 
-TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
+TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
 {
-    if(gpu::device_count() == 0) GTEST_SKIP() << "no CUDA-capable device available";
+    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
     libgll::initialize();
 
     const int64_t n = (int64_t)NGLLEM * NDIM + NGLLEM + NGLLEM;
@@ -750,7 +830,7 @@ TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
     std::vector<Real> x_host(n, 0);
     {
         Problem p(true);
-        SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kA1, kT0);
+        SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
         ASSERT_EQ(A.ncols, n);
         BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
         gmres_preconditioned(A, M, View<const Real,1>(b.data(), n),
@@ -792,8 +872,6 @@ TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
     d.alpha_T     = View<const Real,2>(d_alpha.data_handle(), 1, NGLL3PAD);
     d.kappa_solid = View<const Real,2>(d_kappa_s.data_handle(), 1, NGLL3PAD);
     d.solid_start = 0; d.solid_count = 1; d.solid_offset = 0;
-    d.kappa_fluid = View<const Real,2>(d_kappa_f.data_handle(), 1, NGLL3PAD);
-    d.rho_fluid   = View<const Real,2>(d_rho_f.data_handle(), 1, NGLL3PAD);
     d.fluid_start = 0; d.fluid_count = 1; d.fluid_offset = 0;
     d.conn_el = d.conn_ac = d.conn_theta = d_conn;
 
@@ -807,7 +885,7 @@ TEST(TASIOperatorGpu, PreconditionedGmresMatchesHost)
     detail::deep_copy(d_dtt, View<const Real,1>(p.Att.d.data(), NGLLEM));
     DiagOpGpu Auu(d_duu, nu), Axx(d_dxx, NGLLEM), Att(d_dtt, NGLLEM);
 
-    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kA1, kT0);
+    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kB0, kT0);
     ASSERT_EQ(A.ncols, n);
     BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
 

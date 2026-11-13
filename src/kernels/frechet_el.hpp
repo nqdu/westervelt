@@ -89,7 +89,6 @@ void compute_att_kl_iso_el(
  *        Accumulated over time steps; see frechet_el.cpp for the full parameter list.
  */
 void compute_att_kl_aniso_el(
-    int count, int startid, int offset,
     Real dt, int NSLS,
     View<const Real,3> b_eps,
     View<const Real,3> a_eps,
@@ -102,11 +101,10 @@ void compute_att_kl_aniso_el(
     View<const Real,3> Dfac_m,
     View<const Real,3> Dfac_k_dqi,
     View<const Real,3> Dfac_m_dqi,
-    View<const Real,3> M_tr,
-    View<const Real,4> M_mu,
+    View<const Real,4> M_st,
     View<Real,3> cij_kl,
     View<Real,2> Qk_kl,
-    View<Real,2> Qm_kl);
+    View<Real,2> Qm_kl,bool gpu_mode = false);
 
 /**
  * @brief boundary sensitivity across a solid-solid interface.

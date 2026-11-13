@@ -83,6 +83,29 @@ void compute_att_kl_iso_el_gpu(
 ;
 #endif
 
+void compute_att_kl_aniso_el_gpu(
+    Real dt, int NSLS,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,3> xcij,
+    View<const Real,2> scale_kappa,
+    View<const Real,2> scale_mu,
+    View<const Real,2> scale_kappa_dqi,
+    View<const Real,2> scale_mu_dqi,
+    View<const Real,3> Dfac_k,
+    View<const Real,3> Dfac_m,
+    View<const Real,3> Dfac_k_dqi,
+    View<const Real,3> Dfac_m_dqi,
+    View<const Real,4> M_st,
+    View<Real,3> cij_kl,
+    View<Real,2> Qk_kl,
+    View<Real,2> Qm_kl)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
 /**
  * @brief Load one Voigt-ordered strain tensor from element-local storage.
  * @param eps Strain-like field with shape (nelmnts, 6, NGLLEM).
@@ -110,7 +133,8 @@ static inline void load_eps_voigt(View<const Real,3>& eps, int ispec, int q,
 
 
 /**
- * @brief Accumulate the density Frechet kernel on elastic elements.
+ * @brief Accumulate the density Frechet kernel on elastic elements, -dt rho u . a,
+ *        CPML.pdf (6.34), with respect to ln(rho) like the kappa and mu kernels.
  * @param dt Time-step factor used in temporal accumulation.
  * @param b_displ Backward/adjoint displacement field at global nodes, shape (nnode, NDIM).
  * @param a_accel Forward acceleration field at global nodes, shape (nnode, NDIM).
@@ -145,9 +169,9 @@ void compute_rho_kl_el(
 
         Real s = 0;
         for (int d = 0; d < NDIM; ++d) {
-            s += b_displ(inode, d) * a_accel(inode, d) * x * dt;
+            s += b_displ(inode, d) * a_accel(inode, d);
         }
-        rho_kl(ispec, q) += s * x;
+        rho_kl(ispec, q) += -dt * x * s;
     }
 }
 
@@ -278,28 +302,32 @@ void compute_noatt_kl_aniso_el(
         load_eps_voigt(b_eps, ispec, q, b_exx, b_eyy, b_ezz, b_eyz, b_exz, b_exy);
         load_eps_voigt(a_eps, ispec, q, a_exx, a_eyy, a_ezz, a_eyz, a_exz, a_exy);
 
-        // 21 stored entries correspond to upper-triangular C_ij in 6x6 Voigt form.
+        // 21 stored entries are the upper-triangular C_ij in 6x6 Voigt form. Each is the
+        // derivative of e_b^T C e_a, so an off-diagonal C_ij appears in both products, and
+        // the shears are engineering, as the Voigt product expects.
+        const Real a_gyz = Real(2.0) * a_eyz, a_gxz = Real(2.0) * a_exz, a_gxy = Real(2.0) * a_exy;
+        const Real b_gyz = Real(2.0) * b_eyz, b_gxz = Real(2.0) * b_exz, b_gxy = Real(2.0) * b_exy;
         cij_kl(ispec, 0,  q) += -dt * a_exx * b_exx;
-        cij_kl(ispec, 1,  q) += -dt * a_exx * b_eyy;
-        cij_kl(ispec, 2,  q) += -dt * a_exx * b_ezz;
-        cij_kl(ispec, 3,  q) += -dt * a_exx * b_eyz;
-        cij_kl(ispec, 4,  q) += -dt * a_exx * b_exz;
-        cij_kl(ispec, 5,  q) += -dt * a_exx * b_exy;
+        cij_kl(ispec, 1,  q) += -dt * (a_eyy * b_exx + a_exx * b_eyy);
+        cij_kl(ispec, 2,  q) += -dt * (a_ezz * b_exx + a_exx * b_ezz);
+        cij_kl(ispec, 3,  q) += -dt * (a_gyz * b_exx + a_exx * b_gyz);
+        cij_kl(ispec, 4,  q) += -dt * (a_gxz * b_exx + a_exx * b_gxz);
+        cij_kl(ispec, 5,  q) += -dt * (a_gxy * b_exx + a_exx * b_gxy);
         cij_kl(ispec, 6,  q) += -dt * a_eyy * b_eyy;
-        cij_kl(ispec, 7,  q) += -dt * a_eyy * b_ezz;
-        cij_kl(ispec, 8,  q) += -dt * a_eyy * b_eyz;
-        cij_kl(ispec, 9,  q) += -dt * a_eyy * b_exz;
-        cij_kl(ispec, 10, q) += -dt * a_eyy * b_exy;
+        cij_kl(ispec, 7,  q) += -dt * (a_ezz * b_eyy + a_eyy * b_ezz);
+        cij_kl(ispec, 8,  q) += -dt * (a_gyz * b_eyy + a_eyy * b_gyz);
+        cij_kl(ispec, 9,  q) += -dt * (a_gxz * b_eyy + a_eyy * b_gxz);
+        cij_kl(ispec, 10, q) += -dt * (a_gxy * b_eyy + a_eyy * b_gxy);
         cij_kl(ispec, 11, q) += -dt * a_ezz * b_ezz;
-        cij_kl(ispec, 12, q) += -dt * a_ezz * b_eyz;
-        cij_kl(ispec, 13, q) += -dt * a_ezz * b_exz;
-        cij_kl(ispec, 14, q) += -dt * a_ezz * b_exy;
-        cij_kl(ispec, 15, q) += -dt * a_eyz * b_eyz;
-        cij_kl(ispec, 16, q) += -dt * a_eyz * b_exz;
-        cij_kl(ispec, 17, q) += -dt * a_eyz * b_exy;
-        cij_kl(ispec, 18, q) += -dt * a_exz * b_exz;
-        cij_kl(ispec, 19, q) += -dt * a_exz * b_exy;
-        cij_kl(ispec, 20, q) += -dt * a_exy * b_exy;
+        cij_kl(ispec, 12, q) += -dt * (a_gyz * b_ezz + a_ezz * b_gyz);
+        cij_kl(ispec, 13, q) += -dt * (a_gxz * b_ezz + a_ezz * b_gxz);
+        cij_kl(ispec, 14, q) += -dt * (a_gxy * b_ezz + a_ezz * b_gxy);
+        cij_kl(ispec, 15, q) += -dt * a_gyz * b_gyz;
+        cij_kl(ispec, 16, q) += -dt * (a_gxz * b_gyz + a_gyz * b_gxz);
+        cij_kl(ispec, 17, q) += -dt * (a_gxy * b_gyz + a_gyz * b_gxy);
+        cij_kl(ispec, 18, q) += -dt * a_gxz * b_gxz;
+        cij_kl(ispec, 19, q) += -dt * (a_gxy * b_gxz + a_gxz * b_gxy);
+        cij_kl(ispec, 20, q) += -dt * a_gxy * b_gxy;
     }
 }
 
@@ -319,7 +347,8 @@ void compute_noatt_kl_aniso_el(
  * @param Dfac_m SLS mu factors, shape (nelmnts, NSLS, NGLLEM).
  * @param Dfac_k_dqi SLS dQ^{-1} kappa factors, shape (nelmnts, NSLS, NGLLEM).
  * @param Dfac_m_dqi SLS dQ^{-1} mu factors, shape (nelmnts, NSLS, NGLLEM).
- * @param M_st Memory variables in Voigt order, shape (nelmnts, NSLS, 6, NGLLEM).
+ * @param M_st PHYSICAL memory variables in Voigt order, shape (nelmnts, NSLS, 6, NGLLEM).
+ *             Under Newmark att_eps stores the shifted b, not this; see ViscoElastic.
  * @param kappa_kl In/out bulk-modulus kernel accumulator, shape (nelmnts, NGLLEM).
  * @param mu_kl In/out shear-modulus kernel accumulator, shape (nelmnts, NGLLEM).
  * @param Qk_kl In/out attenuation kernel for kappa quality factor, shape (nelmnts, NGLLEM).
@@ -442,34 +471,43 @@ void compute_att_kl_iso_el(
 }
 
 /**
- * @brief Placeholder for anisotropic attenuation Frechet kernels.
+ * @brief Accumulate anisotropic attenuation-aware Frechet kernels, CPML.pdf (6.22), (6.34).
  *
- * Not implemented on host or device (matches the original code); kept as a
- * no-op so callers link. No GPU dispatch is needed while the body is empty.
- * @param count Number of items requested by caller (currently unused).
- * @param startid Starting element id offset (currently unused).
- * @param offset Additional indexing offset (currently unused).
- * @param dt Time-step factor (currently unused).
- * @param NSLS Number of standard linear solid mechanisms (currently unused).
- * @param b_eps Backward/adjoint strain in Voigt order (currently unused).
- * @param a_eps Forward strain in Voigt order (currently unused).
- * @param xcij Anisotropic stiffness coefficients (currently unused).
- * @param scale_kappa Kappa scaling factor (currently unused).
- * @param scale_mu Mu scaling factor (currently unused).
- * @param scale_kappa_dqi dQ^{-1} scaling for kappa (currently unused).
- * @param scale_mu_dqi dQ^{-1} scaling for mu (currently unused).
- * @param Dfac_k SLS kappa factors (currently unused).
- * @param Dfac_m SLS mu factors (currently unused).
- * @param Dfac_k_dqi SLS dQ^{-1} kappa factors (currently unused).
- * @param Dfac_m_dqi SLS dQ^{-1} mu factors (currently unused).
- * @param M_tr Memory-variable trace contributions (currently unused).
- * @param M_mu Memory-variable deviatoric contributions (currently unused).
- * @param cij_kl In/out anisotropic kernel accumulator (currently unused).
- * @param Qk_kl In/out attenuation kernel for bulk quality factor (currently unused).
- * @param Qm_kl In/out attenuation kernel for shear quality factor (currently unused).
+ * The kernels pair the perturbed stress of the adjoint strain with the backward strain,
+ * -dt * (dc * a_eps) : b_eps, where the stress law is the one
+ * ViscoElastic::compute_stress_aniso() applies. Writing
+ *     Tk  = scale_kappa tr(e) + sum_p Dfac_k tr(M^p)
+ *     D_I = scale_mu (e_I - tr(e)/3) + sum_p Dfac_m (M^p_I - tr(M^p)/3),  I = xx,yy,zz
+ *     G_I = scale_mu g_I + sum_p Dfac_m 2 M^p_I,                          I = yz,xz,xy
+ * with g the engineering shear, that stress is linear in the 21 c_ij, also through
+ * Ebar, mubar and Kbar, so each kernel entry is its derivative with respect to one c_ij,
+ * attenuation held fixed. With scale = 1 and Dfac = 0 they reduce to the elastic
+ * d/dc_ij (e_b^T C e_a), both off-diagonal products and engineering shears included.
+ *
+ * Qk_kl and Qm_kl take the derivative with respect to Q^-1 at fixed reference modulus,
+ * the anelastic part of (6.50), so they use the dqi factors from set_sls_model_dqi() and
+ * act on Kbar and on mubar, c44, c55, c66, the only moduli attenuation touches.
+ *
+ * @param dt Time-step factor used in temporal accumulation.
+ * @param NSLS Number of standard linear solid mechanisms.
+ * @param b_eps Backward/adjoint strain in Voigt order, tensor shears, shape (nelmnts, 6, N).
+ * @param a_eps Forward strain in Voigt order, tensor shears, shape (nelmnts, 6, N).
+ * @param xcij Voigt moduli, upper triangular, shape (nelmnts, 21, N).
+ * @param scale_kappa Kappa scaling factor, shape (nelmnts, N).
+ * @param scale_mu Mu scaling factor, shape (nelmnts, N).
+ * @param scale_kappa_dqi dQ^{-1} scaling for kappa, shape (nelmnts, N).
+ * @param scale_mu_dqi dQ^{-1} scaling for mu, shape (nelmnts, N).
+ * @param Dfac_k SLS kappa factors, shape (nelmnts, NSLS, N).
+ * @param Dfac_m SLS mu factors, shape (nelmnts, NSLS, N).
+ * @param Dfac_k_dqi SLS dQ^{-1} kappa factors, shape (nelmnts, NSLS, N).
+ * @param Dfac_m_dqi SLS dQ^{-1} mu factors, shape (nelmnts, NSLS, N).
+ * @param M_st PHYSICAL memory variables of a_eps in Voigt order, shape (nelmnts, NSLS, 6, N).
+ *             Under Newmark att_eps stores the shifted b, not this; see ViscoElastic.
+ * @param cij_kl In/out stiffness kernel accumulator, shape (nelmnts, 21, N).
+ * @param Qk_kl In/out attenuation kernel for bulk quality factor, shape (nelmnts, N).
+ * @param Qm_kl In/out attenuation kernel for shear quality factor, shape (nelmnts, N).
  */
 void compute_att_kl_aniso_el(
-    int count, int startid, int offset,
     Real dt, int NSLS,
     View<const Real,3> b_eps,
     View<const Real,3> a_eps,
@@ -482,34 +520,118 @@ void compute_att_kl_aniso_el(
     View<const Real,3> Dfac_m,
     View<const Real,3> Dfac_k_dqi,
     View<const Real,3> Dfac_m_dqi,
-    View<const Real,3> M_tr,
-    View<const Real,4> M_mu,
+    View<const Real,4> M_st,
     View<Real,3> cij_kl,
     View<Real,2> Qk_kl,
-    View<Real,2> Qm_kl)
+    View<Real,2> Qm_kl,bool gpu_mode)
 {
-    (void)count;
-    (void)startid;
-    (void)offset;
-    (void)dt;
-    (void)NSLS;
-    (void)b_eps;
-    (void)a_eps;
-    (void)xcij;
-    (void)scale_kappa;
-    (void)scale_mu;
-    (void)scale_kappa_dqi;
-    (void)scale_mu_dqi;
-    (void)Dfac_k;
-    (void)Dfac_m;
-    (void)Dfac_k_dqi;
-    (void)Dfac_m_dqi;
-    (void)M_tr;
-    (void)M_mu;
-    (void)cij_kl;
-    (void)Qk_kl;
-    (void)Qm_kl;
-    // TODO: aniso attenuation Frechet kernel is not implemented in original code either.
+    using constants::NGLLEM;
+    const int nelmnts = static_cast<int>(Qk_kl.extent(0));
+    const int ntotal = nelmnts * NGLLEM;
+    if (ntotal <= 0) return;
+
+    if(gpu_mode) {
+        compute_att_kl_aniso_el_gpu(dt, NSLS, b_eps, a_eps, xcij,
+            scale_kappa, scale_mu, scale_kappa_dqi, scale_mu_dqi,
+            Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi, M_st,
+            cij_kl, Qk_kl, Qm_kl);
+        return;
+    }
+
+    for(int idx = 0; idx < ntotal; ++idx) {
+        const int ispec = idx / NGLLEM;
+        const int q = idx - ispec * NGLLEM;
+
+        Real b_exx, b_eyy, b_ezz, b_eyz, b_exz, b_exy;
+        Real a_exx, a_eyy, a_ezz, a_eyz, a_exz, a_exy;
+        load_eps_voigt(b_eps, ispec, q, b_exx, b_eyy, b_ezz, b_eyz, b_exz, b_exy);
+        load_eps_voigt(a_eps, ispec, q, a_exx, a_eyy, a_ezz, a_eyz, a_exz, a_exy);
+
+        constexpr Real two = Real(2.0);
+        constexpr Real third = Real(1.0 / 3.0);
+        constexpr Real four_ninths = Real(4.0 / 9.0);
+
+        const Real a_tr = a_exx + a_eyy + a_ezz;
+        const Real b_tr = b_exx + b_eyy + b_ezz;
+
+        // engineering shears, as the Voigt product expects
+        const Real a_gyz = two * a_eyz, a_gxz = two * a_exz, a_gxy = two * a_exy;
+        const Real b_gyz = two * b_eyz, b_gxz = two * b_exz, b_gxy = two * b_exy;
+
+        // attenuated strain measures, and the same with the Q^-1 derivative factors
+        Real Tk = scale_kappa(ispec, q) * a_tr;
+        Real Tk_dqi = scale_kappa_dqi(ispec, q) * a_tr;
+        const Real sm = scale_mu(ispec, q);
+        const Real sm_dqi = scale_mu_dqi(ispec, q);
+        Real Dxx = sm * (a_exx - third * a_tr);
+        Real Dyy = sm * (a_eyy - third * a_tr);
+        Real Dzz = sm * (a_ezz - third * a_tr);
+        Real Gyz = sm * a_gyz, Gxz = sm * a_gxz, Gxy = sm * a_gxy;
+        Real Dxx_dqi = sm_dqi * (a_exx - third * a_tr);
+        Real Dyy_dqi = sm_dqi * (a_eyy - third * a_tr);
+        Real Dzz_dqi = sm_dqi * (a_ezz - third * a_tr);
+        Real Gyz_dqi = sm_dqi * a_gyz, Gxz_dqi = sm_dqi * a_gxz, Gxy_dqi = sm_dqi * a_gxy;
+
+        for (int p = 0; p < NSLS; ++p) {
+            const Real mxx = M_st(ispec, p, 0, q), myy = M_st(ispec, p, 1, q), mzz = M_st(ispec, p, 2, q);
+            const Real myz = M_st(ispec, p, 3, q), mxz = M_st(ispec, p, 4, q), mxy = M_st(ispec, p, 5, q);
+            const Real m_tr = mxx + myy + mzz;
+            const Real dk = Dfac_k(ispec, p, q), dm = Dfac_m(ispec, p, q);
+            const Real dk_dqi = Dfac_k_dqi(ispec, p, q), dm_dqi = Dfac_m_dqi(ispec, p, q);
+
+            Tk += dk * m_tr;
+            Tk_dqi += dk_dqi * m_tr;
+            Dxx += dm * (mxx - third * m_tr);
+            Dyy += dm * (myy - third * m_tr);
+            Dzz += dm * (mzz - third * m_tr);
+            Gyz += dm * two * myz;
+            Gxz += dm * two * mxz;
+            Gxy += dm * two * mxy;
+            Dxx_dqi += dm_dqi * (mxx - third * m_tr);
+            Dyy_dqi += dm_dqi * (myy - third * m_tr);
+            Dzz_dqi += dm_dqi * (mzz - third * m_tr);
+            Gyz_dqi += dm_dqi * two * myz;
+            Gxz_dqi += dm_dqi * two * mxz;
+            Gxy_dqi += dm_dqi * two * mxy;
+        }
+
+        // shared by the three c_II (through Ebar and Kbar) and c44, c55, c66 (through mubar and Kbar)
+        const Real ebar_term = third * (Tk - a_tr) * b_tr;
+        const Real mubar_term = third * two * (a_tr * b_tr - (a_exx * b_exx + a_eyy * b_eyy + a_ezz * b_ezz)
+                                + Dxx * b_exx + Dyy * b_eyy + Dzz * b_ezz)
+                                - four_ninths * Tk * b_tr;
+
+        cij_kl(ispec, 0,  q) += -dt * (a_exx * b_exx + ebar_term);
+        cij_kl(ispec, 1,  q) += -dt * (a_eyy * b_exx + a_exx * b_eyy);
+        cij_kl(ispec, 2,  q) += -dt * (a_ezz * b_exx + a_exx * b_ezz);
+        cij_kl(ispec, 3,  q) += -dt * (a_gyz * b_exx + a_exx * b_gyz);
+        cij_kl(ispec, 4,  q) += -dt * (a_gxz * b_exx + a_exx * b_gxz);
+        cij_kl(ispec, 5,  q) += -dt * (a_gxy * b_exx + a_exx * b_gxy);
+        cij_kl(ispec, 6,  q) += -dt * (a_eyy * b_eyy + ebar_term);
+        cij_kl(ispec, 7,  q) += -dt * (a_ezz * b_eyy + a_eyy * b_ezz);
+        cij_kl(ispec, 8,  q) += -dt * (a_gyz * b_eyy + a_eyy * b_gyz);
+        cij_kl(ispec, 9,  q) += -dt * (a_gxz * b_eyy + a_eyy * b_gxz);
+        cij_kl(ispec, 10, q) += -dt * (a_gxy * b_eyy + a_eyy * b_gxy);
+        cij_kl(ispec, 11, q) += -dt * (a_ezz * b_ezz + ebar_term);
+        cij_kl(ispec, 12, q) += -dt * (a_gyz * b_ezz + a_ezz * b_gyz);
+        cij_kl(ispec, 13, q) += -dt * (a_gxz * b_ezz + a_ezz * b_gxz);
+        cij_kl(ispec, 14, q) += -dt * (a_gxy * b_ezz + a_ezz * b_gxy);
+        cij_kl(ispec, 15, q) += -dt * (Gyz * b_gyz + mubar_term);
+        cij_kl(ispec, 16, q) += -dt * (a_gxz * b_gyz + a_gyz * b_gxz);
+        cij_kl(ispec, 17, q) += -dt * (a_gxy * b_gyz + a_gyz * b_gxy);
+        cij_kl(ispec, 18, q) += -dt * (Gxz * b_gxz + mubar_term);
+        cij_kl(ispec, 19, q) += -dt * (a_gxy * b_gxz + a_gxz * b_gxy);
+        cij_kl(ispec, 20, q) += -dt * (Gxy * b_gxy + mubar_term);
+
+        const Real c44 = xcij(ispec, 15, q), c55 = xcij(ispec, 18, q), c66 = xcij(ispec, 20, q);
+        const Real mubar = third * (c44 + c55 + c66);
+        const Real Kbar = third * (xcij(ispec, 0, q) + xcij(ispec, 6, q) + xcij(ispec, 11, q))
+                        - Real(4.0 / 3.0) * mubar;
+
+        Qk_kl(ispec, q) += -dt * Kbar * Tk_dqi * b_tr;
+        Qm_kl(ispec, q) += -dt * (two * mubar * (Dxx_dqi * b_exx + Dyy_dqi * b_eyy + Dzz_dqi * b_ezz)
+                                + c44 * Gyz_dqi * b_gyz + c55 * Gxz_dqi * b_gxz + c66 * Gxy_dqi * b_gxy);
+    }
 }
 
 /**

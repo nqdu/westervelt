@@ -29,8 +29,20 @@ Conventions, all taken from the solver rather than assumed:
   them. Get this wrong and the run is silently off by nine orders of magnitude.
 
 Files go to ``BC_FIELD/<surface>_<physics>.bin.rank.%05d`` (``IO::BCFIELD_DIR``),
-``nstep`` records back to back, ``float32``. ``BCManager::initialize`` checks the
-byte count exactly, so this script asserts the same number before it exits.
+``nstep * nstages`` records back to back, ``float32``. ``BCManager::initialize``
+checks the byte count exactly, so this script asserts the same number before it
+exits.
+
+**Time scheme**, read from ``simulation.time_scheme`` (docs/mesh.md, "record
+times"). Times below are relative to the run's ``t0``:
+
+* ``Newmark``: one record per step, record ``it`` at ``it * dt``.
+* ``RK``: one record per stage, record ``it * nstages + istage`` at the end of
+  that stage, ``(it - 1) * dt + gamma[istage + 1] * dt`` with ``gamma[nstages] = 1``,
+  taken from ``simulation.RK``. The fields at ``-dt`` are zero, and the Holland
+  ramp is clamped at ``t = 0``, so the load is still at rest there. The files only
+  hold for the ``dt`` and ``gamma`` they were written with: rerun this script after
+  changing either.
 
 They are **partition dependent** -- both which rank owns a face and the order
 within a rank come from METIS -- so they must be regenerated whenever NPROC
@@ -114,10 +126,69 @@ def integrate_chi(ddchi, dt, carry=None):
     return chi, dchi, (ddchi[-1], dchi[-1], chi[-1])
 
 
+def integrate_chi_simpson(ddchi, ddchi_mid, h, carry):
+    """Integrate chi.. twice over consecutive intervals of lengths ``h``, 4th order.
+
+    The RK records sit at the uneven stage times, and the trapezoid would cap the
+    4th-order scheme at 2nd order, so each interval [a, b] uses Simpson's rule with
+    the extra midpoint sample ``ddchi_mid``:
+
+        chi.(b) = chi.(a) + h/6 (dd(a) + 4 dd(m) + dd(b))
+        chi(b)  = chi(a) + h chi.(a) + h^2/6 (dd(a) + 2 dd(m))
+
+    the second being Simpson on chi(b) - chi(a) - h chi.(a) = int_a^b (b - s) dd(s) ds.
+    ``ddchi``/``ddchi_mid`` are (nint, ...) at the right ends and midpoints, ``h`` is
+    (nint,), and ``carry`` is the ``(ddchi, dchi, chi)`` triple at the left end of
+    the first interval. Returns ``(chi, dchi, carry_for_the_next_chunk)``.
+    """
+    dd_a, dchi_a, chi_a = carry
+    chi = np.empty_like(ddchi)
+    dchi = np.empty_like(ddchi)
+    for k in range(ddchi.shape[0]):
+        hk = h[k]
+        chi_a = chi_a + hk * dchi_a + hk * hk / 6.0 * (dd_a + 2.0 * ddchi_mid[k])
+        dchi_a = dchi_a + hk / 6.0 * (dd_a + 4.0 * ddchi_mid[k] + ddchi[k])
+        dd_a = ddchi[k]
+        chi[k], dchi[k] = chi_a, dchi_a
+    return chi, dchi, (dd_a, dchi_a, chi_a)
+
+
+def read_time_scheme():
+    """``(nstages, gamma)`` of simulation.time_scheme, gamma with gamma[nstages] = 1.
+
+    ``(1, None)`` for Newmark. Under RK the solver aborts on a boundary file unless
+    gamma[0] = 0 (``prepare_boundary_conditions``), so this checks it up front.
+    """
+    sim = ts.read_config()["simulation"]
+    scheme = sim.get("time_scheme", "Newmark")
+    if scheme == "Newmark":
+        return 1, None
+    if scheme != "RK":
+        raise SystemExit(f"time_scheme {scheme!r}: boundary files support Newmark and RK only")
+
+    rk = sim["RK"]
+    nstages = int(rk["stages"])
+    gamma = np.asarray(rk["gamma"], dtype=float)
+    if gamma.size != nstages:
+        raise SystemExit(f"simulation.RK.gamma has {gamma.size} entries, stages = {nstages}")
+    if gamma[0] != 0.0:
+        raise SystemExit("simulation.RK.gamma[0] must be 0 for boundary files")
+    return nstages, np.append(gamma, 1.0)
+
+
+def record_times(it0, it1, dt, nstages, gamma):
+    """Times of the records of steps it0 .. it1-1, in file order, relative to t0."""
+    if gamma is None:
+        return np.arange(it0, it1) * dt
+    it, ist = np.meshgrid(np.arange(it0, it1), np.arange(nstages), indexing="ij")
+    return ((it - 1) * dt + gamma[ist + 1] * dt).ravel()
+
+
 class SurfaceWriter:
     """One BC_FIELD file: allocates it, fills it chunk by chunk, checks its size."""
 
     def __init__(self, surface, physics, rank, nstep, nfaces, ncomp, nfield):
+        # nstep counts records here: nstep * nstages under RK
         self.path = os.path.join(
             BCFIELD_DIR, f"{surface}_{physics}.bin.rank.%05d" % rank)
         self.shape = (nstep, nfield, nfaces, NGLLSF, ncomp)
@@ -144,7 +215,7 @@ class SurfaceWriter:
 
 
 def build_surface(part, surface, physics, ncomp, nfield, nstep, dt, use_taper,
-                  cube_cfg=None):
+                  cube_cfg=None, nstages=1, gamma=None):
     """Evaluate and write one (rank, surface, physics) triple. Returns bytes."""
     surf = part.surface(surface, physics)
     nfaces = surf.coords.shape[0]
@@ -172,30 +243,43 @@ def build_surface(part, surface, physics, ncomp, nfield, nstep, dt, use_taper,
 
     taper = ts.load_taper(xs, ys) if use_taper else np.ones(npoint)
 
+    nrec = nstep * nstages
     writer = SurfaceWriter(surface, physics, part.rank,
-                           nstep, nfaces, ncomp, nfield)
+                           nrec, nfaces, ncomp, nfield)
 
+    # RK starts from the state at -dt, where everything is zero
     carry = None
+    t_prev = -dt
+    if gamma is not None:
+        carry = (np.zeros(npoint), np.zeros(npoint), np.zeros(npoint))
 
     for it0 in range(0, nstep, TIME_CHUNK):
         it1 = min(it0 + TIME_CHUNK, nstep)
-        t = (np.arange(it0, it1) * dt).astype(float)
+        t = record_times(it0, it1, dt, nstages, gamma)
         p_pa = pressure_pa(xs, ys, t, taper)
         p = p_pa * ts.PA_TO_CODE                     # Pa -> GPa (code stress)
 
         if physics == "ac":
             ddchi = -p
-            chi, dchi, carry = integrate_chi(ddchi, dt, carry)
+            if gamma is None:
+                chi, dchi, carry = integrate_chi(ddchi, dt, carry)
+            else:
+                # each record closes the interval from the previous one
+                h = np.diff(np.concatenate([[t_prev], t]))
+                t_mid = t - 0.5 * h
+                ddchi_mid = -pressure_pa(xs, ys, t_mid, taper) * ts.PA_TO_CODE
+                chi, dchi, carry = integrate_chi_simpson(ddchi, ddchi_mid, h, carry)
+                t_prev = t[-1]
             shape = (-1, nfaces, NGLLSF, ncomp)
-            writer.write(it0, [chi.reshape(shape),
-                               dchi.reshape(shape),
-                               ddchi.reshape(shape)])
+            writer.write(it0 * nstages, [chi.reshape(shape),
+                                         dchi.reshape(shape),
+                                         ddchi.reshape(shape)])
         else:
             # t_i = sigma_ij n_j = -p n_i, with n the stored outward normal
             trac = -p[:, :, None] * norm[None, :, :]
-            writer.write(it0, [trac.reshape(-1, nfaces, NGLLSF, ncomp)])
+            writer.write(it0 * nstages, [trac.reshape(-1, nfaces, NGLLSF, ncomp)])
 
-    return writer.close(nstep, nfaces, ncomp, nfield)
+    return writer.close(nrec, nfaces, ncomp, nfield)
 
 
 def plot_load(path, nstep, dt, use_taper):
@@ -248,14 +332,23 @@ def main():
     ap.add_argument("--plot", action="store_true",
                     help="also write load_field.png")
     ap.add_argument("--mesh", default="OUTPUT_FILES/mesh.h5")
+    ap.add_argument("--key", action="store_true",
+                    help="print what the files depend on in config.yaml and exit; "
+                         "run.sh regenerates them when it changes")
     args = ap.parse_args()
+
+    nstep, dt = ts.read_time_stepping()
+    nstages, gamma = read_time_scheme()
+    if args.key:
+        print(nstep, dt, "Newmark" if gamma is None else "RK " + ",".join(map(repr, gamma)))
+        return 0
 
     from wsem import Mesh
 
-    nstep, dt = ts.read_time_stepping()
     use_taper = not args.no_taper
     print(f"typhoon load: nstep = {nstep}, dt = {dt} s, "
-          f"T = {nstep * dt:.1f} s, taper = {use_taper}")
+          f"T = {nstep * dt:.1f} s, taper = {use_taper}, "
+          f"{'RK, ' + str(nstages) + ' records per step' if gamma is not None else 'Newmark'}")
     print(f"storm: {ts.STORM}")
 
     total = 0
@@ -272,7 +365,8 @@ def main():
                     ("dirichlet_pressure", "ac", 1, 3),
                     ("neumann_traction", "el", 3, 1)):
                 nbytes = build_surface(part, surface, physics, ncomp, nfield,
-                                       nstep, dt, use_taper, cube_cfg)
+                                       nstep, dt, use_taper, cube_cfg,
+                                       nstages, gamma)
                 if nbytes:
                     print(f"  rank {part.rank}: {surface}_{physics} "
                           f"{nbytes / 1024**2:.1f} MB")

@@ -1,0 +1,124 @@
+# ==============================================================================
+# Westervelt plane wave (EXAMPLES/westervelt): material, scaling, run control
+# ==============================================================================
+
+materials:
+  # Water-like, nonlinear, lossless: "tag_mat tag_att rho vp alpha0 beta" (alpha0 is
+  # only read by a power-law fluid). beta = 1 + B/2A = 3.5. benchmark.py setup
+  # writes the lossy (y0 = 2) and rescaled variants of this file into run_*/.
+  domain:
+    - tag: 0
+      fileorstr: "0 0 1000 1500 0 3.5"
+      type: "str"
+  pml:
+    f0: 10.
+    order: 2
+    k0: 1.0
+    k1: 0.0
+  sponge:
+    f0: 10.
+    order: 2
+
+cube2sph:
+  enabled: false
+  central_lat: 0.0
+  central_lon: 0.0
+  radius: 6371.0
+  rot_angle: 0.0
+  ellipsoidal_mesh: false
+
+# ==============================================================================
+# Unit Scaling (Nondimensionalization)
+# ==============================================================================
+scaling:
+  density: 1.
+  modulus: 1.
+  force: 1.0
+  cv: 650
+  k: 3.0
+  G: 6.67430e-11
+
+source:
+  format: "ascii"
+  filename: "source.in"
+  use_external_stf: false
+  stf_file: "stf.h5"
+  nt_chunk: 0           # source time functions (and adjoint sources) kept on the device in chunks of this many steps; 0 = the whole job
+
+receivers:
+  format: "ascii"
+  filename: "receivers.in"
+
+# ==============================================================================
+# General Simulation Control
+# ==============================================================================
+simulation:
+  dt: 0.00025
+  nstep: 14000
+  it_begin: 0                  # split run: global index of this job's first step, see docs/example.md
+  save_restart: false          # split run: write the final state to OUTPUT_FILES/RESTART for the next job
+
+  time_scheme: "Newmark"
+
+  RK:
+    stages: 6
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+    beta: [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+
+  stability_check_interval: 2000
+  print_source_time_func: false
+
+  boundary_conditions:
+    nt_dump: 500
+    disabled_bcs: []
+
+# ==============================================================================
+# Adjoint / Inversion Settings
+# ==============================================================================
+adjoint:
+  save_state:
+    type: "none"
+    points_per_period: 8
+    kernel_f0: 5.0
+    nt_dump: 10
+
+  adj_sources:
+    filename: "adj_sources.h5"
+
+# ==============================================================================
+# Output: Point Receivers (Seismograms)
+# ==============================================================================
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields:
+    displacement: false
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: true
+
+# ==============================================================================
+# Output: Full Field (Snapshots)
+# ==============================================================================
+snapshots:
+  enabled: false
+  save_type: "h5"
+  interval: 400
+  high_resolution: false
+  fields: ["displ_x", "displ_y", "displ_z", "displ_norm"]
+
+# ==============================================================================
+# Output: Green's Tensor/Functions Database
+# ==============================================================================
+green_db:
+  enabled: false
+  type: "strain"
+
+# ==============================================================================
+# Output: File system to work on
+# ==============================================================================
+node_local_io:
+  enabled: false
+  path: "/tmp"

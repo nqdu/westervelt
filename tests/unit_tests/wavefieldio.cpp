@@ -50,34 +50,34 @@ double index_dot(View<Real,1> v)
 // Collated layout: fill the one-step device buf; WavefieldIO stages it internally.
 void fill_buf_collated(WavefieldIO &wf, Real val)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
     fill_host(h_view, val);
-    detail::deep_copy(wf.buf, h_view);
+    detail::deep_copy(wf.buffer(), h_view);
 }
 
 double dot_buf_collated(WavefieldIO &wf)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
-    detail::deep_copy(h_view, wf.buf);
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
+    detail::deep_copy(h_view, wf.buffer());
     return index_dot(h_view);
 }
 
 // Decimated layout: fill/read the device buf; write() copies buf→buf_cpu internally.
 void fill_buf_decimated(WavefieldIO &wf, Real val)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
     fill_host(h_view, val);
-    detail::deep_copy(wf.buf, h_view);
+    detail::deep_copy(wf.buffer(), h_view);
 }
 
 double dot_buf_decimated(WavefieldIO &wf)
 {
-    auto h_buf = std::make_unique<Real[]>(wf.buf.size());
-    View<Real,1> h_view(h_buf.get(), wf.buf.size());
-    detail::deep_copy(h_view, wf.buf);
+    auto h_buf = std::make_unique<Real[]>(wf.buffer().size());
+    View<Real,1> h_view(h_buf.get(), wf.buffer().size());
+    detail::deep_copy(h_view, wf.buffer());
     return index_dot(h_view);
 }
 
@@ -207,6 +207,45 @@ TEST(WavefieldIO, CollatedForwardRoundTripPartialTail)
     double expected = 0.;
     for(int it = 0; it < nt; it++) expected += it * (n * (n - 1) / 2.0);
     EXPECT_NEAR(sum, expected, 1e-1);
+
+    remove_rank_file(fname);
+}
+
+// a job of a split run reads its own window of a longer collated file: rows
+// row_offset .. row_offset + nt_win - 1, in either order, with a short last block
+TEST(WavefieldIO, CollatedWindowAtRowOffset)
+{
+    constexpr int n = 8;
+    constexpr int nt_file = 40;
+    constexpr int nt_dump = 3;
+    constexpr int row_offset = 13;
+    constexpr int nt_win = 17;
+
+    std::string fname = unique_path("window");
+    remove_rank_file(fname);
+
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt_file, nt_dump, 'w', 0);
+        for(int it = 0; it < nt_file; it++) {
+            fill_buf_collated(wf, static_cast<Real>(it));
+            wf.write();
+        }
+        wf.close();
+    }
+
+    const double row_dot = n * (n - 1) / 2.0;
+    for(char order : {'F', 'B'}) {
+        WavefieldIO wf;
+        wf.open(n, fname, nt_win, nt_dump, 'r', 0, order, row_offset);
+        for(int k = 0; k < nt_win; k++) {
+            wf.read();
+            const int row = (order == 'F') ? row_offset + k : row_offset + nt_win - 1 - k;
+            EXPECT_DOUBLE_EQ(dot_buf_collated(wf), row * row_dot)
+                << "order " << order << ", read " << k;
+        }
+        wf.close();
+    }
 
     remove_rank_file(fname);
 }

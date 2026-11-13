@@ -326,7 +326,7 @@ def interface():
     from the per-rank `nfaces`. Indexing them flat happens to work at one rank
     and silently reads the wrong nodes at any other.
     """
-    base = "coupling_surfaces/acoustic_elastic/"
+    base = "coupling_surfaces/fluid_solid/"
     m = _h5("OUTPUT_FILES/mesh.h5",
             [base + k for k in ("face_ielem1", "gll_nodes1", "face_ielem2",
                                 "gll_nodes2", "jacoSFw", "nfaces")] +
@@ -441,7 +441,6 @@ def main():
         # ---- E. strong coupling moves heat out of the peak -----------------
         print(f"\nE  strong coupling (alpha = {ALPHA_STRONG:g}) drains the thermal "
               f"peak into the mechanics")
-        T0 = 300.0
         _, _, ht3, _, out3 = run_tasi(np_, ALPHA_STRONG)
         peak3 = peak_theta(out3)
         good = peak3 < 0.95 * peak0
@@ -449,14 +448,14 @@ def main():
         print(f"  {'pass' if good else 'FAIL'}  peak |theta| {peak3:.4e} vs "
               f"{peak0:.4e} uncoupled ({100 * (1 - peak3 / peak0):.1f}% lower)")
 
-        far0 = np.abs(ht0[f"{RECV_SOLID}.T"] - T0).max()
-        far3 = np.abs(ht3[f"{RECV_SOLID}.T"] - T0).max()
+        far0 = np.abs(ht0[f"{RECV_SOLID}.T"]).max()
+        far3 = np.abs(ht3[f"{RECV_SOLID}.T"]).max()
         good = far3 > 1.5 * far0
         ok &= good
         # the sign of the largest excursion, which is informative rather than
         # asserted: it is a wave, so which way it swings first depends on the
         # receiver, but a purely diffusive far field could never go negative
-        tr = ht3[f"{RECV_SOLID}.T"] - T0
+        tr = ht3[f"{RECV_SOLID}.T"]
         sgn = "cooling" if tr[np.argmax(np.abs(tr))] < 0 else "warming"
         print(f"  {'pass' if good else 'FAIL'}  {RECV_SOLID} max |theta| {far3:.4e} vs "
               f"{far0:.4e} uncoupled (x{far3 / far0:.2f}, largest excursion is "
@@ -535,8 +534,8 @@ def main():
             ax[1].plot(t, P_FROM_SEISMO * ac1[f"{RECV_WATER_UP}.BXP.semp"],
                        label=f"{RECV_WATER_UP} (z=+2)")
             ax[1].set_title(f"water pressure, "r"$\alpha$"f" = {ALPHA_WEAK:g}")
-            ax[2].plot(t, ht0[f"{RECV_SOLID}.T"] - T0, label=r"$\alpha = 0$")
-            ax[2].plot(t, ht3[f"{RECV_SOLID}.T"] - T0, label=f"$\\alpha$ = {ALPHA_STRONG:g}")
+            ax[2].plot(t, ht0[f"{RECV_SOLID}.T"], label=r"$\alpha = 0$")
+            ax[2].plot(t, ht3[f"{RECV_SOLID}.T"], label=f"$\\alpha$ = {ALPHA_STRONG:g}")
             ax[2].set_title(rf"$\theta$ at {RECV_SOLID}")
             for a in ax:
                 a.set_xlabel("time")

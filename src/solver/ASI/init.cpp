@@ -1,4 +1,5 @@
 #include "solver/ASI/ASI.hpp"
+#include "share/io/IO.hpp"
 #include "solver/utils/memory_variables.hpp"
 #include <cmath>
 
@@ -22,6 +23,8 @@ void ASISolver::build(
     // build solid solver
     elsol = std::make_unique<ElasticSolver>();
     elsol->build(mesh_, mat_db_, param_in);
+    param_ = &param_in;
+    dt_ = elsol->dt_;
 }
 
 ASISolver::ASISolver(
@@ -79,7 +82,7 @@ void ASISolver::check_simu_parameters()
     // get scale factors
     const auto SCALE_MODULUS = mat_db_->SCALE_MODULUS;
     const auto SCALE_RHO = mat_db_->SCALE_RHO;
-    const auto &param = acsol-> param;
+    const SolverConfig &param = *param_;
 
 
     int myrank = mpi::rank();
@@ -90,12 +93,12 @@ void ASISolver::check_simu_parameters()
 
         // print dt/nt/t0 in physical unit
         double scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
-        printf("Time step dt = %g\n",param.dt * scale_t);
+        printf("Time step dt = %g\n",dt_ * scale_t);
         printf("No. of time steps nt = %d\n",param.nt);
-        printf("Start time t0 = %g\n",param.t0 * scale_t);
+        printf("Start time t0 = %g\n",t0_ * scale_t);
 
         // compute CFL
-        double cflcoef = vmax * param.dt / dmin;
+        double cflcoef = vmax * dt_ / dmin;
         printf("CFL  = %g\n", cflcoef);
 
         // compute the minimum period resolved
@@ -116,6 +119,9 @@ void ASISolver::check_simu_parameters()
 void ASISolver::initialize()
 {
     // initialize acoustic and elastic solvers
+    // the sub-solvers read their own copy
+    acsol->SIMU_TYPE = SIMU_TYPE;
+    elsol->SIMU_TYPE = SIMU_TYPE;
     acsol->initialize();
     elsol->initialize();
 
@@ -123,13 +129,15 @@ void ASISolver::initialize()
     using namespace constants;
 
     // get coupling surfaces and find nfaces_pml  
-    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
+    auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
     nfaces_pml = 0;
     std::vector<int> face2pml_vec(coupl.nfaces,-1);  
     auto h_face2pml = View(face2pml_vec.data(), coupl.nfaces);
+    // is_abs also marks a sponge layer, which has no PML profile (pml_beta) and
+    // needs no coupling memory: the sponge taper alone damps both sides
     for(int iface = 0; iface < coupl.nfaces; iface ++){
         int ielem1 = coupl.face_ielem1(iface);
-        if(mesh_->is_abs[ielem1]){
+        if(mesh_->ENABLE_PML && mesh_->is_abs[ielem1]){
             h_face2pml(iface) = nfaces_pml;
             nfaces_pml += 1;
         }
@@ -137,17 +145,17 @@ void ASISolver::initialize()
 
     // allocate the coupling memory variables xi (acoustic side) and zeta (elastic
     // side). Newmark owns them outright and needs the previous-step sources
-    // pml_ddchi/pml_displ; RK instead maps them onto its own state vector
+    // pml_prev_ac/pml_prev_el; RK instead maps them onto its own state vector
     // y = [pml_coupl_xi, pml_coupl_zeta] and only needs the rhs slices.
-    if(acsol->param.TIME_SCHEME == TimeSchemeOption::NEWMARK) {
+    if(param_->TIME_SCHEME == TimeSchemeOption::NEWMARK) {
         pml_coupl_xi = pool_.addDevice<Real>("pml_couple_xi", nfaces_pml, NDIM, NDIM, NGLLSF);
-        pml_ddchi = pool_.addDevice<Real>("pml_ddchi", nfaces_pml, NGLLSF);
-        detail::fill(pml_ddchi, 0.0);
+        pml_prev_ac = pool_.addDevice<Real>("pml_prev_ac", nfaces_pml, NGLLSF);
+        detail::fill(pml_prev_ac, 0.0);
         detail::fill(pml_coupl_xi, 0.0);
 
         pml_coupl_zeta = pool_.addDevice<Real>("pml_coupl_zeta", nfaces_pml, NDIM, NGLLSF);
-        pml_displ = pool_.addDevice<Real>("pml_displ", nfaces_pml, NDIM, NGLLSF);
-        detail::fill(pml_displ, 0.0);
+        pml_prev_el = pool_.addDevice<Real>("pml_prev_el", nfaces_pml, NDIM, NGLLSF);
+        detail::fill(pml_prev_el, 0.0);
         detail::fill(pml_coupl_zeta, 0.0);
     }
     else {
@@ -177,6 +185,8 @@ void ASISolver::initialize()
     // setup PML variables for ASI
     this ->setup_coupling_pml();
 
+    // record for the interface state, once the arrays above exist
+    this -> open_checkpoint_();
 }
 
 void ASISolver::setup_coupling_pml()
@@ -184,7 +194,7 @@ void ASISolver::setup_coupling_pml()
     using namespace constants;
     std::vector<Real> pml_bak_vec;
     View<Real,4> pml_bak;
-    auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     bool is_rk = param.TIME_SCHEME == TimeSchemeOption::RK;
     if(!is_rk) {
         pml_bak_vec.resize(nfaces_pml * 3 * NDIM * NGLLSF, (Real)0.0);
@@ -202,21 +212,21 @@ void ASISolver::setup_coupling_pml()
     // elastic-side term (el2ac, tracking the solid displacement u) must use
     // face_ielem2/gll_nodes2. With per-material vpmax the two sides' pml_beta
     // differ, so this side choice matters.
-    auto &coupl = mesh_->coupling_surfaces.at("acoustic_elastic");
+    auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
     auto build_side = [&](View<const int,1> face_ielem, View<const int,2> gll_nodes,
                           const char *name) {
         std::fill(pml_bak_vec.begin(), pml_bak_vec.end(), (Real)0.0);
         int n = 0;
         for(int iface = 0; iface < coupl.nfaces; iface ++) {
             // gate on side-1 so n stays aligned with face2pml/nfaces_pml
-            if(!mesh_->is_abs[coupl.face_ielem1(iface)]) continue;
+            if(!(mesh_->ENABLE_PML && mesh_->is_abs[coupl.face_ielem1(iface)])) continue;
             int ielem = face_ielem(iface);
             int iel_abs = mesh_->g2abs_map[ielem];
             if(iel_abs < 0) { n += 1; continue; } // side element not in PML: leave zeros
 
             Real temp[3][NDIM][NGLLEM];
             if(!is_rk) {
-                get_pml_conv_coefs(iel_abs, *mat_db_, param.dt, &temp[0][0][0]);
+                get_pml_conv_coefs(iel_abs, *mat_db_, dt_, &temp[0][0][0]);
                 for(int igll2 = 0; igll2 < NGLLSF; igll2 ++) {
                     int igll3 = gll_nodes(iface,igll2);
                     for(int idim = 0; idim < NDIM; idim ++) {

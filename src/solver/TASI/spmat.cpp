@@ -14,9 +14,10 @@ namespace WaveSem3D
 {
 
 SpMatOpTASI::SpMatOpTASI(SpMatOpBase *Auu, SpMatOpBase *Axx, SpMatOpBase *Att,
-                         TASICouplingData data, Real a0, Real a1, Real T0)
+                         TASICouplingData data, Real a0, Real b0, Real T0,
+                         bool transpose)
     : Auu_(Auu), Axx_(Axx), Att_(Att), data_(std::move(data)),
-      a0_(a0), a1_(a1), T0_(T0)
+      a0_(a0), b0_(b0), T0_(T0), transpose_(transpose)
 {
     if(Auu_ == nullptr || Att_ == nullptr) {
         throw std::runtime_error(
@@ -29,9 +30,9 @@ SpMatOpTASI::SpMatOpTASI(SpMatOpBase *Auu, SpMatOpBase *Axx, SpMatOpBase *Att,
     nrows = nu_ + nx_ + nt_;
     ncols = nrows;
 
-    // heat.pdf (29) is non-symmetric whatever the blocks are: Q_uchi enters the
-    // solid row with +a0 and the fluid row with -1, and the thermal row carries
-    // a1 and T_0 factors its transpose partner does not.
+    // heat.pdf (47) is non-symmetric whatever the blocks are: Q enters the solid
+    // row with +a0 and the fluid row with -1, and the thermal row carries b0 and
+    // T_0 factors its transpose partner does not. So is its transpose.
     is_symmetric_ = false;
 
     // the preconditioner's blocks, with constrained dofs eliminated symmetrically
@@ -46,11 +47,11 @@ SpMatOpTASI::SpMatOpTASI(SpMatOpBase *Auu, SpMatOpBase *Axx, SpMatOpBase *Att,
         throw std::runtime_error("SpMatOpTASI error: mesh is null.");
     }
 
-    // Gamma_I is the mesh's acoustic-elastic coupling surface and nothing else.
+    // Gamma_I is the mesh's fluid_solid coupling surface and nothing else.
     // Resolve it once here rather than holding a copy that could drift; absent
     // means a mesh with no fluid-solid interface, which is a solid-only run
     // rather than an error.
-    const auto it = data_.mesh->coupling_surfaces.find(TASICouplingData::COUPLING_SURFACE);
+    const auto it = data_.mesh->coupling_surfaces.find(TASICouplingData::coupling_surface());
     if(it != data_.mesh->coupling_surfaces.end()) {
         faces_ = &it->second;
     }
@@ -58,7 +59,7 @@ SpMatOpTASI::SpMatOpTASI(SpMatOpBase *Auu, SpMatOpBase *Axx, SpMatOpBase *Att,
     if(has_interface_() && Axx_ == nullptr) {
         throw std::runtime_error(
             std::string("SpMatOpTASI error: the mesh carries an '") +
-            TASICouplingData::COUPLING_SURFACE + "' surface but no fluid block was "
+            TASICouplingData::coupling_surface() + "' surface but no fluid block was "
             "given; Q_uchi couples the solid to the acoustic potential.");
     }
 
@@ -90,16 +91,6 @@ SpMatOpTASI::SpMatOpTASI(SpMatOpBase *Auu, SpMatOpBase *Axx, SpMatOpBase *Att,
             throw std::runtime_error(
                 "SpMatOpTASI error: alpha_T and a solid region are given but kappa_solid "
                 "is empty; C_utheta needs gamma = 3*kappa*alpha.");
-        }
-        if(has_fluid_() && (data_.kappa_fluid.extent(0) == 0 || data_.rho_fluid.extent(0) == 0)) {
-            throw std::runtime_error(
-                "SpMatOpTASI error: alpha_T and a fluid region are given but kappa_fluid "
-                "or rho_fluid is empty; C_thetachi needs both.");
-        }
-        if(has_interface_() && data_.kappa_fluid.extent(0) == 0) {
-            throw std::runtime_error(
-                "SpMatOpTASI error: alpha_T and a fluid-solid interface are given but "
-                "kappa_fluid is empty; Q_theta_u needs gamma_f = 3*kappa_f*alpha.");
         }
     }
 
@@ -196,16 +187,42 @@ void SpMatOpConstrainedBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
                         View<Real,2>(y.data_handle(), ndof, ncomp_));
 }
 
+void SpMatOpTASI::set_block_scale(Real su, Real sx, Real st)
+{
+    s_[0] = su; s_[1] = sx; s_[2] = st;
+    scaled_ = !(su == Real(1) && sx == Real(1) && st == Real(1));
+    if(scaled_ && xs_.extent(0) == 0) xs_ = pool_.addDevice<Real>("SpMatOpTASI/xs", ncols);
+}
+
 void SpMatOpTASI::Adotx(View<const Real,1> x, View<Real,1> y) const
 {
-    using constants::NDIM;
-
     if(x.extent(0) != static_cast<std::size_t>(ncols) ||
        y.extent(0) != static_cast<std::size_t>(nrows)) {
         throw std::runtime_error(
             "SpMatOpTASI::Adotx error: vector length does not match the block sizes (" +
             std::to_string(nrows) + ").");
     }
+    if(!scaled_) { this->apply_(x, y); return; }
+
+    // y = S A S^-1 x
+    const int64_t off[4] = {0, offset_x(), offset_t(), ncols};
+    for(int b = 0; b < 3; ++b) {
+        const int64_t n = off[b + 1] - off[b];
+        if(n == 0) continue;
+        kernels::spmat_copy_scaled(1.0 / s_[b], View<const Real,1>(x.data_handle() + off[b], n),
+                                   View<Real,1>(xs_.data_handle() + off[b], n), gpu::GPU_MODE);
+    }
+    this->apply_(View<const Real,1>(xs_.data_handle(), ncols), y);
+    for(int b = 0; b < 3; ++b) {
+        const int64_t n = off[b + 1] - off[b];
+        if(n == 0) continue;
+        kernels::spmat_scal(s_[b], View<Real,1>(y.data_handle() + off[b], n), gpu::GPU_MODE);
+    }
+}
+
+void SpMatOpTASI::apply_(View<const Real,1> x, View<Real,1> y) const
+{
+    using constants::NDIM;
 
     // views onto the three blocks of the monolithic vector
     View<const Real,1> xu(x.data_handle(),               nu_);
@@ -229,7 +246,7 @@ void SpMatOpTASI::Adotx(View<const Real,1> x, View<Real,1> y) const
     // Where the coupling terms land: straight into y on one rank, into the
     // scratch when they have to be assembled first. See the constructor.
     Real *cb = needs_assembly_ ? coupl_ws_.data_handle() : y.data_handle();
-    if(needs_assembly_) detail::fill(coupl_ws_, 0.0);
+    if(needs_assembly_) detail::fill(coupl_ws_, 0.0, gpu::stream_compute);
     View<Real,2> cu2(cb,              ndof_el, NDIM);
     View<Real,1> cx (cb + offset_x(), nx_);
     View<Real,1> ct (cb + offset_t(), nt_);
@@ -279,77 +296,81 @@ void SpMatOpTASI::couple_(int batch,
                             : std::pair<int,int>{start + mpi_n, count - mpi_n};
     };
 
-    // --- solid <-> thermal, C_utheta ------------------------------------------
+    // Each coupling block applied as heat.pdf (47) writes it, after the thermal
+    // row (45) has been multiplied by 2 so that its diagonal block is b0*C^ + K_theta
+    // (b0 = 2/dt):
+    //
+    //     [ a0 Ms + Ks    a0 Q          -Cs          ]
+    //     [ -Q^T          a0 Mf + Kf     Bf          ]
+    //     [ b0 Hs         a0 b0 D       b0 C^ + Kth  ],   Hs = T0 Cs^T, D = T0 Bf^T.
+    //
+    // With transpose_ the same blocks are applied transposed, which is the step
+    // matrix of the SIMU_TYPE 'A' run (TASISolver::advance_adjoint_step_()).
+
+    // --- solid <-> thermal, Cs and Hs ------------------------------------------
     if(has_solid_()) {
         const auto [s0, sn] = split(d.solid_start, d.solid_count, d.solid_count_mpi);
         if(sn > 0) {
-            // row 1: -C_utheta * Theta
+            // row 1: -Cs Theta, or (transposed) b0 Hs^T E = b0 T0 Cs E
             kernels::add_thermal_stress_force(
                 xt, d.conn_theta, d.conn_el,
                 d.mesh->d_jacodet, d.mesh->d_jacomat, d.kappa_solid, d.alpha_T,
-                Real(-1), s0, sn, d.solid_offset, cu2, gpu);
+                transpose_ ? b0_ * T0_ : Real(-1), s0, sn, d.solid_offset, cu2, gpu);
 
-            // row 3: +a1 * T_0 * C_utheta^T * U
+            // row 3: b0 Hs U = b0 T0 Cs^T U, or (transposed) -Cs^T Lambda
             kernels::add_strain_rate_heat_solid(
                 xu2, d.conn_el, d.conn_theta,
                 d.mesh->d_jacodet, d.mesh->d_jacomat, d.kappa_solid, d.alpha_T,
-                a1_ * T0_, s0, sn, d.solid_offset, ct, gpu);
+                transpose_ ? Real(-1) : b0_ * T0_, s0, sn, d.solid_offset, ct, gpu);
         }
     }
 
-    // --- fluid <-> thermal, C_chitheta and C_thetachi -------------------------
+    // --- fluid <-> thermal, Bf and D -------------------------------------------
     if(has_fluid_()) {
         const auto [f0, fn] = split(d.fluid_start, d.fluid_count, d.fluid_count_mpi);
         if(fn > 0) {
-            // row 2: +C_chitheta * Theta
+            // row 2: +Bf Theta, or (transposed) a0 b0 D^T E = a0 b0 T0 Bf E
             kernels::add_thermo_acoustic_coupling(
                 xt, d.conn_theta, d.conn_ac,
                 d.mesh->d_jacodet, d.alpha_T,
-                Real(1), f0, fn, d.fluid_offset, cx, gpu);
+                transpose_ ? a0_ * b0_ * T0_ : Real(1), f0, fn, d.fluid_offset, cx, gpu);
 
-            // row 3: -a1 * C_thetachi * X; the kernel leaves T_0 to the scale
-            kernels::add_strain_rate_heat_fluid(
+            // row 3: a0 b0 D X = a0 b0 T0 Bf^T X, or (transposed) Bf^T M
+            kernels::add_thermo_acoustic_coupling_transpose(
                 xx, d.conn_ac, d.conn_theta,
-                d.mesh->d_jacodet, d.mesh->d_jacomat, d.kappa_fluid, d.rho_fluid, d.alpha_T,
-                -a1_ * T0_, f0, fn, d.fluid_offset, ct, gpu);
+                d.mesh->d_jacodet, d.alpha_T,
+                transpose_ ? Real(1) : a0_ * b0_ * T0_, f0, fn, d.fluid_offset, ct, gpu);
         }
     }
 
-    // --- interface, Q_uchi and Q_theta_u --------------------------------------
+    // --- interface, Q -----------------------------------------------------------
     // All of it in batch 0: a face contribution can land on a shared dof, and
     // the exchange that follows batch 0 is the only one that will carry it.
+    // heat.pdf (47) has no thermal interface term: the acceleration coupling D
+    // replaced the old fluid dilatation flux and its interface matrix.
     if(batch == 0 && has_interface_()) {
         // The mesh normal already points out of the fluid and into the solid --
         // heat.pdf's n -- because this surface's side 1 is the acoustic one and
         // compute_jacobianSF builds the normal from side 1. So it is used as it
         // comes, with no orientation factor. See TASICouplingData.
-        const View<const Real,2> no_kappa{};  // Q_uchi carries no coefficient
+        const View<const Real,2> no_kappa{};  // Q carries no coefficient
 
         // straight off the mesh's coupling surface, no local copy. Each field
-        // is read through its own side: side 1 is the fluid element (X, Theta),
-        // side 2 the solid one (U), and the mesher matches the two point by point.
+        // is read through its own side: side 1 is the fluid element (X), side 2
+        // the solid one (U), and the mesher matches the two point by point.
         const auto f = faces_;
 
-        // row 1: +a0 * Q_uchi * X
+        // row 1: +a0 Q X, or (transposed) -Q M
         kernels::add_interface_normal_scatter(
             xx, f->d_face_ielem1, f->d_gll_nodes1, f->d_face_ielem2, f->d_gll_nodes2,
             f->d_norm, f->d_jacoSFw, d.conn_ac, d.fluid_offset, d.conn_el, d.solid_offset,
-            no_kappa, {}, 0, a0_, cu2, gpu);
+            no_kappa, {}, 0, transpose_ ? Real(-1) : a0_, cu2, gpu);
 
-        // row 2: -Q_uchi^T * U
+        // row 2: -Q^T U, or (transposed) a0 Q^T Lambda
         kernels::add_interface_normal_gather(
             xu2, f->d_face_ielem1, f->d_gll_nodes1, f->d_face_ielem2, f->d_gll_nodes2,
             f->d_norm, f->d_jacoSFw, d.conn_ac, d.fluid_offset, d.conn_el, d.solid_offset,
-            no_kappa, {}, 0, Real(-1), cx, gpu);
-
-        // row 3: -a1 * Q_theta_u * U, gamma_f*T_0 with T_0 in the scale. Theta
-        // is read on side 1 like gamma_f; conn_theta spans the mesh, so offset 0.
-        if(has_thermal_()) {
-            kernels::add_interface_normal_gather(
-                xu2, f->d_face_ielem1, f->d_gll_nodes1, f->d_face_ielem2, f->d_gll_nodes2,
-                f->d_norm, f->d_jacoSFw, d.conn_theta, 0, d.conn_el, d.solid_offset,
-                d.kappa_fluid, d.alpha_T, d.fluid_offset, -a1_ * T0_, ct, gpu);
-        }
+            no_kappa, {}, 0, transpose_ ? a0_ : Real(-1), cx, gpu);
     }
 }
 

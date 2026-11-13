@@ -6,6 +6,7 @@
 #include "mesh/MaterialType.hpp"
 
 #include <cinttypes>
+#include <stdexcept>
 #include <iostream>
 #include <fmt/base.h>
 
@@ -271,7 +272,7 @@ read()
     // print info
     int64_t nelmnts_glob = psum_glob(nelmnts);
     int64_t ndof_glob = psum_glob(ndof);
-    const std::vector<std::string> &physics_names = IO::PHYSICS_NAMES;
+    const std::vector<std::string> &physics_names = IO::MATERIAL_TYPE_NAMES;
     std::vector<int64_t> physics_nelmnts(nmats);
     for(int im = 0; im < nmats; im ++) {
         int nelem_phy = elem_counts[im];
@@ -285,13 +286,13 @@ read()
 
         fmt::print("\n");
         for(int im = 0; im < nmats; im ++) {
-            fmt::print("no. of elements for physics {} in rank 0 = {}\n",
+            fmt::print("no. of elements for material {} in rank 0 = {}\n",
                 physics_names[im],
                 elem_counts[im]);
         }
         fmt::print("\n");
         for(int im = 0; im < nmats; im ++) {
-            fmt::print("no. of elements for physics {} in total = {}\n",
+            fmt::print("no. of elements for material {} in total = {}\n",
                 physics_names[im],
                 physics_nelmnts[im]);
         }
@@ -383,6 +384,18 @@ read()
     std::vector<std::string> obj_names;
     fs.inquire_grp("/coupling_surfaces", obj_names);
     for(const auto &surface_name: obj_names) {  
+        // named after the two materials, IO::coupling_surface_name; a mesh.h5
+        // written before the material names were adopted (acoustic_elastic)
+        // has to be meshed again
+        const auto us = surface_name.find('_');
+        if(us == std::string::npos ||
+           IO::material_type(surface_name.substr(0, us)) < 0 ||
+           IO::material_type(surface_name.substr(us + 1)) < 0) {
+            throw std::runtime_error(
+                "Mesh::read error: coupling surface '" + surface_name + "' is not "
+                "named <material>_<material> (e.g. fluid_solid); this mesh.h5 was "
+                "written by an older mesher, run it again");
+        }
         int nfaces;
         coupling_surfaces.insert({surface_name, CouplingFaces()});
         if(myrank == 0) fmt::print("\nreading coupling surface {} ...\n",surface_name);

@@ -2,6 +2,7 @@
 #define _WSEM_SEISOBS_HPP
 
 #include <vector>
+#include <cstdint>
 #include <string>
 #include "mesh/Mesh.hpp"
 
@@ -70,12 +71,25 @@ struct SeisOBS {
     // subslice the precomputed terms for a single material type
     int locate_sources_in_material(
         const Mesh &mesh,int media_type,
-        Real dt, int nt,
         View<int,1> evts_map_out,
-        Real &t0,
-        View<Real, 3> stf_func,
         View<Real, 3> evts_terms_out,
         bool heat_sources = false) const;
+
+    // reference time of the source time functions, the same on every rank (physical)
+    Real get_stf_t0() const;
+
+    // samples g0 .. g0+len-1 of the source time functions of the local events of a
+    // material (as locate_sources_in_material() orders them), sample g at t0 + g*dt,
+    // into stf(nevts_loc,NDIM,len). Any window, in any order; collective for an
+    // external stf file, local for the built-in wavelets
+    void get_stf_window(const Mesh &mesh, int media_type, Real dt, Real t0, int g0, int len,
+                        View<Real,3> stf, bool heat_sources = false) const;
+
+    // samples of the external stf file, 0 without one; collective
+    int get_external_stf_nt() const;
+
+    // true when the source time functions come from source.stf_file
+    bool use_external_stf() const { return user_stf_; }
 
     int locate_receivers_in_material(
         const Mesh &mesh,int media_type,
@@ -87,6 +101,8 @@ struct SeisOBS {
 private:
     std::string format_src_ = "ascii"; // h5 or ascii
     std::string format_recv_ = "ascii"; // h5 or ascii]
+    bool user_stf_ = false; // source.use_external_stf
+    std::string stf_file_;  // DATA_DIR + source.stf_file, when user_stf_
 
     void locate_sources_(const Mesh &mesh,bool print_info=false);
     void locate_receivers_(const Mesh &mesh,bool print_info=false);

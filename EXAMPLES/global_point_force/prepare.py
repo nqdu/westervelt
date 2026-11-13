@@ -160,11 +160,13 @@ gravity:
   max_iterations: 4000
   fixed_surface: "fixed_gravity"
   reference_file: "gravity_field_point_force"
-source: {{format: "ascii", filename: "source.in", use_external_stf: false, stf_file: "stf.h5"}}
+source: {{format: "ascii", filename: "source.in", use_external_stf: false, stf_file: "stf.h5", nt_chunk: 0}}
 receivers: {{format: "ascii", filename: "receivers.in"}}
 simulation:
   dt: {dt}
   nstep: {nstep}
+  it_begin: 0
+  save_restart: false
   rotation: [0.0, 0.0, {omega:.12e}]
   time_scheme: "Newmark"
   stability_check_interval: 100

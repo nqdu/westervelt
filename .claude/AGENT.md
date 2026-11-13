@@ -23,7 +23,7 @@ Cartesian coordinates, default linear 8-node elements):
     mkdir -p build && cd build
     cmake .. -DCMAKE_BUILD_TYPE=Release -DWSEM_BUILD_TESTING=ON
     make -j$(nproc)
-    ctest --output-on-failure
+    make test-host        # make test-device in a GPU build, on a GPU node
 
 Run pipeline:
 
@@ -42,23 +42,50 @@ GPU is out of scope for the new elasto-gravity physics: those kernels abort
 under `gpu_mode`, and CPU-only validation is the contract for them. This is no
 longer true of thermoelastic/TASI -- see section 12.
 
-## 3. Theory → code map (Eq. 119)
+### Which model does what
+
+Planning and execution are done by different models.
+
+- **Claude Code:** Fable is used for planning only (reviewing the theory, writing and
+  updating the plan in `.claude/plans/`, briefing, checking results). The
+  implementation is done by Opus 4.8 / 5.5, as a subagent given the plan and reporting
+  back stage by stage.
+- **Codex:** Astra for planning, GPT-Sol 5.6 / 6.2 for the implementation.
+
+The planner does not write the implementation itself, and the implementer does not
+change the plan's decisions: it reports what it found and what it could not check.
+
+## 3. Theory → code map (Elasto_Gravity.pdf of 2026-11-11, Eqs. 90-93)
 
 Unknowns: `s` (solid), `chi,u` (fluid, `q := grad(chi)+u = rho*s`), `phi`
-(all domains). Reference fields: `g := -grad(Phi+Psi)`, `H := grad(g)`,
-`Gamma := rho[(s.g)I - s(x)g]`.
+(all domains). The fluid potential is the Eulerian-pressure one,
+`chi.. = -p_E = -p + q.g` (Eq. 59); `u` is ELEMENT-LOCAL (`GASISolver::w`,
+shape (nspec_ac,NDIM,N)), because its equation (85) has no spatial derivative of
+`u`. Reference fields: `g := -grad(Phi+Psi)` (nodal), `H := grad(g)`,
+`p0` (solid), and in the fluid `kg = kappa^-1 g`, `A = grad(ln rho) - rho kg`.
 
-| Eq. 119 term | where |
+| Eq. term | where |
 |---|---|
-| `rho[s.. + 2 Omega x s.]` | mass (exists) + `kernels/rotation.*` |
-| `(T^L1_ji + GammaS_ji) d_j psi` | `compute_internal_force_el` + `add_gravity_force_solid` |
-| `- rho s_j H_ji psi`, `+ rho d_i phi psi` | `add_gravity_force_solid` |
-| `Sigma_FS (chi.. n_i + n_j GammaS_ji) psi` | `add_coupling_forces_ac2el` (chi.. n) + `add_interface_gravity_force_ac2el` (GammaF) |
-| `kappa^-1 chi.. psi + rho^-1(d_j chi + u_j) d_j psi` | `AcousticSolver` (chi) + `kernels::add_fluid_chi_u_force` (Eq. 95 u-half) |
-| `- Sigma_FS n_j s_j psi_chi` | `solver/GASI/interface.cpp` |
-| `u.. psi + 2[Omega x (grad chi. + u.)] psi` | new `u` field in `AcousticSolver` + `kernels/rotation.*` |
-| `GammaF_ji d_j psi - (d_j chi+u_j) H_ji psi + rho d_i phi psi` | `add_gravity_force_fluid_u` |
-| `grad phi . grad psi + 4 pi G rho s.grad psi + 4 pi G (grad chi+u).grad psi` | `GravitySolver` + `add_poisson_rhs` |
+| `rho[s.. + 2 Omega x s.]` | mass (exists) + `add_coriolis_force_el` + `apply_coriolis_block_inverse` |
+| `(T^L1_ji + Gamma^p,S_ji) d_j psi`, `- rho s_j H_ji psi`, `+ rho d_i phi psi` | `compute_internal_force_el` + `add_prestress_force_el` + `add_gravity_force_el` |
+| `Sigma_FS <chi.. n - rho_F s_n g, psi_s>` (90) | `add_coupling_forces_ac2el` (chi.. n) + `add_interface_gravity_force_ac2el` (rho_F s_n g) |
+| `kappa^-1 chi.. psi + rho^-1 q.grad psi - kappa^-1 (q.g) psi - <s_n,psi>` (91) | `AcousticSolver` (chi, s_n) + `add_fluid_scalar_gravity_force` (u half, q.g) |
+| `u.. + 2 Omega x u. + 2 Omega x grad chi. + b g chi.. + g(A.q) + rho grad phi` (92) | `gasi_aux_acceleration` (node-local, Coriolis inverse inside) |
+| `grad phi . grad psi + 4 pi G rho s.grad psi + 4 pi G q.grad psi` (93) | `GravitySolver` + `assemble_poisson_{solid,grad}_source` |
+| receivers: `p = q.g - chi..`, `s_F = rho^-1 q` | `GASISolver::compute_seismograms` + `gasi_fluid_observables` |
+
+No fluid density jump between fluid elements and no fluid surface on the vacuum:
+both need duplicated chi traces (Eqs. 65, 137), not implemented;
+`GASISolver::check_fluid_model_` aborts on them.
+
+Adjoint (`xgasi --adjoint`, Eqs. 124-131, 144-146; plan `.claude/plans/gasi-adjoint.md`,
+user doc `docs/adjoint.md`): `GASISolver::advance_adjoint_step_` (SIMU_TYPE 'A'),
+the transposed kernels `*_adjoint`, `gasi_adjoint_pressure_load` (needs BXR = r from
+misfit.py), the kernels in `adjoint/GASIKernel` (+ ElasticKernel with `omit_rho`), and
+for `adjoint.reference_fields: total` the `gasi_reference_sensitivity_*` accumulators
+pulled back by `GravitySolver::reference_adjoint`. The adjoint fields are MINUS the
+PDF's multipliers. CPU only. Every block has a dot-product test (`GasiAdjoint`,
+`GasiReference` in tests/unit_tests/gravity_poisson.cpp).
 
 Exterior domain (Section 6.4 option 3): a finite vacuum buffer capped by a single
 layer of mapped infinite elements (`is_inf_elem`, Gauss-Radau-Legendre radial
@@ -773,3 +800,40 @@ Cost, for planning: at this size (87k elements, 4 GPUs) the mechanical step is
 The Poisson solve is the whole cost of a GASI run. The two tolerances give the
 same seismograms to 3e-5 of peak, except the pre-arrival trace at IU.HRV (2.8%).
 
+
+## 15. Westervelt solver: power-law attenuation, nonlinearity, adjoint (2026-11-13)
+
+Theory `docs/theory/Westervelt.pdf` (revision 2026-11-13; equation numbers below are
+its), plan and decisions `.claude/plans/westervelt.md`, user docs `docs/example.md`
+("The Westervelt solver"), `docs/mesh.md` ("Power-law fluid"), `docs/adjoint.md`
+("Westervelt").
+
+Theory -> code:
+
+| PDF | code |
+|---|---|
+| (7)-(8) power law, Szabo dispersion | `powerlaw_dispersion` (database/attenuation_model.cpp), smooth through y0 = 1 |
+| (12)-(18) normalized Prony fit | outside the code: `tools/wsem/attenuation/fit_powerlaw.py` (one y0, prints the config block), `powerlaw_table.py` (HDF5 table a_l^0(y)) |
+| (15), (21), (22) restore a_l, kappa_R, kappa_U | `set_powerlaw_model` -> `scale_kappa`, `Dfactor_k` (same arrays as the constant-Q compliance) |
+| (24)-(25) forward equation, memory states | `WesterveltSolver` wraps `AcousticSolver`; p, p_t, p_tt live in chi, dchi, ddchi |
+| (29) D_beta | `WesterveltSolver::assemble_nonlinear_mass_`, lumped, zero in absorbing elements |
+| (32)-(36), (46) memory update, M_eff | the existing `compute_visco_conv_coefs`, `update_att_ddchi_ac`, `rmassinv` |
+| (42)-(44), (47)-(50) second difference of P^2, nodal quadratic and root | `kernels::westervelt_solve_accel` (+ gpu/westervelt.cu) |
+| (57)-(62) reversed-time adjoint, mass (60) | `WesterveltSolver` 'A' path with `set_forward`, `AdjointStepOrder` in adjoint/AdjointOpt.hpp |
+| (63)-(66) interaction integrals | `WesterveltKernel`, `compute_nl_kl_ac` (I_beta), `compute_att_kl_ac`, `compute_rho_kl_ac` |
+| (70)-(72), (75)-(83) kernels and factor derivatives | `set_powerlaw_model_dm`, one chain through eps0 = alpha0 c0 / w0 |
+
+Where the code differs from the PDF, on purpose: y0 is one global constant from
+config.yaml (no y0 field, no G_y0); the beta kernel is per absolute change (PDF (74)
+is relative); a failed nodal solve aborts (the PDF retries with a smaller step); RK is
+accepted for the forward run (algebraic acceleration); `tau_sls` holds a_l^0 >= 0;
+the source forcing is held fixed in the kappa0 kernel.
+
+Limits: fluid-only meshes; nonlinear adjoint needs `checkpointing` and Newmark;
+constant-Q fluids are refused by `WesterveltKernel`, power-law fluids by
+`AcousticKernel`; power-law attenuation needs the time unit 1 s.
+
+Tests: `tests/unit_tests/westervelt_kernel.cpp`, `AttenuationPowerLaw` in
+`tests/unit_tests/attenuation.cpp`, `tests/adjoint_fd/westervelt*`,
+`EXAMPLES/westervelt` (Fubini, Mendousse, 1-D reference, MPI, rescaled units,
+beta = 0 bitwise equal to `xfwd_ac`), `EXAMPLES/powerlaw_acoustic`.

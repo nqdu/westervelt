@@ -29,7 +29,7 @@ from typing import Any
 
 from .constants import (
     NDIM, NGLL, NGLLEM, NGLLSF,
-    PHYSICS_NAMES, PHYSICS_SUFFIX, physics_id,
+    PHYSICS_NAMES, PHYSICS_SUFFIX, MATERIAL_TYPE_NAMES, physics_id,
 )
 from .mesh import Mesh, Partition
 from .partition import RankPointers
@@ -40,7 +40,7 @@ _LAZY = ("fk", "attenuation")
 __all__ = [
     "Mesh", "Partition", "BoundarySurface", "RankPointers",
     "NGLL", "NGLLSF", "NGLLEM", "NDIM",
-    "PHYSICS_SUFFIX", "PHYSICS_NAMES", "physics_id",
+    "PHYSICS_SUFFIX", "PHYSICS_NAMES", "MATERIAL_TYPE_NAMES", "physics_id",
     *_LAZY,
 ]
 

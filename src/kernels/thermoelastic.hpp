@@ -41,9 +41,8 @@ namespace kernels {
  * `ispec`; alpha_T is MaterialHeat::xalpha_T, which spans every element and so
  * takes the mesh `ielem`.
  *
- * T_0 is never applied here. Where heat.pdf (24)/(25) puts it inside a matrix
- * (C_thetachi, Q_theta_u) the caller folds it into `scale`, exactly as it does
- * for the T_0*C_utheta^T of row 3.
+ * T_0 is never applied here. Where heat.pdf (33)/(34) puts it inside a matrix
+ * (Hs = T_0 Cs^T, D = T_0 Bf^T) the caller folds it into `scale`.
  */
 
 /**
@@ -144,34 +143,24 @@ void add_thermo_acoustic_coupling(
     bool gpu_mode = false);
 
 /**
- * @brief fluid strain-rate heating, out += scale * (C_thetachi / T_0) * chi
+ * @brief transpose of the above, out += scale * C_chitheta^T * chi
  *
- * C_thetachi = int_Omega_f (gamma_f T_0 / rho_f) (grad N_theta)^T (grad N_chi)
- * dOmega, heat.pdf (24). Same grad-grad structure as the conduction operator
- * K_theta, with an isotropic scalar coefficient in place of the conductivity
- * tensor, so it is symmetric.
+ * The same diagonal weight w*J*3*alpha_T, read on the fluid dofs and accumulated
+ * on the temperature dofs. C_chitheta is the B_f of heat.pdf (32), so this is
+ * B_f^T; the acceleration coupling D_thetachi = T_0 B_f^T of heat.pdf (34) is
+ * this with T_0 in `scale`.
  *
- * The routine applies C_thetachi / T_0, with coefficient
- * gamma_f/rho_f = 3*kappa_f*alpha/rho_f; the caller supplies the T_0. Row 3 of
- * heat.pdf (21) carries -C_thetachi*Xdot on the left, so a caller assembling the
- * thermal load uses scale = +T_0.
- *
- * @param chi        acoustic potential (rate), shape(ndof_chi)
+ * @param chi        acoustic potential-level field, shape(ndof_chi)
  * @param conn_chi   element -> `chi` dof, shape(nspec, N), material-local ispec
  * @param conn_theta element -> `out` dof, shape(nelmnts, N), mesh ielem
- * @param kappa      fluid bulk modulus, shape(nspec, N), material-local ispec
- * @param rho        fluid density, shape(nspec, N), material-local ispec
  * @param alpha_T    thermal expansion, shape(nelmnts, N), mesh ielem
  * @param out        accumulated, shape(ndof_theta)
  */
-void add_strain_rate_heat_fluid(
+void add_thermo_acoustic_coupling_transpose(
     View<const Real,1> chi,
     View<const int,2> conn_chi,
     View<const int,2> conn_theta,
     View<const Real,2> jacodet,
-    View<const Real,4> jacomat,
-    View<const Real,2> kappa,
-    View<const Real,2> rho,
     View<const Real,2> alpha_T,
     Real scale,
     int ispec_start, int nspec_used, int offset,

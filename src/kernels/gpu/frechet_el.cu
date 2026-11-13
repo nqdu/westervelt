@@ -48,7 +48,7 @@ void load_eps_voigt(View<const Real,3>& eps, int ispec, int q,
 /**
  * @brief density sensitivity kernel, one block per element and one thread per GLL point
  *
- * rho_kl(ispec,q) += xrho(ispec,q)^2 * dt * (b_displ(inode,.) . a_accel(inode,.)).
+ * rho_kl(ispec,q) += -dt * xrho(ispec,q) * (b_displ(inode,.) . a_accel(inode,.)).
  * @param dt time step (negated for the backward/adjoint run)
  * @param b_displ backward displacement field, shape(ndof,NDIM)
  * @param a_accel adjoint acceleration field, shape(ndof,NDIM)
@@ -73,9 +73,9 @@ __global__ void compute_rho_kl_el_kernel(
 
     Real s = 0;
     for (int d = 0; d < NDIM; ++d) {
-        s += b_displ(inode, d) * a_accel(inode, d) * x * dt;
+        s += b_displ(inode, d) * a_accel(inode, d);
     }
-    rho_kl(ispec, q) += s * x;
+    rho_kl(ispec, q) += -dt * x * s;
 }
 
 
@@ -163,8 +163,8 @@ __global__ void compute_noatt_kl_iso_el_kernel(
 /**
  * @brief anisotropic elastic kernel without attenuation, one block per element and one thread per GLL point
  *
- * Accumulates the 21 independent elastic-tensor sensitivities from the product
- * of backward and adjoint strains (upper-triangular C_ij in 6x6 Voigt form).
+ * Accumulates the 21 independent elastic-tensor sensitivities, the derivatives of
+ * e_b^T C e_a with engineering shears (upper-triangular C_ij in 6x6 Voigt form).
  * @param dt time step (negated for the backward/adjoint run)
  * @param b_eps backward strain in Voigt form, shape(nspec,6,NGLL3PAD)
  * @param a_eps adjoint strain in Voigt form, shape(nspec,6,NGLL3PAD)
@@ -185,30 +185,153 @@ __global__ void compute_noatt_kl_aniso_el_kernel(
     load_eps_voigt(b_eps, ispec, q, b_exx, b_eyy, b_ezz, b_eyz, b_exz, b_exy);
     load_eps_voigt(a_eps, ispec, q, a_exx, a_eyy, a_ezz, a_eyz, a_exz, a_exy);
 
-    // 21 stored entries correspond to upper-triangular C_ij in 6x6 Voigt form.
+    // 21 stored entries are the upper-triangular C_ij in 6x6 Voigt form. Each is the
+    // derivative of e_b^T C e_a, so an off-diagonal C_ij appears in both products, and
+    // the shears are engineering, as the Voigt product expects.
+    const Real a_gyz = Real(2.0) * a_eyz, a_gxz = Real(2.0) * a_exz, a_gxy = Real(2.0) * a_exy;
+    const Real b_gyz = Real(2.0) * b_eyz, b_gxz = Real(2.0) * b_exz, b_gxy = Real(2.0) * b_exy;
     cij_kl(ispec, 0,  q) += -dt * a_exx * b_exx;
-    cij_kl(ispec, 1,  q) += -dt * a_exx * b_eyy;
-    cij_kl(ispec, 2,  q) += -dt * a_exx * b_ezz;
-    cij_kl(ispec, 3,  q) += -dt * a_exx * b_eyz;
-    cij_kl(ispec, 4,  q) += -dt * a_exx * b_exz;
-    cij_kl(ispec, 5,  q) += -dt * a_exx * b_exy;
+    cij_kl(ispec, 1,  q) += -dt * (a_eyy * b_exx + a_exx * b_eyy);
+    cij_kl(ispec, 2,  q) += -dt * (a_ezz * b_exx + a_exx * b_ezz);
+    cij_kl(ispec, 3,  q) += -dt * (a_gyz * b_exx + a_exx * b_gyz);
+    cij_kl(ispec, 4,  q) += -dt * (a_gxz * b_exx + a_exx * b_gxz);
+    cij_kl(ispec, 5,  q) += -dt * (a_gxy * b_exx + a_exx * b_gxy);
     cij_kl(ispec, 6,  q) += -dt * a_eyy * b_eyy;
-    cij_kl(ispec, 7,  q) += -dt * a_eyy * b_ezz;
-    cij_kl(ispec, 8,  q) += -dt * a_eyy * b_eyz;
-    cij_kl(ispec, 9,  q) += -dt * a_eyy * b_exz;
-    cij_kl(ispec, 10, q) += -dt * a_eyy * b_exy;
+    cij_kl(ispec, 7,  q) += -dt * (a_ezz * b_eyy + a_eyy * b_ezz);
+    cij_kl(ispec, 8,  q) += -dt * (a_gyz * b_eyy + a_eyy * b_gyz);
+    cij_kl(ispec, 9,  q) += -dt * (a_gxz * b_eyy + a_eyy * b_gxz);
+    cij_kl(ispec, 10, q) += -dt * (a_gxy * b_eyy + a_eyy * b_gxy);
     cij_kl(ispec, 11, q) += -dt * a_ezz * b_ezz;
-    cij_kl(ispec, 12, q) += -dt * a_ezz * b_eyz;
-    cij_kl(ispec, 13, q) += -dt * a_ezz * b_exz;
-    cij_kl(ispec, 14, q) += -dt * a_ezz * b_exy;
-    cij_kl(ispec, 15, q) += -dt * a_eyz * b_eyz;
-    cij_kl(ispec, 16, q) += -dt * a_eyz * b_exz;
-    cij_kl(ispec, 17, q) += -dt * a_eyz * b_exy;
-    cij_kl(ispec, 18, q) += -dt * a_exz * b_exz;
-    cij_kl(ispec, 19, q) += -dt * a_exz * b_exy;
-    cij_kl(ispec, 20, q) += -dt * a_exy * b_exy;
+    cij_kl(ispec, 12, q) += -dt * (a_gyz * b_ezz + a_ezz * b_gyz);
+    cij_kl(ispec, 13, q) += -dt * (a_gxz * b_ezz + a_ezz * b_gxz);
+    cij_kl(ispec, 14, q) += -dt * (a_gxy * b_ezz + a_ezz * b_gxy);
+    cij_kl(ispec, 15, q) += -dt * a_gyz * b_gyz;
+    cij_kl(ispec, 16, q) += -dt * (a_gxz * b_gyz + a_gyz * b_gxz);
+    cij_kl(ispec, 17, q) += -dt * (a_gxy * b_gyz + a_gyz * b_gxy);
+    cij_kl(ispec, 18, q) += -dt * a_gxz * b_gxz;
+    cij_kl(ispec, 19, q) += -dt * (a_gxy * b_gxz + a_gxz * b_gxy);
+    cij_kl(ispec, 20, q) += -dt * a_gxy * b_gxy;
 }
 
+
+/**
+ * @brief anisotropic elastic kernel with attenuation, one block per element and one thread per GLL point
+ *
+ * The device twin of compute_att_kl_aniso_el(); see frechet_el.cpp for the derivation
+ * and the parameters. Arrays have the trailing extent NGLL3PAD here.
+ */
+__global__ void compute_att_kl_aniso_el_kernel(
+    Real dt, int NSLS,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,3> xcij,
+    View<const Real,2> scale_kappa,
+    View<const Real,2> scale_mu,
+    View<const Real,2> scale_kappa_dqi,
+    View<const Real,2> scale_mu_dqi,
+    View<const Real,3> Dfac_k,
+    View<const Real,3> Dfac_m,
+    View<const Real,3> Dfac_k_dqi,
+    View<const Real,3> Dfac_m_dqi,
+    View<const Real,4> M_st,
+    View<Real,3> cij_kl,
+    View<Real,2> Qk_kl,
+    View<Real,2> Qm_kl)
+{
+    const int q = threadIdx.x;
+    if (q >= NGLLEM) return;
+    const int ispec = blockIdx.x;
+
+    Real b_exx, b_eyy, b_ezz, b_eyz, b_exz, b_exy;
+    Real a_exx, a_eyy, a_ezz, a_eyz, a_exz, a_exy;
+    load_eps_voigt(b_eps, ispec, q, b_exx, b_eyy, b_ezz, b_eyz, b_exz, b_exy);
+    load_eps_voigt(a_eps, ispec, q, a_exx, a_eyy, a_ezz, a_eyz, a_exz, a_exy);
+
+    const Real two = Real(2.0);
+    const Real third = Real(1.0 / 3.0);
+    const Real four_ninths = Real(4.0 / 9.0);
+
+    const Real a_tr = a_exx + a_eyy + a_ezz;
+    const Real b_tr = b_exx + b_eyy + b_ezz;
+
+    // engineering shears, as the Voigt product expects
+    const Real a_gyz = two * a_eyz, a_gxz = two * a_exz, a_gxy = two * a_exy;
+    const Real b_gyz = two * b_eyz, b_gxz = two * b_exz, b_gxy = two * b_exy;
+
+    // attenuated strain measures, and the same with the Q^-1 derivative factors
+    Real Tk = scale_kappa(ispec, q) * a_tr;
+    Real Tk_dqi = scale_kappa_dqi(ispec, q) * a_tr;
+    const Real sm = scale_mu(ispec, q);
+    const Real sm_dqi = scale_mu_dqi(ispec, q);
+    Real Dxx = sm * (a_exx - third * a_tr);
+    Real Dyy = sm * (a_eyy - third * a_tr);
+    Real Dzz = sm * (a_ezz - third * a_tr);
+    Real Gyz = sm * a_gyz, Gxz = sm * a_gxz, Gxy = sm * a_gxy;
+    Real Dxx_dqi = sm_dqi * (a_exx - third * a_tr);
+    Real Dyy_dqi = sm_dqi * (a_eyy - third * a_tr);
+    Real Dzz_dqi = sm_dqi * (a_ezz - third * a_tr);
+    Real Gyz_dqi = sm_dqi * a_gyz, Gxz_dqi = sm_dqi * a_gxz, Gxy_dqi = sm_dqi * a_gxy;
+
+    for (int p = 0; p < NSLS; ++p) {
+        const Real mxx = M_st(ispec, p, 0, q), myy = M_st(ispec, p, 1, q), mzz = M_st(ispec, p, 2, q);
+        const Real myz = M_st(ispec, p, 3, q), mxz = M_st(ispec, p, 4, q), mxy = M_st(ispec, p, 5, q);
+        const Real m_tr = mxx + myy + mzz;
+        const Real dk = Dfac_k(ispec, p, q), dm = Dfac_m(ispec, p, q);
+        const Real dk_dqi = Dfac_k_dqi(ispec, p, q), dm_dqi = Dfac_m_dqi(ispec, p, q);
+
+        Tk += dk * m_tr;
+        Tk_dqi += dk_dqi * m_tr;
+        Dxx += dm * (mxx - third * m_tr);
+        Dyy += dm * (myy - third * m_tr);
+        Dzz += dm * (mzz - third * m_tr);
+        Gyz += dm * two * myz;
+        Gxz += dm * two * mxz;
+        Gxy += dm * two * mxy;
+        Dxx_dqi += dm_dqi * (mxx - third * m_tr);
+        Dyy_dqi += dm_dqi * (myy - third * m_tr);
+        Dzz_dqi += dm_dqi * (mzz - third * m_tr);
+        Gyz_dqi += dm_dqi * two * myz;
+        Gxz_dqi += dm_dqi * two * mxz;
+        Gxy_dqi += dm_dqi * two * mxy;
+    }
+
+    // shared by the three c_II (through Ebar and Kbar) and c44, c55, c66 (through mubar and Kbar)
+    const Real ebar_term = third * (Tk - a_tr) * b_tr;
+    const Real mubar_term = third * two * (a_tr * b_tr - (a_exx * b_exx + a_eyy * b_eyy + a_ezz * b_ezz)
+                            + Dxx * b_exx + Dyy * b_eyy + Dzz * b_ezz)
+                            - four_ninths * Tk * b_tr;
+
+    cij_kl(ispec, 0,  q) += -dt * (a_exx * b_exx + ebar_term);
+    cij_kl(ispec, 1,  q) += -dt * (a_eyy * b_exx + a_exx * b_eyy);
+    cij_kl(ispec, 2,  q) += -dt * (a_ezz * b_exx + a_exx * b_ezz);
+    cij_kl(ispec, 3,  q) += -dt * (a_gyz * b_exx + a_exx * b_gyz);
+    cij_kl(ispec, 4,  q) += -dt * (a_gxz * b_exx + a_exx * b_gxz);
+    cij_kl(ispec, 5,  q) += -dt * (a_gxy * b_exx + a_exx * b_gxy);
+    cij_kl(ispec, 6,  q) += -dt * (a_eyy * b_eyy + ebar_term);
+    cij_kl(ispec, 7,  q) += -dt * (a_ezz * b_eyy + a_eyy * b_ezz);
+    cij_kl(ispec, 8,  q) += -dt * (a_gyz * b_eyy + a_eyy * b_gyz);
+    cij_kl(ispec, 9,  q) += -dt * (a_gxz * b_eyy + a_eyy * b_gxz);
+    cij_kl(ispec, 10, q) += -dt * (a_gxy * b_eyy + a_eyy * b_gxy);
+    cij_kl(ispec, 11, q) += -dt * (a_ezz * b_ezz + ebar_term);
+    cij_kl(ispec, 12, q) += -dt * (a_gyz * b_ezz + a_ezz * b_gyz);
+    cij_kl(ispec, 13, q) += -dt * (a_gxz * b_ezz + a_ezz * b_gxz);
+    cij_kl(ispec, 14, q) += -dt * (a_gxy * b_ezz + a_ezz * b_gxy);
+    cij_kl(ispec, 15, q) += -dt * (Gyz * b_gyz + mubar_term);
+    cij_kl(ispec, 16, q) += -dt * (a_gxz * b_gyz + a_gyz * b_gxz);
+    cij_kl(ispec, 17, q) += -dt * (a_gxy * b_gyz + a_gyz * b_gxy);
+    cij_kl(ispec, 18, q) += -dt * (Gxz * b_gxz + mubar_term);
+    cij_kl(ispec, 19, q) += -dt * (a_gxy * b_gxz + a_gxz * b_gxy);
+    cij_kl(ispec, 20, q) += -dt * (Gxy * b_gxy + mubar_term);
+
+    const Real c44 = xcij(ispec, 15, q), c55 = xcij(ispec, 18, q), c66 = xcij(ispec, 20, q);
+    const Real mubar = third * (c44 + c55 + c66);
+    const Real Kbar = third * (xcij(ispec, 0, q) + xcij(ispec, 6, q) + xcij(ispec, 11, q))
+                    - Real(4.0 / 3.0) * mubar;
+
+    Qk_kl(ispec, q) += -dt * Kbar * Tk_dqi * b_tr;
+    Qm_kl(ispec, q) += -dt * (two * mubar * (Dxx_dqi * b_exx + Dyy_dqi * b_eyy + Dzz_dqi * b_ezz)
+                            + c44 * Gyz_dqi * b_gyz + c55 * Gxz_dqi * b_gxz + c66 * Gxy_dqi * b_gxy);
+}
 
 /**
  * @brief isotropic elastic kernel with attenuation, one block per element and one thread per GLL point
@@ -862,6 +985,38 @@ void compute_att_kl_iso_el_gpu(
         dt, NSLS, b_eps, a_eps, xkappa, xmu, scale_kappa, scale_mu,
         scale_kappa_dqi, scale_mu_dqi, Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi,
         M_st, kappa_kl, mu_kl, Qk_kl, Qm_kl);
+}
+
+/**
+ * @brief launch compute_att_kl_aniso_el_kernel with one block per element.
+ *        See compute_att_kl_aniso_el() for the parameters.
+ */
+void compute_att_kl_aniso_el_gpu(
+    Real dt, int NSLS,
+    View<const Real,3> b_eps,
+    View<const Real,3> a_eps,
+    View<const Real,3> xcij,
+    View<const Real,2> scale_kappa,
+    View<const Real,2> scale_mu,
+    View<const Real,2> scale_kappa_dqi,
+    View<const Real,2> scale_mu_dqi,
+    View<const Real,3> Dfac_k,
+    View<const Real,3> Dfac_m,
+    View<const Real,3> Dfac_k_dqi,
+    View<const Real,3> Dfac_m_dqi,
+    View<const Real,4> M_st,
+    View<Real,3> cij_kl,
+    View<Real,2> Qk_kl,
+    View<Real,2> Qm_kl)
+{
+    const int nelmnts = static_cast<int>(Qk_kl.extent(0));
+    if (nelmnts <= 0) return;
+
+    const auto stream = (cudaStream_t) gpu::stream_compute;
+    compute_att_kl_aniso_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
+        dt, NSLS, b_eps, a_eps, xcij, scale_kappa, scale_mu,
+        scale_kappa_dqi, scale_mu_dqi, Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi,
+        M_st, cij_kl, Qk_kl, Qm_kl);
 }
 
 /**

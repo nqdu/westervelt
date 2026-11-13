@@ -74,6 +74,7 @@ source:
   filename: "source.in"     # zero point sources: the boundary drives everything
   use_external_stf: false
   stf_file: "stf.h5"
+  nt_chunk: 0           # source time functions (and adjoint sources) kept on the device in chunks of this many steps; 0 = the whole job
 
 receivers:
   format: "ascii"
@@ -88,6 +89,8 @@ simulation:
   # not the water. 5000 steps is 100 s, five times the cyclone's growth time.
   dt: 0.02
   nstep: 5000
+  it_begin: 0                  # split run: global index of this job's first step, see docs/example.md
+  save_restart: false          # split run: write the final state to OUTPUT_FILES/RESTART for the next job
 
   time_scheme: "Newmark"
 

@@ -587,7 +587,7 @@ create_material_tables_()
             mpi::abort(info);
         }
         material_types[i] = type;
-        std::string name = IO::PHYSICS_NAMES[type];
+        std::string name = IO::material_name(type);
         if(myrank == 0) fmt::print("material {} id type  = {} ({})\n",i,type,name);
     }
 

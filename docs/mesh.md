@@ -134,9 +134,8 @@ simply a 2×2 grid with a constant *z*:
 -18.75
 ```
 
-Non-flat interfaces (e.g. bathymetry) can use a finer control grid; a helper
-script such as `EXAMPLES/coupling_ac_el/DATA/mesh_files/benchmark.py` shows how
-to generate one with `numpy`.
+Non-flat interfaces (e.g. bathymetry) can use a finer control grid; see
+[Mesh helpers](example.md#mesh-helpers) for a script that writes one.
 
 ### Materials and domain assignment
 
@@ -157,9 +156,8 @@ and maps it to a physics type:
 | 3      | heat               |
 
 (see `IO::PHYSICS_NAMES` / `MaterialType` for the authoritative list). A mesh may
-mix multiple physics types — e.g. the `coupling_ac_el` example uses tag 1 =
-elastic for the seabed and tag 0 = acoustic for the water column; the
-acoustic-elastic coupling surface between them is then detected automatically
+mix multiple physics types, e.g. an elastic seabed under an acoustic water
+column; the acoustic-elastic coupling surface between them is then detected automatically
 during partitioning (any face shared by two elements whose material *types*
 differ becomes a coupling face — no explicit interface list is needed for this).
 
@@ -293,8 +291,8 @@ run time — named after the surface, e.g.
 `BC_FIELD/dirichlet_pressure_ac.bin.rank.<id>`.
 [Which faces belong to a rank and a physics](#which-faces-belong-to-a-rank-and-a-physics)
 shows how to pull each rank's faces out of `mesh.h5` to build them.
-`EXAMPLES/typhoon_cart` is a worked example of exactly this: it drives its free
-surface with a tropical-cyclone pressure field, acoustic side and solid side.
+[Examples with boundary fields](example.md#examples-with-boundary-fields) has a
+worked case, a free surface driven by a tropical cyclone.
 
 ## External mesh (`external: true`)
 
@@ -491,8 +489,10 @@ BC_FIELD/<surface_name>_<physics>.bin.rank.<mpi_rank>
 files depend on the partition and must be regenerated whenever `NPROC` changes. A
 rank owning no face of a surface needs no file at all.
 
-Write **exactly `nstep` records, back to back**, in time order. One record is
-everything that surface needs for one step,
+A file is a sequence of **records, back to back, in time order**, one per step
+under Newmark and one per stage under RK (`nstages` = 1 unless
+`simulation.time_scheme` is `RK`, see below). One record is everything the surface
+needs at one time,
 
 ```text
 nfaces_local * NGLLSF * ncomp * nfield
@@ -500,19 +500,98 @@ nfaces_local * NGLLSF * ncomp * nfield
 
 reals, the fields stored one after another: `[u][v][a]` for `dirichlet`
 (`nfield` = 3), `[traction]` for `neumann` (`nfield` = 1), `[u][a][traction]` for
-`discontinuity` (`nfield` = 3). The file is therefore exactly
+`discontinuity` (`nfield` = 3). A run of `nstep` steps reads `nstep * nstages`
+records, so a file written for it alone is
 
 ```text
-nstep * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)
+nstep * nstages * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)
 ```
 
-bytes, and `BCManager` checks that at start-up, aborting with the expected and
-actual byte counts if it disagrees — usually a stale `nstep` or a partition the
-files were not regenerated for.
+bytes. A file may also be longer than the run. A job of a split run (see
+[Long runs in several jobs](example.md#long-runs-in-several-jobs)) reads only its own
+records, `it_begin * nstages` up to `(it_begin + nstep) * nstages - 1`, so the files
+of a split run are written once for its total length. `BCManager` checks at start-up
+that the file holds a whole number of records and at least
+`(it_begin + nstep) * nstages` of them, and aborts with both counts if not. That
+catches a stale `nstep`, a file written for another time scheme, or a partition the
+files were not regenerated for. It cannot catch a file written for another `dt`,
+`gamma` or `t0`.
 
-`simulation.boundary_fields.nt_dump` (`config.yaml`) does *not* enter that
+#### Time axis of the records
+
+`it` below is the **global** step, `it_begin` plus the job's local step, and `t0` is the
+start time of the run: the physical `header/t0` of the seismograms of a straight
+run or of the first job of a split one (job `k` writes `t0 + it_begin * dt`). It is the
+earliest start of the point sources (`-1.5/f0 + timeshift`, or `-1.2/f0 + timeshift`
+for a Ricker wavelet, minimised over the sources). It is 0 for a run without point
+sources, such as the typhoon examples, and for an external source time function
+(`source.use_external_stf`). Step `it` ends at `t0 + it * dt`, the time of
+seismogram sample `it`.
+
+Record `it * nstages + istage` holds the fields at the *end* of stage `istage` of
+step `it`:
+
+```text
+t = t0 + (it - 1) * dt + gamma[istage + 1] * dt,    gamma[nstages] = 1
+```
+
+- **Newmark** (`nstages` = 1): record `it` is at `t0 + it * dt`.
+- **RK**: the records of step `it` are at `gamma[1], …, gamma[nstages-1]` and 1 of
+  the way from `t0 + (it - 1) * dt` to `t0 + it * dt`, so the last stage lands on the
+  sample time. The first step's records (`it` = 0) are at
+  `t0 - dt + gamma[1] * dt, …, t0 - dt + gamma[nstages-1] * dt, t0`.
+
+The state before the first step is at `t0 - dt`, `gamma[0]` = 0, and it is the rest
+state, so the fields there have to be zero; they have no record, under either scheme.
+Records start just after `t0 - dt` and end at `t0 + (it_begin + nstep - 1) * dt`.
+
+The solver loads a record at the top of its stage. Each RK stage first advances the
+state with the right-hand side of the previous evaluation, which reaches the
+record's time, then imposes `u` and `v` and evaluates the forces there, using `a`,
+`traction` and the discontinuity fields. So after a step the displacement, velocity
+and acceleration (and the pressure) are all at the sample's time. A job starting at
+`it_begin > 0` does not need the record before its window: under RK, the loads the
+previous job evaluated last are part of the right-hand side the restart file
+restores.
+
+`nstages` and `gamma` are `simulation.RK.stages` and `simulation.RK.gamma` in
+`config.yaml`. `gamma[0]` has to be 0, or the solver aborts when it opens a boundary
+file. For reference, the standard choice is the optimized 6-stage, 4th-order low-storage
+LDDRK of `docs/theory/CPML.pdf` Table 1. Its `ci` column is what `config.yaml` calls
+`gamma`, the stage time nodes; the table's own `γi` column is not used here.
+
+```yaml
+RK:
+  stages: 6
+  alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+  beta:  [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+  gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+```
+
+With these, record `it * 6 + istage` is at `t0 + (it + s) * dt`, where `s` is:
+
+| `istage` | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| `s` = `gamma[istage+1] - 1` | -0.967081394854 | -0.750648276657 | -0.533088294945 | -0.417969585956 | -0.152747016217 | 0 |
+
+So a generator writes, in this order (`nstep` the total length of a split run),
+
+```text
+gamma_ext = gamma + [1]                                  # gamma[nstages] = 1
+for it in 0 .. nstep-1:                                  # global step
+    for istage in 0 .. nstages-1:
+        t = t0 + (it - 1) * dt + gamma_ext[istage + 1] * dt
+        write the record of the fields at t
+```
+
+with `nstages` = 1 and `gamma_ext` = `[0, 1]` for Newmark, which gives `t0 + it * dt`.
+
+[Examples with boundary fields](example.md#examples-with-boundary-fields) lists
+which example generators write which layout.
+
+`simulation.boundary_conditions.nt_dump` (`config.yaml`) does *not* enter that
 formula. It is purely an I/O device: the reader (`WavefieldIO`) fetches
-`nt_dump` steps at a time on a background thread so the transfer overlaps with
+`nt_dump` steps (`nt_dump * nstages` records) at a time on a background thread so the transfer overlaps with
 compute, and the last batch is simply short when `nstep` is not a multiple of it.
 Nothing about the file on disk is blocked or padded, so whoever generates these
 files can ignore `nt_dump` entirely — and changing it later does not invalidate
@@ -726,7 +805,7 @@ materials:
       heat: "./tomo_files/crust_heat.xyz"
       heat_type: "tomo"
 heat:
-  physics: ["solid"]
+  materials: ["solid"]
 ```
 
 A heat model is `tag_mat = 3`, and its second header field is not attenuation but
@@ -750,15 +829,15 @@ or smoothing run never reads it, but the column is still required — one layout
 per `aniso_k` — so give 0 when it does not apply. A file one column short is
 rejected by name rather than read with every row shifted.
 
-The keys are required on exactly the regions `heat.physics` selects, and
+The keys are required on exactly the regions `heat.materials` selects, and
 `heat_type` is required whenever `heat` is present. A selected region without
 them is an error naming the tag, as is a mechanical model given to `heat` or a
 heat model given to `fileorstr` — the two tag sets are disjoint, so neither can
 stand in for the other.
 
-Note that the selection is by *physics type*, not by tag: with
-`physics: ["solid"]`, every solid tag needs its own `heat` key. That is
-deliberate — regions sharing a physics may well differ in $\rho c_v$ and $k$, so
+Note that the selection is by *material*, not by tag: with
+`materials: ["solid"]`, every solid tag needs its own `heat` key. That is
+deliberate — regions of one material may well differ in $\rho c_v$ and $k$, so
 there is nothing global to fall back on.
 
 ### Tomography file format
@@ -782,6 +861,23 @@ file carries quality factors:
 | 0         | acoustic            | `rho vp`                      | + `Qkappa`          |
 | 1         | isotropic elastic   | `rho vp vs`                   | + `Qkappa Qmu`      |
 | 2         | anisotropic elastic | `rho` + 21 $c_{ij}$           | + `Qkappa Qmu`      |
+
+An acoustic model (`tag_mat = 0`) may carry two more columns at the end of
+either layout, `rho vp [Qkappa] alpha0 beta`, read whenever they are present
+(the column count of the first row decides, and any other count is an error):
+
+- `alpha0` — the attenuation $\alpha(\omega_0)$ in 1/length at `freq_ref`, of
+  the power-law fluid (`materials.attenuation.fluid.model: power_law`, see
+  [Power-law fluid](#power-law-fluid)). It is required there and ignored
+  otherwise. Under the power law `vp` is the phase speed $c_0 = c_p(\omega_0)$
+  and `Qkappa` is not used (give any value, e.g. 9999); the database then holds
+  the $Q^{-1}(\omega_0)$ the restored model implies in its place.
+- `beta` — the dimensionless nonlinearity coefficient $\beta = 1 + B/2A$ of the
+  Westervelt equation, 0 for a linear fluid. Stored as is; no solver uses it yet.
+
+Without the pair a fluid is linear and has $\alpha_0 = 0$, so every existing
+model reads exactly as before. A 1-D radial profile has no such columns and
+cannot describe a power-law fluid.
 
 `tag_mat = 3` is a heat model and reads the same way, with `aniso_k` in place of
 `tag_att` ([The `heat` key](#the-heat-key)); it is given to a domain entry's
@@ -1004,6 +1100,99 @@ only consulted here, where there is no fit to define a band; it supplies
 $\omega_c = 2\pi\sqrt{f_\mathrm{min} f_\mathrm{max}}$ for eq. (6.37). If it is
 omitted the band is taken to be the span of `w_sls` itself.
 
+#### Power-law fluid
+
+Instead of constant $Q$, the fluid can follow a power law in frequency with its
+causal (Szabo) dispersion, `docs/theory/Westervelt.pdf` eqs. (7)–(8):
+
+$$
+\alpha(\omega) = \alpha_0 \left|\frac{\omega}{\omega_0}\right|^{y_0},
+\qquad
+\frac{1}{c_p(\omega)} = \frac{1}{c_0}
+  + \frac{\alpha_0}{\omega_0}\tan\frac{\pi y_0}{2}
+    \left[\left(\frac{\omega}{\omega_0}\right)^{y_0-1} - 1\right]
+$$
+
+(the logarithmic limit at $y_0 = 1$), with $\omega_0 = 2\pi\,$`freq_ref`,
+$c_0$ = `vp` and $\alpha_0$ = `alpha0` of the model (above). The SLS series is
+the same compliance series as for constant $Q$, eq. (11) of that note; only how
+its coefficients are obtained differs:
+
+```yaml
+materials:
+  attenuation:
+    freq_ref: 1.0e6            # omega_0, Hz: where vp = c0 and alpha0 are given
+    user_att: true             # required
+    solid:                     # required by user_att even with no solid (unused then)
+      w_sls: [1.]
+      tau_sls: [0.]
+    fluid:
+      model: power_law         # constant_q (default) | power_law
+      y0: 1.1                  # the exponent, (0, 2]; one value for the whole fluid
+      freq_range: [2.0e5, 5.0e6]   # here or shared; its centre is omega_c of (21)
+      w_sls:   [...]           # poles omega_l of (13), rad/s
+      tau_sls: [...]           # normalized strengths a_l^0(y0) of (18), >= 0
+      fit_inputs: {freq_ref: 1.0e6, freq_range: [2.0e5, 5.0e6], y0: 1.1}
+```
+
+The poles and strengths are computed outside the code, by
+`tools/wsem/attenuation/fit_powerlaw.py`, which prints the block above:
+
+```bash
+python fit_powerlaw.py --fmin 2e5 --fmax 5e6 --fref 1e6 --y0 1.1 --N 8 \
+    [--pad-decades 0] [--pole-pad-decades 1] [--alpha0 5.76 --c0 1540]
+```
+
+It fits $a_l^0 \ge 0$ by non-negative least squares of (18) — a problem that
+depends on the band, the poles, `freq_ref` and $y_0$ but not on $\alpha_0$ —
+over samples padded by `--pad-decades` and poles spread `--pole-pad-decades`
+beyond the band, eqs. (12)–(13). With `--alpha0` and `--c0` it also restores the
+model the way `xgen_database` does, rebuilds $\alpha(\omega)$ and $c_p(\omega)$
+from it via (6), reports their errors against (7)–(8) over the band and plots
+them. Check that report for your $\alpha_0$: the strengths are normalized to
+first order in the loss, so the error grows with $\epsilon_0 = \alpha_0 c_0/\omega_0$.
+
+`tools/wsem/attenuation/powerlaw_table.py` runs the same fit for a list of
+exponents and writes the table $a_l^0(y)$ to an HDF5 file: `y` (n), `a`
+(n, n_mech), `w_sls` (n_mech) and the fit residual `rel_residual` (n), with the
+band, `fref` and the paddings as attributes.
+
+```bash
+python powerlaw_table.py --fmin 2e5 --fmax 5e6 --fref 1e6 --N 8 \
+    [--ymin 1 --ymax 2 --ny 41 | --y 1.0 1.1 1.5] [-o powerlaw_a0_table.h5]
+```
+
+The solver does not read this table (it takes one global `y0` from the config).
+
+`xgen_database` fits nothing. Per GLL point it forms
+$\epsilon_0 = \alpha_0 c_0/\omega_0$ with $c_0 = \sqrt{\kappa_0/\rho}$, restores
+$a_l = \epsilon_0 a_l^0$ (15) and $\kappa_R$ from the untruncated spectrum at the band
+centre (21), and stores `scale_kappa` $= \kappa_0/\kappa_U$ and `Dfactor_k`
+$= (\kappa_0/\kappa_R)\, a_l \omega_l$ (22) — the same quantities, in the same
+convention, as the constant-$Q$ compliance, so the solvers do not know which law
+produced them. A point with $\alpha_0 = 0$ is exactly lossless there. It refuses:
+
+- `power_law` without `user_att: true`, without `y0`, with $y_0 \notin (0, 2]$,
+  without both `w_sls` and `tau_sls`, without `freq_range`, or without
+  `fit_inputs`;
+- `fit_inputs` whose `freq_ref`, `freq_range` or `y0` differ from the config's own
+  by more than $10^{-6}$ relatively — the strengths were fitted for other inputs;
+- attenuation off (some model has `tag_att = 0`), or a fluid model without the
+  `alpha0` column, or a 1-D radial fluid;
+- $\sum_l a_l \ge 1$ at some point ($\kappa_U^{-1} \le 0$; the script prints the
+  largest $\epsilon_0$ its strengths allow);
+- a time unit `SCALE_LENGTH * sqrt(scaling.density / scaling.modulus)` other than
+  1 s: like the constant-$Q$ path, the attenuation path uses `w_sls` in rad/s with
+  the nondimensional time step;
+- `y0` or `fit_inputs` under a `constant_q` fluid.
+
+It warns when $\alpha c_0/\omega$ exceeds 0.1 at a band edge. Kernels for a
+power-law fluid are not implemented: the adjoint stops with an error.
+
+`EXAMPLES/powerlaw_acoustic` checks the whole path through `xfwd_ac`: it measures
+$\alpha(f)$ and $c_p(f)$ between receivers on a line and compares them with the
+restored model and with (7)–(8).
+
 #### What ends up in the database
 
 For each attenuating material, `database.h5` stores `nsls_att`, `f_ref_att`,
@@ -1014,6 +1203,11 @@ arrays `Qkinv`, `Qminv`, `scale_kappa`, `scale_mu` and `Dfactor_k` /
 $M_R/M(\omega_0)$ factor of eq. (6.37), so the kernels obtain the unrelaxed
 modulus and the memory-variable terms by multiplying them with the stored modulus
 directly.
+
+A power-law fluid additionally stores `alpha0` (dataset) and the attributes
+`att_model` (1), `y0_att` and `SCALE_LENGTH` in `fluid/`; a fluid with a nonzero
+`beta` anywhere stores `beta`. Both datasets are optional on reading, so a
+constant-$Q$, linear database is unchanged.
 
 A database written by an older build will not read back: the reference model
 moved from file-level attributes into the per-material groups when solid and
@@ -1136,9 +1330,7 @@ cp DATA/receivers.in.geo DATA/receivers.in
 Anything else that needs the deformed geometry, such as prescribed boundary
 fields, has to be produced after `xcube2sph`.
 
-`EXAMPLES/cube2sph` (a 35 degree chunk on R = 3271) and
-`EXAMPLES/typhoon_sphere` (a 3.6 degree chunk of the Earth) run this workflow
-end to end.
+[Curvilinear examples](example.md#curvilinear-examples) run this workflow end to end.
 
 ## Common workflow
 

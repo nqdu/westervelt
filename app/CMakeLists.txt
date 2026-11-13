@@ -28,30 +28,36 @@ target_link_libraries(xinterp_slice mesh shared ${EXTERNAL_LIBS})
 # target_link_libraries(xpde_smooth tomo mesh shared ${METIS_LIBRARIES} ${HDF5_C_LIBRARIES} ${MPI_C_LIBRARIES}
 #                     ${MKL_LIBRARIES} ${BLAS_LIBRARIES} ${GPULIBS} yaml-cpp )
 
-# xfwd_el: forward elastic modeling
+# xfwd_el: forward elastic modeling (--adjoint: sensitivity kernels)
 add_executable(xfwd_el xfwd_el.cpp)
-target_link_libraries(xfwd_el solver kernels database mesh shared ${EXTERNAL_LIBS} )
+target_link_libraries(xfwd_el adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
-# xfwd_ac: forward acoustic modeling
+# xfwd_ac: forward acoustic modeling (--adjoint: sensitivity kernels)
 add_executable(xfwd_ac xfwd_ac.cpp)
-target_link_libraries(xfwd_ac solver kernels database mesh shared ${EXTERNAL_LIBS} )
+target_link_libraries(xfwd_ac adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
+# xwestervelt: Westervelt equation (pressure form, nonlinear, power-law attenuation),
+# docs/theory/Westervelt.pdf (--adjoint: sensitivity kernels)
+add_executable(xwestervelt xwestervelt.cpp)
+target_link_libraries(xwestervelt adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
 # xfwd_heat: forward heat conduction modeling
 add_executable(xfwd_heat xfwd_heat.cpp)
 target_link_libraries(xfwd_heat solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
-# xtasi: forward thermo-acoustic-solid (TASI) modeling, docs/theory/heat.pdf
+# xtasi: thermo-acoustic-solid (TASI) modeling, docs/theory/heat.pdf (--adjoint: sensitivity kernels)
 add_executable(xtasi xtasi.cpp)
-target_link_libraries(xtasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
+target_link_libraries(xtasi adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
-# xasi: ASI modeling
+# xasi: ASI modeling (--adjoint: sensitivity kernels)
 add_executable(xasi xasi.cpp)
-target_link_libraries(xasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
+target_link_libraries(xasi adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
-# xgasi: gravitational-acoustic-solid (GASI) modeling, Elasto_Gravity.pdf section 7
+# xgasi: gravitational-acoustic-solid (GASI) modeling, Elasto_Gravity.pdf (--adjoint: sensitivity kernels)
 add_executable(xgasi xgasi.cpp)
-target_link_libraries(xgasi solver kernels database mesh shared ${EXTERNAL_LIBS} )
+target_link_libraries(xgasi adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
 # xfwd_grav0: reference (0-th order) gravity field solver
 add_executable(xfwd_grav0 xfwd_grav0.cpp)
 target_link_libraries(xfwd_grav0 solver kernels database mesh shared ${EXTERNAL_LIBS} )
+

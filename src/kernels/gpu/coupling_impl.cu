@@ -39,7 +39,7 @@ __global__ void add_coupling_forces_el2ac_kernel(
     View<const Real,4> coefs,
     View<Real,4> pml_coupl_xi,
     View<Real,4> pml_coupl_xi_rhs,
-    View<Real,3> pml_displ,
+    View<Real,3> pml_prev_el,
     View<Real,1> force_ac,
     const bool is_rk)
 {
@@ -83,7 +83,7 @@ __global__ void add_coupling_forces_el2ac_kernel(
     if(iface1 >= 0) {
         auto xi_view = ViewFixed<Real,NDIM,NDIM,NGLLSF>(&pml_coupl_xi(iface1, 0, 0, 0));
         if(!is_rk) {
-            // update pml_coupl_xi and pml_displ
+            // update pml_coupl_xi and pml_prev_el
             for(int l = 0; l < NDIM; l++) {
                 Real c0 = coefs(iface1, 0, l, igll2);
                 Real c1 = coefs(iface1, 1, l, igll2);
@@ -91,14 +91,14 @@ __global__ void add_coupling_forces_el2ac_kernel(
                 for(int i = 0; i < NDIM; i++) {
                     Real xi = xi_view(l, i, igll2);
                     Real u_curr = u[i];
-                    Real u_prev = pml_displ(iface1, i, igll2);
+                    Real u_prev = pml_prev_el(iface1, i, igll2);
                     xi_view(l, i, igll2) = c0 * xi +
                                             c1 * u_prev +
                                             c2 * u_curr;
                 }
             }
             for(int i = 0; i < NDIM; i++) {
-                pml_displ(iface1, i, igll2) = u[i];
+                pml_prev_el(iface1, i, igll2) = u[i];
             }
         }
         else {
@@ -178,7 +178,7 @@ __global__ void add_coupling_forces_ac2el_kernel(
     View<const Real,4> coefs,
     View<Real,3> pml_coupl_zeta,
     View<Real,3> pml_coupl_zeta_rhs,
-    View<Real,2> pml_ddchi,
+    View<Real,2> pml_prev_ac,
     View<Real,2> force_el,
     const bool is_rk
 )
@@ -224,8 +224,8 @@ __global__ void add_coupling_forces_ac2el_kernel(
     if(iface1 >= 0) {
 
         if(!is_rk) {
-            // update pml_coupl_zeta and pml_ddchi
-            Real ddchi_prev = pml_ddchi(iface1,igll2);
+            // update pml_coupl_zeta and pml_prev_ac
+            Real ddchi_prev = pml_prev_ac(iface1,igll2);
             for(int l = 0; l  < NDIM; l ++) {
                 Real c0 = coefs(iface1,0,l,igll2);
                 Real c1 = coefs(iface1,1,l,igll2);
@@ -235,7 +235,7 @@ __global__ void add_coupling_forces_ac2el_kernel(
                                                     c1 * ddchi_prev +
                                                     c2 * chi_dotdot;
             }
-            pml_ddchi(iface1,igll2) = chi_dotdot;
+            pml_prev_ac(iface1,igll2) = chi_dotdot;
         }
         else {
             // the integrator advances zeta itself, so only evaluate
@@ -308,7 +308,7 @@ void add_coupling_forces_el2ac_gpu(
     View<const Real,4> coefs,
     View<Real,4> pml_coupl_xi,
     View<Real,4> pml_coupl_xi_rhs,
-    View<Real,3> pml_displ,
+    View<Real,3> pml_prev_el,
     View<Real,1> force_ac,
     const bool is_rk
 )
@@ -322,7 +322,7 @@ void add_coupling_forces_el2ac_gpu(
         ig2local_el, ig2local_ac,
         elem_lookup_wd, conn_wd, jump_wd, offset_el,
         ENABLE_PML, g2abs_map, Rsum, Rtrans, displ,
-        face2pml, coefs, pml_coupl_xi, pml_coupl_xi_rhs, pml_displ, force_ac, is_rk);
+        face2pml, coefs, pml_coupl_xi, pml_coupl_xi_rhs, pml_prev_el, force_ac, is_rk);
 }
 
 /** @brief launch add_coupling_forces_ac2el_kernel */
@@ -348,7 +348,7 @@ void add_coupling_forces_ac2el_gpu(
     View<const Real,4> coefs,
     View<Real,3> pml_coupl_zeta,
     View<Real,3> pml_coupl_zeta_rhs,
-    View<Real,2> pml_ddchi,
+    View<Real,2> pml_prev_ac,
     View<Real,2> accel,
     const bool is_rk)
 {
@@ -362,7 +362,7 @@ void add_coupling_forces_ac2el_gpu(
         ig2local_el, ig2local_ac,
         elem_lookup_wd, conn_wd, jump_wd, offset_ac,
         ENABLE_PML, g2abs_map, Rsum, Rtrans, ddchi,
-        face2pml, coefs, pml_coupl_zeta, pml_coupl_zeta_rhs, pml_ddchi, accel, is_rk);
+        face2pml, coefs, pml_coupl_zeta, pml_coupl_zeta_rhs, pml_prev_ac, accel, is_rk);
 }
 
 } // namespace kernels

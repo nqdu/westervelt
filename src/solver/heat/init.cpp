@@ -15,9 +15,9 @@ void HeatSolver::build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
 {
     mesh_ = mesh_in;
     mat_db_ = matdb_in;
-    param = param_in;
-    dt = param.dt;
-    nstep = param.nt;
+    param_ = &param_in;
+    dt_ = param_->dt;
+    nstep = param_->nt;
 
     // copy variables from mesh
     nelmnts = mesh_->nelmnts;
@@ -41,7 +41,7 @@ void HeatSolver::build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
     // local mesh does not have is masked off too.
     if(!mat_db_->has_heat_material()) {
         throw std::runtime_error("HeatSolver::build: MaterialHeat is required, "
-                                 "set heat.physics in config.yaml");
+                                 "set heat.materials in config.yaml");
     }
     const auto &phys_mask = mat_db_->heat()->phys_mask;
     int nphys = static_cast<int>(MaterialType::SIZE);
@@ -63,6 +63,13 @@ void HeatSolver::initialize()
     if(!mat_db_->has_heat_material()) {
         throw std::runtime_error("HeatSolver::initialize: MaterialHeat is required");
     }
+    // SIMU_TYPE 'C' only as part of TASISolver, which saves and restores theta
+    // itself: this solver keeps no state file of its own
+    // its own time loop and state, no restart files yet
+    if(param_->it_begin > 0 || param_->SAVE_RESTART) {
+        throw std::runtime_error("HeatSolver::initialize: simulation.it_begin and "
+                                 "save_restart are not supported");
+    }
 
     if(theta.extent(0) != static_cast<size_t>(ndof)) {
         theta = pool_.addDevice<Real>("HeatSolver/theta", ndof);
@@ -77,13 +84,17 @@ void HeatSolver::initialize()
 
     if(std::filesystem::exists(IO::CONFIG_PAR_FILE)) {
         bc_ptr_ = std::make_unique<BCManager>();
-        bc_ptr_->initialize(*mesh_, PHYSICS_ID_GLOBAL,
-                            'F', false, 1, enable_phys.data());
+        // 'C' replays forward in time (TASISolver), so it reads its boundary data
+        // like a forward run; 'A' drops the Dirichlet values and the Neumann flux
+        bc_ptr_->initialize(*mesh_, *param_, PHYSICS_ID_GLOBAL,
+                            SIMU_TYPE == 'A' ? 'A' : 'F', 1, enable_phys.data());
         bc_ptr_->prepare_arrays(mesh_->conn);
     }
 
+    if(SIMU_TYPE == 'A') this->read_adjoint_sources_();
+
     initialize_mass_matrix_();
-    spmat_ptr_->initialize(dt, rmass_, enable_phys.data(), halo_ptr_.get(),
+    spmat_ptr_->initialize(dt_, rmass_, enable_phys.data(), halo_ptr_.get(),
                            conn, bc_ptr_.get());
 }
 
@@ -170,20 +181,25 @@ void HeatSolver::setup_sources_receivers(const SeisOBS &system)
     auto h_evts_terms = View(h_evts_terms_vec.data(), nevts, 1, NGLLEM);
     auto h_stf_func = View(h_stf_func_vec.data(), nevts, 1, nstep);
 
+    // the reference time over every source of the run, the same on every rank
+    t0_ = system.get_stf_t0();
+    if(system.use_external_stf() && system.get_external_stf_nt() < nstep - 1) {
+        throw std::runtime_error("HeatSolver::setup_sources_receivers: source.stf_file is "
+                                 "shorter than the run");
+    }
+
     int iev_offset = 0;
-    Real t0_local = 0.0;
-    bool have_t0 = false;
     for(int iph = 0; iph < nphys; ++iph) {
         if(enable_phys[iph] == 0) continue;
 
         // NOT skipped when nmat == 0. locate_sources_in_material() is COLLECTIVE
-        // -- it reduces the used-source count, serializes its per-rank report
-        // behind one barrier per rank, and derives t0 from a global MPI_MIN over
-        // every source in the run. A rank that owns no source in this region must
-        // still enter all of that, or the ranks desynchronize and the run
-        // deadlocks. (Elastic/AcousticSolver call it unconditionally for the same
-        // reason.) With nmat == 0 every view below is zero-length and the routine
-        // simply contributes nothing but its collectives.
+        // -- it reduces the used-source count and serializes its per-rank report
+        // behind one barrier per rank -- and so is get_stf_window() for an external
+        // stf file. A rank that owns no source in this region must still enter all
+        // of that, or the ranks desynchronize and the run deadlocks.
+        // (Elastic/AcousticSolver call it unconditionally for the same reason.)
+        // With nmat == 0 every view below is zero-length and the routines simply
+        // contribute nothing but their collectives.
         const int nmat = system.get_local_evts_count(*mesh_, iph, true);
 
         std::vector<int> mat_elem_vec(nmat);
@@ -193,18 +209,13 @@ void HeatSolver::setup_sources_receivers(const SeisOBS &system)
         auto mat_terms = View(mat_terms_vec.data(), nmat, NDIM, NGLLEM);
         auto mat_stf = View(mat_stf_vec.data(), nmat, NDIM, nstep);
 
-        Real mat_t0 = 0.0;
         int found = system.locate_sources_in_material(
-            *mesh_, iph, dt, nstep, mat_elem, mat_t0, mat_stf, mat_terms, true);
+            *mesh_, iph, mat_elem, mat_terms, true);
         if(found != nmat) {
             throw std::runtime_error("HeatSolver::setup_sources_receivers: source count mismatch");
         }
-        // t0 comes from a global MPI_MIN over EVERY source in the run, so each
-        // enabled region returns the same number on every rank; take the first.
-        if(!have_t0) {
-            t0_local = mat_t0;
-            have_t0 = true;
-        }
+        // the heat solver keeps the whole run's table, samples 0 .. nstep-1
+        system.get_stf_window(*mesh_, iph, dt_, t0_, 0, nstep, mat_stf, true);
 
         const int elem_offset = mesh_->elem_offset[iph];
         for(int iev = 0; iev < nmat; ++iev) {
@@ -219,7 +230,6 @@ void HeatSolver::setup_sources_receivers(const SeisOBS &system)
         }
         iev_offset += nmat;
     }
-    t0 = t0_local;
 
     int N = NGLLEM;
     if(gpu::GPU_MODE) {

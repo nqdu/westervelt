@@ -10,9 +10,9 @@ namespace WaveSem3D {
 
 enum class CheckpointOption {
     NONE = 0,       // no forward state is saved
-    SUBSAMPLE = 1,  // dump the whole wavefield every NT_SAMP steps
+    SUBSAMPLE = 1,  // dump the wavefield at it = NT_SAMP-1, 2*NT_SAMP-1, ...
     BACKWARD = 2,   // cache the abs field at the inner edge, replay the forward run backward
-    CKPOINTING      // periodic checkpoints, not implemented yet
+    CKPOINTING      // save the state before every NT_SAMP-th step, re-simulate each segment
 };
 
 enum class TimeSchemeOption {
@@ -25,12 +25,18 @@ enum class TimeSchemeOption {
 
 struct SolverConfig
 {
-    // time steps and time interval
+    // time steps and time interval, dt in physical units. Each solver keeps its own
+    // dimensionless dt_ and the source time origin t0_.
     int nt;
-    Real dt,t0;
+    Real dt;
+
+    // long runs split into consecutive jobs: this job's first step is global step
+    // it_begin, and an F job with SAVE_RESTART dumps its final state, global step
+    // it_begin + nt - 1, to OUTPUT_FILES/RESTART for the next one to load
+    int it_begin = 0;
+    bool SAVE_RESTART = false;
 
     // simulation parameters
-    char SIMU_TYPE = 'F'; // = F for forward, = B for backward = A for adjoint
     TimeSchemeOption TIME_SCHEME = TimeSchemeOption::NEWMARK;
 
     // if print STF 
@@ -41,6 +47,10 @@ struct SolverConfig
     bool SAVE_SEISMO_STRAIN,SAVE_SEISMO_PRESSURE;
     int NT_SEISMO = 0;
     bool SEISMO_FORMAT_AS_H5; // "bin" or "h5"
+
+    // source time functions (forward and adjoint) are kept on the device one chunk of
+    // NT_STF steps at a time, source.nt_chunk; 0 or more than nt is the whole job
+    int NT_STF = 0;
 
     // check simulation
     int NT_CHECK = 100;
@@ -69,18 +79,31 @@ struct SolverConfig
     int NT_SAMP = 0, SAMP_SPP = 0; // time invervals to save, samples per period;
     Real DUMP_F0 = 0.;
     std::string FWD_TMP_DIR; // directory to save temporary wavefield files
-    
-    // functions
+
+    // adjoint.boundary_kernels: an adjoint run also computes the interface kernels
+    // (solid-solid, and fluid-solid for ASI), see src/adjoint
+    bool BOUNDARY_KERNELS = false;
+
+    // adjoint.reference_fields (GASI): "total" (default) differentiates the density
+    // kernels through the reference fields g, H, p0 as well; "frozen" holds them
+    // fixed (Elasto_Gravity.pdf Eq. 131 without delta g, delta H, delta p0)
+    bool REFERENCE_FROZEN = false;
+
+    // read config.yaml on rank 0, broadcast it, then check() it and fix NT_SAMP
     void read();
+
+    // estimate NT_SAMP from the samples per period of kernel_f0, in physical units
     void compute_ntsamp();
+
+    // sanity check for simulation parameters
     void check() const;
-    void initialize();
+
+    // abort if SIMU_TYPE is unknown or cannot run with SAVE_STATE/TIME_SCHEME
+    void check_simu_type(char SIMU_TYPE) const;
 
     // Name of TIME_SCHEME, as spelled in simulation.time_scheme. Each forward
     // simulation prints this before its time loop.
     std::string time_scheme_name() const;
-
-    Real get_stf_by_interp(Real t, const Real *__restrict wvlet) const;
 };
 
 } // end namespace WaveSem3D

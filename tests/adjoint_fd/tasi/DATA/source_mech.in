@@ -1,0 +1,24 @@
+# SOURCE INPUT FILE -- thermo-acoustic-solid demo, the MECHANICAL driver
+#
+# An explosion at the same place as the heat source. benchmark.py uses it for
+# the cross-solver check: with alpha = 0 the thermal row decouples entirely and
+# the TASI system collapses to the ordinary acoustic-elastic problem that xasi
+# solves explicitly. The two must then agree, which is what validates the fluid
+# block A_chichi and the interface operator Q_uchi against a solver that shares
+# none of their code.
+#
+# An explosion rather than a point force on purpose: this box is closed and has
+# a free surface, so a net force would set the whole thing translating -- a
+# rigid-body drift growing linearly in time that swamps the radiated field and
+# tells us nothing about the interface. A moment tensor carries no net momentum.
+1  # no. of sources
+
+# ============ SOURCE BEGIN =================
+0.0 0.0 -2.0  # xs, ys, zs -- same point as the heat source, 2 under the seafloor
+0.6           # main frequency f0 (hdur = 1/(1.628 f0) = 1.02)
+0.0           # time shift
+1.0           # factor
+2             # source type: 0 pressure, 1 force, 2 moment, 3 heat
+1.0 1.0 1.0 0.0 0.0 0.0   # Mxx Myy Mzz Myz Mxz Mxy -- isotropic. That is the FILE order (SeisOBS.cpp read_file_param); the log prints them in a different one.
+1             # stf: 0 heaviside, 1 gaussian, 2 dgaussian, 3 ricker
+############ end here

@@ -101,11 +101,13 @@ public:
 
     void initialize();
 
-    // Assemble `rhs` across the ranks sharing each node. GASI builds the
-    // dynamic load itself and needs the same exchange the internal loads use;
-    // it goes through the solver's halo rather than Mesh::synchronize() because
-    // rhs is device memory under GPU_MODE.
-    void assemble_rhs();
+    // Assemble `rhs` across the ranks sharing each node, split so the interior
+    // elements can be integrated while the exchange is in flight. GASI builds
+    // the dynamic load itself and needs the same exchange the internal loads
+    // use; it goes through the solver's halo rather than Mesh::synchronize()
+    // because rhs is device memory under GPU_MODE.
+    void rhs_send();
+    void rhs_recv();
 
     // K_phi phi = rhs; `phi` is both the initial guess (when warm_start) and
     // the result. Returns the CG iteration count. rhs is non-const because the
@@ -151,6 +153,11 @@ public:
     // match between the run that writes and the run that reads.
     void write_reference(const std::string &base) const;
     void read_reference(const std::string &base);
+
+    // the transpose of solve_reference(): dJ/dg and dJ/dp0 (nodal, rank-local
+    // partial sums, overwritten) -> the density kernel (mesh element order,
+    // accumulated). See adjoint.cpp; CPU only.
+    void reference_adjoint(View<Real,2> lam_g, View<Real,1> lam_p0, View<Real,2> rho_kl);
 
     // reference file base name, from config.yaml [gravity].reference_file
     std::string reference_file() const { return reference_file_; }

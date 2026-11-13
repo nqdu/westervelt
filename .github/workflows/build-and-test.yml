@@ -104,6 +104,8 @@ jobs:
         if: ${{ always() && matrix.needs_cuda }}
         run: df -h /
 
+      # hosted runners have no GPU: the CUDA job builds the device code but, like
+      # the CPU job, runs only the host tests (`make test-host`)
       - name: Run tests
         if: ${{ matrix.run_tests }}
-        run: ctest --test-dir build --output-on-failure -j$(nproc)
+        run: ctest --test-dir build -L host --output-on-failure -j$(nproc)

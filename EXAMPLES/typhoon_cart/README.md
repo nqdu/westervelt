@@ -45,7 +45,15 @@ audits the Q taper; both are called by `run.sh`.
 
 `BC_FIELD/` is **partition dependent** — which rank owns a free-surface face,
 and the order within a rank, both come from METIS — so it is regenerated
-whenever `NPROC` changes. `run.sh` tracks that in `.nproc`.
+whenever `NPROC` changes. It also depends on `nstep`, `dt` and the time scheme,
+so `run.sh` keeps all of them in `.nproc` and regenerates the files when any
+changes.
+
+Both time schemes are supported. With `time_scheme: "Newmark"` there is one
+record per step and `chi.`/`chi` are trapezoid integrals, the same rule Newmark
+applies. With `"RK"` there is one record per stage, at the end-of-stage times
+of `simulation.RK.gamma` (see `docs/mesh.md`), integrated with Simpson's rule so
+the load keeps the scheme's 4th order.
 
 ## How the load gets in
 
@@ -53,7 +61,7 @@ whenever `NPROC` changes. `run.sh` tracks that in `.nproc`.
 the mesher to stop treating the free surface as a natural boundary. It splits it
 by material (`src/generate_mesh/get_discon.cpp`):
 
-| faces | surface | physics | `ncomp` | record per step |
+| faces | surface | physics | `ncomp` | record per step (per stage under RK) |
 |---|---|---|---|---|
 | solid | `neumann_traction` | `el` | 3 | `[traction]` |
 | acoustic | `dirichlet_pressure` | `ac` | 1 | `[chi][chi.][chi..]` |

@@ -16,7 +16,7 @@ namespace WaveSem3D
 //
 // Heat is deliberately NOT a member. Heat conduction owns no elements of its
 // own: the heat operator is applied over whichever of the batches below the
-// user selects at run time (config.yaml heat.physics), so its domain is a
+// user selects at run time (config.yaml heat.materials), so its domain is a
 // run-time mask rather than a property of the mesh. MaterialHeat therefore
 // lives outside MaterialDatabase::map_, see database.hpp.
 enum class MaterialType : int

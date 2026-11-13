@@ -3,12 +3,12 @@
 # elastic half-box.
 #
 #   z = +4   free surface (water)
-#   z =  0   seafloor -- the mesher's "acoustic_elastic" coupling surface, which
+#   z =  0   seafloor -- the mesher's "fluid_solid" coupling surface, which
 #            is what SpMatOpTASI resolves as Gamma_I
 #   z = -8   bottom
 #
 # Unlike EXAMPLES/thermoelastic this deck HAS a fluid, so the fluid block
-# A_chichi and both interface operators Q_uchi / Q_theta_u of heat.pdf (25) are
+# A_chichi and the interface operator Q of heat.pdf (33) and its transpose are
 # live. That is the whole point of it: the solid-only deck exercises two of the
 # six coupling kernels end to end, this one exercises all six.
 #

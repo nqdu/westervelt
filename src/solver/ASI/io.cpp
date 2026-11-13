@@ -3,7 +3,10 @@
 #include "share/io/IO.hpp"
 #include "share/io/VTKWriter.hpp"
 #include "constants.hpp"
+#include "share/mpi/mpi.hpp"
 
+#include <fmt/format.h>
+#include <filesystem>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -35,7 +38,7 @@ void ASISolver::write_snapshot(int it)
 {
     using constants::NGLLEM;
 
-    const auto &param = acsol->param;
+    const SolverConfig &param = *param_;
     if(!param.SAVE_SNAPSHOT) {
         return;
     }
@@ -54,8 +57,8 @@ void ASISolver::write_snapshot(int it)
     };
 
     // set basename
-    int num = static_cast<int>(std::pow(10, 6)) + it;
-    std::string app = std::to_string(num).erase(0, 1);
+    // named by the global step, so the jobs of a split run do not overwrite each other
+    std::string app = fmt::format("{:0{}d}", param_->it_begin + it, IO::FORMATTED_SNAPSHOT_BASE);
     const std::string basename = IO::OUTPUT_DIR + "/snap_it" + app;
 
     if(param.SAVE_SNAP_AS_VTK) {
@@ -97,15 +100,6 @@ void ASISolver::write_seismograms(int it) const
     elsol->write_seismograms(it);
 }
 
-/**
- * @brief read the adjoint sources for both sub-solvers
- */
-void ASISolver::read_adj_source()
-{
-    acsol->read_adj_source();
-    elsol->read_adj_source();
-}
-
 void ASISolver::compute_seismograms(int it)
 {
     acsol->compute_seismograms(it);
@@ -116,6 +110,129 @@ void ASISolver::finalize()
 {
     acsol->finalize();
     elsol->finalize();
+    if(wfio_ptr) {
+        wfio_ptr->close();
+    }
+}
+
+/**
+ * @brief dump the coupled state (fluid, solid and interface) after this job's last step, global step it_begin + nt - 1
+ *
+ * To OUTPUT_FILES/RESTART/asi_it<step>.h5, the step padded to
+ * IO::FORMATTED_SNAPSHOT_BASE digits, with root attributes
+ * it, dt (physical), nprocs and time_scheme. The blocks are staged through one host
+ * vector, so device arrays take the same path, and written as one dataset `state`,
+ * every rank's slab after the one before, plus `len`, each rank's total: the block
+ * list differs between ranks (an empty array is left out of it). Collective.
+ */
+void ASISolver::
+write_restart() const
+{
+    const SolverConfig &param = *param_;
+    const int it = param.it_begin + param.nt - 1;
+    const std::string filename = IO::RESTART_DIR + fmt::format("asi_it{:0{}d}.h5", it, IO::FORMATTED_SNAPSHOT_BASE);
+
+    const auto blocks = [this] {
+        // the fluid's, then the solid's, then the interface's own
+        auto list = acsol -> checkpoint_blocks();
+        for(const auto &b : elsol -> checkpoint_blocks()) list.push_back(b);
+        for(const auto &b : this -> checkpoint_blocks_()) list.push_back(b);
+        return list;
+    }();
+    size_t n = 0;
+    for(const auto &b : blocks) n += b.second;
+    std::vector<Real> host(n);
+    size_t offset = 0;
+    for(const auto &[ptr, len] : blocks) {
+        detail::deep_copy(View(host.data() + offset, len), View<const Real,1>(ptr, len));
+        offset += len;
+    }
+
+    if(mpi::rank() == 0) {
+        IO::sys_mkdir(IO::OUTPUT_DIR);
+        IO::sys_mkdir(IO::RESTART_DIR);
+        fmt::print("\nwriting restart file {}\n", filename);
+    }
+    mpi::barrier_all();
+
+    const int nprocs = mpi::size();
+    const int64_t n64 = static_cast<int64_t>(n);
+    HDF5File fs(filename, "w");
+    fs.put_attr("it", &it, 1);
+    fs.put_attr("dt", &param.dt, 1);
+    fs.put_attr("nprocs", &nprocs, 1);
+    fs.put_attr("time_scheme", param.time_scheme_name());
+    fs.put_var("len", &n64, {1});
+    fs.put_var("state", host.data(), {static_cast<int>(n)});
+    fs.close();
+}
+
+/**
+ * @brief load what write_restart() of the previous job dumped, global step it_begin - 1
+ *
+ * Aborts if the file is missing, its header differs from this run (step, dt, number
+ * of ranks, time scheme) or this rank's stored total differs from its block list.
+ */
+void ASISolver::
+read_restart()
+{
+    const SolverConfig &param = *param_;
+    const int it = param.it_begin - 1;
+    const std::string filename = IO::RESTART_DIR + fmt::format("asi_it{:0{}d}.h5", it, IO::FORMATTED_SNAPSHOT_BASE);
+    const int nprocs = mpi::size();
+    const std::string scheme = param.time_scheme_name();
+
+    if(!std::filesystem::exists(filename)) {
+        mpi::abort(fmt::format("simulation.it_begin = {} starts from {}, which does not "
+                               "exist; run the job before it with "
+                               "simulation.save_restart = true\n",
+                               param.it_begin, filename));
+    }
+
+    HDF5File fs(filename, "r");
+    int it_file = -1, nprocs_file = -1;
+    Real dt_file = 0;
+    std::string scheme_file;
+    fs.get_attr("it", &it_file, 1);
+    fs.get_attr("dt", &dt_file, 1);
+    fs.get_attr("nprocs", &nprocs_file, 1);
+    fs.get_attr("time_scheme", scheme_file);
+    if(it_file != it || dt_file != param.dt || nprocs_file != nprocs || scheme_file != scheme) {
+        mpi::abort(fmt::format("{} was written at step {} with dt = {}, {} ranks and time "
+                               "scheme {}; this job needs step {}, dt = {}, {} ranks, {}\n",
+                               filename, it_file, dt_file, nprocs_file, scheme_file,
+                               it, param.dt, nprocs, scheme));
+    }
+
+    const auto blocks = [this] {
+        // the fluid's, then the solid's, then the interface's own
+        auto list = acsol -> checkpoint_blocks();
+        for(const auto &b : elsol -> checkpoint_blocks()) list.push_back(b);
+        for(const auto &b : this -> checkpoint_blocks_()) list.push_back(b);
+        return list;
+    }();
+    size_t n = 0;
+    for(const auto &b : blocks) n += b.second;
+
+    // this rank's stored total first, so a mismatch gets a message of its own rather
+    // than a misaligned read
+    int64_t stored = 0;
+    fs.get_var("len", &stored, {1});
+    if(stored != static_cast<int64_t>(n)) {
+        mpi::abort_rank(mpi::rank(),
+            fmt::format("{} holds {} values on this rank, this run has {}; check the "
+                        "partition, time scheme, attenuation and PML\n", filename, stored, n));
+    }
+    std::vector<Real> host(n);
+    fs.get_var("state", host.data(), {static_cast<int>(n)});
+    fs.close();
+
+    size_t offset = 0;
+    for(const auto &[ptr, len] : blocks) {
+        detail::deep_copy(View(ptr, len), View<const Real,1>(host.data() + offset, len));
+        offset += len;
+    }
+    if(mpi::rank() == 0) fmt::print("\nstarting from restart file {}\n", filename);
 }
 
 } // namespace WaveSem3D

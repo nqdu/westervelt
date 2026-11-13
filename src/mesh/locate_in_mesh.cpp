@@ -210,7 +210,7 @@ locate_points(const double *xin, const double *yin,
     }
 
     // bcast to all procs
-    MPI_Allreduce(MPI_IN_PLACE, locm.data_handle(), locm.size(), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    mpi::sum_all(locm.data_handle(), locm.data_handle(), locm.size(), MPI_COMM_WORLD);
 
     // // global data 
     // int nprocs = mpi::size(), myrank = mpi::rank();

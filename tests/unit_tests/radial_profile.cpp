@@ -88,3 +88,23 @@ TEST(RadialProfile, ClampLeavesInteriorPointsAlone)
     EXPECT_NEAR(p.interp(p.rho, RadialProfile::clamp(8.0, 5.0, 15.0)), 1800.0, 1e-9);
     EXPECT_NEAR(p.interp(p.rho, RadialProfile::clamp(12.0, 5.0, 15.0)), 3200.0, 1e-9);
 }
+
+// A face node of a straight-edged element sags below the sphere through its
+// corners. Inside a smooth layer the clamp must not move it, or the two
+// elements sharing the node would evaluate it at different radii.
+TEST(RadialProfile, ElementRadiusClampsOnlyAcrossADiscontinuity)
+{
+    const RadialProfile p = parse(
+        "5.0  1.0 1.0 0.0\n"
+        "10.0 2.0 2.0 1.0\n"
+        "10.0 3.0 3.0 2.0\n"
+        "20.0 4.0 4.0 3.0\n");
+    // smooth layer: 12.0 is below the element's corners (13..15), kept as is
+    EXPECT_DOUBLE_EQ(p.element_radius(12.0, 13.0, 15.0), 12.0);
+    // a point of the outer element that strays below the interface at 10 is
+    // pulled back into its element, on the outer side
+    EXPECT_GT(p.element_radius(9.9, 10.0, 15.0), 10.0);
+    // a point ON the interface takes its element's side
+    EXPECT_LT(p.element_radius(10.0, 5.0, 10.0), 10.0);
+    EXPECT_GT(p.element_radius(10.0, 10.0, 15.0), 10.0);
+}

@@ -8,6 +8,7 @@
 #include <set>
 #include <fmt/base.h>
 #include <cmath>
+#include <algorithm>
 
 namespace WaveSem3D
 {
@@ -106,13 +107,23 @@ rotate_cijkl(View<Real,3> c21, bool to_global) const
     }
 }
 
+/**
+ * @brief Initialize fluid material properties
+ *
+ * @param nelmnts_in number of elements
+ * @param att has attenuation
+ * @param nsls number of standard linear solids, ignored unless att
+ * @param model the law the SLS series represents; only meaningful with att,
+ *              POWER_LAW additionally allocates xalpha0
+ */
 void MaterialFluid::
-initialize(int nelmnts_in,bool att,int nsls)
+initialize(int nelmnts_in,bool att,int nsls,FluidAttModel model)
 {
     using namespace constants;
     nelmnts = nelmnts_in;
     ATTENUATION = att;
     nsls_att = att ? nsls : 0;
+    att_model = att ? model : FluidAttModel::CONSTANT_Q;
 
     // resize arrays
     xrho = pool_.addHost<Real>("MaterialFluid/xrho", nelmnts,NGLLEM);
@@ -123,7 +134,38 @@ initialize(int nelmnts_in,bool att,int nsls)
         Dfactor_k = pool_.addHost<Real>("MaterialFluid/Dfactor_k", nelmnts,nsls_att,NGLLEM);
         tau_ref_sls.assign(nsls_att, 0);
         w_sls.assign(nsls_att, 0);
+
+        if(att_model == FluidAttModel::POWER_LAW) {
+            xalpha0 = pool_.addHost<Real>("MaterialFluid/xalpha0", nelmnts,NGLLEM);
+            std::fill(xalpha0.data_handle(), xalpha0.data_handle() + xalpha0.size(), (Real)0.);
+        }
     }
+
+    // beta is independent of attenuation (a lossless nonlinear fluid is legal),
+    // and zero -- linear -- wherever the model does not give it
+    xbeta = pool_.addHost<Real>("MaterialFluid/xbeta", nelmnts,NGLLEM);
+    std::fill(xbeta.data_handle(), xbeta.data_handle() + xbeta.size(), (Real)0.);
+}
+
+/**
+ * @brief NONLINEAR = beta != 0 at some point of some rank
+ *
+ * Global, not per rank: it decides whether the database carries a beta dataset,
+ * and that write is collective.
+ */
+void MaterialFluid::
+update_nonlinear_flag()
+{
+    int local = 0;
+    for(size_t i = 0; i < xbeta.size(); i ++) {
+        if(xbeta.data_handle()[i] != (Real)0.) {
+            local = 1;
+            break;
+        }
+    }
+    int global = 0;
+    mpi::allreduce(&local, &global, 1, MPI_MAX);
+    NONLINEAR = (global != 0);
 }
 
 /**
@@ -310,12 +352,25 @@ get_info(bool disp) const
     info["max_rho"] = -std::numeric_limits<double> ::infinity();
     info["min_qk"] = std::numeric_limits<double> ::infinity();
     info["max_qk"] = -std::numeric_limits<double> ::infinity();
+    info["min_alpha0"] = std::numeric_limits<double> ::infinity();
+    info["max_alpha0"] = -std::numeric_limits<double> ::infinity();
+    info["min_beta"] = std::numeric_limits<double> ::infinity();
+    info["max_beta"] = -std::numeric_limits<double> ::infinity();
+    const bool power_law = ATTENUATION && att_model == FluidAttModel::POWER_LAW;
 
     // loop over all elements
     for(int ispec = 0; ispec < nelmnts; ispec ++){
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             Real rho = xrho(ispec,igll3);
             Real kappa = xkappa(ispec,igll3);
+            if(power_law) {
+                info["min_alpha0"] = std::min(info["min_alpha0"], (double)xalpha0(ispec,igll3));
+                info["max_alpha0"] = std::max(info["max_alpha0"], (double)xalpha0(ispec,igll3));
+            }
+            if(NONLINEAR) {
+                info["min_beta"] = std::min(info["min_beta"], (double)xbeta(ispec,igll3));
+                info["max_beta"] = std::max(info["max_beta"], (double)xbeta(ispec,igll3));
+            }
             Real qk = 9999.;
             if(ATTENUATION) {
                 qk = 1. / xQkinv(ispec,igll3);
@@ -347,6 +402,10 @@ get_info(bool disp) const
     info["max_rho"] = get_global_minmax(info["max_rho"], false);
     info["min_qk"] = get_global_minmax(info["min_qk"], true);
     info["max_qk"] = get_global_minmax(info["max_qk"], false);
+    info["min_alpha0"] = get_global_minmax(info["min_alpha0"], true);
+    info["max_alpha0"] = get_global_minmax(info["max_alpha0"], false);
+    info["min_beta"] = get_global_minmax(info["min_beta"], true);
+    info["max_beta"] = get_global_minmax(info["max_beta"], false);
 
     // display
     if(disp && myrank == 0) {
@@ -356,7 +415,17 @@ get_info(bool disp) const
         fmt::print("min and max {} = {:g} {:g}\n",
                    ATTENUATION ? "vp_U" : "vp", info["min_vp"], info["max_vp"]);
         if(ATTENUATION) {
-            fmt::print("min and max Qkappa = {:g} {:g}\n",info["min_qk"],info["max_qk"]);
+            // for the power law Q is derived, Q^-1(omega_0) of the restored model
+            fmt::print("min and max Qkappa{} = {:g} {:g}\n",
+                       power_law ? " (at f_ref, derived)" : "",
+                       info["min_qk"],info["max_qk"]);
+        }
+        if(power_law) {
+            fmt::print("power-law attenuation: y0 = {:g}, f_ref = {:g} Hz\n", y0_att, f_ref_att);
+            fmt::print("min and max alpha0 = {:g} {:g}\n",info["min_alpha0"],info["max_alpha0"]);
+        }
+        if(NONLINEAR) {
+            fmt::print("min and max beta = {:g} {:g}\n",info["min_beta"],info["max_beta"]);
         }
     }
 
@@ -417,6 +486,13 @@ rescale(bool to_nodim)
 
     apply_scale(xrho.data_handle(), xrho.size(), scale_rho);
     apply_scale(xkappa.data_handle(), xkappa.size(), scale_modulus);
+
+    // alpha0 is an inverse length: nondimensional alpha0' = alpha0 * L. xbeta is
+    // dimensionless and stays physical, see its declaration in material.hpp.
+    if(xalpha0.size() > 0) {
+        const Real scale_alpha = to_nodim ? SCALE_LENGTH : (Real)1. / SCALE_LENGTH;
+        apply_scale(xalpha0.data_handle(), xalpha0.size(), scale_alpha);
+    }
 }
 
 /**

@@ -174,16 +174,10 @@ TEST(BlockJacobi, CutsOuterIterationCount)
         << "preconditioned " << it_prec << " vs plain " << it_plain;
 }
 
-// A warm start must be honoured: re-solving from a converged x has to be much
-// cheaper than starting from zero. Time stepping relies on this.
-//
-// It is NOT free, and that is expected rather than a defect. BlockJacobiPrec
-// runs an inner Krylov solve per block, so it is an inexact -- and strictly
-// speaking non-linear -- preconditioner: the number of inner iterations, and
-// hence the operator GMRES actually sees, varies with the input vector. The
-// residual GMRES projects is therefore not exactly the true residual, and the
-// recovered x lands slightly off the requested tolerance, so a re-solve still
-// has a little work to do. See the note on FGMRES in preconditioner.hpp.
+// A warm start must be honoured: re-solving from a converged x has to cost
+// (next to) nothing. Time stepping relies on this. gmres_preconditioned() is
+// flexible GMRES, so the x it returns meets the tolerance on the TRUE residual,
+// and the re-solve finds nothing left to do.
 TEST(BlockJacobi, WarmStartIsHonoured)
 {
     constexpr Real kLoose = 1e-4;
@@ -198,17 +192,36 @@ TEST(BlockJacobi, WarmStartIsHonoured)
                                              kLoose, 2000, 40);
     ASSERT_GT(it_cold, 4) << "cold solve was already trivial; the test proves nothing";
     const Real res_cold = rel_residual(f.A, f.b, x);
-    ASSERT_LT(res_cold, kLoose * 20);
+    ASSERT_LT(res_cold, kLoose * 1.5);
 
     const int it_warm = gmres_preconditioned(f.A, M,
                                              View<const Real,1>(f.b.data(), f.b.size()),
                                              View<Real,1>(x.data(), x.size()),
                                              kLoose, 2000, 40);
 
-    EXPECT_LT(it_warm * 4, it_cold) << "warm start took " << it_warm
-                                    << " iterations, cold start took " << it_cold;
+    EXPECT_LE(it_warm, 1) << "warm start took " << it_warm
+                          << " iterations, cold start took " << it_cold;
     // and it must not undo the convergence it started from
     EXPECT_LE(rel_residual(f.A, f.b, x), res_cold * 2 + kLoose);
+}
+
+// An inexact preconditioner -- inner solves far looser than the outer tolerance,
+// so that M^-1 is not even close to a fixed linear operator -- must still give a
+// TRUE residual within the outer tolerance. Plain GMRES on A*M^-1 fails this: it
+// rebuilds x with one more inner solve, and is left near the inner tolerance.
+TEST(BlockJacobi, LooseInnerSolvesStillMeetTheOuterTolerance)
+{
+    constexpr Real kOuter = sizeof(Real) == 4 ? 1e-5 : 1e-10;
+
+    Fixture f;
+    BlockJacobiPrec M({&f.b0, &f.b1, &f.b2}, 1e-2, 500);
+
+    std::vector<Real> x(f.A.ncols, 0);
+    gmres_preconditioned(f.A, M, View<const Real,1>(f.b.data(), f.b.size()),
+                         View<Real,1>(x.data(), x.size()), kOuter, 2000, 40);
+    ASSERT_GT(M.last_iters()[0], 1) << "inner solves were exact; the test proves nothing";
+
+    EXPECT_LT(rel_residual(f.A, f.b, x), kOuter * 2);
 }
 
 int main(int argc, char** argv) {

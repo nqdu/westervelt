@@ -20,6 +20,15 @@ class ASISolver
 {
 public:
 
+    // simulation type, 'F' forward, 'C' reconstruct the forward field, 'A' adjoint; set before initialize()
+    char SIMU_TYPE = 'F';
+
+    // configs, owned by the caller and shared by every solver of the run
+    const SolverConfig *param_ = nullptr;
+
+    // dimensionless time step and source time origin, taken from the sub-solvers
+    Real dt_ = 0, t0_ = 0;
+
     // fluid and solid solvers
     std::unique_ptr<AcousticSolver> acsol;
     std::unique_ptr<ElasticSolver> elsol;
@@ -31,13 +40,12 @@ private:
     View<Real,4> pml_coupl_xi; // shape((nfaces_pml, NDIM, NDIM, NGLLSF)
     View<Real,3> pml_coupl_zeta; // shape(nfaces_pml, NDIM,NGLLSF)
 
-    // memory variables for fluid, previous-step source of the Newmark
-    // convolution recurrence; unused (and unallocated) under RK
-    View<Real,2> pml_ddchi;
-
-    // memory variables for solid, previous-step source of the Newmark
-    // convolution recurrence; unused (and unallocated) under RK
-    View<Real,3> pml_displ;
+    // previous-step input of the Newmark convolution recurrences, unused (and
+    // unallocated) under RK. pml_prev_ac is the fluid field ac2el reads (chi.. in a
+    // forward run, the adjoint potential in 'A'), pml_prev_el the solid field el2ac
+    // reads (displacement forward, acceleration in 'A'); see advance_step()
+    View<Real,2> pml_prev_ac; // shape(nfaces_pml, NGLLSF)
+    View<Real,3> pml_prev_el; // shape(nfaces_pml, NDIM, NGLLSF)
 
     // Under LDDRK the coupling memory variables are ODE unknowns rather than
     // analytic convolutions, so they get their own 2N-storage integrator with
@@ -77,6 +85,7 @@ public:
     void setup_sources_receivers(const SeisOBS &system) {
         acsol->setup_sources_receivers(system);
         elsol->setup_sources_receivers(system);
+        t0_ = elsol->t0_;
     }
 
     void initialize();
@@ -88,17 +97,33 @@ public:
     void write_snapshot(int it);
     void sync_snapshot();
     void write_seismograms(int it) const;
-    void read_adj_source();
 
     // compute seismograms on stations
     void compute_seismograms(int it);
 
-    void forward_simulation(); // forward simulation
+    void run(); // the whole time loop, as SIMU_TYPE asks for
+
+    // restart file of a split run: one file holding the fluid's, the solid's
+    // and this solver's own checkpoint blocks, see AcousticSolver::write_restart()
+    void write_restart() const;
+    void read_restart();
     void iterate_time(int it,bool interp_seismograms = false); // iterate for one time step
 
 private:
     void setup_coupling_pml(); // setup PML variables for ASI
     void rk_update(int istage,Real dt); // advance the coupling memory variables one LDDRK stage
+    void advance_step(int it); // coupled step it, with nothing recorded or saved
+    void couple_el2ac_(View<const Real,2> u, bool adjoint); // solid -> fluid interface term
+    void couple_ac2el_(View<const Real,1> p, bool adjoint); // fluid -> solid interface term
+    void reconstruct_step_(int it);     // SIMU_TYPE 'C' without any stepping back
+
+    // CKPOINTING: the interface memory variables are this solver's own state, so
+    // they get their own record alongside those of the two sub-solvers
+    std::vector<std::pair<Real*,size_t>> checkpoint_blocks_() const;
+    void open_checkpoint_();
+    void write_checkpoint_();
+    void read_checkpoint_();
+    std::unique_ptr<WavefieldIO> wfio_ptr;
 
 };
 

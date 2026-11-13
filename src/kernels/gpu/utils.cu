@@ -85,14 +85,14 @@ fill_abs_buffer_kernel(
     int inode = conn(ispec,igll3);
 
     if(write) {
-        field_abs_inner(ipt,0,icomp) = f0(inode,icomp);
-        field_abs_inner(ipt,1,icomp) = f1(inode,icomp);
-        field_abs_inner(ipt,2,icomp) = f2(inode,icomp);
+        field_abs_inner(ipt0,0,icomp) = f0(inode,icomp);
+        field_abs_inner(ipt0,1,icomp) = f1(inode,icomp);
+        field_abs_inner(ipt0,2,icomp) = f2(inode,icomp);
     }
     else {
-        f0(inode,icomp) = field_abs_inner(ipt,0,icomp);
-        f1(inode,icomp) = field_abs_inner(ipt,1,icomp);
-        f2(inode,icomp) = field_abs_inner(ipt,2,icomp);
+        f0(inode,icomp) = field_abs_inner(ipt0,0,icomp);
+        f1(inode,icomp) = field_abs_inner(ipt0,1,icomp);
+        f2(inode,icomp) = field_abs_inner(ipt0,2,icomp);
     }
 
 }

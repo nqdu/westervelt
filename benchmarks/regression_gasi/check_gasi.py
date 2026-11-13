@@ -46,6 +46,15 @@ def main():
         print(f"FAIL [{label}]: no comparable datasets in {da} and {db}")
         return 1
 
+    # A diverged run carries NaN or inf, and every comparison with NaN is false:
+    # without this, the loop below never updates `worst` and the check passes.
+    for name, run in (("reference", A), ("compared", B)):
+        bad = [k for k in shared if not np.all(np.isfinite(run[k]))]
+        if bad:
+            print(f"FAIL [{label}]: the {name} run has non-finite values in {len(bad)} "
+                  f"dataset(s), e.g. {bad[0]}")
+            return 1
+
     # One scale for everything: the peak amplitude of the reference run across
     # all traces. Normalising each trace by its own peak would judge a null
     # component -- e.g. the z trace of an x-directed force on the x axis, which

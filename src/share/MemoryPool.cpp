@@ -144,7 +144,8 @@ void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id
         else                          kind = cudaMemcpyHostToHost;
 
         if(stream_id == -1) {
-            // call blocking cudaMemcpy if no stream is provided
+            // no stream: cudaMemcpy on the default stream. It blocks the host unless both
+            // sides are device memory: device-to-device only queues, in stream order.
             gpuErrchk(cudaMemcpy(dst.data_handle(), src.data_handle(), dst.extent(0)*sizeof(char), kind));
         } else {
             // call non-blocking cudaMemcpyAsync if a stream is provided
@@ -226,10 +227,13 @@ void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
 #ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE && is_device_ptr_(d)) {
         thrust::device_ptr<T> p(d);
-        // stream_id == -1 means run blocking on the default stream (0)
-        auto stream = (gpu::gpuStream_t)(stream_id == -1 ? 0 : stream_id);
-        thrust::fill(thrust::cuda::par.on(stream), p, p + n, value);
-        if (stream_id == -1) gpuErrchk(cudaStreamSynchronize(stream));
+        if (stream_id == -1) {
+            // blocking, on the default stream: par waits for the stream to finish
+            thrust::fill(thrust::cuda::par.on((gpu::gpuStream_t)0), p, p + n, value);
+        } else {
+            // queued: par_nosync returns without waiting for the stream
+            thrust::fill(thrust::cuda::par_nosync.on((gpu::gpuStream_t)stream_id), p, p + n, value);
+        }
         return;
     }
 #endif

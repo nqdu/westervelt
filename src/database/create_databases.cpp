@@ -9,7 +9,10 @@
 #include <sstream>
 #include <fstream>
 #include <fmt/base.h>
+#include <fmt/format.h>
 #include <cmath>
+#include <cctype>
+#include <type_traits>
 
 namespace WaveSem3D
 {
@@ -182,53 +185,48 @@ check_heat_model(const ModelSource &src)
 }
 
 /**
- * @brief which mechanical regions the heat operator acts on, from config.yaml
+ * @brief which materials the heat operator acts on, from config.yaml
  *
  *     heat:
- *       physics: ["fluid", "solid"]   # absent or empty => heat disabled
+ *       materials: ["fluid", "solid"]   # absent or empty => heat disabled
  *
- * The selection is a run-time property, not a mesh one: a plain heat run or a
- * TASI coupling takes every region, while using heat as a smoothing operator
+ * The names are those of IO::MATERIAL_TYPE_NAMES (fluid, solid, porous), nothing
+ * else. The selection is a run-time property, not a mesh one: a plain heat run or
+ * a TASI coupling takes every material, while using heat as a smoothing operator
  * often takes just one. See mesh/MaterialType.hpp.
  *
  * @param config parsed config.yaml
- * @param enable_heat output, true if any region is selected
+ * @param enable_heat output, true if any material is selected
  * @return mask over MaterialType, shape(MaterialType::SIZE)
  */
 static std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)>
-read_heat_physics(const YAML::Node &config, bool &enable_heat)
+read_heat_materials(const YAML::Node &config, bool &enable_heat)
 {
     std::array<uint8_t, static_cast<size_t>(MaterialType::SIZE)> mask{};
     enable_heat = false;
 
     const auto node = config["heat"];
-    if(!node || !node["physics"]) return mask;
+    if(!node) return mask;
 
-    // accept either the MaterialType spelling or the IO physics naming, since
-    // both appear in the config files and the two vocabularies differ
-    // (MaterialType::FLUID vs IO::PHYSICS_NAMES "acoustic")
-    static const std::map<std::string,MaterialType> aliases = {
-        {"fluid",       MaterialType::FLUID},
-        {"acoustic",    MaterialType::FLUID},
-        {"ac",          MaterialType::FLUID},
-        {"solid",       MaterialType::SOLID},
-        {"elastic",     MaterialType::SOLID},
-        {"el",          MaterialType::SOLID},
-        {"porous",      MaterialType::POROUS},
-        {"poroelastic", MaterialType::POROUS},
-        {"poro",        MaterialType::POROUS},
-    };
+    // the key was heat.physics; left in place it would silently disable heat
+    if(node["physics"]) {
+        throw std::runtime_error(
+            "MaterialDatabase::build error: heat.physics is now heat.materials, "
+            "with material names (fluid, solid, porous)"
+        );
+    }
+    if(!node["materials"]) return mask;
 
-    const auto names = node["physics"].as<std::vector<std::string>>();
+    const auto names = node["materials"].as<std::vector<std::string>>();
     for(const auto &name : names) {
-        const auto it = aliases.find(name);
-        if(it == aliases.end()) {
+        const int itype = IO::material_type(name);
+        if(itype < 0 || itype == static_cast<int>(MaterialType::GRAVITY)) {
             throw std::runtime_error(
-                "MaterialDatabase::build error: heat.physics has unknown region '" +
+                "MaterialDatabase::build error: heat.materials has unknown material '" +
                 name + "', expected one of fluid/solid/porous"
             );
         }
-        mask[static_cast<int>(it->second)] = 1;
+        mask[itype] = 1;
         enable_heat = true;
     }
 
@@ -318,6 +316,139 @@ read_att_band(const YAML::Node &node_att,const std::string &key,
 }
 
 /**
+ * @brief which law the fluid's SLS series represents, and its exponent y0
+ *
+ *     attenuation:
+ *       user_att: true                # required for power_law
+ *       freq_ref: 1.0e6               # w0 of Westervelt.pdf (7)
+ *       fluid:
+ *         model: power_law            # constant_q (default) | power_law
+ *         y0: 1.1                     # power_law only, (0, 2]
+ *         freq_range: [2.0e5, 5.0e6]  # or the shared one; centre = w_c of (21)
+ *         w_sls:   [...]              # poles (13), from fit_powerlaw.py
+ *         tau_sls: [...]              # a_l^0(y0) of (18), from fit_powerlaw.py
+ *         fit_inputs: {freq_ref: 1.0e6, freq_range: [2.0e5, 5.0e6], y0: 1.1}
+ *
+ * Only what can be decided before the materials exist is checked here (the model
+ * fixes whether MaterialFluid allocates alpha0); fit_inputs is compared against
+ * the band and freq_ref in check_powerlaw_fit_inputs(), once those are read.
+ *
+ * @param node_att materials.attenuation (may be null)
+ * @param att attenuation is on (every model sets tag_att = 1)
+ * @param user_att materials.attenuation.user_att
+ * @param y0 (out) the exponent, power_law only
+ */
+static FluidAttModel
+read_fluid_att_model(const YAML::Node &node_att,bool att,bool user_att,Real &y0)
+{
+    const std::string where = "MaterialDatabase::build error: materials.attenuation.fluid";
+    const YAML::Node node = node_att ? node_att["fluid"] : YAML::Node();
+
+    std::string name = "constant_q";
+    if(node && node["model"]) {
+        name = node["model"].as<std::string>();
+        for(auto &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+
+    if(name == "constant_q") {
+        // a power-law key under a constant-Q model is a config mistake, not a no-op
+        if(node && (node["y0"] || node["fit_inputs"])) {
+            throw std::runtime_error(
+                where + ".y0 / .fit_inputs are only read with model: power_law; the fluid "
+                "model is constant_q (the default)"
+            );
+        }
+        return FluidAttModel::CONSTANT_Q;
+    }
+    if(name != "power_law") {
+        throw std::runtime_error(
+            where + ".model = '" + name + "' is unknown; expected constant_q or power_law"
+        );
+    }
+
+    if(!att) {
+        throw std::runtime_error(
+            where + ".model is power_law, but attenuation is off: every model in "
+            "materials.domain must set tag_att = 1 (for the power-law fluid its Qk column "
+            "is not used, and alpha0 comes from the extra column)"
+        );
+    }
+    if(!user_att) {
+        throw std::runtime_error(
+            where + ".model: power_law needs user_att: true. The poles and strengths are "
+            "computed outside the code, tools/wsem/attenuation/fit_powerlaw.py, and pasted "
+            "into fluid.w_sls / fluid.tau_sls; nothing is fitted in xgen_database"
+        );
+    }
+    if(!node["y0"]) {
+        throw std::runtime_error(where + ".y0 is required with model: power_law");
+    }
+    y0 = node["y0"].as<Real>();
+    if(!(y0 > 0) || !(y0 <= 2)) {
+        throw std::runtime_error(
+            where + ".y0 = " + std::to_string(y0) + " is outside (0, 2]"
+        );
+    }
+    if(!node["w_sls"] || !node["tau_sls"]) {
+        throw std::runtime_error(
+            where + ".w_sls and .tau_sls are both required with model: power_law "
+            "(from fit_powerlaw.py)"
+        );
+    }
+    if(!node["fit_inputs"]) {
+        throw std::runtime_error(
+            where + ".fit_inputs is required with model: power_law. It is printed by "
+            "fit_powerlaw.py with the block to paste, and records the freq_ref, freq_range "
+            "and y0 the strengths were fitted for"
+        );
+    }
+    return FluidAttModel::POWER_LAW;
+}
+
+/**
+ * @brief the guard of plan D3: the pasted strengths must belong to this config
+ *
+ * a_l^0 of Westervelt.pdf (18) depend on w0 (through (w/w0)^(y0-1)), on the band
+ * (through w_c, the sample grid and the poles) and on y0, none of which can be
+ * read off the numbers themselves. fit_powerlaw.py prints the values it used as
+ * fit_inputs; each must match the config's own to 1e-6, relatively.
+ *
+ * @param node_fluid materials.attenuation.fluid
+ * @param freq_ref,fmin,fmax,y0 what the database is about to use
+ */
+static void
+check_powerlaw_fit_inputs(const YAML::Node &node_fluid,
+                          Real freq_ref,Real fmin,Real fmax,Real y0)
+{
+    const std::string where =
+        "MaterialDatabase::build error: materials.attenuation.fluid.fit_inputs";
+    const YAML::Node fit = node_fluid["fit_inputs"];
+    if(!fit["freq_ref"] || !fit["freq_range"] || !fit["y0"]) {
+        throw std::runtime_error(where + " must give freq_ref, freq_range and y0");
+    }
+    const auto range = fit["freq_range"].as<std::vector<double>>();
+    if(range.size() != 2) {
+        throw std::runtime_error(where + ".freq_range must be [fmin, fmax]");
+    }
+
+    const double REL_TOL = 1.0e-6;
+    auto check = [&](const std::string &key, double used, double fitted) {
+        if(!(std::abs(used - fitted) <= REL_TOL * std::abs(used))) {
+            throw std::runtime_error(
+                where + "." + key + " = " + fmt::format("{:.10g}", fitted) +
+                ", but the config uses " + fmt::format("{:.10g}", used) + ". The "
+                "strengths in fluid.tau_sls were fitted for other inputs: re-run "
+                "fit_powerlaw.py with this config's freq_ref, freq_range and y0"
+            );
+        }
+    };
+    check("freq_ref", freq_ref, fit["freq_ref"].as<double>());
+    check("freq_range[0]", fmin, range[0]);
+    check("freq_range[1]", fmax, range[1]);
+    check("y0", y0, fit["y0"].as<double>());
+}
+
+/**
  * @brief build material database from mesh and parameter file
  * @param mesh Mesh class
  * @param filename Parameter file name, like config.yaml
@@ -346,7 +477,7 @@ build(
 
     // which regions, if any, the heat operator runs over
     bool enable_heat = false;
-    const auto heat_phys = read_heat_physics(config, enable_heat);
+    const auto heat_phys = read_heat_materials(config, enable_heat);
 
     // first check all material file, let me know if it contains att/aniso
     int nmat_ids = mesh.mat_id_list.size();
@@ -442,7 +573,7 @@ build(
                     // `heat` is the same pair of keys for the heat model, and is
                     // read here for every entry that carries one. Whether it was
                     // needed is decided further down, once the regions selected
-                    // by heat.physics are known.
+                    // by heat.materials are known.
                     if(item["heat"]) {
                         if(!item["heat_type"]) {
                             throw std::runtime_error(
@@ -523,18 +654,37 @@ build(
 
     int nsls_solid = 5, nsls_fluid = 5;
     if(att && node_att) {
-        nsls_solid = read_att_nsls(node_att, "solid", user_att);
-        nsls_fluid = read_att_nsls(node_att, "fluid", user_att);
+        nsls_solid = read_att_nsls(node_att, IO::material_name(MaterialType::SOLID), user_att);
+        nsls_fluid = read_att_nsls(node_att, IO::material_name(MaterialType::FLUID), user_att);
     }
     if(att && (nsls_solid < 1 || nsls_fluid < 1)) {
         throw std::runtime_error("MaterialDatabase::build error: nsls must be >= 1");
+    }
+
+    // the fluid's attenuation law, needed before the fluid is allocated
+    Real y0_fluid = 0;
+    const FluidAttModel fluid_model = read_fluid_att_model(node_att, att, user_att, y0_fluid);
+    if(fluid_model == FluidAttModel::POWER_LAW) {
+        // The attenuation path pairs the relaxation frequencies (rad/s) with the
+        // nondimensional dt, here as for constant Q, so its time unit has to be the
+        // second. eps0 = alpha0 c0 / w0 of the power law is formed in the same units.
+        const double scale_t = mesh.SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
+        if(!(std::abs(scale_t - 1.) <= 1.0e-6)) {
+            throw std::runtime_error(
+                "MaterialDatabase::build error: materials.attenuation.fluid.model: "
+                "power_law needs the time unit SCALE_LENGTH * sqrt(scaling.density / "
+                "scaling.modulus) to be 1 s, it is " + fmt::format("{:.6g}", scale_t) +
+                " s. The SLS frequencies w_sls (rad/s) are used with the nondimensional "
+                "time step unscaled; choose the scaling so that the time unit is 1 s"
+            );
+        }
     }
 
     // create material objects and add to database
     for(int imat = 0; imat < static_cast<int>(MaterialType::SIZE); imat ++) {
         if(mesh.has_material[imat]) {
             if(myrank == 0) {
-                std::string mat_name = IO::PHYSICS_NAMES[imat];
+                std::string mat_name = IO::material_name(imat);
                 fmt::print("MaterialDatabase::build info: material type {} ({}) will be created.\n",imat, mat_name);
             }
 
@@ -544,7 +694,9 @@ build(
                 {
                     int nelmnts_ac = mesh.elem_counts[imat];
                     auto mat = std::make_unique<MaterialFluid>();
-                    mat->initialize(nelmnts_ac,att,nsls_fluid);
+                    mat->SCALE_LENGTH = mesh.SCALE_LENGTH;
+                    mat->initialize(nelmnts_ac,att,nsls_fluid,fluid_model);
+                    mat->y0_att = y0_fluid;
                     this -> add_material(std::move(mat));
                 }
                 break;
@@ -624,16 +776,26 @@ build(
     }
     mpi::barrier_all();
 
+    // beta comes in with the model; NONLINEAR is global so that the database
+    // write, which is collective, agrees on every rank
+    if(this->check_material_exists(MaterialType::FLUID)) {
+        auto *mat = static_cast<MaterialFluid*>(get(MaterialType::FLUID));
+        mat->update_nonlinear_flag();
+        if(myrank == 0 && mat->NONLINEAR) {
+            fmt::print("\nMaterialDatabase::build info: the fluid is nonlinear (beta != 0)\n");
+        }
+    }
+
     // ------------------------------------------------------------------
     // heat. Runs after the mechanical loop above: heat owns no elements of
-    // its own, so it is built over whichever regions heat.physics selects,
+    // its own, so it is built over whichever materials heat.materials selects,
     // reading one "<mechanical file>.heat" sibling per selected region.
     // ------------------------------------------------------------------
     if(enable_heat) {
         if(myrank == 0) {
             fmt::print("\nMaterialDatabase::build info: heat enabled over region(s)");
             for(int iph = 0; iph < static_cast<int>(MaterialType::SIZE); iph ++) {
-                if(heat_phys[iph]) fmt::print(" {}", IO::PHYSICS_NAMES[iph]);
+                if(heat_phys[iph]) fmt::print(" {}", IO::material_name(iph));
             }
             fmt::print("\n");
         }
@@ -662,8 +824,8 @@ build(
             const auto it_heat = heat_files.find(mat_id);
             if(it_heat == heat_files.end()) {
                 throw std::runtime_error(
-                    "MaterialDatabase::build error: heat.physics selects " +
-                    IO::PHYSICS_NAMES[itype] + ", so the materials.domain entry for "
+                    "MaterialDatabase::build error: heat.materials selects " +
+                    IO::material_name(itype) + ", so the materials.domain entry for "
                     "tag " + std::to_string(mat_id) + " needs a 'heat' key (with its "
                     "'heat_type'): a \"3 aniso_k rhocv k ... alpha\" property string, or a "
                     "heat tomography file."
@@ -726,12 +888,26 @@ build(
         this -> for_each_att_material([&](auto &mat) {
             if(!user_att) return;
 
-            const std::string key =
-                (mat.type == MaterialType::SOLID) ? "solid" : "fluid";
+            const std::string &key = IO::material_name(mat.type);
             const auto node = node_att[key];
 
             // omega_c of eq. (6.37) is the centre of this band
             read_att_band(node_att, key, mat.fmin_att, mat.fmax_att);
+
+            // the power law has no fallback band: its strengths were fitted for
+            // one, and fit_inputs must say which
+            if constexpr (std::is_same_v<std::decay_t<decltype(mat)>, MaterialFluid>) {
+                if(mat.att_model == FluidAttModel::POWER_LAW) {
+                    if(!(mat.fmin_att > 0)) {
+                        throw std::runtime_error(
+                            "MaterialDatabase::build error: the power-law fluid needs "
+                            "freq_range (shared, or under materials.attenuation.fluid)"
+                        );
+                    }
+                    check_powerlaw_fit_inputs(node, freq_ref, mat.fmin_att,
+                                              mat.fmax_att, mat.y0_att);
+                }
+            }
 
             const auto w_sls_vec = node["w_sls"].as<std::vector<double>>();
             const auto tau_sls_vec = node["tau_sls"].as<std::vector<double>>();
@@ -876,7 +1052,7 @@ check(const Mesh &mesh) const
         std::string info = "";
         for(int i = 0; i < static_cast<int>(MaterialType::SIZE); i ++) {
             if(map_[i] != nullptr) {
-                info += IO::PHYSICS_NAMES[i] + " + ";
+                info += IO::material_name(i) + " + ";
             }
         }
         if(heat_ != nullptr) {

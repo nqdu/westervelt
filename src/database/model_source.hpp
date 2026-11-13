@@ -39,9 +39,14 @@ namespace WaveSem3D {
  * The property list follows the tomography file's per-point layout, minus the
  * leading x y z:
  *
- *     tag_mat 0 (acoustic) : rho vp            [+ Qk      if tag_att]
+ *     tag_mat 0 (acoustic) : rho vp            [+ Qk      if tag_att] [+ alpha0 beta]
  *     tag_mat 1 (isotropic): rho vp vs         [+ Qk Qm   if tag_att]
  *     tag_mat 2 (aniso)    : rho c11..c66 (21) [+ Qk Qm   if tag_att]
+ *
+ * The trailing pair of an acoustic model is optional, so every existing fluid
+ * model reads exactly as before: alpha0 (1/length, the power-law attenuation at
+ * f_ref, Westervelt.pdf (7); read only when materials.attenuation.fluid.model is
+ * power_law) and beta (the dimensionless nonlinearity 1 + B/2A, 0 = linear).
  *
  * A heat model (tag_mat 3) is the same shape and is built the same way, but it
  * belongs to the domain entry's `heat` key rather than `fileorstr`; Role says
@@ -122,6 +127,22 @@ struct ModelSource {
             case 3: return 3  + (flag ? 2 : 0);   // rhocv k alpha  |  rhocv kx ky kz alpha
             default: return -1;
         }
+    }
+
+    /// the optional "alpha0 beta" columns of an acoustic (tag_mat 0) model
+    static constexpr int FLUID_EXTRA_NPROPS = 2;
+
+    /**
+     * @brief is n a legal number of properties for (tag_mat, flag)?
+     *
+     * expected_nprops(), or for the acoustic tag also that plus the optional
+     * alpha0/beta pair. Sets `extra` to whether the pair is present.
+     */
+    static bool accepts_nprops(int tag_mat, int flag, int n, bool &extra)
+    {
+        const int base = expected_nprops(tag_mat, flag);
+        extra = (tag_mat == 0 && n == base + FLUID_EXTRA_NPROPS);
+        return base >= 0 && (n == base || extra);
     }
 
     /** @brief what the header's second field means for this tag, for messages */
@@ -223,7 +244,8 @@ struct ModelSource {
         }
 
         const int ngiven = static_cast<int>(tok.size()) - 2;
-        if (ngiven != nprops) {
+        bool extra = false;
+        if (!accepts_nprops(tag_mat, flag, ngiven, extra)) {
             throw std::runtime_error(
                 "ModelSource error: '" + s + "' carries " + std::to_string(ngiven) +
                 " properties but tag_mat=" + std::to_string(tag_mat) + " " +
@@ -331,6 +353,7 @@ struct ModelSource {
             default: return "unknown tag";
         }
         if (flag) base += (tag_mat == 0) ? " Qk" : " Qk Qmu";
+        if (tag_mat == 0) base += " [alpha0 beta]";
         return base;
     }
 };

@@ -4,101 +4,13 @@
 #include "share/io/VTKWriter.hpp"
 #include "constants.hpp"
 
+#include <fmt/format.h>
 #include <fmt/base.h>
 
 #include <set>
 #include <cmath>
 
 namespace WaveSem3D {
-
-/**
- * @brief read adjoint source from a hdf5 file or a series of sac files
- */
-void ElasticSolver :: 
-read_adj_source()
-{
-    using namespace constants;
-
-    std::string format = param.SEISMO_FORMAT_AS_H5 ? "h5" : "bin";
-
-    // make sure format is in [sac,txt]
-    if(format != "bin" && format != "h5"){
-        fmt::print("{} should be one of [bin,h5]!\n", format);
-        mpi::abort();
-    }
-
-    std::vector<Real> buffer(param.nt * 2);
-
-    // host mirror to assemble the adjoint source on host before copying to device
-    View<Real,3> h_stf_adj;
-    if(gpu_mode_) {
-        h_stf_adj = pool_.addHost<Real>("ElasticSolver/h_stf_adj",nrecvs,NDIM,param.nt);
-    }
-    else{
-        h_stf_adj = View(stf_adj.data_handle(),nrecvs,NDIM,param.nt);
-    }
-
-    const std::vector<char> comp{'X','Y','Z'};
-    if(format == "bin"){
-        for(int ir = 0; ir < nrecvs; ir ++) {
-            for(int idim = 0; idim < NDIM; idim ++){
-                std::string filename = IO:: OUTPUT_DIR + "/" + recv_names[ir]
-                            + ".BX" + comp[idim] + ".adj.bin";
-                std::ifstream fp(filename,std::ios::binary);
-                if(!fp.is_open()){
-                    fmt::print("Cannot open adjoint source file {}\n", filename);
-                    mpi::abort();
-                }
-                fp.read((char*)buffer.data(),buffer.size()*sizeof(Real));
-                fp.close();
-
-                // copy to adjoint source array, reverse the time series since the adjoint source is defined backward in time
-                for(int it = 0; it < param.nt; it ++){
-                    h_stf_adj(ir,idim,it) = buffer[(param.nt-1-it) * 2 + 1];
-                }
-            }
-        }
-        detail::deep_copy(stf_adj, h_stf_adj);
-
-        // free the host mirror if gpu_mode_ is true
-        if(gpu_mode_) pool_.eraseHost("ElasticSolver/h_stf_adj");
-        return;
-    }
-
-    // read h5 file
-    int nprocs = mpi::size(), myrank = mpi::rank();
-    int phyid = static_cast<int>(MaterialType::FLUID);
-    std::string h5name = IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
-    HDF5File fs(h5name,"r");
-    for(int irank = 0; irank  < nprocs; irank ++){
-        if(myrank == irank){
-            for(int ir = 0; ir < nrecvs; ir ++){
-                std::string base = recv_names[ir] + "/BX";
-                for(int idim = 0; idim < NDIM; idim ++) {
-                    fs.get_var(base + comp[idim],&h_stf_adj(ir,idim,0),{param.nt,1},myrank);
-                }
-            }
-        }
-        mpi::barrier_all();
-    }
-    fs.close();
-
-    // reverse the time series since the adjoint source is defined backward in time
-    for(int ir = 0; ir < nrecvs; ir ++) {
-        for(int idim = 0; idim < NDIM; idim ++){
-            for(int it = 0; it < param.nt/2; it ++){
-                std::swap(h_stf_adj(ir,idim,it),h_stf_adj(ir,idim,param.nt-1-it));
-            }
-        }
-    }
-
-    // copy to device
-    detail::deep_copy(stf_adj, h_stf_adj);
-
-    // free the host mirror if gpu_mode_ is true
-    if(gpu_mode_) pool_.eraseHost("ElasticSolver/h_stf_adj");
-}
-
 
 /**
  * @brief assemble global field
@@ -208,7 +120,7 @@ sync_snapshot()
     using namespace constants;
 
     // sync required fields from device to host mirrors
-    for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+    for(const auto &field_name : param_->SNAPSHOT_FIELDS) {
         if(field_name.find("displ") != std::string::npos) {
             detail::deep_copy(h_displ, displ);
         }
@@ -246,11 +158,11 @@ write_snapshot(int it)
     this->sync_snapshot();
 
     // set basename 
-    int num = std::pow(10,6) + it;
-    std::string app = std::to_string(num).erase(0,1);
+    // named by the global step, so the jobs of a split run do not overwrite each other
+    std::string app = fmt::format("{:0{}d}", param_->it_begin + it, IO::FORMATTED_SNAPSHOT_BASE);
     std::string basename = IO::OUTPUT_DIR + "/snap_it" + app;
 
-    if(param.SAVE_SNAP_AS_VTK) {
+    if(param_->SAVE_SNAP_AS_VTK) {
         filename = basename  + ".vtkhdf";
         VTKWriter vtkwriter(mesh_->nelmnts, mesh_->ndof,
                             mesh_->conn.data_handle(),
@@ -259,9 +171,9 @@ write_snapshot(int it)
 
         vtkwriter.write_header_volume(
             filename,
-            param.SNAPSHOT_HIGH_RESOLUTION
+            param_->SNAPSHOT_HIGH_RESOLUTION
         );
-        for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+        for(const auto &field_name : param_->SNAPSHOT_FIELDS) {
             // assemble global field
             this->assemble_global_field(
                 field_name,
@@ -273,7 +185,7 @@ write_snapshot(int it)
                 buffer.data_handle(),
                 field_name,
                 filename,
-                param.SNAPSHOT_HIGH_RESOLUTION
+                param_->SNAPSHOT_HIGH_RESOLUTION
             );
         }
     }
@@ -281,7 +193,7 @@ write_snapshot(int it)
         filename = basename  + ".h5";
         
         HDF5File fs(filename,"w");
-        for(const auto &field_name : param.SNAPSHOT_FIELDS) {
+        for(const auto &field_name : param_->SNAPSHOT_FIELDS) {
             // assemble global field
             this->assemble_global_field(
                 field_name,
@@ -361,7 +273,7 @@ void ElasticSolver::
 finalize()
 {
     // save last slice if required
-    if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
+    if(SIMU_TYPE == 'F' && param_->SAVE_STATE == CheckpointOption::BACKWARD) {
         this -> write_final_slice();
     }
 
@@ -380,7 +292,7 @@ sync_host()
     detail::deep_copy2D(h_strain, strain);
 
     // copy seismograms
-    #define COPYSEISMO(flag,name) if(param.flag) { \
+    #define COPYSEISMO(flag,name) if(param_->flag) { \
         detail::deep_copy(h_##name, name); \
     }
     COPYSEISMO(SAVE_SEISMO_DISPL,seismo_d);

@@ -8,6 +8,7 @@
 #include "share/io/VTKWriter.hpp"
 
 #include <fmt/base.h>
+#include <fmt/format.h>
 
 #include <cmath>
 #include <limits>
@@ -123,8 +124,7 @@ write_snapshot(int it)
     std::vector<Real> buffer_vec(static_cast<size_t>(mesh_->nelmnts) * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), mesh_->nelmnts, NGLLEM);
 
-    const int num = static_cast<int>(std::pow(10, 6)) + it;
-    const std::string app = std::to_string(num).erase(0, 1);
+    const std::string app = fmt::format("{:0{}d}", it, IO::FORMATTED_SNAPSHOT_BASE);
     const std::string basename = IO::OUTPUT_DIR + "/snap_grav_it" + app;
 
     if(param_->SAVE_SNAP_AS_VTK) {

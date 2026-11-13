@@ -11,7 +11,9 @@
 
 #include <yaml-cpp/yaml.h>
 #include <fmt/base.h>
+#include <fmt/format.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -30,6 +32,12 @@ void SeisOBS:: read()
     YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
     const auto &src_node = config["source"];
     const auto &recv_node = config["receivers"]; 
+
+    // external source time functions, read by get_stf_window()
+    user_stf_ = src_node["use_external_stf"].as<bool>();
+    if(user_stf_) {
+        stf_file_ = IO::DATA_DIR + src_node["stf_file"].as<std::string>();
+    }
 
     // read seismic sources
     std::string source_file = IO::DATA_DIR + src_node["filename"].as<std::string>();
@@ -590,110 +598,152 @@ add_moment_tensor(int ielem,const double* loc,double Mxx,
 }
 
 /**
- * @brief compute source time functions for a subset of local events
+ * @brief the reference time of the source time functions, t0
  *
- * @param dt time step
- * @param nt # of time steps
- * @param t0 reference time for source time function (output)
- * @param seisrcs all seismic sources
- * @param evts_index_glob global event index for each local event
- * @param stf_func source time functions, shape(nevts_loc,NDIM,nt)
+ * The earliest start over every source of the run: -1.5/f0 + timeshift, or -1.2/f0 +
+ * timeshift for a Ricker wavelet; 0 for an external stf file or a run without sources.
+ * seisrcs is the same on every rank, so so is the result, and no communication is
+ * needed. Physical units, like dt in get_stf_window().
  */
-static void
-get_sourcetime_functions(
-    Real dt, int nt,
-    Real &t0,
-    const std::vector<SeismicSource> &seisrcs,
-    const std::vector<int> &evts_index_glob,
-    View<Real, 3> stf_func)
+Real SeisOBS::get_stf_t0() const
+{
+    if(user_stf_ || seisrcs.empty()) {
+        return 0.;
+    }
+
+    Real tshift = 1.0e20;
+    for(const auto &src : seisrcs) {
+        Real tt = -1.5 / src.f0 + src.timeshift;
+        if(src.wavelet_type == 3) { // ricker wavelet
+            tt = -1.2 / src.f0 + src.timeshift;
+        }
+        tshift = std::min(tshift,tt);
+    }
+    return tshift;
+}
+
+/**
+ * @brief samples of an external stf file (source.stf_file), 0 without one
+ *
+ * Every dataset has the length of event 0's, inquired here. COLLECTIVE.
+ */
+int SeisOBS::get_external_stf_nt() const
 {
     using constants::NDIM;
+    if(!user_stf_ || seisrcs.empty()) return 0;
 
-    int myrank = mpi::rank();
-    int nevts_loc = evts_index_glob.size();
-
-    bool user_stf = false;
-    YAML::Node config = YAML::LoadFile(IO::CONFIG_PAR_FILE);
-    user_stf = config["source"]["use_external_stf"].as<bool>();
-    std::string stf_file;
-    if(user_stf) {
-        stf_file = IO::DATA_DIR + config["source"]["stf_file"].as<std::string>();
+    HDF5File fs(stf_file_,"r");
+    std::vector<hsize_t> dims;
+    if(!fs.has_var("0", dims) || dims.size() != 2 || dims[1] != (hsize_t)NDIM) {
+        mpi::abort("stf file " + stf_file_ +
+                   ": dataset \"0\" missing or not of shape (nt, " + std::to_string(NDIM) + ")");
     }
+    fs.close();
+    return (int)dims[0];
+}
 
-    // check if we need call internal routines
-    if(user_stf) {
-        t0 = 0.;
-    }
-    else {
-        // loop every events to find min time shift
-        // this should loop all events 
-        Real tshift = 1.0e20;
-        int nevts_glob = seisrcs.size();
-        for(int ie = 0; ie < nevts_glob; ie ++) {
-            int type = seisrcs[ie].wavelet_type;
-            Real tt = -1.5 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
-            if(type == 3) { // ricker wavelet
-                tt = -1.2 / seisrcs[ie].f0 + seisrcs[ie].timeshift;
-            }
-            tshift = std::min(tshift,tt);
+/**
+ * @brief samples g0 .. g0+len-1 of the source time functions of the local events of
+ *        a material
+ *
+ * Sample g is at t = t0 + g*dt on the run's global axis, so any window of it can be
+ * asked for, in any order, and two overlapping windows agree on their overlap. The
+ * solvers keep one window (chunk) of it on the device at a time.
+ *
+ * Built-in wavelets are evaluated at those times. An external file
+ * (source.use_external_stf) holds one dataset per event, of shape (nt_file, NDIM),
+ * starting at g = 0, and samples past its end are 0 (that the file covers a job is
+ * checked against get_external_stf_nt() at setup). Samples with g < 0 are 0.
+ *
+ * Reading an external file is COLLECTIVE: every rank calls get_var() for every event,
+ * in the same order, with the event's owner as the reading rank (the others ask for 0
+ * rows). The built-in wavelets
+ * need no communication.
+ *
+ * @param mesh, media_type, heat_sources  the local events, in the order of
+ *             locate_sources_in_material(): those of this rank in elements of media_type,
+ *             heat sources (type 3) or the others
+ * @param dt   time step, physical
+ * @param t0   reference time, get_stf_t0()
+ * @param g0   global index of the first sample
+ * @param len  number of samples
+ * @param stf  output, shape(nevts_loc,NDIM,len)
+ */
+void SeisOBS::get_stf_window(const Mesh &mesh, int media_type, Real dt, Real t0, int g0, int len,
+                             View<Real,3> stf, bool heat_sources) const
+{
+    using constants::NDIM;
+    const int myrank = mpi::rank();
+    const int offset = mesh.elem_offset[media_type];
+    const int nelem_media = mesh.elem_counts[media_type];
+    const int nt_file = user_stf_ ? get_external_stf_nt() : 0;
+    std::vector<Real> buffer((size_t)NDIM * nt_file);
+    HDF5File fs;
+    if(user_stf_) fs.open(stf_file_,"r");
+
+    int ieloc = 0;
+    for(int ie = 0; ie < nevts; ie ++) {
+        if((seisrcs[ie].type == 3) != heat_sources) continue;
+
+        // get_var is collective: every rank reads every event, for its owner
+        if(user_stf_) {
+            const int owner = evts_ranks[ie];
+            fs.get_var(std::to_string(ie), buffer.data(),
+                       {owner == myrank ? nt_file : 0, NDIM}, owner);
         }
-        mpi::allreduce(&tshift,&t0,1,MPI_MIN);
 
-        // set t0 = 0 if nevts_glob == 0, to avoid t0 = 1.0e20
-        if(nevts_glob == 0) {
-            t0 = 0.;
-        }
-    }
+        // a local event of this material
+        if(evts_ranks[ie] != myrank) continue;
+        if(evts_map[ie] < offset || evts_map[ie] >= offset + nelem_media) continue;
 
-    // compute source time function
-    for(int ieloc = 0; ieloc < nevts_loc; ieloc ++) {
-        int ie = evts_index_glob[ieloc];
-        if(user_stf) {
-            HDF5File fs(IO:: DATA_DIR + stf_file,"r");
-            std::vector<Real> buffer(NDIM * nt);
-            fs.get_var(std::to_string(ie), buffer.data(), {nt, NDIM}, myrank);
+        if(user_stf_) {
             for(int idim = 0; idim < NDIM; ++idim) {
-                for(int it = 0; it < nt; ++it) {
-                    stf_func(ieloc,idim,it) = buffer[it * NDIM + idim];
+                for(int j = 0; j < len; ++j) {
+                    const int g = g0 + j;
+                    stf(ieloc,idim,j) = (g >= 0 && g < nt_file) ? buffer[(size_t)g * NDIM + idim] : 0;
                 }
             }
-            fs.close();
+            ieloc ++;
+            continue;
         }
-        else {
-            Real stf = 0.;
-            double hdur = 1. / seisrcs[ie].f0;
-            if(hdur < 5 * dt) { // very small source duration, use 5 time steps
-                hdur = 5  * dt;
-            }
-            double f0 = 1. / hdur;
-            double f0_gauss = f0 * SOURCE_DECAY_MIMIC_TRIANGLE;
-            int type = seisrcs[ie].wavelet_type;
 
-            for(int it = 0; it < nt; it ++) {
-                Real t = t0 + it * dt;
+        const auto &src = seisrcs[ie];
+        double hdur = 1. / src.f0;
+        if(hdur < 5 * dt) { // very small source duration, use 5 time steps
+            hdur = 5  * dt;
+        }
+        const double f0 = 1. / hdur;
+        const double f0_gauss = f0 * SOURCE_DECAY_MIMIC_TRIANGLE;
+        const int type = src.wavelet_type;
+        if(type < 0 || type > 3) {
+            mpi::abort_rank(mpi::rank(), "stf type should be one of [-1,0,1,2,3]!");
+        }
+
+        for(int j = 0; j < len; j ++) {
+            const int g = g0 + j;
+            Real stf_val = 0.;
+            if(g >= 0) {
+                const Real t = t0 + g * dt;
                 if(type == 0) {
-                    stf = detail::heaviside(t,f0_gauss);
+                    stf_val = detail::heaviside(t,f0_gauss);
                 }
                 else if(type == 1) {
-                    stf = detail::gaussian(t,f0_gauss);
+                    stf_val = detail::gaussian(t,f0_gauss);
                 }
                 else if(type == 2) {
-                    stf = detail::gauss_deriv(t,f0);
-                }
-                else if(type == 3) {
-                    stf = detail::ricker(t,f0);
+                    stf_val = detail::gauss_deriv(t,f0);
                 }
                 else {
-                    fmt::print("stf type should be one of [-1,0,1,2,3]!\n");
-                    mpi::abort_rank(0);
-                    break;
-                }
-                for(int idim = 0; idim < NDIM; ++idim) {
-                    stf_func(ieloc,idim,it) = stf;
+                    stf_val = detail::ricker(t,f0);
                 }
             }
+            for(int idim = 0; idim < NDIM; ++idim) {
+                stf(ieloc,idim,j) = stf_val;
+            }
         }
+        ieloc ++;
     }
+    if(user_stf_) fs.close();
 }
 
 /**
@@ -831,8 +881,7 @@ locate_sources_(const Mesh &mesh,bool print_info)
     mpi::barrier_all();
 
     // merge evts_terms across ranks
-    MPI_Allreduce(MPI_IN_PLACE, evts_terms.data(), nevts * NDIM * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-    // mpi::allreduce(evts_terms.data(),evts_terms.data(),nevts * NDIM * NGLLEM,MPI_SUM);
+    mpi::sum_all(evts_terms.data(), evts_terms.data(), (int64_t)nevts * NDIM * NGLLEM, MPI_COMM_WORLD);
     
     // print first 1000 sources of each material into output files
     if(print_info) {
@@ -981,7 +1030,7 @@ locate_receivers_(const Mesh &mesh,bool print_info)
     mpi::barrier_all();
 
     // merge recv_terms across ranks
-    MPI_Allreduce(MPI_IN_PLACE, recv_terms.data(), nrecvs * NGLLEM, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    mpi::sum_all(recv_terms.data(), recv_terms.data(), (int64_t)nrecvs * NGLLEM, MPI_COMM_WORLD);
 
     // print first 1000 receivers of each material into output files
     if(print_info) {
@@ -1083,23 +1132,19 @@ get_local_recvs_count(const Mesh &mesh,int media_type) const
 /**
  * @brief subslice the precomputed source terms for a single material type, Views should be allocated before calling this function
  *
+ * The source time functions are not tabulated here: get_stf_window() gives any
+ * window of them, for the same events in the same order.
+ *
  * @param mesh Mesh class
  * @param media_type = 0 ac, = 1 el
- * @param dt time step
- * @param nt # of time steps
  * @param evts_map_out material element index for all local events, shape(nevts_loc)
- * @param t0 reference time for source time function (output)
- * @param stf_func source time functions, shape(nevts_loc,NDIM,nt)
  * @param evts_terms_out source smoothing terms, shape(nevts_loc,NDIM,NGLLEM)
  * @return int number of local events in this material
  */
 int SeisOBS::
 locate_sources_in_material(
     const Mesh &mesh,int media_type,
-    Real dt, int nt,
     View<int,1> evts_map_out,
-    Real &t0,
-    View<Real, 3> stf_func,
     View<Real, 3> evts_terms_out,
     bool heat_sources
 ) const
@@ -1107,56 +1152,47 @@ locate_sources_in_material(
     using namespace constants;
     int myrank = mpi::rank();
 
-    // get offset and element counts
-    int offset = mesh.elem_offset[media_type];
-    int nelem_media = mesh.elem_counts[media_type];
-
-    // collect local events of this material
-    std::vector<int> evts_index_glob, evts_map_loc;
-    evts_index_glob.reserve(nevts);
-    for(int ie = 0; ie < nevts; ie ++) {
-        if(evts_ranks[ie] != myrank) continue;
-        if((seisrcs[ie].type == 3) != heat_sources) continue;
-        int ielem = evts_map[ie];
-        bool is_in_media = (ielem >= offset) && (ielem < offset + nelem_media);
-        if(!is_in_media) continue;
-        evts_map_loc.push_back(ielem - offset);
-        evts_index_glob.push_back(ie);
-    }
-
-    // copy the precomputed terms and element map to output
-    int nevts_loc = evts_map_loc.size();
+    // local events of this material: on this rank, in an element of it, heat
+    // sources (type 3) or the others
+    const int offset = mesh.elem_offset[media_type];
+    const int nelem_media = mesh.elem_counts[media_type];
+    auto is_local = [&](int ie) {
+        return evts_ranks[ie] == myrank && (seisrcs[ie].type == 3) == heat_sources &&
+               evts_map[ie] >= offset && evts_map[ie] < offset + nelem_media;
+    };
+    int nevts_loc = 0;
+    for(int ie = 0; ie < nevts; ie ++) nevts_loc += is_local(ie);
 
     // sanity check make sure extent(0) == nevts_loc
     if(nevts_loc != (int)evts_terms_out.extent(0) || 
-       nevts_loc != (int)evts_map_out.extent(0) ||
-       nevts_loc != (int)stf_func.extent(0)) {
+       nevts_loc != (int)evts_map_out.extent(0)) {
         std::string info = "locate_sources_in_material: nevts_loc = "
                             + std::to_string(nevts_loc)
                             + " != evts_terms_out.extent(0) = "
                             + std::to_string(evts_terms_out.extent(0))
                             + " != evts_map_out.extent(0) = "
-                            + std::to_string(evts_map_out.extent(0))
-                            + " != stf_func.extent(0) = "
-                            + std::to_string(stf_func.extent(0));
+                            + std::to_string(evts_map_out.extent(0));
         mpi::abort_rank(myrank,info);
     }
 
-    for(int ieloc = 0; ieloc < nevts_loc; ieloc ++) {
-        int ie = evts_index_glob[ieloc];
-        evts_map_out(ieloc) = evts_map_loc[ieloc];
+    // copy the precomputed terms and element map to output
+    int ieloc = 0;
+    for(int ie = 0; ie < nevts; ie ++) {
+        if(!is_local(ie)) continue;
+        evts_map_out(ieloc) = evts_map[ie] - offset;
         for(int idim = 0; idim < NDIM; idim ++){
         for(int igll = 0; igll < NGLLEM; igll ++){
             evts_terms_out(ieloc,idim,igll) =
                 evts_terms[((size_t)ie * NDIM + idim) * NGLLEM + igll];
         }}
+        ieloc ++;
     }
 
     // get used sources for each material/proc
     int nevts_used;
     mpi::sum_all(&nevts_loc,&nevts_used,1);
     if(myrank == 0) {
-        std::string name = IO::PHYSICS_NAMES[media_type];
+        std::string name = IO::material_name(media_type);
         fmt::print("{} of {} sources are used in material {} ({})\n",
                    nevts_used, nevts, media_type, name);
     }
@@ -1171,11 +1207,6 @@ locate_sources_in_material(
         }
         mpi::barrier_all();
     }
-    mpi::barrier_all();
-
-    // get source time functions
-    get_sourcetime_functions(dt,nt,t0,seisrcs,evts_index_glob,stf_func);
-
     mpi::barrier_all();
 
     return nevts_loc;
@@ -1255,7 +1286,7 @@ locate_receivers_in_material(
     int nrecv_used;
     mpi::sum_all(&nrecvs_loc,&nrecv_used,1);
     if(myrank == 0) {
-        std::string name = IO::PHYSICS_NAMES[media_type];
+        std::string name = IO::material_name(media_type);
         fmt::print("{} of {} receivers are used in material {} ({})\n",
                    nrecv_used, nrecvs, media_type, name);
     }

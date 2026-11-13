@@ -40,12 +40,15 @@ python3 DATA/mesh_files/make_model.py --check
 
 echo
 echo "=== 4/5  typhoon load on the prescribed free surface ==="
-if [[ ! -f "$STAMP" ]] || [[ "$(cat "$STAMP")" != "$NPROC" ]] || [[ ! -d BC_FIELD ]]; then
+# the files also depend on nstep, dt and the time scheme (RK writes one record
+# per stage, at the stage times), so those are part of the stamp too
+KEY="$NPROC $(python3 wind_field/make_bc_fields.py --key)"
+if [[ ! -f "$STAMP" ]] || [[ "$(cat "$STAMP")" != "$KEY" ]] || [[ ! -d BC_FIELD ]]; then
     rm -rf BC_FIELD
     python3 wind_field/make_bc_fields.py
-    echo "$NPROC" > "$STAMP"
+    echo "$KEY" > "$STAMP"
 else
-    echo "BC_FIELD already built for $NPROC rank(s), reusing it"
+    echo "BC_FIELD already built for $NPROC rank(s) and this time stepping, reusing it"
 fi
 
 echo
