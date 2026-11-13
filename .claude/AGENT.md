@@ -42,6 +42,19 @@ GPU is out of scope for the new elasto-gravity physics: those kernels abort
 under `gpu_mode`, and CPU-only validation is the contract for them. This is no
 longer true of thermoelastic/TASI -- see section 12.
 
+### Which model does what
+
+Planning and execution are done by different models.
+
+- **Claude Code:** Fable is used for planning only (reviewing the theory, writing and
+  updating the plan in `.claude/plans/`, briefing, checking results). The
+  implementation is done by Opus 4.8 / 5.5, as a subagent given the plan and reporting
+  back stage by stage.
+- **Codex:** Astra for planning, GPT-Sol 5.6 / 6.2 for the implementation.
+
+The planner does not write the implementation itself, and the implementer does not
+change the plan's decisions: it reports what it found and what it could not check.
+
 ## 3. Theory → code map (Elasto_Gravity.pdf of 2026-11-11, Eqs. 90-93)
 
 Unknowns: `s` (solid), `chi,u` (fluid, `q := grad(chi)+u = rho*s`), `phi`
