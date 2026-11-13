@@ -778,3 +778,39 @@ Cost, for planning: at this size (87k elements, 4 GPUs) the mechanical step is
 The Poisson solve is the whole cost of a GASI run. The two tolerances give the
 same seismograms to 3e-5 of peak, except the pre-arrival trace at IU.HRV (2.8%).
 
+## 15. Westervelt solver: power-law attenuation, nonlinearity, adjoint (2026-11-13)
+
+Theory `docs/theory/Westervelt.pdf` (revision 2026-11-13; equation numbers below are
+its), plan and decisions `.claude/plans/westervelt.md`, user docs `docs/example.md`
+("The Westervelt solver"), `docs/mesh.md` ("Power-law fluid"), `docs/adjoint.md`
+("Westervelt").
+
+Theory -> code:
+
+| PDF | code |
+|---|---|
+| (7)-(8) power law, Szabo dispersion | `powerlaw_dispersion` (database/attenuation_model.cpp), smooth through y0 = 1 |
+| (12)-(18) normalized Prony fit | outside the code: `tools/wsem/attenuation/fit_powerlaw.py` (one y0, prints the config block), `powerlaw_table.py` (HDF5 table a_l^0(y)) |
+| (15), (21), (22) restore a_l, kappa_R, kappa_U | `set_powerlaw_model` -> `scale_kappa`, `Dfactor_k` (same arrays as the constant-Q compliance) |
+| (24)-(25) forward equation, memory states | `WesterveltSolver` wraps `AcousticSolver`; p, p_t, p_tt live in chi, dchi, ddchi |
+| (29) D_beta | `WesterveltSolver::assemble_nonlinear_mass_`, lumped, zero in absorbing elements |
+| (32)-(36), (46) memory update, M_eff | the existing `compute_visco_conv_coefs`, `update_att_ddchi_ac`, `rmassinv` |
+| (42)-(44), (47)-(50) second difference of P^2, nodal quadratic and root | `kernels::westervelt_solve_accel` (+ gpu/westervelt.cu) |
+| (57)-(62) reversed-time adjoint, mass (60) | `WesterveltSolver` 'A' path with `set_forward`, `AdjointStepOrder` in adjoint/AdjointOpt.hpp |
+| (63)-(66) interaction integrals | `WesterveltKernel`, `compute_nl_kl_ac` (I_beta), `compute_att_kl_ac`, `compute_rho_kl_ac` |
+| (70)-(72), (75)-(83) kernels and factor derivatives | `set_powerlaw_model_dm`, one chain through eps0 = alpha0 c0 / w0 |
+
+Where the code differs from the PDF, on purpose: y0 is one global constant from
+config.yaml (no y0 field, no G_y0); the beta kernel is per absolute change (PDF (74)
+is relative); a failed nodal solve aborts (the PDF retries with a smaller step); RK is
+accepted for the forward run (algebraic acceleration); `tau_sls` holds a_l^0 >= 0;
+the source forcing is held fixed in the kappa0 kernel.
+
+Limits: fluid-only meshes; nonlinear adjoint needs `checkpointing` and Newmark;
+constant-Q fluids are refused by `WesterveltKernel`, power-law fluids by
+`AcousticKernel`; power-law attenuation needs the time unit 1 s.
+
+Tests: `tests/unit_tests/westervelt_kernel.cpp`, `AttenuationPowerLaw` in
+`tests/unit_tests/attenuation.cpp`, `tests/adjoint_fd/westervelt*`,
+`EXAMPLES/westervelt` (Fubini, Mendousse, 1-D reference, MPI, rescaled units,
+beta = 0 bitwise equal to `xfwd_ac`), `EXAMPLES/powerlaw_acoustic`.

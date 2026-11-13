@@ -1,8 +1,9 @@
 # Adjoint kernels
 
 Sensitivity (Frechet) kernels of a misfit with respect to the model, for the elastic
-(`xfwd_el`), acoustic (`xfwd_ac`), coupled fluid-solid (`xasi`) and
-thermo-acoustic-solid (`xtasi`, see below) solvers. GASI has no adjoint yet: its
+(`xfwd_el`), acoustic (`xfwd_ac`), coupled fluid-solid (`xasi`),
+thermo-acoustic-solid (`xtasi`, see below) and Westervelt (`xwestervelt`, lossless
+nonlinear fluid, see below) solvers. GASI has no adjoint yet: its
 kernels have to be derived first, and `--adjoint` refuses to run there. Its
 reconstruction of the forward field (SIMU_TYPE 'C') is in place for `subsample` and
 `checkpointing`, as is TASI's (not `backward`: TASI's implicit step and conduction
@@ -86,6 +87,8 @@ solid/  rho, kappa, mu  (or cij, 21 entries)   d chi / d ln(m)
         Qkappa, Qmu                           d chi / d Q^-1   (attenuation only)
         hess                                  pseudo-Hessian, int a.a dt
 fluid/  rho, kappa, Qkappa, hess
+        beta                                  d chi / d beta       (xwestervelt only)
+        alpha0                                d chi / d ln(alpha0) (xwestervelt, power law)
 heat/   Cvxrho, xkappa_T (3 components), xalpha_T   d chi / d ln(m), xtasi, every element
 boundary/<surface>/bdry                       interface kernels (adjoint.boundary_kernels)
 ```
@@ -134,6 +137,92 @@ adjoint, so the forward record needs no rate: the solid and fluid kernels are th
 of `xasi`, plus `kernels/frechet_heat.hpp`. An anisotropic solid, the interface
 kernels and attenuation (which TASI refuses anyway) are not supported.
 
+## Westervelt (`xwestervelt --adjoint`)
+
+Kernels of the Westervelt equation (`docs/theory/Westervelt.pdf` sec. 7, with the
+plan's choice of `beta/kappa0^2` as the nonlinear coefficient) for a lossless or a
+**power-law** fluid (a constant-Q fluid is refused). The workflow is the one above:
+
+```bash
+mpirun -np $NPROC ./bin/xwestervelt                    # adjoint.save_state.type: checkpointing
+python3 tests/adjoint_fd/misfit.py --type l2 --measure semp \
+        --syn OUTPUT_FILES/seismograms_wv.h5 --obs OBS/seismograms_wv.h5
+mpirun -np $NPROC ./bin/xwestervelt --adjoint          # -> OUTPUT_FILES/frechet.h5
+```
+
+**The adjoint field is the PDF's multiplier** `lambda^dagger` (57)-(62), not an
+adjoint potential: the solver records the pressure itself, so `misfit.py` (which tells
+the file apart by its name, `seismograms_wv`) writes the residual `g` directly, not
+`-d2g/dt2`, to `seismograms_adj_wv.h5` (`NET.STA.BXP.wv.adj.bin` for the bin format).
+It is in physical units (pressure per unit time of the misfit); the solver multiplies
+it by `scale_pressure * scale_t` on reading, which makes it `dchi/dp` per unit
+nondimensional time.
+
+**The 'A' run's mass** is (60), `M_eff - 2 D_beta p(tau - t)`, with the reconstructed
+forward pressure of the same sample, solved node by node like the forward step. This is
+the continuous adjoint discretised with the forward scheme, not the exact transpose of
+the implemented nonlinear Newmark step: that transpose would have the step's Jacobian
+`m - 2 d (P + h Pdot) - 2 d h^2 A` and further terms from the dependence of `P` and
+`Pdot` on earlier accelerations. The difference is first order in the time step, and
+only in the nonlinear part of the gradient; `tests/unit_tests/westervelt_kernel.cpp`
+measures it for one step, and the finite-difference cases below show it is far below
+their tolerance at `2 beta p / kappa0 ~ 0.1`.
+Because the mass needs the forward pressure at **every** adjoint step, a nonlinear
+fluid needs `adjoint.save_state.type: checkpointing` and `time_scheme: Newmark`
+(`subsample` keeps the pressure every `nt_dump` steps only, RK would need it between
+the samples); a linear fluid (beta = 0) accepts `subsample` and RK. `backward` is
+refused. The driver steps the reconstruction before the adjoint solver for this solver
+only (`AdjointStepOrder`), so that the pressure of the matching sample exists.
+
+**Kernels** (`fluid/` group, AcousticKernel's conventions, densities per physical
+volume, zero in the absorbing layers): with `I_0 = int lambda p.. dt`,
+`I_beta = int lambda.. p^2 dt` (65) and `I_rho = int grad(lambda).grad(p) dt` (66),
+
+| dataset | kernel | |
+|---|---|---|
+| `rho` | `I_rho / rho` | d chi / d ln(rho) |
+| `kappa` | `I_0 / kappa0 - 2 beta I_beta / kappa0^2` | d chi / d ln(kappa0), beta held fixed |
+| `beta` | `I_beta / kappa0^2` | d chi / d beta, **not** its logarithm (beta = 0 is a linear fluid) |
+| `hess` | `int |grad(lambda)/rho|^2 dt` | pseudo-Hessian |
+
+The `beta` kernel is per absolute change, while Westervelt.pdf (74) writes it per
+relative change, `G_beta = beta I_beta / kappa0^2`: they differ by the factor beta,
+and the absolute one is kept because beta = 0 is a valid linear fluid, where a
+relative kernel vanishes.
+
+In the solver's units beta enters as `beta * scale_pressure / scale_modulus`,
+and so does every `I_beta` above.
+
+**Power-law fluid.** The compliance operator is `kappa0^-1 [scale p.. + sum_l
+Dfactor_l M_l]` with the factors of [Power-law fluid](mesh.md#power-law-fluid)
+(`a_l = eps0 a_l^0`, `eps0 = alpha0 c0 / w0`, `c0 = sqrt(kappa0/rho)`). The factors depend
+on the material through `eps0` alone, and `d ln eps0 / d(ln kappa0, ln rho, ln alpha0) =
+(1/2, -1/2, 1)`, so with
+
+    A = int p [scale lambda.. + sum Dfactor_l M_l^dagger] / kappa0 dt        (I_0, I_l of (63)-(64))
+    B = int p [eps0 dscale/deps0 lambda.. + sum eps0 dDfactor_l/deps0 M_l^dagger] / kappa0 dt
+
+(`M_l^dagger` the 'A' run's own memory variables, driven by `lambda..` through (62)
+in reverse time; `set_powerlaw_model_dm()` gives the derivatives) the kernels become
+
+| dataset | kernel |
+|---|---|
+| `kappa` | `A - B/2 - 2 beta I_beta / kappa0^2`   (d chi / d ln(kappa0)) |
+| `rho` | `I_rho / rho + B/2`   (d chi / d ln(rho)) |
+| `alpha0` | `-B`   (d chi / d ln(alpha0) = alpha0 d chi / d alpha0, zero where alpha0 = 0) |
+| `beta` | `I_beta / kappa0^2` as above |
+
+All three of ln(kappa0), ln(rho), ln(alpha0) are **relative** changes, as in
+Westervelt.pdf (67); beta is absolute. `y0` has no kernel (it is one global constant
+here, not the field of the PDF). The
+reconstruction rebuilds the attenuating forward field from checkpoints (memory
+variables included) or subsampled snapshots (linear only); `backward` is refused.
+The forcing is held fixed, as in sec. 7.1: a pressure source's load is
+`(P/kappa0(x_s)) S(t) delta`, so a `kappa0` change AT the source also changes the
+forcing, which the `kappa` kernel does not contain (nor does `xfwd_ac`'s). A finite
+difference test sees this as an l2 kappa error where its bump overlaps the source
+(7 to 8 % in the attenuating cases), so `westervelt_att` keeps its bump off the source.
+
 ## Save modes
 
 | `adjoint.save_state.type` | forward field in the adjoint run | notes |
@@ -165,6 +254,17 @@ comparison passes within 5% (15% for `backward`, 30% for `subsample`), or within
 the largest central difference of the same misfit, for sensitivities hundreds of
 times smaller than the largest one. `COMPARE_ONLY=1 bash tests/adjoint_fd/run.sh
 <case> <work_dir>` re-evaluates a finished run without simulating.
+
+The Westervelt cases are `westervelt` (beta = 3.5 tapered to 0 around the source,
+peak `2 beta p / kappa0` about 0.1 between source and receivers), `westervelt_scaled`
+(scaled units) and `westervelt_linear` (beta = 0, which also runs `subsample`); their
+FD parameters are ln(rho), ln(kappa0) and beta (additive). `westervelt_att` and
+`westervelt_att_linear` are the same box with a power-law fluid (`alpha0 = 0.02`,
+`y0 = 1.5`, `eps0 = 0.024`), nonlinear and linear, and add ln(alpha0); their bump is
+kept off the source. `westervelt_vs_acoustic.sh`
+compares, at beta = 0, the kernels of `xwestervelt --adjoint` with those of
+`xfwd_ac --adjoint` for the same recorded pressure (agreement ~1e-3, the time
+discretisation of the two conventions).
 
 ```bash
 sbatch tests/adjoint_fd/slurm_build.sh     # build_cpu and build_gpu on a GPU node

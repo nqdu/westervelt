@@ -23,6 +23,7 @@ mpirun -np $NPROC ./bin/<solver>          # add --gpu_mode for a CUDA build
 |---|---|
 | `xfwd_el` | elastic only |
 | `xfwd_ac` | acoustic only |
+| `xwestervelt` | acoustic only, nonlinear (Westervelt), pressure form; see [below](#the-westervelt-solver-xwestervelt) |
 | `xasi` | acoustic and elastic, coupled |
 | `xgasi` | `xasi` with self-gravity |
 | `xtasi` | thermoelastic, implicit (`time_scheme: "NewmarkImplicit"`) |
@@ -44,6 +45,8 @@ seismograms against a reference solution.
 | `half_space` | `xfwd_el` | elastic half-space against an analytic solution, `time_scheme: "RK"` | common workflow, then `step4_benchmark.py` |
 | `viscoelastic` | `xfwd_el` | SLS attenuation in a solid, against a reference solution | common workflow, then `benchmark.py` |
 | `viscoacoustic` | `xfwd_ac` | SLS attenuation in a fluid | `./run.sh [NPROC]` (includes the benchmark) |
+| `powerlaw_acoustic` | `xfwd_ac` | power-law attenuation: measured alpha(f), c_p(f) against Westervelt.pdf (7)-(8) | `./run.sh [NPROC] [BINDIR]` |
+| `westervelt` | `xwestervelt` | finite-amplitude plane wave against Fubini and Mendousse, MPI and rescaling checks; `equivalence.py`: beta = 0 against `xfwd_ac` | `./run.sh [BINDIR]` |
 | `coupling_ac_el` | `xasi` | water over a seabed: the acoustic-elastic coupling, against SPECFEM | common workflow, then `step1`–`step4` |
 | `injection` | `xasi` | an FK plane wave injected through discontinuity surfaces | see [below](#injection) |
 | `heat_point_source` | `xfwd_heat` | diffusion of a point heat source | `./step1_run.sh [NPROC]`, then `step2_benchmark.py` |
@@ -131,8 +134,8 @@ simulation:
 
 - A job with `save_restart: true` writes its state after its last step,
   global step `it_begin + nstep - 1`, to `OUTPUT_FILES/RESTART/<physics>_it%08d.h5`,
-  where `<physics>` is `acoustic` (`xfwd_ac`), `elastic` (`xfwd_el`), `asi` (`xasi`)
-  or `gasi` (`xgasi`).
+  where `<physics>` is `acoustic` (`xfwd_ac`), `elastic` (`xfwd_el`), `asi` (`xasi`),
+  `gasi` (`xgasi`) or `westervelt` (`xwestervelt`).
 - A job with `it_begin > 0` loads `<physics>_it<it_begin - 1>.h5` before its first step,
   and aborts if that file is missing or was written with another `dt`, time scheme
   or number of ranks.
@@ -174,8 +177,109 @@ jobs before it. Adjoint sources are chunked the same way. With
 `run.sh` regenerates `BC_FIELD/` whenever `nstep` changes, so run the solver of
 each job directly as above. Only
 `SIMU_TYPE = F` with `adjoint.save_state.type: "none"` can use `it_begin > 0`.
-`xfwd_el`, `xfwd_ac`, `xasi` and `xgasi` support it; `xtasi` and `xfwd_heat` refuse
-both keys.
+`xfwd_el`, `xfwd_ac`, `xasi`, `xgasi` and `xwestervelt` support it; `xtasi` and
+`xfwd_heat` refuse both keys.
+
+## The Westervelt solver (`xwestervelt`)
+
+`xwestervelt` integrates the Westervelt equation in pressure form,
+`docs/theory/Westervelt.pdf` (5), with the fluid's attenuation (constant Q, or the
+power law of [Power-law fluid](mesh.md#power-law-fluid)) and the nonlinear
+coefficient `beta / kappa0^2`:
+
+$$
+\partial_t^2 (g_\kappa * p) - \nabla\cdot(\rho^{-1}\nabla p)
+  - \frac{\beta}{\kappa_0^2}\,\partial_t^2 (p^2) = f .
+$$
+
+`kappa0 = rho vp^2` is the stored modulus (the phase modulus at `freq_ref` for a
+power-law fluid) and `beta = 1 + B/2A` comes from the optional last column of the
+fluid model, `rho vp [Qk] alpha0 beta` ([Tomography file format](mesh.md#tomography-file-format));
+without it the fluid is linear. The workflow is the common one, with `xwestervelt` as
+the solver; the mesh must hold fluid elements only.
+
+**How it steps.** It wraps the acoustic solver: the pressure lives where `xfwd_ac`
+keeps its potential (`chi`, `dchi`, `ddchi`), so the mass, stiffness, memory
+variables, PML, sponge and boundary conditions are the acoustic ones. Only the mass
+inverse is replaced, by a nodal solve for explicit Newmark
+(`beta_N = 0`, `gamma_N = 1/2`): per node, with the lumped mass `m`, the lumped
+`D_beta = sum jw beta/kappa0^2`, the predicted `P` and `v = Pdot^pr` and the force
+`r`,
+
+    a A^2 + b A + c = 0,  a = -d h^2,  b = m - 2 d (P + h v),  c = -(r + 2 d v^2),
+    A = -2 c / (b + sqrt(b^2 - 4 a c)),
+
+and under `time_scheme: "RK"` the algebraic `A = (r + 2 d v^2)/(m - 2 d P)`.
+This is the step of Westervelt.pdf (47)-(50): `d^2(p^2)/dt^2` is the centred second
+difference `[P^2_{n+2} - 2 P^2_{n+1} + P^2_n]/h^2` of (42)-(44), which equals
+`2 P A + (v + h A)^2 + v^2`. (A product-rule form, `2 (Pdot^2 + P A)`, would drop
+`h^2 A^2/2`, a term with a positive time average under which the mean pressure
+drifts as the wave steepens: 6 % of the amplitude at 0.9 shock distances in this
+example's setting.)
+
+`beta = 0` is the linear step bit for bit. The run stops, naming the step and the
+largest `|p|`, if the nonlinear mass `kappa_U^-1 - 2 beta p/kappa0^2` (26) or the
+Jacobian of the step stops being positive -- in practice when the wave is about to
+shock on the mesh. `D_beta` is zero in absorbing (PML or sponge) elements, so the
+layers stay linear.
+
+**Sources.** `f` is the plain load: unlike `xfwd_ac`, a pressure source is never
+filtered by the compliance. A pressure-type source (type 0) of amplitude `P` and
+time function `S(t)` is `f = (P/kappa0(x_s)) S(t) delta(x - x_s)`, i.e. in a
+homogeneous fluid
+
+    p_tt - kappa0 div(rho^-1 grad p) - ... = P S(t) delta(x - x_s),
+
+in the solver's units (with every `scaling.*` and `scaling_length` equal to 1, SI). In
+other units the physical load is `(P L^3/T^2) S(t) delta(x - x_s)/kappa0`, `L` the
+`scaling_length` and `T = L sqrt(scaling.density/scaling.modulus)` the time unit: the
+amplitude, which the nonlinearity depends on, has to be rescaled with the units (the
+same holds for `xfwd_ac`'s pressure source, where only the linear amplitude moves). A
+force-type source (type 1) `F` is the dipole `f = div(F delta(x - x_s))`, a body force
+`-rho F`. Both are the nodal loads `xfwd_ac` assembles, so for the same source the
+linear `p` of `xwestervelt` *is* `xfwd_ac`'s potential `chi` (not its pressure
+`-chi_tt`): `EXAMPLES/westervelt/equivalence.py` checks that bit for bit.
+
+**Boundary conditions.** `dirichlet` surfaces prescribe `[p][dp/dt][d2p/dt2]`,
+`neumann` ones `rho^-1 dp/dn`, both in the solver's units (pressure unit
+`scaling.force * L`, time unit `L sqrt(scaling.density / scaling.modulus)`);
+`free` and `fixed` clamp `p = 0`; a surface without a condition is rigid,
+`rho^-1 dp/dn = 0`. `EXAMPLES/westervelt/make_bc.py` writes a prescribed pressure.
+
+**Outputs.** `OUTPUT_FILES/seismograms_wv.{h5,bin}`, laid out like
+`seismograms_ac`: `<NET>.<STA>.BXP.semp` is `p` (`seismograms.fields.pressure`), and
+`<NET>.<STA>.BXP.sema` its second time derivative (`seismograms.fields.acceleration`),
+both physical. Snapshots `snap_wv_it<step>` offer `"pressure"` only. Restart files are
+`RESTART/westervelt_it<step>.h5`. Displacement, velocity and strain seismograms and
+the other snapshot fields do not exist in the pressure form and are refused at
+start-up.
+
+**Scaling.** `beta` is stored as given; the solver multiplies it by
+`scale_pressure / scaling.modulus` (`scale_pressure = scaling.force * L`), the
+nondimensional form of `beta p^2/kappa0^2`. Any consistent scaling works for a
+lossless fluid; an attenuating one needs the time unit 1 s, like `xfwd_ac`
+([Power-law fluid](mesh.md#power-law-fluid)).
+
+**Not supported** (refused at start-up): solids or other materials in the mesh (no
+fluid-solid coupling), a `discontinuity` (wavefield injection) surface,
+`time_scheme: "NewmarkImplicit"` and `adjoint.save_state.type: "backward"`. The
+adjoint run, `xwestervelt --adjoint`, is described in
+[adjoint.md](adjoint.md#westervelt-xwestervelt---adjoint).
+
+**The example.** `EXAMPLES/westervelt/run.sh` drives a column from its top surface
+with a 10 Hz sine of amplitude `P0 = 5.1 MPa`, chosen for a shock-formation distance
+of 3000 m, and `benchmark.py check` compares the harmonics at five receivers
+(`sigma = z / 3000 m` from 0.1 to 0.9) with the Fubini solution (lossless), the
+Mendousse solution (`y0 = 2`, Gol'dberg number 4) and `reference1d.py`, an independent
+1-D finite-difference integration of the same equation and Prony model; it also
+compares 4 ranks with 1 and rescaled units with unit scaling. It writes
+`westervelt_lossless.png` and `westervelt_lossy.png` (waveforms against the 1-D
+reference). The other figures in the directory were made from the same runs and are
+not regenerated by `run.sh`: `westervelt_fubini.png` (waveforms and harmonic
+amplitudes against Fubini), `westervelt_p_vs_t.png` (the record at `sigma = 0.9`,
+linear, lossless and lossy), `westervelt_p_vs_x.png` (pressure along the column from
+320 receivers), and `westervelt_gaussian_*.png` (a Gaussian pulse in place of the
+sine: `make_bc.py --stf gaussian`, `drive_gaussian` in `params.py`).
 
 ## Curvilinear examples
 
