@@ -9,6 +9,7 @@ file(GLOB SOURCE CONFIGURE_DEPENDS
     "ASI/*.cpp"
     "GASI/*.cpp"
     "TASI/*.cpp"
+    "westervelt/*.cpp"
     "spmat/*.cpp"
     "timescheme/*.cpp")
 

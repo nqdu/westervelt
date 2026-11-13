@@ -1,0 +1,3 @@
+# no point source: the plane wave is driven by the prescribed pressure on the top
+# surface (BC_FIELD/dirichlet_pressure_ac.bin.rank.*, written by make_bc.py)
+0  # no. of sources

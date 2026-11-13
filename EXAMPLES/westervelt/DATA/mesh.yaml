@@ -1,0 +1,72 @@
+# Plane-wave column for the Westervelt check: 25 m x 25 m x 4000 m, 12.5 m elements.
+# ==============================================================================
+# Mesh Geometry & Discretization
+# ==============================================================================
+
+external: false
+
+grid:
+  scaling_length: 1.0
+
+  bounds:
+    x_min: 0.0
+    x_max: 25.0
+    y_min: 0.0
+    y_max: 25.0
+    z_min: -4000.0
+
+  elements:
+    nx: 2
+    ny: 2
+
+# ==============================================================================
+# Vertical Layering (Interfaces)
+# ==============================================================================
+layers:
+  enable_doubling: false
+
+  list:
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 320
+
+# ==============================================================================
+# Material Definitions
+# ==============================================================================
+materials:
+  - type: 0         # acoustic fluid
+
+# ==============================================================================
+# Domain Partitioning
+# ==============================================================================
+domain:
+  - material_tag: 0
+    index_range:
+      x: [0, 1]
+      y: [0, 1]
+      z: [0, 319]
+
+# ==============================================================================
+# Absorbing Boundary Conditions (PML/Sponge/None)
+# ==============================================================================
+boundaries:
+  abc_type: "None"
+
+  # no absorbing layer anywhere (abc_type None); a side of thickness 0 becomes a
+  # free surface, so only the top does -- and prescribed_free_surface below turns
+  # it into the driven surface "dirichlet_pressure". The other five sides keep the
+  # natural condition, rho^-1 d_n p = 0: rigid walls, which carry a plane wave
+  abs_thickness:
+    x: [1, 1]
+    y: [1, 1]
+    z: [1, 0]
+
+physical_groups:
+  discontinuity:
+    enabled: false
+    location:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 4]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: true

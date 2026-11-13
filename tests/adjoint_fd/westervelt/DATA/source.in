@@ -1,0 +1,16 @@
+# SOURCE INPUT FILES
+1  # no. of source 
+
+# ============ SOURCE BEGIN =================
+0. 0.0 -67.15    # xs, ys, zs 
+0.2         # main frequency 
+0.0         # time shift 
+60.0        # factor: 2 beta p / kappa0 peaks at ~0.1 near r = 10 (make_model.py)
+0           # sourcetype  = 1 force = 0 pressure = 2 Moment
+#0.0 0.0 1.0   # fx,fy,fz 
+# 0.0  0.0 1.0 0.0 0.0 0.0 # Mxx, Mxy, Mxz, Myy Myz Mzz
+# 5.0
+1.
+1          # source time function  =0 heaviside =1 gaussian =2 dgaussian =3 ricker 
+
+############ end here

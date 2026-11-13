@@ -3,8 +3,10 @@
 #include "adjoint/BoundaryKernel.hpp"
 #include "adjoint/ElasticKernel.hpp"
 #include "adjoint/ThermalKernel.hpp"
+#include "adjoint/WesterveltKernel.hpp"
 #include "solver/ASI/ASI.hpp"
 #include "solver/TASI/TASI.hpp"
+#include "solver/westervelt/WesterveltSolver.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
 #include "share/mpi/mpi.hpp"
@@ -113,6 +115,18 @@ void AdjointTraits<TASISolver>::collect(
     }
 }
 
+void AdjointTraits<WesterveltSolver>::collect(
+    WesterveltSolver &b, WesterveltSolver &a, const Mesh &mesh, const MaterialDatabase &matdb,
+    const SolverConfig &param, std::vector<std::unique_ptr<PhysicsKernel>> &out)
+{
+    // the 'A' run's mass (60) is formed from the reconstruction's pressure
+    a.set_forward(&b);
+    out.push_back(std::make_unique<WesterveltKernel>(b, a, mesh, fluid_of(matdb)));
+    if(param.BOUNDARY_KERNELS && mpi::rank() == 0) {
+        fmt::print("\nadjoint.boundary_kernels: the Westervelt solver has no interface kernel, skipped\n");
+    }
+}
+
 template<class Solver>
 AdjointOpt<Solver>::AdjointOpt() = default;
 
@@ -176,8 +190,14 @@ void AdjointOpt<Solver>::run()
     auto start = std::chrono::steady_clock::now();
 
     for(int it = 0; it < nt; it ++) {
-        sol_a->iterate_time(it, false);
-        if(!backward) sol_b->iterate_time(it, false);
+        if constexpr (AdjointStepOrder<Solver>::reconstruction_first) {
+            sol_b->iterate_time(it, false);
+            sol_a->iterate_time(it, false);
+        }
+        else {
+            sol_a->iterate_time(it, false);
+            if(!backward) sol_b->iterate_time(it, false);
+        }
 
         for(auto &k : kernels_) k->observe_step();
 
@@ -234,5 +254,6 @@ template class AdjointOpt<ElasticSolver>;
 template class AdjointOpt<AcousticSolver>;
 template class AdjointOpt<ASISolver>;
 template class AdjointOpt<TASISolver>;
+template class AdjointOpt<WesterveltSolver>;
 
 } // namespace WaveSem3D

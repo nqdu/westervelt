@@ -97,6 +97,12 @@ const inline std::vector<std::string> PHYSICS_SUFFIX = {
     "gr"
 };
 
+// The second solver of the fluid: the Westervelt equation (src/solver/westervelt),
+// whose unknown is the pressure rather than the acoustic potential. Its outputs carry
+// this suffix/name so they can never be mistaken for, or overwrite, xfwd_ac's.
+inline const std::string WESTERVELT_SUFFIX = "wv";
+inline const std::string WESTERVELT_NAME = "westervelt";
+
 const inline std::vector<std::string> PHYSICS_NAMES = {
     "acoustic",
     "elastic",

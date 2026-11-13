@@ -74,6 +74,16 @@ public:
     View<Real,2> recv_terms; // shape(nrecvs,NGLLEM)
     View<Real,3> stf_adj; // storage for one window of the adjoint sources, shape(nrecvs,NDIM,NT_STF+2), see stf_window()
 
+    // Where the 'A' run reads its adjoint sources, and how it scales them to the
+    // solver's units (adj_window_()). The defaults are this solver's own:
+    // seismograms_adj_ac.h5 / NET.STA.BXP.adj.bin, a source in physical units of
+    // pressure * time^... integrated twice (scale_pressure * scale_t^3). A wrapper
+    // whose unknown is something else (WesterveltSolver: the pressure itself, source
+    // the residual) sets them before initialize(); a non-empty adj_tag names the
+    // files seismograms_adj_<adj_tag>.h5 / NET.STA.BXP.<adj_tag>.adj.bin.
+    std::string adj_tag;
+    int adj_scale_t_power = 3;
+
     // Attenuation memory variables g^p of CPML.pdf (7.11), ELEMENT-WISE. (7.12) alone
     // would make them nodal -- it drives them with ddchi at unit coefficient, so g^p
     // would be a C^0 field on the same dofs as chi -- but (8.17) drives the negative
@@ -201,7 +211,14 @@ public:
     // load the source window (adjoint sources for 'A') of steps it .. it+NT_STF-1,
     // it % NT_STF == 0
     void stf_window(int it);
+
+    // ddchi <- rmassinv * ddchi, then complete_acceleration()
     void invert_mass_matrix();
+
+    // the part of invert_mass_matrix() after the mass inverse: Dirichlet/fixed
+    // conditions on ddchi and the memory-variable update driven by it. For a
+    // solver that forms chi.. itself (WesterveltSolver)
+    void complete_acceleration();
 
     // iteration
     void newmark_update(int iphase,Real dt);

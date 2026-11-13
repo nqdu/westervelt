@@ -125,6 +125,11 @@ target_link_libraries(unit_attenuation database shared fmt
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest_main)
 wsem_add_test(unit_attenuation unit_attenuation)
 
+# unit_westervelt_kernel : the nodal Newmark/RK step of the Westervelt equation
+add_executable(unit_westervelt_kernel unit_tests/westervelt_kernel.cpp)
+target_link_libraries(unit_westervelt_kernel kernels shared GTest::gtest_main)
+wsem_add_test(unit_westervelt_kernel unit_westervelt_kernel)
+
 # unit_acoustic_physics : acoustic kernel physics validation
 add_executable(unit_acoustic_physics unit_tests/acoustic_physics.cpp)
 target_link_libraries(unit_acoustic_physics kernels shared GTest::gtest_main)

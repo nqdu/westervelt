@@ -36,6 +36,11 @@ target_link_libraries(xfwd_el adjoint solver kernels database mesh shared ${EXTE
 add_executable(xfwd_ac xfwd_ac.cpp)
 target_link_libraries(xfwd_ac adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
+# xwestervelt: Westervelt equation (pressure form, nonlinear, power-law attenuation),
+# docs/theory/Westervelt.pdf (--adjoint: sensitivity kernels)
+add_executable(xwestervelt xwestervelt.cpp)
+target_link_libraries(xwestervelt adjoint solver kernels database mesh shared ${EXTERNAL_LIBS} )
+
 # xfwd_heat: forward heat conduction modeling
 add_executable(xfwd_heat xfwd_heat.cpp)
 target_link_libraries(xfwd_heat solver kernels database mesh shared ${EXTERNAL_LIBS} )

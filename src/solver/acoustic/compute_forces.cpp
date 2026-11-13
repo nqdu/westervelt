@@ -262,7 +262,8 @@ void AcousticSolver::adj_window_(int g0)
         // two columns per sample, time and value
         std::vector<Real> buffer((size_t)(d_hi - d_lo + 1) * 2);
         for(int ir = 0; ir < nrecvs; ++ir) {
-            const std::string filename = IO::OUTPUT_DIR + "/" + recv_names[ir] + ".BXP.adj.bin";
+            const std::string filename = IO::OUTPUT_DIR + "/" + recv_names[ir] + ".BXP" +
+                                         (adj_tag.empty() ? "" : "." + adj_tag) + ".adj.bin";
             std::ifstream fp(filename, std::ios::binary);
             if(!fp.is_open()) {
                 throw std::runtime_error("AcousticSolver::adj_window_ cannot open " + filename);
@@ -288,7 +289,8 @@ void AcousticSolver::adj_window_(int g0)
         }
         if(nr > 0) mpi::sum_all(mine.data(), used.data(), nr);
 
-        HDF5File fs(IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5", "r");
+        HDF5File fs(IO::OUTPUT_DIR + "/seismograms_adj_" +
+                    (adj_tag.empty() ? IO::PHYSICS_SUFFIX[phyid] : adj_tag) + ".h5", "r");
         std::vector<Real> buffer(nt);
         int irloc = 0;
         for(int ir = 0; ir < nr; ir ++) {
@@ -315,7 +317,11 @@ void AcousticSolver::adj_window_(int g0)
     // field, and the kernels built from it, come out in the solver's own units.
     const Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(SCALE_RHO / SCALE_MODULUS);
     const Real scale_pressure = param_->SCALE_FORCE * mesh_->SCALE_LENGTH;
-    const Real adj_scale = scale_pressure * scale_t * scale_t * scale_t;
+    // (a solver whose adjoint field is the PDF's multiplier itself sets
+    // adj_scale_t_power = 1: its source is the residual, no time derivative)
+    // multiplied out left to right, so the default is ((sp * st) * st) * st exactly
+    Real adj_scale = scale_pressure;
+    for(int k = 0; k < adj_scale_t_power; k ++) adj_scale *= scale_t;
     Real *adj = h_stf_adj_.data_handle();
     for(size_t i = 0; i < h_stf_adj_.size(); i ++) adj[i] *= adj_scale;
 
@@ -392,6 +398,20 @@ void AcousticSolver::invert_mass_matrix()
         gpu::GPU_MODE
     );
 
+    this -> complete_acceleration();
+}
+
+/**
+ * @brief everything invert_mass_matrix() does once ddchi holds the acceleration
+ *
+ * Split out so that a solver which turns the assembled force into chi.. by other
+ * means -- WesterveltSolver's nodal solve of the nonlinear mass, Westervelt.pdf
+ * (47)-(50) -- can still impose the boundary conditions on chi.. and advance the memory
+ * variables exactly as here. invert_mass_matrix() is the mass inverse followed by
+ * this, unchanged for every existing caller.
+ */
+void AcousticSolver::complete_acceleration()
+{
     // fixed and dirichlet boundary conditions for the second derivative
     auto ddchi_2d = View<Real,2>(ddchi.data_handle(), ndof, 1);
     bc_ptr->apply_dirichlet(ddchi_2d, conn, 2);

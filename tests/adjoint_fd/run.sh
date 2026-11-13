@@ -9,7 +9,9 @@
 # with the case's TRUE_PERT. A case.sh may also set DATA_FROM (use another case's
 # DATA), CFG_SET / MESH_SET (config.yaml / mesh.yaml keys to override, "key value" each), CHECK_SLS=1 (attenuation:
 # the test's own factors match the database's) and a per-parameter amplitude
-# group:param:eps in FD_PARAMS (Q kernels take an additive Q^-1 one). Environment:
+# group:param:eps in FD_PARAMS (Q kernels take an additive Q^-1 one), and the
+# function case_setup (run in <work_dir> after DATA is copied, e.g. to write a
+# model file). Environment:
 #   BIN          directory of the binaries (default <repo>/bin)
 #   NP           MPI ranks (default 4)
 #   GPU          1: run the solvers with --gpu_mode (BIN must be a GPU build)
@@ -52,6 +54,7 @@ mkdir -p "$WORK"
 cp -r "$HERE/${DATA_FROM:-$CASE}/DATA" "$WORK/"
 cd "$WORK"
 mkdir -p OUTPUT_FILES OBS KL LOG
+if declare -F case_setup > /dev/null; then case_setup; fi
 
 CFG=DATA/config.yaml
 $TOOLS setcfg $CFG simulation.time_scheme "$SCHEME"

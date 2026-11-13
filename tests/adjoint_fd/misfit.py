@@ -30,6 +30,12 @@ pressure (semp): P = -chi.., and the fluid's adjoint run integrates the adjoint
 potential itself (src/adjoint/AcousticKernel.hpp), and g itself for a temperature
 (semt). The files are in physical units; the solver converts them to its own.
 
+xwestervelt records the pressure itself (seismograms_wv, told apart by the file name)
+and its 'A' run integrates the PDF's multiplier, whose source is the residual: there
+the adjoint source is g itself, written to <out>/seismograms_adj_wv.h5 (dataset
+"NET.STA/BXP"), or <out>/NET.STA.BXP.wv.adj.bin, physical units (Pa per the misfit's
+own scaling); the solver multiplies it by scale_pressure * scale_t.
+
 The adjoint source must vanish, with its slope, at the end of the record, where the
 adjoint run starts from rest: that is the adjoint field's terminal state only for
 such a source. Without a window the whole record is used, with cosine tapers on its
@@ -178,7 +184,7 @@ def read_seismograms(filename):
 
 
 def write_adjoint_sources(out_dir, suffix, as_h5, t0, dt, sources, real):
-    """sources: station -> {component: trace}"""
+    """sources: station -> {component: trace}; suffix ac/el/heat/wv"""
     if suffix == 'heat':
         # the heat solver's layout: one flat dataset NET.STA.T per receiver
         with h5py.File(os.path.join(out_dir, 'seismograms_adj_heat.h5'), 'w') as f:
@@ -197,7 +203,8 @@ def write_adjoint_sources(out_dir, suffix, as_h5, t0, dt, sources, real):
             buf = np.empty((len(tr), 2), real)
             buf[:, 0] = t0 + dt * np.arange(len(tr))
             buf[:, 1] = tr
-            buf.tofile(os.path.join(out_dir, f'{sta}.{comp}.adj.bin'))
+            tag = '.wv' if suffix == 'wv' else ''     # xwestervelt's own file names
+            buf.tofile(os.path.join(out_dir, f'{sta}.{comp}{tag}.adj.bin'))
 
 
 # --------------------------------------------------------------------------------------
@@ -220,6 +227,8 @@ def run(a):
             measure = 'semd'
     fluid = measure == 'semp'
     heat = measure == 'semt'
+    # xwestervelt: the pressure is the unknown, the adjoint source the residual itself
+    westervelt = fluid and os.path.basename(a.syn).startswith('seismograms_wv')
     suffix = '.T' if heat else '.' + measure
 
     t_end = t0 + (npts - 1) * dt
@@ -281,7 +290,7 @@ def run(a):
                 lines.append(f'{name} {chi:.9e} {dT:.9e}')
         total += chi
         sources.setdefault(sta, {})[comp if heat else 'BX' + comp] = \
-            adjoint_source_for_solver(g, dt, measure)
+            g.copy() if westervelt else adjoint_source_for_solver(g, dt, measure)
 
     # a solid receiver needs all three components, zero where nothing was measured
     if not fluid and not heat:
@@ -289,8 +298,8 @@ def run(a):
             for c in ('BXX', 'BXY', 'BXZ'):
                 comps.setdefault(c, np.zeros(npts))
     as_h5 = a.syn.endswith('.h5')
-    write_adjoint_sources(a.out, 'heat' if heat else 'ac' if fluid else 'el', as_h5,
-                          t0, dt, sources, real)
+    write_adjoint_sources(a.out, 'heat' if heat else 'wv' if westervelt else 'ac' if fluid else 'el',
+                          as_h5, t0, dt, sources, real)
 
     with open(os.path.join(a.out, 'misfit.txt'), 'w') as fp:
         fp.write(f'# type {a.type} measure {measure} ntraces {len(names)} skipped {nskipped}\n')

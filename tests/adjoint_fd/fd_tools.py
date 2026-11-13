@@ -14,6 +14,10 @@
 
 Q kernels (Qmu, Qkappa) are with respect to Q^-1, so their perturbation is
 additive, Q^-1 += eps b, and rebuilds the attenuation factors the solver reads.
+The Westervelt beta kernel (fluid/beta) is with respect to beta itself (beta = 0
+is a linear fluid), so its perturbation is additive too, beta += eps b. For a
+power-law fluid (fluid/alpha0 present) a perturbation of rho, kappa or alpha0
+(all ln) rebuilds the stored scale_kappa / Dfactor_k / Qkinv, which depend on them.
 
 b(x) is a Gaussian bump exp(-|x - c|^2 / r^2), zero in the absorbing layer, sampled at
 the GLL points of the elements of one material. Elements of a material appear in the
@@ -99,6 +103,46 @@ def sls_factors(qinv, tau_ref, om_ref, f_ref, fmin, fmax, is_modulus):
     return scale, dfac
 
 
+# kernels with respect to the parameter itself rather than its logarithm
+ADDITIVE_PARAMS = {('fluid', 'beta')}
+
+
+def powerlaw_factors(g, alpha0, rho, kappa):
+    """scale_kappa, Dfactor_k and Qkinv of a power-law fluid, set_powerlaw_model()
+    (src/database/attenuation_model.cpp) in numpy: a_l = eps0 a_l^0, eps0 = alpha0 c0 / w0,
+    kappa_R from the untruncated spectrum at w_c. The database stores these factors and
+    the solvers read them as stored (they are not recomputed from rho, kappa and alpha0
+    at start-up), so a perturbation of any of the three has to rebuild them."""
+    attr = lambda k: np.asarray(g.attrs[k], np.float64).ravel()
+    a0, wl = attr('tau_ref_sls'), attr('w_sls')
+    f_ref, fmin, fmax, y0 = (float(attr(k)[0]) for k in ('f_ref_att', 'fmin_att', 'fmax_att', 'y0_att'))
+    w0 = 2 * np.pi * f_ref
+    wc = 2 * np.pi * np.sqrt(fmin * fmax)
+    d, L = y0 - 1.0, np.log(wc / w0)
+    # powerlaw_dispersion(y0, L), smooth through y0 = 1
+    phi = 1.0 if d * L == 0 else np.expm1(d * L) / (d * L)
+    t = 0.5 * np.pi * d
+    sinc = 1.0 if t == 0 else np.sin(t) / t
+    disp_c = -(2 / np.pi) * L * np.cos(t) * phi / sinc
+    loss_c = np.exp(d * L)
+    k = wc ** 2 / (wl ** 2 + wc ** 2)
+    eps = alpha0 * np.sqrt(kappa / rho) / w0
+    R = ((1 + eps * disp_c) ** 2 - (eps * loss_c) ** 2) / (1 - eps * np.sum(a0 * k))
+    scale = R * (1 - eps * np.sum(a0))
+    dfac = (R * eps)[:, None, :] * (a0 * wl)[None, :, None]
+    z = scale + np.sum(dfac / (wl[None, :, None] + 1j * w0), axis=1)
+    return scale, dfac, -z.imag / z.real
+
+
+def rebuild_powerlaw(g):
+    """recompute the stored power-law factors from the stored rho, kappa, alpha0"""
+    al, rh, ka = (g[n][:].astype(np.float64) for n in ('alpha0', 'rho', 'kappa'))
+    scale, dfac, qkinv = powerlaw_factors(g, al, rh, ka)
+    g['scale_kappa'][...] = scale.astype(g['scale_kappa'].dtype)
+    g['Dfactor_k'][...] = dfac.astype(g['Dfactor_k'].dtype)
+    g['Qkinv'][...] = qkinv.astype(g['Qkinv'].dtype)
+
+
 def cmd_perturb(a):
     coords, _, is_abs = element_geometry(a.mesh, a.group)
     b = bump(coords, is_abs, a.center, a.radius)
@@ -118,18 +162,34 @@ def cmd_perturb(a):
             g[dname][...] = dfac.astype(g[dname].dtype)
             return
         v = g[a.param][:].astype(np.float64)
+        if (a.group, a.param) in ADDITIVE_PARAMS:
+            g[a.param][...] = (v + a.eps * b).astype(g[a.param].dtype)
+            return
         bb = b[:, None, :] if v.ndim == 3 else b    # xkappa_T: every component
         if v.shape[0] != b.shape[0] or v.shape[-1] != b.shape[-1]:
             sys.exit(f'{a.group}/{a.param} has shape {v.shape}, the mesh gives {b.shape}')
         g[a.param][...] = (v * np.exp(a.eps * bb)).astype(g[a.param].dtype)
+        # a power-law fluid's factors depend on rho, kappa and alpha0 (through eps0)
+        if a.group == 'fluid' and 'alpha0' in g and a.param in ('rho', 'kappa', 'alpha0'):
+            rebuild_powerlaw(g)
 
 
 def cmd_checksls(a):
     """the Python factors reproduce the database's own, before any perturbation"""
     worst = 0.
     with h5py.File(a.db, 'r') as f:
+        if 'fluid' in f and 'alpha0' in f['fluid']:
+            g = f['fluid']
+            scale, dfac, _ = powerlaw_factors(g, *(g[n][:].astype(np.float64)
+                                                   for n in ('alpha0', 'rho', 'kappa')))
+            es = np.max(np.abs(scale - g['scale_kappa'][:])) / np.max(np.abs(scale))
+            ed = np.max(np.abs(dfac - g['Dfactor_k'][:])) / max(np.max(np.abs(dfac)), 1e-300)
+            print(f'fluid/scale_kappa {es:.1e}  fluid/Dfactor_k {ed:.1e} (power law)')
+            worst = max(worst, es, ed)
         for (group, _), (qname, sname, dname, is_mod) in Q_PARAMS.items():
             if group not in f or qname not in f[group]:
+                continue
+            if 'alpha0' in f[group]:     # power law: its Qkinv is derived, checked above
                 continue
             g = f[group]
             attr = lambda k: np.asarray(g.attrs[k]).ravel()
