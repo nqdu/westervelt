@@ -94,6 +94,8 @@ to_device()
         d_xQkinv = xQkinv;
         d_scale_kappa = scale_kappa;
         d_Dfactor_k = Dfactor_k;
+        d_xalpha0 = xalpha0;
+        d_xbeta = xbeta;
     }
     else {
 
@@ -106,6 +108,18 @@ to_device()
             d_xQkinv = pool_.addDevice<Real>("xQkinv", nelmnts, N);
             d_scale_kappa = pool_.addDevice<Real>("scale_kappa", nelmnts, N);
             d_Dfactor_k = pool_.addDevice<Real>("Dfactor_k", nelmnts, nsls_att, N);
+        }
+
+        // only where a kernel can read them: alpha0 for the power-law kernels,
+        // beta for the nonlinear solve. Empty otherwise, like d_xQkinv without
+        // attenuation, so a linear constant-Q run allocates nothing new.
+        if(xalpha0.size() > 0) {
+            d_xalpha0 = pool_.addDevice<Real>("xalpha0", nelmnts, N);
+            detail::deep_copy2D(d_xalpha0,xalpha0);
+        }
+        if(NONLINEAR) {
+            d_xbeta = pool_.addDevice<Real>("xbeta", nelmnts, N);
+            detail::deep_copy2D(d_xbeta,xbeta);
         }
 
         // deep copy to device

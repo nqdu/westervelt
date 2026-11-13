@@ -9,6 +9,8 @@
 
 #include <iostream>
 #include <fstream>
+#include <sstream>
+#include <string>
 #include <limits>
 #include <fmt/base.h>
 #include <cmath>
@@ -173,7 +175,45 @@ read_model_tomo(const ModelSource &src,int npars,int size,
 }
 
 /**
+ * @brief number of properties (columns minus x y z) on the first data row
+ *
+ * read_model_tomo() reads a fixed count per point and never checks the stream, so
+ * the layout of a file whose column count is not fixed by its header -- the
+ * acoustic model's optional "alpha0 beta" pair -- has to be read off a row.
+ * Rank 0 reads, everyone gets the answer.
+ */
+static int
+count_row_props(const ModelSource &src)
+{
+    int nprops = 0;
+    if(mpi::rank() == 0) {
+        auto infile = src.open();
+        if(!infile) {
+            fmt::print("cannot open {}\n",src.label());
+            mpi::abort();
+        }
+        std::string line;
+        for(int i = 0; i < 3; i++){
+            std::getline(*infile,line);
+        }
+        while(std::getline(*infile,line)) {
+            if(line.find_first_not_of(" \t\r") != std::string::npos) break;
+        }
+        std::istringstream row(line);
+        int ncols = 0;
+        for(double v; row >> v; ) ncols ++;
+        nprops = ncols - 3;
+    }
+    mpi::bcast(&nprops, 1, 0);
+    return nprops;
+}
+
+/**
  * @brief read acoustic tomography model and interpolate over specific elements
+ *
+ * Per point: rho vp [Qk if has_q] [alpha0 beta]. The trailing pair is optional
+ * (see ModelSource): beta is read whenever it is there, alpha0 only feeds the power
+ * law, which requires it. Without the pair beta = 0 (linear) and alpha0 = 0.
  * 
  * @param tomo_file path to tomography model
  * @param mesh Mesh class
@@ -196,11 +236,39 @@ interp_acoustic_model(const ModelSource &tomo_file,
     for(int ix = 0; ix < nx; ix++) cordx[ix] = xmin + (xmax - xmin) /(nx-1) * ix;
     for(int iy = 0; iy < ny; iy++) cordy[iy] = ymin + (ymax - ymin) /(ny-1) * iy;
     for(int iz = 0; iz < nz; iz++) cordz[iz] = zmin + (zmax - zmin) /(nz-1) * iz;
+
+    // optional alpha0/beta pair: legal counts are the header's own, or two more
+    const int nprops_row = count_row_props(tomo_file);
+    bool has_extra = false;
+    if(!ModelSource::accepts_nprops(0, has_q, nprops_row, has_extra)) {
+        throw std::runtime_error(
+            "interp_acoustic_model error: " + tomo_file.label() + " has " +
+            std::to_string(nprops_row) + " properties per point, but an acoustic model "
+            "with tag_att = " + std::to_string(has_q) + " carries " +
+            ModelSource::layout_hint(0, has_q) + "."
+        );
+    }
+    const bool power_law = mat.ATTENUATION && mat.att_model == FluidAttModel::POWER_LAW;
+    if(power_law && !has_extra) {
+        throw std::runtime_error(
+            "interp_acoustic_model error: materials.attenuation.fluid.model is power_law, "
+            "but " + tomo_file.label() + " has no alpha0 column. A power-law fluid model "
+            "is rho vp Qk alpha0 beta (Qk is not used by the power law; beta = 0 is linear)."
+        );
+    }
+    if(has_extra && !power_law && mpi::rank() == 0) {
+        fmt::print("interp_acoustic_model info: {} carries alpha0, which is used only by "
+                   "materials.attenuation.fluid.model: power_law; ignored here\n",
+                   tomo_file.label());
+    }
     
     // allocate space for tomo model
     int size = nz * ny * nx;
     int npars = 2;
     if(has_q) npars += 1;
+    const int ipar_alpha0 = npars;
+    const int ipar_beta = npars + 1;
+    if(has_extra) npars += ModelSource::FLUID_EXTRA_NPROPS;
     std::vector<double> model(npars*size);
     read_model_tomo(tomo_file,npars,size,model.data());
 
@@ -225,6 +293,11 @@ interp_acoustic_model(const ModelSource &tomo_file,
         // Row 3 is the SOLID layout (rho, vp, vs, Qk, Qm) and reads one row past
         // the end of model, whose garbage then clamps Qk through set_params below.
         row_minmax(2, Qk_min, Qk_max);
+    }
+    double a0_min = 0., a0_max = 0., beta_min = 0., beta_max = 0.;
+    if(has_extra) {
+        row_minmax(ipar_alpha0, a0_min, a0_max);
+        row_minmax(ipar_beta, beta_min, beta_max);
     }
 
     // now loop each element 
@@ -265,6 +338,18 @@ interp_acoustic_model(const ModelSource &tomo_file,
                 if(mat.ATTENUATION) {
                     mat.xQkinv(ispec_ac,igll3) = 1.0 / 9999.; 
                 }
+            }
+
+            if(has_extra) {
+                auto interp_row = [&](int row, double vmin, double vmax) {
+                    const double v = trilinear_interp(model.data() + row * size,
+                        cordx.data(),cordy.data(),cordz.data(),nx,ny,nz,x,y,z);
+                    return set_params(v, vmin, vmax);
+                };
+                if(power_law) {
+                    mat.xalpha0(ispec_ac,igll3) = interp_row(ipar_alpha0, a0_min, a0_max);
+                }
+                mat.xbeta(ispec_ac,igll3) = interp_row(ipar_beta, beta_min, beta_max);
             }
         }
     }
@@ -879,6 +964,18 @@ interp_radial_from_file(
         const double z = mesh.globcoord(inode,2);
         return mesh.SCALE_LENGTH * std::sqrt(x*x + y*y + z*z);
     };
+
+    // a radial profile has no alpha0 column, so it cannot describe a power-law fluid
+    if(physics_type == static_cast<int>(MaterialType::FLUID)) {
+        const auto *mat = static_cast<const MaterialFluid*>(get(MaterialType::FLUID));
+        if(mat->ATTENUATION && mat->att_model == FluidAttModel::POWER_LAW) {
+            throw std::runtime_error(
+                "interp_radial_from_file error: " + src.path + " is a 1-D radial profile "
+                "(r rho vp vs [Qk Qmu]), which has no alpha0 column, but "
+                "materials.attenuation.fluid.model is power_law. Give the fluid as a "
+                "tomography file or property string with alpha0 and beta columns.");
+        }
+    }
 
     // Q of a point the profile says nothing about, as for the other sources
     const double Q_NONE = 9999.;

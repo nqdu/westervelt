@@ -1,0 +1,143 @@
+# ==============================================================================
+# Material Properties and Tomography Files
+# ==============================================================================
+
+materials:
+  # A uniform power-law fluid, Westervelt.pdf (7)-(8): property string
+  # "tag_mat tag_att rho vp Qk alpha0 beta". vp = c0 and alpha0 are the phase speed
+  # and the attenuation (1/m) at freq_ref; Qk is not used by the power law (its
+  # Q^-1 is derived), beta = 0 is a linear fluid.
+  domain:
+    - tag: 0
+      fileorstr: "0 1 1000 1500 9999 2.0e-4 0"
+      type: "str"
+  pml:
+    f0: 0.4
+    order: 2
+    k0: 1.0
+    k1: 0.0
+  sponge:
+    f0: 0.4
+    order: 2
+  # Generated with tools/wsem/attenuation/fit_powerlaw.py:
+  #   --fmin 2 --fmax 40 --fref 10 --y0 1.5 --N 8 --alpha0 2e-4 --c0 1500
+  # (one of the 8 poles fitted to a zero strength and is omitted). That run
+  # reports, for this alpha0 and c0, max errors over the band of 1.28 % in alpha
+  # and 1.5e-5 in c_p of the restored model against (7)-(8).
+  attenuation:
+    freq_ref: 10.
+    user_att: true
+    solid:      # unused (no solid here), but user_att reads both sub-blocks
+      w_sls: [1.]
+      tau_sls: [0.]
+    fluid:
+      model: power_law
+      y0: 1.5
+      freq_range: [2, 40]
+      w_sls:   [3.722078923, 11.02456066, 32.65404636, 96.71920513, 286.4761242, 848.5240301, 2513.274123]
+      tau_sls: [0.3336471338, 0.3784610824, 0.721925113, 1.182438323, 2.278234338, 1.208646165, 20.50181469]
+      fit_inputs: {freq_ref: 10, freq_range: [2, 40], y0: 1.5}
+
+cube2sph:
+  enabled: false
+  central_lat: 0.0
+  central_lon: 0.0
+  radius: 6371.0
+  rot_angle: 0.0
+  ellipsoidal_mesh: false
+
+# ==============================================================================
+# Unit Scaling (Nondimensionalization)
+# ==============================================================================
+scaling:
+  density: 1.
+  modulus: 1.
+  force: 1.0
+  cv: 650
+  k: 3.0
+  G: 6.67430e-11
+
+source:
+  format: "ascii"
+  filename: "source.in"
+  use_external_stf: false
+  stf_file: "stf.h5"
+  nt_chunk: 0           # source time functions (and adjoint sources) kept on the device in chunks of this many steps; 0 = the whole job
+
+receivers:
+  format: "ascii"
+  filename: "receivers.in"
+
+# ==============================================================================
+# General Simulation Control
+# ==============================================================================
+simulation:
+  dt: 0.001
+  nstep: 1000
+  it_begin: 0                  # split run: global index of this job's first step, see docs/example.md
+  save_restart: false          # split run: write the final state to OUTPUT_FILES/RESTART for the next job
+
+  time_scheme: "Newmark"
+
+  RK:
+    stages: 6
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+    beta: [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+
+  stability_check_interval: 200
+  print_source_time_func: false
+
+  boundary_conditions:
+    nt_dump: 5
+    disabled_bcs: []
+
+# ==============================================================================
+# Adjoint / Inversion Settings
+# ==============================================================================
+adjoint:
+  save_state:
+    type: "none"
+    points_per_period: 8
+    kernel_f0: 5.0
+    nt_dump: 10
+
+  adj_sources:
+    filename: "adj_sources.h5"
+
+# ==============================================================================
+# Output: Point Receivers (Seismograms)
+# ==============================================================================
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields:
+    displacement: false
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: true
+
+# ==============================================================================
+# Output: Full Field (Snapshots)
+# ==============================================================================
+snapshots:
+  enabled: false
+  save_type: "h5"
+  interval: 400
+  high_resolution: false
+  fields: ["displ_x", "displ_y", "displ_z", "displ_norm"]
+
+# ==============================================================================
+# Output: Green's Tensor/Functions Database
+# ==============================================================================
+green_db:
+  enabled: false
+  type: "strain"
+
+# ==============================================================================
+# Output: File system to work on
+# ==============================================================================
+node_local_io:
+  enabled: false
+  path: "/tmp"

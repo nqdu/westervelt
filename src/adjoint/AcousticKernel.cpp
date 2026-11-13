@@ -40,6 +40,14 @@ void AcousticKernel::allocate()
     detail::fill(a_grad, 0, s);
 
     if(att_) {
+        // the factors below and the kappa kernel hold Q^-1 fixed, which is the
+        // constant-Q parametrisation; a power-law fluid's kernels are with respect
+        // to kappa0, rho, alpha0 (Westervelt.pdf (63)-(84)) and do not exist yet
+        if(mat.att_model == FluidAttModel::POWER_LAW) {
+            throw std::runtime_error(
+                "AcousticKernel error: kernels for a power-law fluid "
+                "(materials.attenuation.fluid.model: power_law) are not implemented");
+        }
         Qk_kl_ = add2("Qk_kl");
 
         // the fluid's factors fit the compliance, hence is_modulus = false, as in

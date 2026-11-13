@@ -5,6 +5,8 @@
 #include "share/io/VTKWriter.hpp"
 #include <fmt/base.h>
 
+#include <algorithm>
+
 // macros for writing
 #define NAME(var) group_name + # var
 #define WRITE_EL(var,scale,name) { \
@@ -156,11 +158,27 @@ void MaterialFluid::write_gll() const
         fs.put_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
         fs.put_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
+
+        // power law: the model choice, its exponent and alpha0. Written only for
+        // the power law, so a constant-Q database is byte-for-byte what it was;
+        // read_gll() takes the presence of the alpha0 dataset as the flag.
+        if(att_model == FluidAttModel::POWER_LAW) {
+            const int model_id = static_cast<int>(att_model);
+            fs.put_attr("att_model", &model_id, 1, group_name);
+            fs.put_attr("y0_att", &y0_att, 1, group_name);
+            fs.put_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);
+            WRITE_EL(xalpha0,1.,"alpha0");
+        }
     }
 
     // write fluid model
     WRITE_EL(xrho,SCALE_DENSITY,"rho");
     WRITE_EL(xkappa,SCALE_MODULUS,"kappa");
+
+    // nonlinear parameter, only when nonzero somewhere (NONLINEAR is global)
+    if(NONLINEAR) {
+        WRITE_EL(xbeta,1.,"beta");
+    }
 
     // close file
     fs.close();
@@ -381,8 +399,22 @@ void MaterialFluid::read_gll()
     fs.get_attr("nsls_att", &nsls_att, 1, group_name);
     fs.get_var(NAME(nelmnts), &nelmnts, {1});
 
+    // optional datasets: alpha0 only for the power law, beta only for a nonlinear
+    // fluid, so databases written before either existed still read back. Looked
+    // up in the group listing rather than with has_var(), whose failed H5Dopen
+    // prints an HDF5 error stack on every linear run; inquire_grp() broadcasts
+    // its listing, so every rank takes the same branch.
+    std::vector<std::string> obj_names;
+    fs.inquire_grp(group_name, obj_names);
+    auto has_obj = [&](const std::string &name) {
+        return std::find(obj_names.begin(), obj_names.end(), name) != obj_names.end();
+    };
+    const bool power_law = ATTENUATION && has_obj("alpha0");
+    NONLINEAR = has_obj("beta");
+
     // initialize arrays
-    this -> initialize(nelmnts,ATTENUATION,nsls_att);
+    this -> initialize(nelmnts,ATTENUATION,nsls_att,
+                       power_law ? FluidAttModel::POWER_LAW : FluidAttModel::CONSTANT_Q);
 
     std::vector<Real> buffer_vec(nelmnts * NGLLEM);
     View<Real,2> buffer(buffer_vec.data(), nelmnts, NGLLEM); 
@@ -390,6 +422,9 @@ void MaterialFluid::read_gll()
     // read model
     READ_EL(xrho,SCALE_DENSITY,"rho");
     READ_EL(xkappa,SCALE_MODULUS,"kappa");
+    if(NONLINEAR) {
+        READ_EL(xbeta,1.,"beta");
+    }
 
     // attenuation
     if(ATTENUATION) {
@@ -401,6 +436,19 @@ void MaterialFluid::read_gll()
         fs.get_var(NAME(Qkinv), xQkinv.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(scale_kappa), scale_kappa.data_handle(), {nelmnts, NGLLEM});
         fs.get_var(NAME(Dfactor_k), Dfactor_k.data_handle(), {nelmnts, nsls_att, NGLLEM});
+
+        if(power_law) {
+            int model_id = -1;
+            fs.get_attr("att_model", &model_id, 1, group_name);
+            if(model_id != static_cast<int>(FluidAttModel::POWER_LAW)) {
+                throw std::runtime_error(
+                    "MaterialFluid::read_gll error: the fluid group has alpha0 but "
+                    "att_model = " + std::to_string(model_id) + " is not the power law");
+            }
+            fs.get_attr("y0_att", &y0_att, 1, group_name);
+            fs.get_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);
+            READ_EL(xalpha0,1.,"alpha0");
+        }
     }
 
     fs.close();

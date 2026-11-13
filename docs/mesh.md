@@ -862,6 +862,23 @@ file carries quality factors:
 | 1         | isotropic elastic   | `rho vp vs`                   | + `Qkappa Qmu`      |
 | 2         | anisotropic elastic | `rho` + 21 $c_{ij}$           | + `Qkappa Qmu`      |
 
+An acoustic model (`tag_mat = 0`) may carry two more columns at the end of
+either layout, `rho vp [Qkappa] alpha0 beta`, read whenever they are present
+(the column count of the first row decides, and any other count is an error):
+
+- `alpha0` — the attenuation $\alpha(\omega_0)$ in 1/length at `freq_ref`, of
+  the power-law fluid (`materials.attenuation.fluid.model: power_law`, see
+  [Power-law fluid](#power-law-fluid)). It is required there and ignored
+  otherwise. Under the power law `vp` is the phase speed $c_0 = c_p(\omega_0)$
+  and `Qkappa` is not used (give any value, e.g. 9999); the database then holds
+  the $Q^{-1}(\omega_0)$ the restored model implies in its place.
+- `beta` — the dimensionless nonlinearity coefficient $\beta = 1 + B/2A$ of the
+  Westervelt equation, 0 for a linear fluid. Stored as is; no solver uses it yet.
+
+Without the pair a fluid is linear and has $\alpha_0 = 0$, so every existing
+model reads exactly as before. A 1-D radial profile has no such columns and
+cannot describe a power-law fluid.
+
 `tag_mat = 3` is a heat model and reads the same way, with `aniso_k` in place of
 `tag_att` ([The `heat` key](#the-heat-key)); it is given to a domain entry's
 `heat` key rather than its `fileorstr`.
@@ -1083,6 +1100,99 @@ only consulted here, where there is no fit to define a band; it supplies
 $\omega_c = 2\pi\sqrt{f_\mathrm{min} f_\mathrm{max}}$ for eq. (6.37). If it is
 omitted the band is taken to be the span of `w_sls` itself.
 
+#### Power-law fluid
+
+Instead of constant $Q$, the fluid can follow a power law in frequency with its
+causal (Szabo) dispersion, `docs/theory/Westervelt.pdf` eqs. (7)–(8):
+
+$$
+\alpha(\omega) = \alpha_0 \left|\frac{\omega}{\omega_0}\right|^{y_0},
+\qquad
+\frac{1}{c_p(\omega)} = \frac{1}{c_0}
+  + \frac{\alpha_0}{\omega_0}\tan\frac{\pi y_0}{2}
+    \left[\left(\frac{\omega}{\omega_0}\right)^{y_0-1} - 1\right]
+$$
+
+(the logarithmic limit at $y_0 = 1$), with $\omega_0 = 2\pi\,$`freq_ref`,
+$c_0$ = `vp` and $\alpha_0$ = `alpha0` of the model (above). The SLS series is
+the same compliance series as for constant $Q$, eq. (11) of that note; only how
+its coefficients are obtained differs:
+
+```yaml
+materials:
+  attenuation:
+    freq_ref: 1.0e6            # omega_0, Hz: where vp = c0 and alpha0 are given
+    user_att: true             # required
+    solid:                     # required by user_att even with no solid (unused then)
+      w_sls: [1.]
+      tau_sls: [0.]
+    fluid:
+      model: power_law         # constant_q (default) | power_law
+      y0: 1.1                  # the exponent, (0, 2]; one value for the whole fluid
+      freq_range: [2.0e5, 5.0e6]   # here or shared; its centre is omega_c of (21)
+      w_sls:   [...]           # poles omega_l of (13), rad/s
+      tau_sls: [...]           # normalized strengths a_l^0(y0) of (18), >= 0
+      fit_inputs: {freq_ref: 1.0e6, freq_range: [2.0e5, 5.0e6], y0: 1.1}
+```
+
+The poles and strengths are computed outside the code, by
+`tools/wsem/attenuation/fit_powerlaw.py`, which prints the block above:
+
+```bash
+python fit_powerlaw.py --fmin 2e5 --fmax 5e6 --fref 1e6 --y0 1.1 --N 8 \
+    [--pad-decades 0] [--pole-pad-decades 1] [--alpha0 5.76 --c0 1540]
+```
+
+It fits $a_l^0 \ge 0$ by non-negative least squares of (18) — a problem that
+depends on the band, the poles, `freq_ref` and $y_0$ but not on $\alpha_0$ —
+over samples padded by `--pad-decades` and poles spread `--pole-pad-decades`
+beyond the band, eqs. (12)–(13). With `--alpha0` and `--c0` it also restores the
+model the way `xgen_database` does, rebuilds $\alpha(\omega)$ and $c_p(\omega)$
+from it via (6), reports their errors against (7)–(8) over the band and plots
+them. Check that report for your $\alpha_0$: the strengths are normalized to
+first order in the loss, so the error grows with $\epsilon_0 = \alpha_0 c_0/\omega_0$.
+
+`tools/wsem/attenuation/powerlaw_table.py` runs the same fit for a list of
+exponents and writes the table $a_l^0(y)$ to an HDF5 file: `y` (n), `a`
+(n, n_mech), `w_sls` (n_mech) and the fit residual `rel_residual` (n), with the
+band, `fref` and the paddings as attributes.
+
+```bash
+python powerlaw_table.py --fmin 2e5 --fmax 5e6 --fref 1e6 --N 8 \
+    [--ymin 1 --ymax 2 --ny 41 | --y 1.0 1.1 1.5] [-o powerlaw_a0_table.h5]
+```
+
+The solver does not read this table (it takes one global `y0` from the config).
+
+`xgen_database` fits nothing. Per GLL point it forms
+$\epsilon_0 = \alpha_0 c_0/\omega_0$ with $c_0 = \sqrt{\kappa_0/\rho}$, restores
+$a_l = \epsilon_0 a_l^0$ (15) and $\kappa_R$ from the untruncated spectrum at the band
+centre (21), and stores `scale_kappa` $= \kappa_0/\kappa_U$ and `Dfactor_k`
+$= (\kappa_0/\kappa_R)\, a_l \omega_l$ (22) — the same quantities, in the same
+convention, as the constant-$Q$ compliance, so the solvers do not know which law
+produced them. A point with $\alpha_0 = 0$ is exactly lossless there. It refuses:
+
+- `power_law` without `user_att: true`, without `y0`, with $y_0 \notin (0, 2]$,
+  without both `w_sls` and `tau_sls`, without `freq_range`, or without
+  `fit_inputs`;
+- `fit_inputs` whose `freq_ref`, `freq_range` or `y0` differ from the config's own
+  by more than $10^{-6}$ relatively — the strengths were fitted for other inputs;
+- attenuation off (some model has `tag_att = 0`), or a fluid model without the
+  `alpha0` column, or a 1-D radial fluid;
+- $\sum_l a_l \ge 1$ at some point ($\kappa_U^{-1} \le 0$; the script prints the
+  largest $\epsilon_0$ its strengths allow);
+- a time unit `SCALE_LENGTH * sqrt(scaling.density / scaling.modulus)` other than
+  1 s: like the constant-$Q$ path, the attenuation path uses `w_sls` in rad/s with
+  the nondimensional time step;
+- `y0` or `fit_inputs` under a `constant_q` fluid.
+
+It warns when $\alpha c_0/\omega$ exceeds 0.1 at a band edge. Kernels for a
+power-law fluid are not implemented: the adjoint stops with an error.
+
+`EXAMPLES/powerlaw_acoustic` checks the whole path through `xfwd_ac`: it measures
+$\alpha(f)$ and $c_p(f)$ between receivers on a line and compares them with the
+restored model and with (7)–(8).
+
 #### What ends up in the database
 
 For each attenuating material, `database.h5` stores `nsls_att`, `f_ref_att`,
@@ -1093,6 +1203,11 @@ arrays `Qkinv`, `Qminv`, `scale_kappa`, `scale_mu` and `Dfactor_k` /
 $M_R/M(\omega_0)$ factor of eq. (6.37), so the kernels obtain the unrelaxed
 modulus and the memory-variable terms by multiplying them with the stored modulus
 directly.
+
+A power-law fluid additionally stores `alpha0` (dataset) and the attributes
+`att_model` (1), `y0_att` and `SCALE_LENGTH` in `fluid/`; a fluid with a nonzero
+`beta` anywhere stores `beta`. Both datasets are optional on reading, so a
+constant-$Q$, linear database is unchanged.
 
 A database written by an older build will not read back: the reference model
 moved from file-level attributes into the per-material groups when solid and

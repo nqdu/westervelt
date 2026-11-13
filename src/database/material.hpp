@@ -124,11 +124,19 @@ public:
 
 };
 
+// Which law the fluid's SLS series represents (config.yaml
+// materials.attenuation.fluid.model). Both fill scale_kappa / Dfactor_k / w_sls
+// in the same compliance convention, so the solvers never branch on it.
+//   CONSTANT_Q : constant Q_kappa, CPML.pdf sec. 7, tau_ref_sls = a_p at Q = 1
+//   POWER_LAW  : alpha(w) = alpha0 |w/w0|^y0, Westervelt.pdf sec. 2-3,
+//                tau_ref_sls = the normalized strengths a_l^0(y0) of (18)
+enum class FluidAttModel : int { CONSTANT_Q = 0, POWER_LAW = 1 };
+
 struct MaterialFluid : public MaterialBase {
 
 public:
     bool ATTENUATION;
-    bool NONLINEAR{false}; // is nonlinear fluid
+    bool NONLINEAR{false}; // true when beta != 0 anywhere (on any rank)
 
     // reference SLS model, see MaterialSolid
     int nsls_att{0};
@@ -139,24 +147,52 @@ public:
     Real fmin_att{0}, fmax_att{0}; // absorption band [Hz] the model is fitted
                                    // over; its centre is omega_c in eq. (6.37)
 
+    // power-law attenuation (att_model == POWER_LAW only). y0_att is the global
+    // exponent y0 of Westervelt.pdf (7) (plan U5: one constant, from config.yaml);
+    // f_ref_att above is its omega_0 and fmin/fmax_att give omega_c of (21).
+    FluidAttModel att_model{FluidAttModel::CONSTANT_Q};
+    Real y0_att{0};
+
+    // mesh.SCALE_LENGTH, needed by rescale() for xalpha0 (1/length). Held here and
+    // persisted (power law only) for the same reason as MaterialHeat::SCALE_LENGTH.
+    Real SCALE_LENGTH{1};
+
     // acoustic parametesr
     View<Real,2> xrho,xkappa; // shape(nelmnts,NGLLEM)
-    View<Real,2> xQkinv; // attenuation factor shape(nelmnts,NGLLEM)
+    View<Real,2> xQkinv; // attenuation factor shape(nelmnts,NGLLEM). For the power law
+                         // it is DERIVED, Q^-1(omega_0) = 2 eps0/(1 - eps0^2) of (9),
+                         // kept only for the PML check, get_info and output
     View<Real,2> scale_kappa; // scale factor for modulus, shape(nelmnts,NGLLEM)
     View<Real,3> Dfactor_k; // scale factor for memory variables, shape(nelmnts,nsls_att,NGLLEM)
 
-    // nonlinear beta parameter
-    View<Real,2> xbeta; // shape(nelmnts,NGLLEM), beta = 1 + B/(2A) for nonlinear fluid, where B/A is the nonlinearity parameter
+    // attenuation alpha0 = alpha(omega_0) of Westervelt.pdf (7), 1/length, shape
+    // (nelmnts,NGLLEM); allocated only for ATTENUATION && POWER_LAW. Nondimensional
+    // (times SCALE_LENGTH) in memory, physical in the database like every array.
+    View<Real,2> xalpha0;
+
+    // nonlinear beta parameter, beta = 1 + B/(2A), dimensionless, shape
+    // (nelmnts,NGLLEM); always allocated (zero unless the model gives it). Stored
+    // here as the PHYSICAL beta: the coefficient of the PDE is beta p^2/kappa0^2
+    // (plan U4), whose nondimensional form beta * scale_pressure / SCALE_MODULUS
+    // (plan D4) needs the pressure scale SCALE_FORCE * SCALE_LENGTH of the
+    // sources, so that factor is applied by the solver that assembles D_beta.
+    View<Real,2> xbeta;
 
     // device mirror
     View<Real,2> d_xrho,d_xkappa; // shape(nelmnts,NGLL3PAD)
     View<Real,2> d_xQkinv; // attenuation factor shape(nelmnts,NGLL3PAD)
     View<Real,2> d_scale_kappa; // scale factor for modulus, shape(nelmnts,NGLL3PAD)
     View<Real,3> d_Dfactor_k; // scale factor for memory variables, shape(nelmnts,nsls_att,NGLL3PAD)
+    View<Real,2> d_xalpha0; // shape(nelmnts,NGLL3PAD), empty unless POWER_LAW
+    View<Real,2> d_xbeta;   // shape(nelmnts,NGLL3PAD), empty on the GPU unless NONLINEAR
 
     MaterialFluid() : MaterialBase(MaterialType::FLUID) {};
 
-    void initialize(int nelmnts_in,bool att,int nsls);
+    void initialize(int nelmnts_in,bool att,int nsls,
+                    FluidAttModel model = FluidAttModel::CONSTANT_Q);
+
+    // NONLINEAR = any beta != 0 on any rank. Collective.
+    void update_nonlinear_flag();
 
     // overloaded virtual functions
     virtual void read_gll() override;
@@ -172,7 +208,8 @@ public:
                    Real &scale_modulus) const;
 
     // compute attenuation model, tauinv, scale_factor and Dfactor, from the
-    // reference model held in tau_ref_sls / w_sls
+    // reference model held in tau_ref_sls / w_sls; dispatches on att_model.
+    // Collective for the power law (it reports the weak-loss check).
     void compute_att_model();
 };
 
