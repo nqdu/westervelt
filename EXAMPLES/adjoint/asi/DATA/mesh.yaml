@@ -15,8 +15,8 @@ grid:
     z_min: -40.0         # z_max is determined by the interface layers below
 
   elements:
-    nx: 16               # Number of elements in X
-    ny: 16               # Number of elements in Y
+    nx: 40               # Number of elements in X
+    ny: 40               # Number of elements in Y
 
 # ==============================================================================
 # Vertical Layering (Interfaces)
@@ -27,9 +27,9 @@ layers:
   # List of layers (from bottom to top)
   list:
     - interface_file: "./DATA/mesh_files/interface_ocean_bottom.dat"
-      nz: 8             # Number of elements in Z for this layer
+      nz: 20             # Number of elements in Z for this layer
     - interface_file: "./DATA/mesh_files/interface_top.dat"
-      nz: 3             # Number of elements in Z for this layer
+      nz: 7             # Number of elements in Z for this layer
 
 # ==============================================================================
 # Material Definitions
@@ -46,14 +46,14 @@ materials:
 domain:
   - material_tag: 1
     index_range:
-      x: [0, 15]          # Legacy: x_begin, x_end
-      y: [0, 15]          # Legacy: y_begin, y_end
-      z: [0, 7]          # Legacy: z_begin, z_end
+      x: [0, 39]          # Legacy: x_begin, x_end
+      y: [0, 39]          # Legacy: y_begin, y_end
+      z: [0, 19]          # Legacy: z_begin, z_end
   - material_tag: 0
     index_range:
-      x: [0, 15]          # Legacy: x_begin, x_end
-      y: [0, 15]          # Legacy: y_begin, y_end
-      z: [8, 10]         # Legacy: z_begin, z_end
+      x: [0, 39]          # Legacy: x_begin, x_end
+      y: [0, 39]          # Legacy: y_begin, y_end
+      z: [20, 26]         # Legacy: z_begin, z_end
   
 
 # ==============================================================================
@@ -64,9 +64,9 @@ boundaries:
   
   # Number of elements to use for the damping layer
   abs_thickness:
-    x: [2, 2]             # [min, max]
-    y: [2, 2]
-    z: [2, 0]
+    x: [3, 3]             # [min, max]
+    y: [3, 3]
+    z: [3, 0]
 
 physical_groups:
   discontinuity:

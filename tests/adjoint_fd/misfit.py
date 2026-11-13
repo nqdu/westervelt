@@ -4,7 +4,7 @@ adjoint run (xfwd_el / xfwd_ac / xasi / xtasi --adjoint) reads.
 
   python3 misfit.py --type l2|cc --syn OUTPUT_FILES/seismograms_el.h5 --obs OBS/seismograms_el.h5
                     [--measure semd|semv|sema|semp|semt] [--tmin t --tmax t --taper t]
-                    [--max_lag t] [--min_energy f] [--out OUTPUT_FILES]
+                    [--max_lag t] [--min_energy f] [--components XYZ] [--out OUTPUT_FILES]
   python3 misfit.py --selftest
 
 Both files are solver output (h5 or bin, the same format). The adjoint sources are
@@ -234,6 +234,10 @@ def run(a):
     w = cosine_window(npts, t0, dt, tmin, tmax, taper)
 
     names = sorted(k for k in syn if k.endswith(suffix) and len(k) > len(suffix))
+    if a.components and not heat:
+        # only these components (the last letter of NET.STA.BH?); the others get a zero
+        # adjoint source, below
+        names = [k for k in names if k[-len(suffix) - 1] in a.components.upper()]
     if not names:
         sys.exit(f'misfit.py: no {suffix} trace in {a.syn}')
     missing = [k for k in names if k not in obs]
@@ -366,6 +370,8 @@ def main():
                    help='cc: largest traveltime difference searched, s (default half the record)')
     p.add_argument('--min_energy', type=float, default=1e-4,
                    help='cc: skip traces with less windowed energy than this fraction of the largest')
+    p.add_argument('--components', default='',
+                   help='solid: use only these components, e.g. Z (default all)')
     p.add_argument('--out', default='OUTPUT_FILES', help='directory of the adjoint sources and misfit.txt')
     p.add_argument('--selftest', action='store_true', help='check the misfits against central differences')
     a = p.parse_args()

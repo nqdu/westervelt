@@ -11,8 +11,9 @@ set -e
 NP=${NP:-4}
 BIN=${BIN:-./bin}
 SOLVER=xasi
-SEIS="el:semd ac:semp"              # <file suffix>:<measure> per seismogram file
-MAX_LAG=2.0                         # cc search range, seconds
+SEIS="ac:semp"                      # <file suffix>:<measure> per seismogram file
+MAX_LAG=0.6                         # cc search range, seconds
+MOPTS=${MOPTS:-"--tmin 9.0 --tmax 12.2 --taper 0.6"}   # misfit.py options: a window around the direct P wave, 10.6 s
 NSHIFT=${NSHIFT:-15}                # delay of the data, in samples of the seismograms (dt = 0.03 s)
 TOOLS="python3 ../../../tests/adjoint_fd/fd_tools.py"
 MISFIT="python3 ../../../tests/adjoint_fd/misfit.py"
@@ -46,7 +47,7 @@ echo "   data delayed by $NSHIFT samples, TSHIFT = $TSHIFT s"
 for type in l2 cc; do
     for sm in $SEIS; do
         suf=${sm%%:*}; meas=${sm##*:}
-        run misfit_${type}_$suf $MISFIT --type $type --measure $meas --max_lag $MAX_LAG \
+        run misfit_${type}_$suf $MISFIT --type $type --measure $meas --max_lag $MAX_LAG $MOPTS \
             --syn OUTPUT_FILES/seismograms_$suf.h5 --obs OBS/seismograms_$suf.h5
         grep total OUTPUT_FILES/misfit.txt | sed "s/^/   $type $suf: /"
         if [ $type = cc ]; then    # the measured delays, next to the one put in
@@ -54,6 +55,8 @@ for type in l2 cc; do
                 OUTPUT_FILES/misfit.txt
         fi
     done
+    # the solid has no receiver, but xasi --adjoint reads its (empty) adjoint source file
+    cp OUTPUT_FILES/seismograms_el.h5 OUTPUT_FILES/seismograms_adj_el.h5
     run adjoint_$type mpirun -np $NP $BIN/$SOLVER --adjoint
     cp OUTPUT_FILES/frechet.h5 KL/frechet_$type.h5
 done

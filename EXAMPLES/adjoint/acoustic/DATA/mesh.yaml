@@ -15,8 +15,8 @@ grid:
     z_min: -100.0         # z_max is determined by the interface layers below
 
   elements:
-    nx: 12               # Number of elements in X
-    ny: 12               # Number of elements in Y
+    nx: 24               # Number of elements in X
+    ny: 24               # Number of elements in Y
 
 # ==============================================================================
 # Vertical Layering (Interfaces)
@@ -27,7 +27,7 @@ layers:
   # List of layers (from bottom to top)
   list:
     - interface_file: "./DATA/mesh_files/interface_top.dat"
-      nz: 12             # Number of elements in Z for this layer
+      nz: 24             # Number of elements in Z for this layer
 
 # ==============================================================================
 # Material Definitions
@@ -43,9 +43,9 @@ materials:
 domain:
   - material_tag: 0
     index_range:
-      x: [0, 11]          # Legacy: x_begin, x_end
-      y: [0, 11]          # Legacy: y_begin, y_end
-      z: [0, 11]          # Legacy: z_begin, z_end
+      x: [0, 23]          # Legacy: x_begin, x_end
+      y: [0, 23]          # Legacy: y_begin, y_end
+      z: [0, 23]          # Legacy: z_begin, z_end
 
 # ==============================================================================
 # Absorbing Boundary Conditions (PML/Sponge/None)
@@ -55,9 +55,9 @@ boundaries:
   
   # Number of elements to use for the damping layer
   abs_thickness:
-    x: [2, 2]             # [min, max]
-    y: [2, 2]
-    z: [2, 0]
+    x: [3, 3]             # [min, max]
+    y: [3, 3]
+    z: [3, 0]
 
 physical_groups:
   discontinuity:

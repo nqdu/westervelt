@@ -2,7 +2,7 @@ materials:
   domain:
   - {tag: 0, fileorstr: 0 0 1.03 1.5, type: str}
   - {tag: 1, fileorstr: 1 0 2.7 6.0 3.46, type: str}
-  pml: {f0: 0.3, order: 2, k0: 1.0, k1: 0.0}
+  pml: {f0: 0.4, order: 2, k0: 1.0, k1: 0.0}
   sponge: {f0: 0.4, order: 2}
   attenuation:
     freq_ref: 1.0
@@ -21,8 +21,8 @@ source: {format: ascii, filename: source.in, use_external_stf: false, stf_file: 
   nt_chunk: 0}
 receivers: {format: ascii, filename: receivers.in}
 simulation:
-  dt: 0.03
-  nstep: 800
+  dt: 0.012
+  nstep: 1350
   it_begin: 0
   save_restart: false
   time_scheme: Newmark
@@ -39,7 +39,7 @@ simulation:
     nt_dump: 5
     disabled_bcs: []
 adjoint:
-  save_state: {type: checkpointing, points_per_period: 8, kernel_f0: 0.2, nt_dump: 40}
+  save_state: {type: checkpointing, points_per_period: 8, kernel_f0: 0.4, nt_dump: 40}
   boundary_kernels: false
 seismograms:
   format: h5

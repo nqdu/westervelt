@@ -12,7 +12,10 @@ NP=${NP:-4}
 BIN=${BIN:-./bin}
 SOLVER=xfwd_el
 SEIS="el:semd"                      # <file suffix>:<measure> per seismogram file
-MAX_LAG=1.0                         # cc search range, seconds
+MAX_LAG=0.5                         # cc search range, seconds
+MOPTS=${MOPTS:-"--tmin 3.6 --tmax 5.0 --taper 0.3 --components Z"}
+                    # misfit.py options: a window around the direct S wave (4.33 s; sS at 6.1 s),
+                    # the vertical component only
 NSHIFT=${NSHIFT:-15}                # delay of the data, in samples of the seismograms (dt = 0.015 s)
 TOOLS="python3 ../../../tests/adjoint_fd/fd_tools.py"
 MISFIT="python3 ../../../tests/adjoint_fd/misfit.py"
@@ -46,7 +49,7 @@ echo "   data delayed by $NSHIFT samples, TSHIFT = $TSHIFT s"
 for type in l2 cc; do
     for sm in $SEIS; do
         suf=${sm%%:*}; meas=${sm##*:}
-        run misfit_${type}_$suf $MISFIT --type $type --measure $meas --max_lag $MAX_LAG \
+        run misfit_${type}_$suf $MISFIT --type $type --measure $meas --max_lag $MAX_LAG $MOPTS \
             --syn OUTPUT_FILES/seismograms_$suf.h5 --obs OBS/seismograms_$suf.h5
         grep total OUTPUT_FILES/misfit.txt | sed "s/^/   $type $suf: /"
         if [ $type = cc ]; then    # the measured delays, next to the one put in
