@@ -1,4 +1,5 @@
 #include "solver/GASI/GASI.hpp"
+#include "adjoint/AdjointOpt.hpp"
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
@@ -19,12 +20,19 @@ int main(int argc, char **argv) {
     int myrank = mpi::rank();
 
     bool gpu_mode = false;
+    bool adjoint = false;
     for(int i = 1; i < argc; i++) {
         if(std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             if(myrank == 0) {
                 fmt::print("Usage: {} [options]\n", argv[0]);
                 fmt::print("Options:\n");
                 fmt::print("  --gpu_mode   run the simulation on GPU\n");
+                fmt::print("  --adjoint    sensitivity kernels (solid kappa/mu, fluid kappa) instead of a\n");
+                fmt::print("               forward run: needs the forward state (adjoint.save_state\n");
+                fmt::print("               subsample or checkpointing) and the adjoint sources in\n");
+                fmt::print("               OUTPUT_FILES (tests/adjoint_fd/misfit.py, with BXR for the\n");
+                fmt::print("               fluid receivers); writes OUTPUT_FILES/frechet.h5. CPU only\n");
+                fmt::print("               with gravity\n");
                 fmt::print("  -h, --help   show this help message and exit\n");
             }
             mpi::finalize();
@@ -34,12 +42,7 @@ int main(int argc, char **argv) {
             gpu_mode = true;
         }
         else if(std::strcmp(argv[i], "--adjoint") == 0) {
-            // AdjointOpt has no GASI specialisation: its kernels must be re-derived first
-            if(myrank == 0) {
-                fmt::print("--adjoint: adjoint kernels are not available for GASI\n");
-            }
-            mpi::finalize();
-            return 1;
+            adjoint = true;
         }
         else {
             if(myrank == 0) {
@@ -67,16 +70,32 @@ int main(int argc, char **argv) {
         auto tstart = std::chrono::steady_clock::now();
         auto tend = std::chrono::steady_clock::now();
 
-        wsem::GASISolver solver;
         wsem::SolverConfig param;
         param.read();
         mpi::barrier_all();
 
-        solver.build(&mesh,&matdb,param);
-
         wsem::SeisOBS seisobs;
         seisobs.read();
         seisobs.locate(mesh,true);
+
+        if(adjoint) {
+            wsem::AdjointOpt<wsem::GASISolver> adj;
+            adj.build(&mesh,&matdb,param,seisobs);
+            adj.initialize();
+            if(myrank == 0) printf("\nadjoint simulation ...\n");
+            tstart = std::chrono::steady_clock::now();
+            adj.run();
+            tend = std::chrono::steady_clock::now();
+            if(myrank == 0) {
+                float t_elapse = std::chrono::duration<float>(tend-tstart).count();
+                fmt::print("time elapsed = {}\n", t_elapse);
+            }
+            adj.finalize();
+            mpi::barrier_all();
+        }
+        else {
+        wsem::GASISolver solver;
+        solver.build(&mesh,&matdb,param);
         solver.setup_sources_receivers(seisobs);
 
         solver.initialize();
@@ -92,6 +111,7 @@ int main(int argc, char **argv) {
         }
 
         solver.finalize();
+        }
     }
 
     mpi::finalize();

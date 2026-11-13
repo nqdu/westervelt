@@ -45,6 +45,10 @@ public:
     // them before allocate()
     void request_gradients() { need_grad_ = true; }
 
+    // leave the ln(rho) kernel out of the file: GASI's density kernel has the
+    // gravity terms of Elasto_Gravity.pdf Eq. (131), which this class lacks
+    void omit_rho() { write_rho_ = false; }
+
     // the device kappa kernel, for ThermalKernel to add the thermal part of the
     // ln(kappa) kernel at fixed alpha to; empty for an anisotropic solid
     View<Real,2> kappa_kl_device() const { return kappa_kl_; }
@@ -66,6 +70,7 @@ private:
     const Mesh &mesh_;
     int nspec_ = 0, offset_ = 0, nsls_ = 0;
     bool aniso_ = false, att_ = false, is_rk_ = false, need_grad_ = false;
+    bool write_rho_ = true;
 
     // accumulators, device side, trailing extent N
     View<Real,2> rho_kl_, kappa_kl_, mu_kl_, Qk_kl_, Qm_kl_, hess_kl_;

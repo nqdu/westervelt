@@ -183,6 +183,14 @@ read()
         if(adj_node["boundary_kernels"].IsDefined()) {
             BOUNDARY_KERNELS = adj_node["boundary_kernels"].as<bool>();
         }
+        if(adj_node["reference_fields"].IsDefined()) {
+            const std::string rf = adj_node["reference_fields"].as<std::string>();
+            if(rf != "total" && rf != "frozen") {
+                fmt::print("config.yaml: adjoint.reference_fields must be total or frozen, got {}\n", rf);
+                mpi::abort_rank(0);
+            }
+            REFERENCE_FROZEN = rf == "frozen";
+        }
 
         FWD_TMP_DIR = IO::OUTPUT_DIR + "/TMP/";
         if(state_node["tmp_dir"].IsDefined()) {
@@ -236,7 +244,7 @@ read()
         SAVE_SNAP_AS_VTK,
         GRAVITY_ENABLED,GRAVITY_TOL,GRAVITY_MAXITER,
         OMEGA[0],OMEGA[1],OMEGA[2],
-        BOUNDARY_KERNELS
+        BOUNDARY_KERNELS,REFERENCE_FROZEN
     );
     SAVE_STATE = static_cast<CheckpointOption>(save_state_id);
     TIME_SCHEME = static_cast<TimeSchemeOption>(time_scheme_id);

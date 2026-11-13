@@ -742,6 +742,7 @@ __global__ void prestress_force_el_kernel(
     View<const Real,2> g,
     View<const Real,3> grad_p0,
     View<const int,2>  conn,
+    View<const int,2>  mesh_conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     const Real* __restrict hpT,
@@ -764,7 +765,9 @@ __global__ void prestress_force_el_kernel(
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
 
-    const Real gx = g(inode,0), gy = g(inode,1), gz = g(inode,2);
+    // g is in the mesh numbering, displ in the solver's
+    const int gnode = mesh_conn(ielem, igll3);
+    const Real gx = g(gnode,0), gy = g(gnode,1), gz = g(gnode,2);
     const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
     const Real r  = rho(ielem, igll3);
 
@@ -828,7 +831,8 @@ void add_gravity_force_el_gpu(
 
 void add_prestress_force_el_gpu(
     View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
-    View<const Real,2> g, View<const int,2> conn, View<const Real,2> jacodet,
+    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet,
     View<const Real,4> jacomat, View<Real,2> force,
     int ispec_start, int nspec_used, int offset)
 {
@@ -836,7 +840,7 @@ void add_prestress_force_el_gpu(
     auto stream = (cudaStream_t) gpu::stream_compute;
     prestress_force_el_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
         displ, rho, g, grad_p0,
-        conn, jacodet, jacomat,
+        conn, mesh_conn, jacodet, jacomat,
         libgll::d_hprimeT.data_handle(), libgll::d_wgll_elem.data_handle(),
         force, ispec_start, offset);
 }

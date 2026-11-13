@@ -154,6 +154,11 @@ public:
     void write_reference(const std::string &base) const;
     void read_reference(const std::string &base);
 
+    // the transpose of solve_reference(): dJ/dg and dJ/dp0 (nodal, rank-local
+    // partial sums, overwritten) -> the density kernel (mesh element order,
+    // accumulated). See adjoint.cpp; CPU only.
+    void reference_adjoint(View<Real,2> lam_g, View<Real,1> lam_p0, View<Real,2> rho_kl);
+
     // reference file base name, from config.yaml [gravity].reference_file
     std::string reference_file() const { return reference_file_; }
 

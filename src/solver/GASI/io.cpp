@@ -8,7 +8,10 @@
 #include "kernels/spmat_blas.hpp"
 
 #include <fmt/format.h>
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <fstream>
 
 namespace WaveSem3D
 {
@@ -334,6 +337,89 @@ read_restart()
         offset += len;
     }
     if(mpi::rank() == 0) fmt::print("\nstarting from restart file {}\n", filename);
+}
+
+} // namespace WaveSem3D
+
+namespace WaveSem3D
+{
+
+/**
+ * @brief the pressure residual r of every local fluid receiver, for the q.g part
+ *        of the Lagrangian-pressure adjoint load (gasi_adjoint_pressure_load)
+ *
+ * The acoustic adjoint source BXP is -d2r/dt2, which the 'A' acoustic solver
+ * injects itself; the q.g part needs r undifferentiated, which misfit.py writes
+ * next to it as BXR (h5: dataset NET.STA/BXR of seismograms_adj_ac.h5; bin:
+ * NET.STA.BXR.adj.bin). Read once, whole: disk sample d is adjoint step nt-1-d.
+ * In physical units on disk; r is per physical pressure and time, so the
+ * solver's needs scale_pressure * scale_t (see AcousticSolver::adj_window_).
+ * Collective for h5, every rank reading every fluid receiver's trace in the
+ * order of SeisOBS like AcousticSolver::adj_window_.
+ */
+void GASISolver::read_adjoint_pressure_()
+{
+    const int nt = param_->nt;
+    const int nr_loc = acsol->nrecvs;
+    h_adj_r_ = pool_.addHost<Real>("GASI/h_adj_r", std::max(nr_loc, 1), nt);
+    detail::fill(h_adj_r_, 0.0);
+    adj_r_step_.assign(nr_loc, 0.0);
+
+    if(!param_->SEISMO_FORMAT_AS_H5) {
+        std::vector<Real> buffer((size_t)nt * 2);
+        for(int ir = 0; ir < nr_loc; ++ir) {
+            const std::string filename = IO::OUTPUT_DIR + "/" + acsol->recv_names[ir] + ".BXR.adj.bin";
+            std::ifstream fp(filename, std::ios::binary);
+            if(!fp.is_open()) {
+                mpi::abort("GASISolver: the adjoint run with gravity needs the pressure residual " +
+                           filename + " (misfit.py writes it with every semp adjoint source)\n");
+            }
+            fp.read(reinterpret_cast<char*>(buffer.data()), buffer.size() * sizeof(Real));
+            for(int d = 0; d < nt; ++d) h_adj_r_(ir, nt - 1 - d) = buffer[(size_t)d * 2 + 1];
+        }
+    }
+    else {
+        const int myrank = mpi::rank();
+        const int phyid = static_cast<int>(MaterialType::FLUID);
+        const int offset = mesh_->elem_offset[phyid], nelem = mesh_->elem_counts[phyid];
+        const int nr = seis_ ? seis_->nrecvs : 0;
+        std::vector<int> mine(nr, 0), used(nr, 0);
+        for(int ir = 0; ir < nr; ir ++) {
+            mine[ir] = seis_->recv_ranks[ir] == myrank && seis_->recvs_map[ir] >= offset &&
+                       seis_->recvs_map[ir] < offset + nelem;
+        }
+        if(nr > 0) mpi::sum_all(mine.data(), used.data(), nr);
+
+        bool any = false;
+        for(int ir = 0; ir < nr; ir ++) any = any || used[ir];
+        if(!any) return;
+
+        const std::string file = IO::OUTPUT_DIR + "/seismograms_adj_" + IO::PHYSICS_SUFFIX[phyid] + ".h5";
+        HDF5File fs(file, "r");
+        std::vector<Real> buffer(nt);
+        int irloc = 0;
+        for(int ir = 0; ir < nr; ir ++) {
+            if(!used[ir]) continue;
+            const int owner = seis_->recv_ranks[ir];
+            const std::string name = seis_->network[ir] + "." + seis_->staname[ir];
+            std::vector<hsize_t> dims;
+            if(!fs.has_var(name + "/BXR", dims)) {
+                mpi::abort("GASISolver: the adjoint run with gravity needs " + name + "/BXR in " +
+                           file + ", the pressure residual (misfit.py writes it with every semp "
+                           "adjoint source)\n");
+            }
+            fs.get_var(name + "/BXR", buffer.data(), {owner == myrank ? nt : 0, 1}, owner);
+            if(owner != myrank) continue;
+            for(int d = 0; d < nt; d ++) h_adj_r_(irloc, nt - 1 - d) = buffer[d];
+            irloc ++;
+        }
+        fs.close();
+    }
+
+    const Real scale_t = mesh_->SCALE_LENGTH * std::sqrt(mat_db_->SCALE_RHO / mat_db_->SCALE_MODULUS);
+    const Real scale_pressure = param_->SCALE_FORCE * mesh_->SCALE_LENGTH;
+    Real *r = h_adj_r_.data_handle();
+    for(size_t i = 0; i < h_adj_r_.size(); i ++) r[i] *= scale_pressure * scale_t;
 }
 
 } // namespace WaveSem3D

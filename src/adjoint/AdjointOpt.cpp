@@ -2,9 +2,11 @@
 #include "adjoint/AcousticKernel.hpp"
 #include "adjoint/BoundaryKernel.hpp"
 #include "adjoint/ElasticKernel.hpp"
+#include "adjoint/GASIKernel.hpp"
 #include "adjoint/ThermalKernel.hpp"
 #include "adjoint/WesterveltKernel.hpp"
 #include "solver/ASI/ASI.hpp"
+#include "solver/GASI/GASI.hpp"
 #include "solver/TASI/TASI.hpp"
 #include "solver/westervelt/WesterveltSolver.hpp"
 #include "share/io/IO.hpp"
@@ -112,6 +114,29 @@ void AdjointTraits<TASISolver>::collect(
 
     if(param.BOUNDARY_KERNELS && mpi::rank() == 0) {
         fmt::print("\nadjoint.boundary_kernels: no interface kernel is derived for TASI, skipped\n");
+    }
+}
+
+void AdjointTraits<GASISolver>::collect(
+    GASISolver &b, GASISolver &a, const Mesh &mesh, const MaterialDatabase &matdb,
+    const SolverConfig &param, std::vector<std::unique_ptr<PhysicsKernel>> &out)
+{
+    // the density kernels need the gravity terms of Elasto_Gravity.pdf Eq. (131), so
+    // GASIKernel writes both (frozen reference fields) and comes after the
+    // ElasticKernel whose solid group it writes into
+    auto el = std::make_unique<ElasticKernel>(*b.elsol, *a.elsol, mesh, solid_of(matdb));
+    el->omit_rho();
+    out.push_back(std::move(el));
+    out.push_back(std::make_unique<GASIKernel>(b, a, mesh, fluid_of(matdb), solid_of(matdb),
+                                                  !param.REFERENCE_FROZEN));
+
+    if(mpi::rank() == 0) {
+        fmt::print("\nGASI adjoint: density kernels {}\n", param.REFERENCE_FROZEN
+                   ? "at frozen reference fields (g, H, p0)"
+                   : "with the reference fields' change (g, H, p0)");
+        if(param.BOUNDARY_KERNELS) {
+            fmt::print("adjoint.boundary_kernels: no interface kernel is derived for GASI, skipped\n");
+        }
     }
 }
 
@@ -254,6 +279,7 @@ template class AdjointOpt<ElasticSolver>;
 template class AdjointOpt<AcousticSolver>;
 template class AdjointOpt<ASISolver>;
 template class AdjointOpt<TASISolver>;
+template class AdjointOpt<GASISolver>;
 template class AdjointOpt<WesterveltSolver>;
 
 } // namespace WaveSem3D

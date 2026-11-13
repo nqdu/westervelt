@@ -10,8 +10,10 @@
 # DATA), CFG_SET / MESH_SET (config.yaml / mesh.yaml keys to override, "key value" each), CHECK_SLS=1 (attenuation:
 # the test's own factors match the database's) and a per-parameter amplitude
 # group:param:eps in FD_PARAMS (Q kernels take an additive Q^-1 one), and the
-# function case_setup (run in <work_dir> after DATA is copied, e.g. to write a
-# model file). Environment:
+# functions case_setup (run in <work_dir> after DATA is copied, e.g. to build an
+# external MESH), after_database (after xgen_database, e.g. the GASI reference
+# gravity stage) and after_model_change (after every change of database.h5, e.g.
+# to recompute that reference for the perturbed model). Environment:
 #   BIN          directory of the binaries (default <repo>/bin)
 #   NP           MPI ranks (default 4)
 #   GPU          1: run the solvers with --gpu_mode (BIN must be a GPU build)
@@ -74,6 +76,10 @@ stage() {
     fi
 }
 
+model_changed() {
+    if declare -F after_model_change > /dev/null; then after_model_change; fi
+}
+
 forward() {    # $1 = log name, $2 = save_state type
     $TOOLS setcfg $CFG adjoint.save_state.type "$2"
     stage "$1" mpirun -np $NP $BIN/$SOLVER $GPUFLAG
@@ -102,6 +108,7 @@ perturb() {    # group param eps cx cy cz radius
 echo "== $CASE: NP=$NP SAVE_STATE=$SAVE_STATE SCHEME=$SCHEME EPS=$EPS ${GPUFLAG}"
 stage mesh mpirun -np $NP $BIN/xmesh3D
 stage database mpirun -np $NP $BIN/xgen_database
+if declare -F after_database > /dev/null; then after_database; fi
 cp OUTPUT_FILES/database.h5 db0.h5
 [ "${CHECK_SLS:-0}" = "1" ] && $TOOLS checksls db0.h5
 
@@ -110,11 +117,13 @@ for tp in $TRUE_PERT; do
     IFS=: read -r g p a cx cy cz r <<< "$tp"
     perturb $g $p $a $cx $cy $cz $r
 done
+model_changed
 forward obs none
 cp OUTPUT_FILES/seismograms_*.h5 OBS/
 
 # synthetics with the forward state saved, then one adjoint run per misfit
 cp db0.h5 OUTPUT_FILES/database.h5
+model_changed
 forward syn "$SAVE_STATE"
 for type in l2 cc; do
     misfit $type LOG/chi0_$type.txt
@@ -135,11 +144,13 @@ for gp in $FD_PARAMS; do
         e=$peps; [ $sgn = minus ] && e=-$peps
         cp db0.h5 OUTPUT_FILES/database.h5
         perturb $g $p $e $cx $cy $cz $r
+        model_changed
         forward fd_${g}_${p}_$sgn none
         for type in l2 cc; do misfit $type LOG/chi_${g}_${p}_${type}_$sgn.txt; done
     done
 done
 cp db0.h5 OUTPUT_FILES/database.h5
+model_changed
 fi   # COMPARE_ONLY
 
 # the kernel's prediction of every central difference, then all the comparisons

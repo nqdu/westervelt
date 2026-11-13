@@ -17,6 +17,7 @@ class ElasticSolver;
 class AcousticSolver;
 class ASISolver;
 class TASISolver;
+class GASISolver;
 class WesterveltSolver;
 
 /**
@@ -25,13 +26,11 @@ class WesterveltSolver;
  * One specialisation per supported solver; collect() appends the kernels of each
  * physics the solver contains (a coupled solver's parts each bring their own), then the
  * interface kernels when adjoint.boundary_kernels is on. A solver without a
- * specialisation cannot run an adjoint: GASI is left out on purpose, its kernels have
- * to be derived first.
+ * specialisation cannot run an adjoint.
  */
 template<class Solver>
 struct AdjointTraits {
-    static_assert(sizeof(Solver) == 0,
-                  "no adjoint kernels for this solver; the GASI kernels must be re-derived first");
+    static_assert(sizeof(Solver) == 0, "no adjoint kernels for this solver");
 };
 
 template<> struct AdjointTraits<ElasticSolver> {
@@ -54,6 +53,14 @@ template<> struct AdjointTraits<ASISolver> {
 
 template<> struct AdjointTraits<TASISolver> {
     static void collect(TASISolver &b, TASISolver &a, const Mesh &mesh,
+                        const MaterialDatabase &matdb, const SolverConfig &param,
+                        std::vector<std::unique_ptr<PhysicsKernel>> &out);
+};
+
+// GASI: rho, kappa (both), mu; the density kernels hold the reference fields
+// fixed (.claude/plans/gasi-adjoint.md, stage 3)
+template<> struct AdjointTraits<GASISolver> {
+    static void collect(GASISolver &b, GASISolver &a, const Mesh &mesh,
                         const MaterialDatabase &matdb, const SolverConfig &param,
                         std::vector<std::unique_ptr<PhysicsKernel>> &out);
 };

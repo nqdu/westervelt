@@ -78,6 +78,15 @@ No fluid density jump between fluid elements and no fluid surface on the vacuum:
 both need duplicated chi traces (Eqs. 65, 137), not implemented;
 `GASISolver::check_fluid_model_` aborts on them.
 
+Adjoint (`xgasi --adjoint`, Eqs. 124-131, 144-146; plan `.claude/plans/gasi-adjoint.md`,
+user doc `docs/adjoint.md`): `GASISolver::advance_adjoint_step_` (SIMU_TYPE 'A'),
+the transposed kernels `*_adjoint`, `gasi_adjoint_pressure_load` (needs BXR = r from
+misfit.py), the kernels in `adjoint/GASIKernel` (+ ElasticKernel with `omit_rho`), and
+for `adjoint.reference_fields: total` the `gasi_reference_sensitivity_*` accumulators
+pulled back by `GravitySolver::reference_adjoint`. The adjoint fields are MINUS the
+PDF's multipliers. CPU only. Every block has a dot-product test (`GasiAdjoint`,
+`GasiReference` in tests/unit_tests/gravity_poisson.cpp).
+
 Exterior domain (Section 6.4 option 3): a finite vacuum buffer capped by a single
 layer of mapped infinite elements (`is_inf_elem`, Gauss-Radau-Legendre radial
 basis from `libgrl`), with a Dirichlet far-field (`phi = 0`) on the outer
@@ -790,6 +799,7 @@ Cost, for planning: at this size (87k elements, 4 GPUs) the mechanical step is
 (1.5 s and 14-18 s before the atomic-free dot product in `spmat_blas.cu`).
 The Poisson solve is the whole cost of a GASI run. The two tolerances give the
 same seismograms to 3e-5 of peak, except the pre-arrival trace at IU.HRV (2.8%).
+
 
 ## 15. Westervelt solver: power-law attenuation, nonlinearity, adjoint (2026-11-13)
 

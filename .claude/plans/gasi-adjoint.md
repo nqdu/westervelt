@@ -1,6 +1,7 @@
 # Plan: GASI forward revision + adjoint (Elasto_Gravity.pdf, 2026-11-11 version)
 
-Status: re-reviewed 2026-11-11, not started. Equation numbers refer to
+Status: stage 1 committed (42a9c6b); stages 2-4 implemented and FD-validated 2026-11-11
+(CPU, committed 2026-11-13); stage 6 (GPU) open; stage 5 (gravity observations) skipped per D4. Equation numbers refer to
 docs/theory/Elasto_Gravity.pdf of 2026-11-11 (27 pages): Eulerian-pressure potential,
 element-local u, fluid-fluid interface mass. The 2026-11-10 review (R1-R7, D1-D5) is
 superseded by this file.
@@ -160,12 +161,39 @@ Adjoint step:
 Every block gets a dot-product test against its forward kernel, CPU and GPU, before
 any FD run.
 
-- Stage 2: kappa_S, mu_S, kappa_F kernels.
+- Stage 2: kappa_S, mu_S, kappa_F kernels. DONE 2026-11-11 (CPU). FD (tests/adjoint_fd/gasi,
+  job 26393751): rel. errors 6e-5..4e-3, subsample vs checkpointing 5e-4..1.2e-3.
+  - GASISolver::advance_adjoint_step_ (time_evolution.cpp) in the order above;
+    the code's adjoint fields are the NEGATIVES of the PDF's multipliers (the
+    sign misfit.py's sources give AcousticKernel/ElasticKernel).
+  - new kernels in kernels/gravity.{hpp,cpp}: add_prestress_force_el_adjoint,
+    add_interface_gravity_force_ac2el_adjoint, gasi_aux_adjoint_acceleration,
+    add_fluid_scalar_gravity_force_adjoint, gasi_adjoint_pressure_load,
+    gasi_kappa_kernel_ac; CPU only (abort under gpu_mode).
+  - Poisson: the forward routine with lam and rho_F mu gives psi~ = 4 pi G psi,
+    whose loads are the forward ones with phi -> psi~ (the constant cancels).
+  - Lagrangian p: misfit.py writes BXR = r next to BXP = -r''; GASI 'A' reads it
+    (read_adjoint_pressure_) for j_u and j_chi.
+  - K_kappa_F = int kappa^-1 (chi_ddot - q.g)(eta + rho g.mu) dt (code sign).
+  - adjoint/GASIKernel (fluid kappa, hess) + ElasticKernel with omit_rho();
+    AdjointTraits<GASISolver>; xgasi --adjoint.
+  - checks: GasiAdjoint unit tests (dot products of every block on a sheared
+    element), tests/adjoint_fd/gasi (rotation exaggerated in the dynamics only, the
+    reference field patched to carry it without a centrifugal term).
+  - found on the way: add_prestress_force_el read the mesh-numbered g through the
+    elastic-local conn (fixed, mesh_conn argument), i.e. the stage-1 forward had a
+    wrong rho s_j g_i term in the solid.
   - kappa_F now has delta c [chi_ddot - q.g] eta, plus the b terms (delta b g chi_ddot
     and -delta b g(g.q) in A) through mu.
-- Stage 3: density with reference fields frozen. This is (131) without the delta g,
+- Stage 3: DONE 2026-11-11 (gasi_rho, job 26394043: rel. errors 9e-5..8e-4).
+  Density with reference fields frozen. This is (131) without the delta g,
   delta H, delta p0 terms, and with E5 for grad(delta rho/rho). FD reuses the
   reference file.
+- Stage 4: DONE 2026-11-11 (gasi_rho_total, job 26396726: rel. errors 1.6e-4..7.7e-4).
+  The reference share (total - frozen) of the misfit change is resolved for l2 solid
+  (FD -9.17e-18 vs kernel -8.91e-18), l2 fluid (-3.20e-18 vs -3.15e-18) and cc solid
+  (-4.84e-4 vs -4.83e-4); cc fluid's (~1e-5 relative) is below the noise.
+  adjoint.reference_fields: total (default) | frozen.
 - Stage 4 (D3): static reference adjoint (E4).
   - During the time loop, accumulate the time integrals of the coefficients of
     delta g, delta H and grad delta p0_S.

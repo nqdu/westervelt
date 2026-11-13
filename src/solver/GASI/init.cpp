@@ -100,8 +100,22 @@ void GASISolver::initialize()
         this->setup_fluid_gravity_();
     }
 
-    // w is this solver's own state, so it needs its own checkpoint
-    this->open_state_();
+    if(SIMU_TYPE == 'A' && gravsol->enabled()) {
+        if(gpu::GPU_MODE) {
+            mpi::abort("GASISolver: the adjoint with gravity runs on the CPU only so far\n");
+        }
+        const auto *mf = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
+        if(mf != nullptr && mf->ATTENUATION) {
+            mpi::abort("GASISolver: the adjoint with gravity has no attenuating fluid yet\n");
+        }
+        zero_aux_ = pool_.addDevice<Real>("GASI/zero_aux", nspec_ac, constants::NDIM, N);
+        detail::fill(zero_aux_, 0.0);
+        this->read_adjoint_pressure_();
+    }
+
+    // w is this solver's own state, so it needs its own checkpoint; the adjoint
+    // run reads nothing (its field starts from rest)
+    if(SIMU_TYPE != 'A') this->open_state_();
 }
 
 /**

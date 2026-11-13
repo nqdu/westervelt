@@ -28,7 +28,8 @@ g = dchi/ds per unit time. It is converted to what the solver's adjoint run read
 dchi/du for the solid (semd: g, semv: -dg/dt, sema: d2g/dt2), and -d2g/dt2 for a
 pressure (semp): P = -chi.., and the fluid's adjoint run integrates the adjoint
 potential itself (src/adjoint/AcousticKernel.hpp), and g itself for a temperature
-(semt). The files are in physical units; the solver converts them to its own.
+(semt). A pressure also gets g itself as component BXR, which xgasi --adjoint
+reads for the q.g part of its Lagrangian pressure (src/solver/GASI/io.cpp). The files are in physical units; the solver converts them to its own.
 
 xwestervelt records the pressure itself (seismograms_wv, told apart by the file name)
 and its 'A' run integrates the PDF's multiplier, whose source is the residual: there
@@ -291,6 +292,10 @@ def run(a):
         total += chi
         sources.setdefault(sta, {})[comp if heat else 'BX' + comp] = \
             g.copy() if westervelt else adjoint_source_for_solver(g, dt, measure)
+        if fluid and not westervelt:
+            # the residual itself, for GASI: its Lagrangian pressure p = q.g - chi..
+            # has a q.g part whose adjoint load is r, not -d2r/dt2 (xgasi --adjoint)
+            sources[sta]['BXR'] = g.copy()
 
     # a solid receiver needs all three components, zero where nothing was measured
     if not fluid and not heat:

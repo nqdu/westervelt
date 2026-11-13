@@ -239,7 +239,7 @@ void ElasticKernel::write(HDF5File &fs) const
     auto put2 = [&](const char *name, const View<Real,2> &h) {
         fs.put_var(group_name + name, h.data_handle(), {nspec_, NGLLEM});
     };
-    put2("rho", h_rho_kl_);
+    if(write_rho_) put2("rho", h_rho_kl_);
     if(aniso_) {
         fs.put_var(group_name + "cij", h_cij_kl_.data_handle(), {nspec_, 21, NGLLEM});
     }

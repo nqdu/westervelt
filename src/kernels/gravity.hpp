@@ -456,7 +456,9 @@ void add_gravity_force_el(
  * @param displ    nodal displacement, shape(ndof,NDIM)
  * @param rho      density, shape(nspec,NGLLEM) in mesh element order
  * @param grad_p0  element-wise grad(p0S), shape(nspec,NDIM,NGLLEM)
- * @param g        NODAL reference gravity, shape(ndof,NDIM)
+ * @param g        NODAL reference gravity in the MESH numbering, shape(mesh ndof,NDIM)
+ * @param conn     solver connectivity of displ/force, shape(nspec,NGLLEM)
+ * @param mesh_conn mesh connectivity, for g: shape(nelmnts,NGLLEM)
  */
 void add_prestress_force_el(
     View<const Real,2> displ,
@@ -464,6 +466,7 @@ void add_prestress_force_el(
     View<const Real,3> grad_p0,
     View<const Real,2> g,
     View<const int,2>  conn,
+    View<const int,2>  mesh_conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<Real,2>       force,
@@ -504,6 +507,308 @@ void add_coriolis_force_el(
     View<const Real,2> jacodet,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
+
+// ===========================================================================
+//  Reversed continuous adjoint of the GASI system, Elasto_Gravity.pdf
+//  Eqs. (144)-(146): the Euclidean transposes of the forward blocks above.
+//  Each is the exact transpose of its forward kernel (same quadrature, same
+//  discrete gradients), which tests/unit_tests/gravity_poisson.cpp checks with
+//  dot products. CPU only so far: they abort under gpu_mode.
+// ===========================================================================
+
+/**
+ * @brief transpose of add_prestress_force_el: for the adjoint displacement lam,
+ *        force_l -= int [ d_l p0 div(lam) - rho g_i d_l lam_i ] psi_l dV
+ *        (the Gamma part of b_S, Eq. 104). Arguments as add_prestress_force_el.
+ */
+void add_prestress_force_el_adjoint(
+    View<const Real,2> displ,
+    View<const Real,2> rho,
+    View<const Real,3> grad_p0,
+    View<const Real,2> g,
+    View<const int,2>  conn,
+    View<const int,2>  mesh_conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
+
+/**
+ * @brief transpose of add_interface_gravity_force_ac2el: the solid face load
+ *        + int rho_F (g.lam) n.psi dS. Arguments as the forward kernel.
+ */
+void add_interface_gravity_force_ac2el_adjoint(
+    View<const int,1>  faces,
+    View<const int,2>  gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2>  ibool,
+    View<const int,1>  ig2local_el,
+    View<const Real,2> displ_el,
+    View<const Real,2> rho,
+    View<const Real,2> g,
+    View<Real,2>       force_el,
+    int nfaces, bool gpu_mode = false);
+
+/**
+ * @brief adjoint auxiliary acceleration, Eq. (145) second line, node-local:
+ *
+ *   mu_ddot = (I - dt[Omega]x)^-1 [ -rho^-1 grad(eta) + kg eta - A (g.mu)
+ *                                   - grad(psi) + 2 Omega x mu_dot* ]
+ *
+ * the transposes of K_chi_u, K_uu and C_phi_u, with the Coriolis block of the
+ * reversed adjoint (Omega -> -Omega in Eq. 143). `omega` is the FORWARD
+ * rotation; the sign change is made here. grad_psi is the gradient of the
+ * adjoint potential as the forward Poisson routine returns it (4 pi G psi).
+ *
+ * @param eta     adjoint scalar (acoustic dofs), predicted, shape(ndof_ac)
+ * @param mu_dot  predicted adjoint auxiliary velocity, shape(nspec_ac,NDIM,N)
+ * @param mu      predicted adjoint auxiliary field, shape(nspec_ac,NDIM,N)
+ * @param mu_ddot output, shape(nspec_ac,NDIM,N)
+ */
+void gasi_aux_adjoint_acceleration(
+    View<const Real,1> eta,
+    View<const Real,3> mu_dot,
+    View<const Real,3> mu,
+    View<const Real,3> kg,
+    View<const Real,3> A,
+    View<const Real,2> rho,
+    View<const Real,2> g,
+    View<const Real,3> grad_psi,
+    View<const int,2>  conn_ac,
+    View<const int,2>  mesh_conn,
+    View<const Real,4> jacomat,
+    const Real omega[3], Real dt,
+    View<Real,3>       mu_ddot,
+    int fluid_offset, int nspec_ac, bool gpu_mode = false);
+
+/**
+ * @brief adjoint gravity part of the scalar equation, Eq. (146):
+ *
+ *   force += int [ kg eta - (g.mu) A - grad(psi) + 2 Omega x mu_dot ] . grad(psi_chi) dV
+ *            - int rho (kg . mu_ddot) psi_chi dV
+ *
+ * the transposes of the gravity part of K_chi_chi, of K_u_chi, C_phi_chi,
+ * C_u_chi (with the minus of Eq. 146) and D_u_chi. mu_dot is the CORRECTED
+ * adjoint auxiliary velocity, mu_ddot the one just computed. `omega` is the
+ * forward rotation. Element range as add_fluid_scalar_gravity_force.
+ */
+void add_fluid_scalar_gravity_force_adjoint(
+    View<const Real,1> eta,
+    View<const Real,3> mu,
+    View<const Real,3> mu_dot,
+    View<const Real,3> mu_ddot,
+    View<const Real,2> rho,
+    View<const Real,3> kg,
+    View<const Real,3> A,
+    View<const Real,2> g,
+    View<const Real,3> grad_psi,
+    const Real omega[3],
+    View<const int,2>  conn_ac,
+    View<const int,2>  mesh_conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
+
+/**
+ * @brief adjoint loads of the q.g part of the Lagrangian pressure receivers
+ *
+ * The forward fluid receivers record p = q.g - chi_ddot with
+ * q.g = sum_q l_q(x_r) g_q . (grad(chi)_q + u_q) (gasi_fluid_observables and
+ * compute_seismogram_elemwise). With r_i the pressure residual of receiver i
+ * (solver units, the adjoint run's sign), the transpose of that map is
+ *
+ *   u part:    mu_ddot_q += (I - dt[Omega]x)^-1 [ r l_q g_q / (J_q w_q) ]
+ *   chi part:  force     += D^T ( r l_q g_q )        (element gradient transposed)
+ *
+ * (j_u and j_chi of Eq. 123). Either output may be empty, so the two parts can be
+ * added at different points of the step.
+ *
+ * @param r             residual of every local fluid receiver, host, shape(nrecvs)
+ * @param recv_elemnts  acoustic element of each receiver, host, shape(nrecvs)
+ * @param recv_terms    Lagrange weights, host, shape(nrecvs,NGLLEM)
+ */
+void gasi_adjoint_pressure_load(
+    View<const Real,1> r,
+    View<const int,1>  recv_elemnts,
+    View<const Real,2> recv_terms,
+    View<const Real,2> g,
+    View<const int,2>  conn_ac,
+    View<const int,2>  mesh_conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    const Real omega[3], Real dt,
+    View<Real,1>       force,
+    View<Real,3>       mu_ddot,
+    int fluid_offset, bool gpu_mode = false);
+
+/**
+ * @brief the fluid ln(kappa) kernel of GASI, Eq. (131) at fixed rho:
+ *
+ *   kappa_kl += w kappa^-1 (chi_ddot - q.g) (eta + rho g.mu)
+ *
+ * per GLL point, with the forward chi_ddot, q = grad(chi) + u (fluid_q) and the
+ * adjoint eta, mu of the code's adjoint run. Reduces to the acoustic
+ * K_kappa = int kappa^-1 chi_ddot eta dt when g = 0.
+ */
+void gasi_kappa_kernel_ac(
+    Real w,
+    View<const Real,1> ddchi,
+    View<const Real,3> fluid_q,
+    View<const Real,1> eta,
+    View<const Real,3> mu,
+    View<const Real,2> rho,
+    View<const Real,2> kappa,
+    View<const Real,2> g,
+    View<const int,2>  conn_ac,
+    View<const int,2>  mesh_conn,
+    View<Real,2>       kappa_kl,
+    int fluid_offset, int nspec_ac, bool gpu_mode = false);
+
+/**
+ * @brief the solid ln(rho) kernel of GASI at frozen reference fields
+ *        (Elasto_Gravity.pdf Eq. 131 without delta g, delta H, delta p0):
+ *
+ *   rho_kl -= w rho [ s.lam_ddot + (2 Omega x s).lam_dot - s_j H_ji lam_i
+ *                     + grad(phi).lam - s_j g_i d_j lam_i + s.grad(psi~) ]
+ *
+ * s, grad(phi) of the reconstruction, lam = a_displ (and its velocity and
+ * acceleration in the adjoint run's own time), psi~ = 4 pi G psi of the adjoint
+ * run. The first term is ElasticKernel's -rho s.lam_ddot; the Coriolis one is
+ * (2 Omega x s_dot, lam) integrated by parts in time and taken to reversed time.
+ */
+void gasi_rho_kernel_el(
+    Real w,
+    View<const Real,2> b_displ,
+    View<const Real,2> a_displ,
+    View<const Real,2> a_veloc,
+    View<const Real,2> a_accel,
+    View<const Real,3> b_grad_phi,
+    View<const Real,3> a_grad_psi,
+    View<const Real,2> rho,
+    View<const Real,4> H,
+    View<const Real,2> g,
+    View<const int,2>  conn,
+    View<const int,2>  mesh_conn,
+    View<const Real,4> jacomat,
+    const Real omega[3],
+    View<Real,2>       rho_kl,
+    int solid_offset, int nspec_el, bool gpu_mode = false);
+
+/**
+ * @brief the fluid ln(rho) kernel of GASI at frozen reference fields:
+ *
+ *   rho_kl += w [ rho^-1 q.grad(eta) - b (g.mu)(chi_ddot - g.q) - rho grad(phi).mu ]
+ *             - w (J w)^-1 D^T( J w (g.mu) q )
+ *
+ * with b = rho/kappa; the last term is the grad(delta rho/rho) part of delta A
+ * (E5), transposed through the same element derivative gasi_fluid_coefficients
+ * takes grad(ln rho) with. The Sigma_FS term is gasi_rho_kernel_interface's.
+ */
+void gasi_rho_kernel_ac(
+    Real w,
+    View<const Real,1> ddchi,
+    View<const Real,3> fluid_q,
+    View<const Real,1> eta,
+    View<const Real,3> mu,
+    View<const Real,3> b_grad_phi,
+    View<const Real,2> rho,
+    View<const Real,2> kappa,
+    View<const Real,2> g,
+    View<const int,2>  conn_ac,
+    View<const int,2>  mesh_conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<Real,2>       rho_kl,
+    int fluid_offset, int nspec_ac, bool gpu_mode = false);
+
+/**
+ * @brief the Sigma_FS part of the fluid ln(rho) kernel, from -rho_F (n.s) g:
+ *        rho_kl(fluid face node) += w rho_F (n.s)(g.lam) jacoSFw / (J w)
+ *
+ * Face arrays as add_interface_gravity_force_ac2el (fluid side, ielem1); rho_kl
+ * in acoustic element order.
+ */
+void gasi_rho_kernel_interface(
+    Real w,
+    View<const int,1>  faces,
+    View<const int,2>  gll_nodes,
+    View<const Real,3> norm,
+    View<const Real,2> jacoSFw,
+    View<const int,2>  ibool,
+    View<const int,1>  ig2local_el,
+    View<const Real,2> b_displ_el,
+    View<const Real,2> a_displ_el,
+    View<const Real,2> rho,
+    View<const Real,2> g,
+    View<const Real,2> jacodet,
+    View<Real,2>       rho_kl,
+    int fluid_offset, int nfaces, bool gpu_mode = false);
+
+// ---------------------------------------------------------------------------
+//  Total density derivative (stage 4): the sensitivities of the GASI residual to
+//  the reference fields, accumulated over the adjoint run, and the transposes of
+//  the reference-field steps they are pulled back through
+//  (GravitySolver::reference_adjoint). In the code's adjoint sign, every one
+//  accumulates  Lam_X += w d/dX [ <adjoint, force accumulator> ]  (minus the
+//  derivative of the residual), so that dJ = sum Lam_X delta X.
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief solid: Lam_g (mesh nodes) from rho s_j g_i of Gamma_p,S, Lam_H(ispec,j,i,q)
+ *        from the rho s_j H_ji lam_i load (H in its storage order H(e,j,i,q)), and
+ *        Lam_P(ispec,c,q) from the s.grad(p0) of Gamma_p,S.
+ */
+void gasi_reference_sensitivity_el(
+    Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
+    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
+    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
+    int solid_offset, int nspec_el);
+
+/**
+ * @brief fluid: Lam_g from kappa^-1 q.g in the scalar equation and from
+ *        b g chi_ddot + g(A.q) (with A's own -b g) in the auxiliary one
+ */
+void gasi_reference_sensitivity_ac(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
+    View<const Real,3> A, View<const Real,2> g, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,2> jacodet, View<Real,2> lam_g,
+    int fluid_offset, int nspec_ac);
+
+/// Sigma_FS: Lam_g from rho_F (n.s) g . lam
+void gasi_reference_sensitivity_interface(
+    Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
+    View<Real,2> lam_g, int nfaces);
+
+/// the explicit d/dg of the q.g pressure misfit: Lam_g += w r l_q q_q
+void gasi_reference_sensitivity_receivers(
+    Real w, View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
+    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g, int fluid_offset);
+
+/**
+ * @brief pull Lam_H and Lam_P of the solid elements back to the nodes: the
+ *        transposes of compute_gravity_gradient (H = grad g) and
+ *        compute_scalar_gradient (grad p0); into lam_g, lam_p0 (mesh nodes, not
+ *        assembled across ranks)
+ */
+void gasi_reference_gradients_transpose(
+    View<const Real,4> lam_H, View<const Real,3> lam_P, View<const int,2> mesh_conn,
+    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,1> lam_p0,
+    int solid_offset, int nspec_el);
+
+/**
+ * @brief transpose of project_reference_gravity's numerator in phi0:
+ *        lam_phi(m) -= sum_e sum_q w3d J v(conn q) . grad(l_m)(q), v = Lam_g / vol
+ *        (GRL radially in an infinite element, like the forward)
+ */
+void project_reference_gravity_adjoint(
+    View<const Real,2> v, View<const int,2> conn, View<const Real,2> jacodet,
+    View<const Real,4> jacomat, View<const uint8_t,1> is_inf_elem, View<Real,1> lam_phi,
+    int ispec_start, int nspec_used);
 
 } // namespace kernels
 } // namespace WaveSem3D

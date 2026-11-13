@@ -37,8 +37,17 @@ void GASISolver::solve_dynamic_potential()
 
     // fluid displacement is s = rho^-1 (grad(chi) + u); grad(chi) = rho * displ.
     // fluid_q_ is the fluid source, and the auxiliary acceleration reuses it.
-    kernels::gasi_fluid_source(rho, acsol->displ, w, fluid_q_,
-                               fo, acsol->nspec, gpu::GPU_MODE);
+    // The adjoint (Eq. 144) has rho_F mu in its place, and elsol->displ is lam:
+    // the same assembly then gives K_phi psi~ = C_s_phi^T lam + C_u_phi^T mu with
+    // psi~ = 4 pi G psi, whose loads are the forward ones with phi -> psi~.
+    if(SIMU_TYPE == 'A') {
+        kernels::gasi_fluid_source(rho, w, zero_aux_, fluid_q_,
+                                   fo, acsol->nspec, gpu::GPU_MODE);
+    }
+    else {
+        kernels::gasi_fluid_source(rho, acsol->displ, w, fluid_q_,
+                                   fo, acsol->nspec, gpu::GPU_MODE);
+    }
 
     // Assembled in two phases, the MPI-boundary elements first, so the interior
     // is integrated while the exchange is in flight. Only the fluid and solid
@@ -179,6 +188,11 @@ void GASISolver::reconstruct_step_(int it)
  */
 void GASISolver::advance_step(int it)
 {
+    if(SIMU_TYPE == 'A') {
+        this->advance_adjoint_step_(it);
+        return;
+    }
+
     // step it: forward at sample it_begin + it; a backward walk steps forward state
     // f = nt-1-it back to f-1 with -dt, so its forces are at sample f-1
     const bool backward = SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD;
@@ -303,7 +317,7 @@ void GASISolver::advance_step(int it)
             istart, nused, solid_offset, gpu::GPU_MODE);
         kernels::add_prestress_force_el(
             elsol->displ, gravsol->rho_elements(), grad_p0_, gravsol->gravity(),
-            elsol->conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
+            elsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
             istart, nused, solid_offset, gpu::GPU_MODE);
 
         // explicit Coriolis -2 rho (Omega x s_dot) on the predictor velocity:
@@ -345,6 +359,166 @@ void GASISolver::advance_step(int it)
     }
 
     // step 6: correct velocities
+    acsol->newmark_update(1,dt);
+    elsol->newmark_update(1,dt);
+
+    acsol->apply_sponge_taper();
+    elsol->apply_sponge_taper();
+}
+
+/**
+ * @brief one step of the reversed continuous adjoint, Elasto_Gravity.pdf
+ *        Eqs. (144)-(146), with the forward Newmark (beta = 0, gamma = 1/2)
+ *
+ * The fields of this 'A' solver are the code's adjoint ones, the negatives of
+ * the PDF's multipliers (the sign of AcousticKernel / ElasticKernel, set by the
+ * adjoint sources misfit.py writes): elsol->displ = lam, acsol->chi = eta,
+ * w = mu. Every block is the transpose of the forward one above
+ * (tests/unit_tests/gravity_poisson.cpp, GasiAdjoint), in the order
+ *
+ *   1. predict lam, eta, mu;
+ *   2. psi~ from rho lam and rho_F mu (144);
+ *   3. lam_ddot: elastic stiffness, the eta n traction (ASI's adjoint ac2el),
+ *      the transposed prestress b_S, rho s.H (symmetric), -rho grad(psi~), the
+ *      transposed Sigma_FS gravity rho_F (g.lam) n, Coriolis with -Omega (145);
+ *   4. mu_ddot node-local (145) and the u part of the pressure receivers; then
+ *      the mu_dot corrector, since (146) needs the corrected mu_dot;
+ *   5. eta_ddot: acoustic stiffness and adjoint source, -n.lam_ddot (ASI's
+ *      adjoint el2ac), the gravity transposes and the chi part of the pressure
+ *      receivers (146);
+ *   6. correct lam_dot and eta_dot.
+ *
+ * Without gravity it is exactly ASISolver's adjoint step. Newmark only, no PML
+ * (the globe meshes have none), CPU only with gravity.
+ */
+void GASISolver::advance_adjoint_step_(int it)
+{
+    using namespace constants;
+    const Real dt = dt_;
+    const Real t = t0_ + (param_->it_begin + it) * dt_;
+    const bool grav = gravsol->enabled();
+
+    if(it % param_->NT_STF == 0 && it >= param_->NT_STF) {
+        acsol->stf_window(it);
+        elsol->stf_window(it);
+    }
+
+    auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
+    const View<const int,1>  empty_i;
+    const View<const Real,3> empty_cr3;
+    const View<Real,4>       empty_w4;
+    const View<Real,3>       empty_w3;
+    const View<Real,2>       empty_w2;
+    const int fo = mesh_->material_batches[static_cast<int>(MaterialType::FLUID)].start_index;
+    const auto rho = gravsol->rho_elements();
+
+    acsol->bc_ptr->read();
+    elsol->bc_ptr->read();
+
+    // 1. predictors
+    acsol->newmark_update(0,dt);
+    elsol->newmark_update(0,dt);
+    if(grav) w_nk->update(0, dt);
+
+    // 2. the adjoint potential psi~ = 4 pi G psi, into grad_phi_
+    if(grav) this->solve_dynamic_potential();
+
+    // this step's pressure residuals r, for the q.g receiver loads
+    View<const Real,1> r_now(adj_r_step_.data(), adj_r_step_.size());
+    if(grav) {
+        for(size_t ir = 0; ir < adj_r_step_.size(); ++ir) adj_r_step_[ir] = h_adj_r_(ir, it);
+    }
+
+    // 3. the solid: C_chi_s^T eta is ASI's adjoint ac2el with p = eta
+    elsol->compute_forces(t,true);
+    kernels::add_coupling_forces_ac2el(
+        SIMU_TYPE,
+        coupl.d_face_ielem2, coupl.d_gll_nodes2, coupl.d_norm, coupl.d_jacoSFw,
+        mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+        {}, {}, {}, 0,
+        mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
+        acsol->chi, empty_i, empty_w4,
+        empty_w3, empty_w3, empty_w2, elsol->accel,
+        false, gpu::GPU_MODE);
+
+    const auto &sb = mesh_->material_batches[static_cast<int>(MaterialType::SOLID)];
+    const int solid_offset = sb.start_index;
+    const int s_mpi   = sb.cnt_reg_mpi + sb.cnt_pml_mpi;
+    const int s_inner = sb.cnt_reg_inner + sb.cnt_pml_inner;
+    const Real *Om = gravsol->omega();
+    const Real Om_adj[3] = {-Om[0], -Om[1], -Om[2]};
+
+    auto add_solid_gravity = [&](int istart, int nused) {
+        // rho s.H is symmetric; -rho grad(psi~) is C_phi_s^T psi
+        kernels::add_gravity_force_el(
+            elsol->displ, rho, gravsol->gravity_gradient(), grad_phi_,
+            elsol->conn, mesh_->d_jacodet, elsol->accel,
+            istart, nused, solid_offset, gpu::GPU_MODE);
+        kernels::add_prestress_force_el_adjoint(
+            elsol->displ, rho, grad_p0_, gravsol->gravity(),
+            elsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
+            istart, nused, solid_offset, gpu::GPU_MODE);
+        // -C_ss^T v* = the forward load with -Omega
+        kernels::add_coriolis_force_el(
+            elsol->veloc, rho, Om_adj, elsol->conn, mesh_->d_jacodet, elsol->accel,
+            istart, nused, solid_offset, gpu::GPU_MODE);
+    };
+
+    if(grav) {
+        kernels::add_interface_gravity_force_ac2el_adjoint(
+            coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
+            mesh_->d_conn, elsol->dof_lookup, elsol->displ, rho, gravsol->gravity(),
+            elsol->accel, coupl.nfaces, gpu::GPU_MODE);
+        add_solid_gravity(0, s_mpi);
+    }
+    elsol->exchange_send();
+    elsol->compute_forces(t,false);
+    if(grav) add_solid_gravity(s_mpi, s_inner);
+    elsol->exchange_recv();
+    elsol->invert_mass_matrix();
+    if(grav) kernels::apply_coriolis_block_inverse(elsol->accel, Om_adj, dt, gpu::GPU_MODE);
+
+    // 4. mu_ddot, node-local, then mu_dot
+    if(grav) {
+        kernels::gasi_aux_adjoint_acceleration(
+            acsol->chi, w_dot, w, kg_, A_, rho, gravsol->gravity(), grad_phi_,
+            acsol->conn, mesh_->d_conn, mesh_->d_jacomat, Om, dt, w_ddot,
+            fo, acsol->nspec, gpu::GPU_MODE);
+        kernels::gasi_adjoint_pressure_load(
+            r_now, acsol->recv_elemnts, acsol->recv_terms, gravsol->gravity(),
+            acsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat, Om, dt,
+            View<Real,1>(), w_ddot, fo, gpu::GPU_MODE);
+        w_nk->update(1, dt);
+    }
+
+    // 5. the scalar: C_s_chi^T lam_ddot is ASI's adjoint el2ac with the solid
+    // acceleration; the gravity transposes read the corrected mu_dot
+    acsol->compute_forces(t,true);
+    kernels::add_coupling_forces_el2ac(
+        SIMU_TYPE,
+        coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
+        mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
+        {}, {}, {}, 0,
+        mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
+        elsol->accel, empty_i, empty_w4,
+        empty_w4, empty_w4, empty_w3, acsol->ddchi,
+        false, gpu::GPU_MODE);
+    if(grav) {
+        kernels::add_fluid_scalar_gravity_force_adjoint(
+            acsol->chi, w, w_dot, w_ddot, rho, kg_, A_, gravsol->gravity(), grad_phi_, Om,
+            acsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat,
+            acsol->ddchi, 0, acsol->nspec, fo, gpu::GPU_MODE);
+        kernels::gasi_adjoint_pressure_load(
+            r_now, acsol->recv_elemnts, acsol->recv_terms, gravsol->gravity(),
+            acsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat, Om, dt,
+            acsol->ddchi, View<Real,3>(), fo, gpu::GPU_MODE);
+    }
+    acsol->exchange_send();
+    acsol->compute_forces(t,false);
+    acsol->exchange_recv();
+    acsol->invert_mass_matrix();
+
+    // 6. correctors
     acsol->newmark_update(1,dt);
     elsol->newmark_update(1,dt);
 

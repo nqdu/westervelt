@@ -137,6 +137,43 @@ adjoint, so the forward record needs no rate: the solid and fluid kernels are th
 of `xasi`, plus `kernels/frechet_heat.hpp`. An anisotropic solid, the interface
 kernels and attenuation (which TASI refuses anyway) are not supported.
 
+## GASI (`xgasi --adjoint`)
+
+The reversed continuous adjoint of `docs/theory/Elasto_Gravity.pdf` (2026-11-11),
+Eqs. (124)-(127), stepped with the forward Newmark in the order (144)-(146): predict;
+the adjoint potential from rho lam and rho_F mu (the forward Poisson routine, which
+returns psi~ = 4 pi G psi); the solid acceleration; the element-local auxiliary
+acceleration and its velocity; then the scalar one, which needs both. Every block
+is the transpose of its forward kernel, checked by dot products in
+`tests/unit_tests/gravity_poisson.cpp` (`GasiAdjoint`, `GasiReference`). The
+adjoint solver's `displ`, `chi` and `w` hold minus the PDF's multipliers
+(lam, eta, mu), the sign the other solvers' kernels use.
+
+The fluid receivers record the Lagrangian pressure p = q.g - chi.. (the q.g part is
+added to the acoustic receiver's -chi..). Its adjoint load needs the residual r
+itself as well as -r'', so `misfit.py` writes r as component `BXR` next to `BXP`;
+`xgasi --adjoint` stops if it is missing.
+
+Kernels (Eq. 131 with Eq. 129), with respect to ln(rho), ln(kappa) and ln(mu):
+
+- solid kappa, mu: those of `xasi`;
+- fluid kappa: + int kappa^-1 (chi.. - q.g)(eta + rho g.mu) dt;
+- rho (both): the density terms of every block, including the Sigma_FS traction
+  rho_F (n.s) g and the grad(ln rho) of the stratification A (through the
+  transposed element derivative);
+- `adjoint.reference_fields: total` (default) adds the change of the reference
+  fields with rho: the run accumulates d/dg, d/dH and d/dgrad(p0) of the
+  residual, and `GravitySolver::reference_adjoint` pulls them back through the
+  pressure solve, the lumped projection of g and the potential solve (two adjoint
+  CG solves at the end). `frozen` holds g, H and p0 fixed.
+
+Only CPU, Newmark, `checkpointing` or `subsample`, no attenuation, no fluid density
+jump and no fluid free surface (the forward refuses the last two too). No interface
+kernels. The finite-difference cases are `tests/adjoint_fd/gasi` (kappa, mu) and
+`gasi_rho` (rho, frozen reference); their rotation is exaggerated in the dynamics
+only (the reference field is computed without it and its OMEGA attribute set
+afterwards), so the auxiliary field u carries a sizable part of the signal.
+
 ## Westervelt (`xwestervelt --adjoint`)
 
 Kernels of the Westervelt equation (`docs/theory/Westervelt.pdf` sec. 7, with the

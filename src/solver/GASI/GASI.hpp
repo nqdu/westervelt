@@ -115,6 +115,7 @@ public:
         acsol->setup_sources_receivers(system);
         elsol->setup_sources_receivers(system);
         t0_ = elsol->t0_;
+        seis_ = &system;
     }
 
     void initialize();
@@ -135,6 +136,16 @@ public:
     void read_restart();
     void iterate_time(int it, bool interp_seismograms = false);
 
+    // solve the dynamic potential for the current state (a restored sample of a
+    // 'C' run carries none), and its element-wise gradient: phi for 'F'/'C', the
+    // adjoint psi~ = 4 pi G psi for 'A'; shape(nspec_mesh,NDIM,N)
+    void refresh_potential() { this->solve_dynamic_potential(); }
+    View<const Real,3> grad_phi() const { return grad_phi_; }
+    // 'A' with gravity: this step's pressure residual of every local fluid receiver
+    View<const Real,1> adjoint_pressure_residual() const {
+        return View<const Real,1>(adj_r_step_.data(), adj_r_step_.size());
+    }
+
 private:
     const Mesh *mesh_ = nullptr;
     const MaterialDatabase *mat_db_ = nullptr;
@@ -152,9 +163,26 @@ private:
 
     MemoryPool pool_;
 
-    // assemble the dynamic Poisson source from s, chi and w, solve K_phi phi,
-    // and fill grad_phi_
+    const SeisOBS *seis_ = nullptr;
+
+    // SIMU_TYPE 'A' with gravity: the pressure residual r of every local fluid
+    // receiver, reversed in time and in solver units, shape(nrecvs_ac, nt), host
+    // (see read_adjoint_pressure_()), and this step's column of it
+    View<Real,2> h_adj_r_;
+    std::vector<Real> adj_r_step_;
+    // a zero auxiliary field, for the adjoint Poisson source rho_F mu
+    View<Real,3> zero_aux_;
+
+    // assemble the dynamic Poisson source and solve K_phi phi into grad_phi_:
+    // forward from s and q = grad(chi) + u; SIMU_TYPE 'A' from the adjoint
+    // lam and rho_F mu (Eq. 144), so grad_phi_ is then 4 pi G grad(psi)
     void solve_dynamic_potential();
+
+    // the reversed continuous adjoint step, Eqs. (144)-(146)
+    void advance_adjoint_step_(int it);
+
+    // r of the Lagrangian-pressure receivers (BXR next to BXP, misfit.py)
+    void read_adjoint_pressure_();
 
     // abort unless the fluid has no internal density jump and no surface on the
     // vacuum (Elasto_Gravity.pdf Eqs. 65-66: those need duplicated chi traces)

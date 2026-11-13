@@ -1,0 +1,40 @@
+# GASI adjoint FD case (tests/adjoint_fd/gasi/case.sh): the regression_gasi globe,
+# source just above the core-mantle boundary, one fluid and one solid receiver.
+# The rotation is exaggerated (0.1 rad/s) so the auxiliary field u and every
+# Coriolis term carry O(10%) of the signal; case.sh builds the reference field
+# without rotation and patches its OMEGA, so g has no centrifugal part.
+materials:
+  domain:
+    - {tag: 0, fileorstr: "prem.dat", type: "1d"}
+    - {tag: 1, fileorstr: "prem.dat", type: "1d"}
+    - {tag: 2, type: "gravity"}
+  pml: {f0: 0.3, order: 2, k0: 1.0, k1: 0.0}
+  sponge: {f0: 0.4, order: 2}
+  attenuation: {freq_ref: 1.}
+scaling: {density: 1., modulus: 1., force: 1.0, G: 6.67430e-11}
+gravity:
+  enabled: true
+  solve_tolerance: 1.0e-6
+  max_iterations: 2000
+  fixed_surface: "fixed_gravity"
+  reference_file: "gravity_field_gasi"
+source: {format: "ascii", filename: "source.in", use_external_stf: false, stf_file: "stf.h5"}
+receivers: {format: "ascii", filename: "receivers.in"}
+simulation:
+  dt: 0.5
+  nstep: 200
+  it_begin: 0
+  rotation: [0.0, 0.0, 0.1]
+  time_scheme: "Newmark"
+  stability_check_interval: 50
+  print_source_time_func: false
+  boundary_conditions: {nt_dump: 50, disabled_bcs: []}
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields: {displacement: true, velocity: false, acceleration: false, strain: false, pressure: true}
+snapshots: {enabled: false, save_type: "h5", interval: 50, high_resolution: false, fields: ["displ_norm"]}
+adjoint:
+  save_state: {type: none, points_per_period: 8, kernel_f0: 0.2, nt_dump: 40}
+  boundary_kernels: false
+green_db: {enabled: false, type: "strain"}
