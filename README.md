@@ -109,24 +109,51 @@ runners have no GPU.
 
 ## Executables
 
+Mesh and model:
+
 | Binary | Description |
 |---|---|
 | `xmesh3D` | Generate mesh from input parameters |
 | `xgen_database` | Generate material database from input model |
-| `xfwd_el` | Forward elastic wave propagation |
-| `xfwd_ac` | Forward acoustic wave propagation |
-| `xasi` | ASI modeling |
 | `xcube2sph` | Transform cube data to spherical coordinates |
 | `xtrans_src_rec` | Transform source/receiver coordinates |
-| `xcreate_slice` | Create slice from mesh |
-| `xinterp_slice` | Interpolate on mesh slice |
+
+Solvers (pick the one that matches the physics of `DATA/mesh.yaml`):
+
+| Binary | Physics | `--adjoint` |
+|---|---|---|
+| `xfwd_el` | elastic (viscoelastic, anisotropic) | yes |
+| `xfwd_ac` | acoustic (viscoacoustic, constant-Q or power-law fluid) | yes |
+| `xwestervelt` | nonlinear acoustic, Westervelt equation in pressure form (`docs/theory/Westervelt.pdf`) | yes |
+| `xasi` | acoustic-solid interaction (ASI), fluid and solid coupled | yes |
+| `xgasi` | ASI with self-gravity and rotation (GASI, `docs/theory/Elasto_Gravity.pdf`) | yes, CPU only |
+| `xtasi` | thermo-acoustic-solid interaction (TASI, `docs/theory/heat.pdf`), implicit | yes |
+| `xfwd_heat` | heat conduction | no |
+| `xfwd_grav0` | reference gravity field only, a single Poisson solve (input of `xgasi`) | no |
+
+Post-processing:
+
+| Binary | Description |
+|---|---|
+| `xcreate_slice` | Locate the points of a slice (or profile) in the mesh |
+| `xinterp_slice` | Interpolate a snapshot or kernel onto that slice |
 
 ## Running Simulations
 
-Simulations are launched via MPI and GPU. Example:
+Simulations are launched with MPI; `--gpu_mode` runs a CUDA build on the GPUs.
+Example:
 
 ```bash
+mpirun -np 4 ./bin/xmesh3D
+mpirun -np 4 ./bin/xgen_database
 mpirun -np 4 ./bin/xfwd_el --gpu_mode
 ```
 
-See the `EXAMPLES/` directory for sample input files.
+`--adjoint` runs the adjoint simulation of a solver and writes the sensitivity
+kernels to `OUTPUT_FILES/frechet.h5`. It needs the forward run's saved state
+(`adjoint.save_state` in `config.yaml`) and the adjoint sources in
+`OUTPUT_FILES/seismograms_adj_*.h5`, e.g. written by `tests/adjoint_fd/misfit.py`;
+see `docs/adjoint.md` and `EXAMPLES/adjoint/`.
+
+See the `EXAMPLES/` directory for sample input files and `docs/example.md` for a
+tour of them.
