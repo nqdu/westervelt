@@ -6,9 +6,13 @@
 #include "numerical.hpp"
 
 // 1. Setup the dual-targeting macro
-#ifdef __CUDACC__
+#if defined(__CUDACC__)
     // If compiled by NVCC, mark functions for both CPU and GPU execution
     #define WAVESEM_INLINE __host__ __device__ __forceinline__
+#elif defined(__HIPCC__)
+    // hip-clang: the same, spelled out -- __forceinline__ comes from the HIP
+    // runtime headers, which this host-visible header does not include
+    #define WAVESEM_INLINE __host__ __device__ inline __attribute__((always_inline))
 #else
     // If compiled by G++, erase the keywords entirely
     #define WAVESEM_INLINE inline

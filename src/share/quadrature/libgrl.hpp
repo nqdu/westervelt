@@ -32,7 +32,7 @@ void gauss_radau_legendre(double* xgrl, double* wgrl, size_t length);
 void initialize();
 
 #ifdef WSEM_USE_GPU
-// Device-resident mirrors of the host GLL tables above. The CUDA kernels cannot
+// Device-resident mirrors of the host GLL tables above. The GPU kernels cannot
 // dereference the host-side libgll arrays, so these device views (backed by
 // __constant__ memory) are populated once, after initialize(), by to_device()
 // and passed into the __global__ kernels. Defined in

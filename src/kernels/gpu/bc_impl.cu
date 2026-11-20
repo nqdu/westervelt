@@ -6,7 +6,7 @@
 
 // GPU implementations of the boundary-condition kernels. Each *_gpu entry point
 // mirrors the host loop in src/kernels/bc_impl.cpp one-to-one: the collapsed
-// (iface0, igll2) face-node loop becomes one CUDA thread per work item, and the
+// (iface0, igll2) face-node loop becomes one GPU thread per work item, and the
 // host `#pragma omp atomic` accumulations become atomicAdd(). Indexing matches
 // the host exactly (note bc_field / traction / accel use the face-local index
 // iface0, while jacoSF / normal_vec use the global face index iface).
@@ -46,7 +46,7 @@ void apply_dirichlet_zero_gpu(
     const int ncomp  = static_cast<int>(field.extent(1));
     if (ntotal <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     apply_dirichlet_zero_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         ntotal, ncomp, 
         fixed_bc_nodes.data_handle(), 
@@ -86,7 +86,7 @@ void apply_dirichlet_identity_gpu(
     const int ncomp  = static_cast<int>(field.extent(1));
     if (ntotal <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     apply_dirichlet_identity_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         ntotal, ncomp,
         fixed_bc_nodes.data_handle(),
@@ -140,7 +140,7 @@ void apply_dirichlet_bc_gpu(
     const int ntotal = nfaces * NGLLSF;
     if (ntotal <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     apply_dirichlet_bc_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         iface_start, ntotal, NGLLSF, elem_offset, ncomp,
         faces, gll_nodes, conn, bc_field, field);
@@ -199,7 +199,7 @@ void apply_roller_bc_gpu(
     const int ncomp  = static_cast<int>(normal_vec.extent(2));
     if (ntotal <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     apply_roller_bc_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         iface_start, ntotal, NGLLSF, elem_offset, ncomp,
         faces, gll_nodes, conn, normal_vec, field);
@@ -251,7 +251,7 @@ void apply_traction_bc_gpu(
     const int ntotal = nfaces * NGLLSF;
     if (ntotal <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     apply_traction_bc_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         iface_start, ntotal, NGLLSF, elem_offset, ncomp,
         faces, gll_nodes, jacoSF, conn, traction_vec, field);
@@ -313,7 +313,7 @@ void apply_discontinuity_bc_gpu(
     const int ntotal = nfaces * NGLLSF;
     if (ntotal <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     apply_discontinuity_bc_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK, 0, stream>>>(
         iface_start, ntotal, NGLLSF, elem_offset, ncomp,
         faces, gll_nodes, jacoSF, conn, mass_wd,

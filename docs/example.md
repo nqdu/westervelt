@@ -14,7 +14,7 @@ Unless the example says otherwise, run it from its own directory:
 cd EXAMPLES/<example>
 mpirun -np $NPROC ./bin/xmesh3D
 mpirun -np $NPROC ./bin/xgen_database
-mpirun -np $NPROC ./bin/<solver>          # add --gpu_mode for a CUDA build
+mpirun -np $NPROC ./bin/<solver>          # add --gpu_mode for a GPU build (CUDA or HIP)
 ```
 
 `<solver>` is the binary that matches the physics in `DATA/mesh.yaml`:

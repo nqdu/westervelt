@@ -106,7 +106,7 @@ void deep_copy_impl_(View<char,1> dst, View<const char,1> src,int64_t stream_id 
 // 2-D copy that honours differing (possibly padded) row strides. dst and src are
 // byte views of shape (height, row_bytes) — the row length is each side's stride,
 // so it may differ (e.g. a padded device row vs a packed host row). host<->device
-// transfers go through gpu::copy2D(Async) (cudaMemcpy2D); same-space copies reuse
+// transfers go through gpu::copy2D(Async) (a pitched 2-D memcpy); same-space copies reuse
 // deep_copy_impl_. min(dst.extent(1), src.extent(1)) bytes are copied per row.
 void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_id = -1);
 
@@ -146,7 +146,7 @@ void deep_copy(View<Dst, rank> dst, View<Src, rank> src, int64_t stream_id = -1)
 
 // deep_copy variant for arrays whose device storage is row-padded (pitched).
 // The first extent is treated as the number of rows; the remaining extents form
-// one packed row. host<->device transfers use cudaMemcpy2D so the packed host
+// one packed row. host<->device transfers use a pitched 2-D memcpy so the packed host
 // rows map onto the padded device rows; same-space copies stay contiguous.
 template<typename Dst, typename Src, std::size_t rank>
 void deep_copy2D(View<Dst, rank> dst, View<Src, rank> src, int64_t stream_id = -1)

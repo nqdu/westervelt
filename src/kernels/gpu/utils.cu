@@ -10,16 +10,12 @@ namespace kernels {
 
 namespace {
 
-/** @brief atomicMax on a non-negative float via its int bit pattern (valid because non-negative IEEE floats order like ints) */
-__device__ void atomicMaxNonNeg(float* addr, float val) {
-    atomicMax(reinterpret_cast<int*>(addr), __float_as_int(val));
-}
-/** @brief atomicMax on a non-negative double via its int64 bit pattern (same trick as the float overload) */
-__device__ void atomicMaxNonNeg(double* addr, double val) {
-    atomicMax(reinterpret_cast<long long*>(addr), __double_as_longlong(val));
-}
-
-/** @brief block-reduce max(|data_i|) via warp shuffle then atomicMaxNonNeg into *result */
+/**
+ * @brief block-reduce max(|data_i|) via warp shuffles, then an atomic max into *result
+ *
+ * one warpMax slot per warp of gpu::warp_size lanes, so
+ * blockDim.x <= gpu::max_block_threads, which the launcher asserts.
+ */
 template <typename T>
 __global__ void reduceAbsMax(const T* __restrict__ data, int n, T* result) {
     T m = T(0);                                      // abs max is >= 0
@@ -28,21 +24,38 @@ __global__ void reduceAbsMax(const T* __restrict__ data, int n, T* result) {
          i += blockDim.x * gridDim.x)
         m = fmax(m, fabs(data[i]));
 
-    for (int offset = 16; offset > 0; offset >>= 1)
-        m = fmax(m, __shfl_down_sync(0xffffffff, m, offset));
+    // warp max over gpu::warp_size lanes; lane 0 of each warp ends with the max
+    auto warp_max = [](T v) {
+        for (int off = gpu::warp_size / 2; off > 0; off >>= 1)
+#ifndef WSEM_GPU_HIP
+            v = fmax(v, __shfl_down_sync(0xffffffffu, v, off));
+#else
+            v = fmax(v, __shfl_down(v, off, gpu::warp_size));
+#endif
+        return v;
+    };
 
-    __shared__ T warpMax[32];
-    int lane = threadIdx.x & 31;
-    int warp = threadIdx.x >> 5;
+    m = warp_max(m);
+
+    __shared__ T warpMax[gpu::max_block_warps];
+    int lane = threadIdx.x % gpu::warp_size;
+    int warp = threadIdx.x / gpu::warp_size;
     if (lane == 0) warpMax[warp] = m;
     __syncthreads();
 
     if (warp == 0) {
-        int nWarps = (blockDim.x + 31) >> 5;
+        int nWarps = (blockDim.x + gpu::warp_size - 1) / gpu::warp_size;
         m = (lane < nWarps) ? warpMax[lane] : T(0);
-        for (int offset = 16; offset > 0; offset >>= 1)
-            m = fmax(m, __shfl_down_sync(0xffffffff, m, offset));
-        if (lane == 0) atomicMaxNonNeg(result, m);
+        m = warp_max(m);
+        // atomic max through the bit pattern: non-negative IEEE values order
+        // like their unsigned integer bits (unsigned atomicMax exists on CUDA and HIP)
+        if (lane == 0) {
+            if constexpr (sizeof(T) == sizeof(unsigned int))
+                atomicMax(reinterpret_cast<unsigned int*>(result), __float_as_uint(m));
+            else
+                atomicMax(reinterpret_cast<unsigned long long*>(result),
+                          static_cast<unsigned long long>(__double_as_longlong(m)));
+        }
     }
 }
 
@@ -103,28 +116,29 @@ fill_abs_buffer_kernel(
 Real get_field_abs_max_gpu(View<const Real,1> f)
 {
     // get stream
-    cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     Real result = 0;
     Real* d_result;
-    cudaMalloc(&d_result, sizeof(Real));
-    cudaMemcpyAsync(d_result, &result, sizeof(Real), cudaMemcpyHostToDevice, stream);
+    (void)gpu::allocate(d_result, 1);
+    (void)gpu::memcpy_async(d_result, &result, sizeof(Real), gpu::MemcpyKind::HostToDevice, gpu::stream_compute);
 
     int n = f.size();
 
     // a rank can legitimately hold no dofs of this field (e.g. no fluid, so the
     // acoustic ndof is 0). max over an empty set is 0, and launching with
     // gridDim.x == 0 would be an invalid configuration whose sticky error
-    // surfaces in the NEXT unrelated CUDA call.
-    if (n <= 0) { cudaFree(d_result); return 0; }
+    // surfaces in the NEXT unrelated runtime call.
+    if (n <= 0) { (void)gpu::free_device(d_result); return 0; }
 
-    int blockSize = 256;
+    constexpr int blockSize = 256;
+    static_assert(blockSize <= gpu::max_block_threads, "reduceAbsMax keeps one slot per warp, max_block_warps slots");
     int numBlocks = (n + blockSize - 1) / blockSize;
     reduceAbsMax<<<numBlocks, blockSize, 0, stream>>>(f.data_handle(), n, d_result);
 
-    cudaMemcpyAsync(&result, d_result, sizeof(Real), cudaMemcpyDeviceToHost, stream);
-    cudaStreamSynchronize(stream);
-    cudaFree(d_result);
+    (void)gpu::memcpy_async(&result, d_result, sizeof(Real), gpu::MemcpyKind::DeviceToHost, gpu::stream_compute);
+    (void)gpu::stream_synchronize(gpu::stream_compute);
+    (void)gpu::free_device(d_result);
 
     return result;
 }
@@ -137,12 +151,12 @@ void apply_massinv_gpu(View<Real,1> force, View<const Real,1> rmassinv)
     int numBlocks = (n + blockSize - 1) / blockSize;
 
     // get stream
-    cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // launch kernel
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
 
     apply_massinv_kernel<<<numBlocks, blockSize, 0, stream>>>(
@@ -167,7 +181,7 @@ void fill_abs_buffer_gpu(
     View<const int,2> conn,
     bool write)
 {
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     int blockSize = 256;
 
     int ncomp = f0.extent(1);
@@ -176,7 +190,7 @@ void fill_abs_buffer_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
 
     fill_abs_buffer_kernel<<<numBlocks, blockSize, 0, stream>>>(

@@ -59,11 +59,11 @@ void halo_pack_buffer_gpu(
 
     int threads_per_block = 256;
     int num_blocks = (comm_size * ndim + threads_per_block - 1) / threads_per_block;
-    cudaStream_t stream = (cudaStream_t) (gpu::stream_compute);
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (num_blocks <= 0) return;
 
     halo_pack_buffer_kernel<<<num_blocks, threads_per_block, 0, stream>>>(
@@ -83,11 +83,11 @@ void halo_unpack_buffer_gpu(
 
     int threads_per_block = 256;
     int num_blocks = (comm_size * ndim + threads_per_block - 1) / threads_per_block;
-    cudaStream_t stream = (cudaStream_t) (gpu::stream_compute);
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (num_blocks <= 0) return;
 
     halo_unpack_buffer_kernel<<<num_blocks, threads_per_block, 0, stream>>>(

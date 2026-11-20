@@ -5,10 +5,6 @@
 #include "share/gpu/gpu.hpp"
 #include "kernels/halo.hpp"
 
-#ifdef WSEM_USE_GPU  
-#include "share/gpu/utils.cuh"
-#endif
-
 #include <cstring>
 #include <cstdio>
 #include <algorithm>
@@ -276,9 +272,6 @@ async_send(View<const Real, 2> data)
 #if !defined(WSEM_USE_GPU_AWARE_MPI) && defined(WSEM_USE_GPU)
 
     if(gpu::GPU_MODE) {
-        // get compute_stream
-        cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
-
         // Stage the packed buffer to pinned host memory. copyAsync is queued on
         // the compute stream after the pack kernel, but it does NOT fence the
         // host — so we must synchronize before MPI reads h_buf_sd, or MPI (eager
@@ -288,18 +281,18 @@ async_send(View<const Real, 2> data)
             h_buf_sd.data_handle(),
             buf_sd.data_handle(),
             comm_size * ndim, 1,
-            compute_stream
+            gpu::stream_compute
         );
     }
 #endif
 
 #ifdef WSEM_USE_GPU
     // Fence the host on the compute stream before MPI touches either buffer,
-    // staged or CUDA-aware alike. Send side: the pack kernel (and, staged, the
+    // staged or GPU-aware alike. Send side: the pack kernel (and, staged, the
     // device->host copy) must have finished before MPI reads buf_sd/h_buf_sd.
     // Receive side: the previous exchange's unpack (and, staged, its
     // host->device copy) may still be reading buf_rv/h_buf_rv when the receives
-    // are re-armed below. Without this, CUDA-aware runs on more than one GPU
+    // are re-armed below. Without this, GPU-aware runs on more than one GPU
     // exchanged stale halos and diverged.
     if(gpu::GPU_MODE) {
         gpu::sync_compute_stream();
@@ -330,16 +323,13 @@ async_update(View<Real, 2> data)
     MPI_Waitall(num_nbrs, req_rv.data(), MPI_STATUSES_IGNORE);
 
 #if !defined(WSEM_USE_GPU_AWARE_MPI) && defined(WSEM_USE_GPU)
-    // get compute_stream
-    cudaStream_t compute_stream = (cudaStream_t)(gpu::stream_compute);
-
     if(gpu::GPU_MODE) {
         // copy from pinned host memory to device
         gpu::copyAsync(
             buf_rv.data_handle(), 
             h_buf_rv.data_handle(), 
             comm_size * ndim, 0, 
-            compute_stream
+            gpu::stream_compute
         );
 
         // syn is not required as the unpack will use this stream

@@ -13,7 +13,7 @@ using constants::NGLLSF;
 
 namespace {
 
-// One CUDA block handles one element; blockDim.x == gpu::NGLL3PAD threads, of
+// One GPU block handles one element; blockDim.x == gpu::NGLL3PAD threads, of
 // which only the first NGLLEM participate (the rest index into the padded tail
 // of the device arrays, so they simply return).
 
@@ -857,7 +857,7 @@ void compute_rho_kl_el_gpu(
     const int nelmnts = static_cast<int>(rho_kl.extent(0));
     if (nelmnts <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_rho_kl_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
         dt, b_displ, a_accel, conn, xrho, rho_kl);
 }
@@ -880,7 +880,7 @@ void compute_hess_kl_el_gpu(
     const int nelmnts = static_cast<int>(hess_kl.extent(0));
     if (nelmnts <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_hess_kl_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
         dt, conn, b_accel, a_accel, hess_kl);
 }
@@ -908,7 +908,7 @@ void compute_noatt_kl_iso_el_gpu(
     const int nelmnts = static_cast<int>(kappa_kl.extent(0));
     if (nelmnts <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_noatt_kl_iso_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
         dt, b_eps, a_eps, xkappa, xmu, kappa_kl, mu_kl);
 }
@@ -930,7 +930,7 @@ void compute_noatt_kl_aniso_el_gpu(
     const int nelmnts = static_cast<int>(cij_kl.extent(0));
     if (nelmnts <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_noatt_kl_aniso_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
         dt, b_eps, a_eps, cij_kl);
 }
@@ -980,7 +980,7 @@ void compute_att_kl_iso_el_gpu(
     const int nelmnts = static_cast<int>(kappa_kl.extent(0));
     if (nelmnts <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_att_kl_iso_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
         dt, NSLS, b_eps, a_eps, xkappa, xmu, scale_kappa, scale_mu,
         scale_kappa_dqi, scale_mu_dqi, Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi,
@@ -1012,7 +1012,7 @@ void compute_att_kl_aniso_el_gpu(
     const int nelmnts = static_cast<int>(Qk_kl.extent(0));
     if (nelmnts <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_att_kl_aniso_el_kernel<<<nelmnts, NGLL3PAD, 0, stream>>>(
         dt, NSLS, b_eps, a_eps, xcij, scale_kappa, scale_mu,
         scale_kappa_dqi, scale_mu_dqi, Dfac_k, Dfac_m, Dfac_k_dqi, Dfac_m_dqi,
@@ -1068,14 +1068,14 @@ void compute_boundary_kernels_el_gpu(
     if(nfaces <= 0) return;
 
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // launch a kernel with nfaces * NGLLSF threads, where each thread handles one face and one GLL point.
     int threads_per_block = 256;
     int num_blocks = (nfaces * NGLLSF + threads_per_block - 1) / threads_per_block;
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (num_blocks <= 0) return;
 
     compute_bdry_kl_el_impl<<<num_blocks, threads_per_block, 0, stream>>>(
@@ -1160,14 +1160,14 @@ void compute_boundary_kernels_coupling_gpu(
     int nfaces = static_cast<int>(faces_ac.extent(0));
     if(nfaces <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // launch nfaces * NGLLSF threads, one per face and surface GLL point.
     int threads_per_block = 256;
     int num_blocks = (nfaces * NGLLSF + threads_per_block - 1) / threads_per_block;
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (num_blocks <= 0) return;
 
     compute_bdry_kl_coupling_impl<<<num_blocks, threads_per_block, 0, stream>>>(

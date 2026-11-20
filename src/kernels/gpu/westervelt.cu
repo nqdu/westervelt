@@ -61,13 +61,13 @@ int westervelt_solve_accel_gpu(View<Real,1> ddchi,
                                View<int,1> nfail)
 {
     const int n = ddchi.size();
-    cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // a rank may hold no fluid dofs; gridDim.x == 0 is an invalid launch
     if(n <= 0) return 0;
 
     int h_nfail = 0;
-    cudaMemcpyAsync(nfail.data_handle(), &h_nfail, sizeof(int), cudaMemcpyHostToDevice, stream);
+    (void)gpu::memcpy_async(nfail.data_handle(), &h_nfail, sizeof(int), gpu::MemcpyKind::HostToDevice, gpu::stream_compute);
 
     const int blockSize = 256;
     const int numBlocks = (n + blockSize - 1) / blockSize;
@@ -75,8 +75,8 @@ int westervelt_solve_accel_gpu(View<Real,1> ddchi,
         ddchi.data_handle(), rmassinv.data_handle(), dnl.data_handle(),
         chi.data_handle(), dchi.data_handle(), dt, is_rk, n, nfail.data_handle());
 
-    cudaMemcpyAsync(&h_nfail, nfail.data_handle(), sizeof(int), cudaMemcpyDeviceToHost, stream);
-    cudaStreamSynchronize(stream);
+    (void)gpu::memcpy_async(&h_nfail, nfail.data_handle(), sizeof(int), gpu::MemcpyKind::DeviceToHost, gpu::stream_compute);
+    (void)gpu::stream_synchronize(gpu::stream_compute);
     return h_nfail;
 }
 
@@ -104,7 +104,7 @@ void compute_nl_kl_ac_gpu(Real w, View<const Real,1> b_chi, View<const Real,1> a
 {
     const int nspec = kl.extent(0);
     if(nspec <= 0) return;
-    cudaStream_t stream = (cudaStream_t) gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
     const int block = static_cast<int>(kl.extent(1));     // NGLL3PAD
     compute_nl_kl_ac_kernel<<<nspec, block, 0, stream>>>(
         w, b_chi.data_handle(), a_ddchi.data_handle(), conn, kl, nspec, constants::NGLLEM);

@@ -29,6 +29,12 @@ option(WSEM_USE_UNROLL "Use loop unrolls for some old CPU" ON)
 option(WSEM_USE_CURVSYS "Use curvilinear system" OFF)
 option(WSEM_ENABLE_GPU "Use GPU acceleration" OFF)
 option(WSEM_ENABLE_GPU_AWARE "Enable CUDA-Aware MPI" OFF)
+# read only when WSEM_ENABLE_GPU=ON
+set(WSEM_GPU_BACKEND "CUDA" CACHE STRING "GPU backend: CUDA or HIP")
+set_property(CACHE WSEM_GPU_BACKEND PROPERTY STRINGS CUDA HIP)
+set(WSEM_HIP_ARCH "" CACHE STRING "AMD GPU architectures of the HIP backend, e.g. gfx90a;gfx942 (empty or native: those of this machine)")
+set(WSEM_HIP_WAVEFRONT "AUTO" CACHE STRING "HIP wavefront (warp) size: AUTO (from WSEM_HIP_ARCH), or 32/64 to require that size")
+set_property(CACHE WSEM_HIP_WAVEFRONT PROPERTY STRINGS AUTO 32 64)
 option(WSEM_BUILD_TESTING "Enable unit tests" ON)
 option(WSEM_USE_LINEAR_ELEMENT "Use linear elements instead of higher-order elements" ON)
 
@@ -37,29 +43,6 @@ if(DEFINED WSEM_USE_GPU)
   set(WSEM_ENABLE_GPU ${WSEM_USE_GPU})
 endif()
 
-# The options used to have no prefix. An old name would now be ignored without a
-# word -- an old build directory reconfigured, or an old command line, would
-# silently fall back to the defaults (e.g. a GPU tree rebuilt for the CPU) -- so
-# refuse it instead. In an existing build directory, drop the old cache entries
-# with  cmake -U <OLD_NAME> ... -D<NEW_NAME>=<value> .
-set(_wsem_renamed
-    USE_DOUBLE WSEM_USE_DOUBLE        USE_BLAS WSEM_USE_BLAS
-    USE_UNROLL WSEM_USE_UNROLL        USE_CURVSYS WSEM_USE_CURVSYS
-    ENABLE_GPU WSEM_ENABLE_GPU        ENABLE_GPU_AWARE WSEM_ENABLE_GPU_AWARE
-    USE_GPU WSEM_USE_GPU              USE_LINEAR_ELEMENT WSEM_USE_LINEAR_ELEMENT
-    WAVESEM_DIM WSEM_DIM              CUDA_ARCH WSEM_CUDA_ARCH)
-list(LENGTH _wsem_renamed _n)
-math(EXPR _last "${_n} - 1")
-foreach(_i RANGE 0 ${_last} 2)
-  math(EXPR _j "${_i} + 1")
-  list(GET _wsem_renamed ${_i} _old)
-  list(GET _wsem_renamed ${_j} _new)
-  if(DEFINED ${_old})
-    message(FATAL_ERROR "CMake option ${_old} was renamed to ${_new}: "
-                        "configure with -D${_new}=... (and -U ${_old} in an existing build directory)")
-  endif()
-endforeach()
-
 ################# project setup #################
 # build type 
 set(CMAKE_BUILD_TYPE RELEASE)
@@ -67,18 +50,119 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 
+# WSEM_USE_GPU is the backend-neutral define; WSEM_GPU_CUDA / WSEM_GPU_HIP name
+# the backend. WSEM_GPU_LANG is the CMake language of the device sources (the .cu
+# files and MemoryPool.cpp), GPU_LIBS what the host side links against.
 if (WSEM_ENABLE_GPU)
-  project(WaveSem3D LANGUAGES C CXX CUDA)
-  message(STATUS "Enable GPU acceleration")
-  add_definitions(-DWSEM_USE_GPU)
+  if(WSEM_GPU_BACKEND STREQUAL "CUDA")
+    project(WaveSem3D LANGUAGES C CXX CUDA)
+    # WSEM_WARP_SIZE is gpu::warp_size (share/gpu/utils.cuh): NVIDIA is always 32
+    add_definitions(-DWSEM_USE_GPU -DWSEM_GPU_CUDA -DWSEM_WARP_SIZE=32)
+    # one CUDA runtime in the link: the shared one CUDA::cudart names, also for
+    # the runtime CMake adds to targets with CUDA sources (default: static)
+    set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
+    find_package(CUDAToolkit REQUIRED)
+    set(GPU_LIBS CUDA::cudart)
+  elseif(WSEM_GPU_BACKEND STREQUAL "HIP")
+    # The warp size (WSEM_WARP_SIZE = gpu::warp_size in share/gpu/utils.cuh)
+    # follows the target archs. A -D define is the same for every arch of one
+    # build, so one build has one warp size, and one arch family.
+    #
+    # Arch list: WSEM_HIP_ARCH, or the GPUs of this machine when it is empty or
+    # "native" (amdgpu-arch next to the HIP compiler, else rocm_agent_enumerator).
+    set(_hip_archs ${WSEM_HIP_ARCH})
+    if(NOT _hip_archs OR _hip_archs STREQUAL "native")
+      set(_hip_archs)
+      set(_hints)
+      if(CMAKE_HIP_COMPILER)
+        get_filename_component(_dir "${CMAKE_HIP_COMPILER}" DIRECTORY)
+        list(APPEND _hints "${_dir}")
+      endif()
+      if(DEFINED ENV{ROCM_PATH})
+        list(APPEND _hints "$ENV{ROCM_PATH}/llvm/bin" "$ENV{ROCM_PATH}/bin")
+      endif()
+      list(APPEND _hints /opt/rocm/llvm/bin /opt/rocm/bin)
+      foreach(_tool amdgpu-arch rocm_agent_enumerator)
+        find_program(_exe_${_tool} ${_tool} HINTS ${_hints} NO_CACHE)
+        if(_exe_${_tool} AND NOT _hip_archs)
+          execute_process(COMMAND ${_exe_${_tool}} OUTPUT_VARIABLE _out ERROR_QUIET)
+          string(REGEX MATCHALL "gfx[0-9a-z:+-]+" _found "${_out}")
+          list(FILTER _found EXCLUDE REGEX "^gfx000")   # the CPU agent
+          list(APPEND _hip_archs ${_found})
+        endif()
+      endforeach()
+      list(REMOVE_DUPLICATES _hip_archs)
+      if(NOT _hip_archs)
+        message(FATAL_ERROR "WSEM_HIP_ARCH is empty or native, but no AMD GPU is visible on this "
+                            "machine (amdgpu-arch / rocm_agent_enumerator found none). Configure "
+                            "with the target archs, e.g. -DWSEM_HIP_ARCH=\"gfx90a;gfx942\"")
+      endif()
+    endif()
+    # Map, on the arch with its target-id features stripped (gfx90a:xnack+ ->
+    # gfx90a): gfx8/gfx9 (GCN, Vega, CDNA) run wave64 only. gfx10/11/12 (RDNA)
+    # are wave32 only here: the compiler takes -mwavefrontsize64 for them, but
+    # hip_runtime.h (HIP 6.4) #errors on wave64 for anything but gfx7/8/9. So a
+    # list mixing the two families cannot be one build.
+    set(_hip_wave64)
+    set(_hip_wave32)
+    set(_hip_archs_stripped)
+    foreach(_arch IN LISTS _hip_archs)
+      string(REGEX REPLACE ":.*" "" _a "${_arch}")
+      list(APPEND _hip_archs_stripped ${_a})
+      if(_a MATCHES "^gfx[89][0-9][0-9a-f]$")
+        list(APPEND _hip_wave64 ${_a})
+      elseif(_a MATCHES "^gfx1[0-2][0-9][0-9a-f]$")
+        list(APPEND _hip_wave32 ${_a})
+      else()
+        message(FATAL_ERROR "WSEM_HIP_ARCH: unknown AMD GPU arch '${_arch}' "
+                            "(known: gfx8xx/gfx9xx wave64, gfx10xx/gfx11xx/gfx12xx wave32)")
+      endif()
+    endforeach()
+    list(REMOVE_DUPLICATES _hip_archs_stripped)
+    if(_hip_wave64 AND _hip_wave32)
+      message(FATAL_ERROR "WSEM_HIP_ARCH mixes wave64-only archs (${_hip_wave64}) with RDNA "
+                          "archs (${_hip_wave32}), which HIP runs in wave32 only; one build has "
+                          "one warp size, so configure one build per family")
+    endif()
+    if(_hip_wave64)
+      set(_hip_warp 64)
+    else()
+      set(_hip_warp 32)
+    endif()
+    # WSEM_HIP_WAVEFRONT=32/64 pins the expected size; AUTO takes the archs'
+    if(NOT WSEM_HIP_WAVEFRONT MATCHES "^(AUTO|32|64)$")
+      message(FATAL_ERROR "WSEM_HIP_WAVEFRONT must be AUTO, 32 or 64, got '${WSEM_HIP_WAVEFRONT}'")
+    elseif(NOT WSEM_HIP_WAVEFRONT STREQUAL "AUTO" AND NOT WSEM_HIP_WAVEFRONT EQUAL _hip_warp)
+      message(FATAL_ERROR "WSEM_HIP_WAVEFRONT=${WSEM_HIP_WAVEFRONT}, but ${_hip_archs} run "
+                          "wave${_hip_warp} only: change WSEM_HIP_ARCH or use WSEM_HIP_WAVEFRONT=AUTO")
+    endif()
+    set(CMAKE_HIP_ARCHITECTURES ${_hip_archs})
+    set(CMAKE_HIP_STANDARD 17)
+    project(WaveSem3D LANGUAGES C CXX HIP)
+    # link the executables with the C++ compiler, as in the CUDA build: the HIP
+    # objects inside the static libraries must not make amdclang (PIE by default)
+    # the linker of objects the C++ compiler built without -fPIC
+    set(CMAKE_HIP_LINKER_PREFERENCE_PROPAGATES OFF)
+    add_definitions(-DWSEM_USE_GPU -DWSEM_GPU_HIP -DWSEM_WARP_SIZE=${_hip_warp})
+    # the built archs, features stripped, for the device check at start-up
+    # (share/gpu/resource.cpp)
+    list(JOIN _hip_archs_stripped "," _hip_arch_list)
+    add_compile_definitions("WSEM_HIP_ARCH_LIST=\"${_hip_arch_list}\"")
+    message(STATUS "HIP archs ${_hip_archs} -> warp size ${_hip_warp}")
+    # hip-config otherwise probes the build machine's GPUs for its targets
+    set(GPU_TARGETS ${_hip_archs})
+    find_package(hip REQUIRED)
+    find_package(rocthrust REQUIRED)   # thrust::fill in MemoryPool.cpp
+    set(GPU_LIBS hip::host)
+  else()
+    message(FATAL_ERROR "WSEM_GPU_BACKEND must be CUDA or HIP, got '${WSEM_GPU_BACKEND}'")
+  endif()
+  set(WSEM_GPU_LANG ${WSEM_GPU_BACKEND})
+  message(STATUS "Enable GPU acceleration, backend ${WSEM_GPU_BACKEND}")
   if(WSEM_ENABLE_GPU_AWARE)
-    message(STATUS "Enable CUDA-Aware MPI")
+    message(STATUS "Enable GPU-Aware MPI")
     add_definitions(-DWSEM_USE_GPU_AWARE_MPI)
   endif()
-  Find_Package(CUDA REQUIRED)
-  include_directories(${CUDA_INCLUDE_DIRS})
-  # set CUDA LIBS
-  set(CUDA_LIBS ${CUDA_LIBRARIES})
 else()
   project(WaveSem3D LANGUAGES C CXX)
 endif()
@@ -302,7 +386,7 @@ target_link_libraries(ExternalLibraries INTERFACE
     ${MPI_C_LIBRARIES}
     ${HDF5_C_LIBRARIES}
     metis
-    ${CUDA_LIBS}
+    ${GPU_LIBS}
     yaml-cpp
     fmt
     GKlib

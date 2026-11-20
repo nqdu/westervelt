@@ -95,7 +95,7 @@ private:
     PreconditionerBase *M_;
 
     // Workspace for M^-1 x. From the base class's pool_, NOT a std::vector: it
-    // is handed to M_->apply() and A_->Adotx(), both of which run CUDA kernels
+    // is handed to M_->apply() and A_->Adotx(), both of which run GPU kernels
     // under gpu_mode, so a host buffer here is an invalid device access. It
     // showed up a long way from the cause -- as an invalid read inside
     // spmat_copy_scaled, where cg() promotes the caller's Real vector into its

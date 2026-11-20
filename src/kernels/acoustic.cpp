@@ -257,7 +257,7 @@ void compute_pml_displ(
  * @param ispec_start starting spec index (inclusive)
  * @param nspec_used number of specs to use
  * @param offset offset to convert material index to global element index
- * @param gpu_mode dispatch to the CUDA implementation
+ * @param gpu_mode dispatch to the GPU implementation
  */
 void compute_displ_ac(
     View<const Real,1> chi,
@@ -375,7 +375,7 @@ void compute_displ_ac(
  * @param offset offset to convert material index to global element index
  * @param offset_pml offset to convert spec index to abs element index for PML
  * @param is_rk select the RK (derivative) path rather than the Newmark recurrence
- * @param gpu_mode dispatch to the CUDA implementation
+ * @param gpu_mode dispatch to the GPU implementation
  */
 void compute_pml_displ_ac(
     View<const Real,1> chi,
@@ -654,7 +654,7 @@ static inline void wd_jump2_(int ispec_wd, int q,
  * @param ispec_start first element, nspec_used how many, offset ispec -> ielem
  * @param is_rk      true to use the stage value g^p directly, (7.14); false for the
  *                   explicit half of the Newmark elimination, (7.18)
- * @param gpu_mode   dispatch to the CUDA implementation
+ * @param gpu_mode   dispatch to the GPU implementation
  */
 void compute_att_force_ac(
     View<const Real,3> att_ddchi,
@@ -741,7 +741,7 @@ void compute_att_force_ac(
  * @param conn_wd       shape(nspec_wd,NGLLEM), see compute_att_force_ac
  * @param ddchi_wd      Delta chi..Gamma at this stage, shape(nfaces,NGLLSF,1)
  * @param att_ddchi_rhs output d(g^p)/dt, shape(nspec,NSLS,N)
- * @param gpu_mode      dispatch to the CUDA implementation
+ * @param gpu_mode      dispatch to the GPU implementation
  */
 void compute_att_ddchi_rhs_ac(
     View<const Real,3> att_ddchi,
@@ -820,7 +820,7 @@ void compute_att_ddchi_rhs_ac(
  * @param conn_wd    shape(nspec_wd,NGLLEM), see compute_att_force_ac
  * @param ddchi_wd_prev Delta chi..Gamma at step n,   shape(nfaces,NGLLSF,1)
  * @param ddchi_wd      Delta chi..Gamma at step n+1, shape(nfaces,NGLLSF,1)
- * @param gpu_mode   dispatch to the CUDA implementation
+ * @param gpu_mode   dispatch to the GPU implementation
  */
 void update_att_ddchi_ac(
     View<Real,3>       att_ddchi,

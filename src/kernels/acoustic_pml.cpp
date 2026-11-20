@@ -153,7 +153,7 @@ void update_M_rhs_and_force(
  * @param offset offset for the element index in the global mesh
  * @param offset_pml offset for the element index in the PML region
  * @param is_rk select the rk (derivative) path rather than the Newmark recurrence
- * @param gpu_mode dispatch to the CUDA implementation
+ * @param gpu_mode dispatch to the GPU implementation
  */
 void compute_pml_force_ac(
     View<const Real,4> pml_time_coef,

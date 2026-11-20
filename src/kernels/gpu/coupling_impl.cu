@@ -316,7 +316,7 @@ void add_coupling_forces_el2ac_gpu(
     const int nfaces = faces.extent(0);
     if (nfaces <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     add_coupling_forces_el2ac_kernel<<<gpu::grid_size(nfaces*NGLLSF), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
         ig2local_el, ig2local_ac,
@@ -356,7 +356,7 @@ void add_coupling_forces_ac2el_gpu(
     const int nfaces = faces.extent(0);
     if (nfaces <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     add_coupling_forces_ac2el_kernel<<<gpu::grid_size(nfaces*NGLLSF), gpu::WAVESEM_BLOCK, 0, stream>>>(
         SIMU_TYPE, nfaces, faces, gll_nodes, norm, jacoSFw, ibool,
         ig2local_el, ig2local_ac,

@@ -3,6 +3,7 @@
 
 #include "constants.hpp"
 #include "share/gpu/gpu.hpp"
+#include "share/gpu/utils.cuh"   // the vendor runtime: __device__, __forceinline__
 
 namespace WaveSem3D
 {

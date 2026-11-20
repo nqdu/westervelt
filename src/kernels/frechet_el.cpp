@@ -968,7 +968,7 @@ void compute_boundary_kernels_coupling_gpu(
  * @param ENABLE_ANISO           use xcij_el instead of xkappa_el/xmu_el on the solid side
  * @param bdry_kl                IN/OUT kernel accumulator, shape(nfaces,NGLLSF);
  *                               ACCUMULATED over time steps, so zero it once up front
- * @param gpu_mode               dispatch to the CUDA kernel; all Views must be device
+ * @param gpu_mode               dispatch to the GPU kernel; all Views must be device
  *                               memory. Returns immediately when nfaces <= 0
  */
 void compute_boundary_kernels_coupling(

@@ -212,7 +212,7 @@ void add_forward_source(View<Real,2> field,
  *                    and its extent(1) is what selects the unfiltered branch
  * @param t current time; t0, dt, nt describe the whole stf grid, and it_offset is
  *          the global index of the first sample stf_func holds
- * @param gpu_mode dispatch to the CUDA implementation
+ * @param gpu_mode dispatch to the GPU implementation
  */
 void add_forward_source_visco_ac(View<Real,1> field,
                         View<const int,2> conn,

@@ -667,7 +667,7 @@ apply_dirichlet(
             // the DEVICE mirrors, as apply_neumann and apply_discontinuity_force
             // already use: under gpu_mode the kernel dereferences these on the
             // device, and handing it bdry.face_ielem / bdry.gll_nodes (host
-            // allocations) faults with cudaErrorIllegalAddress. Outside gpu_mode
+            // allocations) faults with an illegal-address error. Outside gpu_mode
             // BoundaryFaces::to_device aliases d_* to the host views, so this is
             // the same array there.
             kernels::apply_dirichlet_bc(

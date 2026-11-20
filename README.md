@@ -12,7 +12,7 @@ Wave equation solver using the spectral element method with mdspan-based data st
 | MPI | | Yes |
 | HDF5 (serial) | | Yes |
 | Git | | Yes |
-| CUDA | | Only if `WSEM_ENABLE_GPU=ON` |
+| CUDA Toolkit (NVIDIA) or ROCm with HIP and rocThrust (AMD) | | Only if `WSEM_ENABLE_GPU=ON` |
 | BLAS | | Only if `WSEM_USE_BLAS=ON` |
 
 ### Ubuntu/Debian
@@ -25,7 +25,9 @@ sudo apt install cmake g++ libopenmpi-dev libhdf5-dev git
 file I/O and the other ranks send it their data over MPI. A parallel HDF5 build
 is not needed.
 
-For GPU support, also install the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads).
+For GPU support, also install the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads)
+(NVIDIA GPUs) or [ROCm](https://rocm.docs.amd.com) with HIP and rocThrust (AMD
+GPUs); see [GPU backends](#gpu-backends-cuda-and-hip).
 
 ## Quick Start
 
@@ -47,20 +49,20 @@ overwrite each other's binaries.
 | Option | Default | Description |
 |---|---|---|
 | `CMAKE_BUILD_TYPE` | `RELEASE` | Release or Debug build type |
+| `WSEM_GPU_BACKEND` | `CUDA` | GPU backend: `CUDA` (NVIDIA) or `HIP` (AMD) |
 | `WSEM_CUDA_ARCH` | `native` | CUDA compute architecture, e.g. `90` for H100 |
+| `WSEM_HIP_ARCH` | empty | AMD GPU architectures, e.g. `gfx90a;gfx942`; empty or `native` = the GPUs of the configuring machine |
+| `WSEM_HIP_WAVEFRONT` | `AUTO` | HIP warp (wavefront) size: `AUTO` takes it from `WSEM_HIP_ARCH`; `32`/`64` only require that size |
 | `WSEM_USE_DOUBLE` | `OFF` | Enable double precision |
 | `WSEM_USE_BLAS` | `OFF` | Locate a BLAS library (currently no code calls BLAS, so this has no effect) |
 | `WSEM_USE_UNROLL` | `ON` | Enable loop unrolling for older CPUs |
 | `WSEM_USE_CURVSYS` | `OFF` | Enable curvilinear coordinate system; forces `WSEM_USE_LINEAR_ELEMENT=OFF` |
-| `WSEM_ENABLE_GPU` | `OFF` | Enable GPU (CUDA) acceleration |
-| `WSEM_ENABLE_GPU_AWARE` | `OFF` | Enable CUDA-Aware MPI (requires `WSEM_ENABLE_GPU=ON`) |
+| `WSEM_ENABLE_GPU` | `OFF` | Enable GPU acceleration (backend chosen by `WSEM_GPU_BACKEND`) |
+| `WSEM_ENABLE_GPU_AWARE` | `OFF` | Enable GPU-aware MPI (CUDA- or ROCm-aware; requires `WSEM_ENABLE_GPU=ON`) |
 | `WSEM_BUILD_TESTING` | `ON` | Build unit tests |
 | `WSEM_USE_LINEAR_ELEMENT` | `ON` | Use linear (8-node) elements; `OFF` = quadratic (27-node) |
 
-Every option carries the `WSEM_` prefix. The unprefixed names used before
-(`USE_DOUBLE`, `ENABLE_GPU`, `CUDA_ARCH`, `WAVESEM_DIM`, ...) are refused with an
-error naming the new one; in an existing build directory, reconfigure with
-`cmake -U <OLD_NAME> -D<NEW_NAME>=<value> .`
+Every option carries the `WSEM_` prefix.
 
 ### Examples
 
@@ -69,15 +71,53 @@ error naming the new one; in an existing build directory, reconfigure with
 cmake .. -DWSEM_USE_DOUBLE=ON
 ```
 
-**GPU-accelerated build:**
+**GPU-accelerated build (NVIDIA, CUDA):**
 ```bash
 cmake .. -DWSEM_ENABLE_GPU=ON -DWSEM_CUDA_ARCH=80
+```
+
+**GPU-accelerated build (AMD, HIP):**
+```bash
+cmake .. -DWSEM_ENABLE_GPU=ON -DWSEM_GPU_BACKEND=HIP -DWSEM_HIP_ARCH="gfx90a;gfx942"
 ```
 
 **Curvilinear mesh with quadratic elements:**
 ```bash
 cmake .. -DWSEM_USE_CURVSYS=ON
 ```
+
+### GPU backends (CUDA and HIP)
+
+The same GPU code builds for NVIDIA GPUs (CUDA) and AMD GPUs (HIP); only
+`WSEM_GPU_BACKEND` changes. Run either with `--gpu_mode`.
+
+**HIP status: compiled, never run.** The HIP backend compiles and links for
+AMD GPUs, and its CPU tests pass, but it has not yet been run on an AMD GPU.
+Treat results from an AMD run as unvalidated until the device tests
+(`make test-device`) and the examples have been checked there.
+
+**Architectures and warp size.** The GPU reductions depend on the warp
+(wavefront) size, which CMake derives from `WSEM_HIP_ARCH` and compiles in:
+
+| AMD GPU family | `WSEM_HIP_ARCH` | Warp size |
+|---|---|---|
+| GCN / Vega, CDNA (MI50/60, MI100, MI200, MI300, MI350) | `gfx8xx`, `gfx9xx`, e.g. `gfx906`, `gfx90a`, `gfx942`, `gfx950` | 64 |
+| RDNA 1-4 (Radeon) | `gfx10xx`, `gfx11xx`, `gfx12xx`, e.g. `gfx1030`, `gfx1100`, `gfx1201` | 32 |
+
+One build has one warp size, so a list mixing the two families (e.g.
+`gfx90a;gfx1100`) is refused: build each family separately. HIP's headers (6.4) do
+not allow RDNA to be built with a warp size of 64. Generic targets
+(`gfx9-generic`, ...) are not accepted.
+
+With `WSEM_HIP_ARCH` empty or `native`, CMake asks `amdgpu-arch` for the GPUs of
+the machine it runs on, so configure on a node that has the target GPU, or give
+the list explicitly. At start-up, a GPU run stops with a message if the GPU's
+architecture is not one the build was compiled for. NVIDIA GPUs always have a
+warp size of 32.
+
+`benchmarks/build_hip.sh` is the HIP build recipe of the development cluster
+(Alliance CVMFS software stack). It shows the CMake flags needed when the HIP
+compiler and the host compiler, MPI and HDF5 come from different installs.
 
 ## External Dependencies
 
@@ -140,7 +180,7 @@ Post-processing:
 
 ## Running Simulations
 
-Simulations are launched with MPI; `--gpu_mode` runs a CUDA build on the GPUs.
+Simulations are launched with MPI; `--gpu_mode` runs a GPU build (CUDA or HIP) on the GPUs.
 Example:
 
 ```bash

@@ -705,7 +705,7 @@ bool gpu_available()
     return gpu::device_count() > 0;
 }
 
-// gpu::initialize() is NOT idempotent: every call cudaStreamCreate()s a fresh
+// gpu::initialize() is NOT idempotent: every call creates a fresh
 // copy stream and overwrites the handle, leaking the previous one. Both tests
 // below need GPU_MODE on, and GpuModeGuard turns it back off between them, so
 // do the real setup once and afterwards only flip the flag.
@@ -726,7 +726,7 @@ void ensure_gpu_initialized()
 
 TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
 {
-    ASSERT_TRUE(gpu_available()) << "no CUDA-capable device available";
+    ASSERT_TRUE(gpu_available()) << "no GPU device available";
 
     using gpu::NGLL3PAD;
     libgll::initialize();
@@ -839,7 +839,7 @@ TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
 // only in the empty case.
 TEST(ThermoelasticKernelDevice, InterfaceOperatorsMatchHost)
 {
-    ASSERT_TRUE(gpu_available()) << "no CUDA-capable device available";
+    ASSERT_TRUE(gpu_available()) << "no GPU device available";
 
     using gpu::NGLL3PAD;
     libgll::initialize();

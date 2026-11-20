@@ -147,7 +147,7 @@ TEST(HeatKernelDevice, MatchesHostOnAQuadratic)
     using gpu::NGLL3PAD;
 
     // device suites only run under `make test-device`, which expects a GPU
-    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
 
     libgll::initialize();
 

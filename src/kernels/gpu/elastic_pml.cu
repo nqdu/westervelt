@@ -153,7 +153,7 @@ __device__ __forceinline__ void  update_M_rhs_and_force(
 } // namespace
 
 /**
- * @brief Assemble the elastic PML internal force. One CUDA block per element;
+ * @brief Assemble the elastic PML internal force. One GPU block per element;
  *        blockDim.x == gpu::NGLL3PAD with thread q owning GLL point q throughout.
  *
  * Two implementations, selected at compile time by WSEM_USE_CURVSYS (only one is ever
@@ -167,7 +167,7 @@ __device__ __forceinline__ void  update_M_rhs_and_force(
  *     time from global). Cuts __syncthreads 6 vs 18 and the redundant per-a derivative.
  */
 template<typename ConstitutiveModel>
-__global__ void __launch_bounds__(gpu::NGLL3PAD,4)
+__global__ void WSEM_LAUNCH_BOUNDS(gpu::NGLL3PAD,4)
 compute_pml_force_el_kernel(
     ConstitutiveModel model, // by value: a __global__ reference param would pass a host address
     View<const Real,3> strain,
@@ -423,7 +423,7 @@ void compute_pml_force_el_gpu(
 
     if (nspec_used <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // shared = operand buffer + sh_hpT. Both layouts stay under the default 48 KiB
     // carveout (Cartesian: NDIM*NDIM slabs; curvilinear V2: 6*NDIM slabs, ~9.1 KiB),

@@ -204,7 +204,7 @@ TEST(StfWindow, KernelsGiveTheSameFieldFromAWindow)
 // in no fixed order, so they agree to rounding, not bit for bit.
 TEST(StfWindowDevice, KernelsMatchTheHost)
 {
-    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
     struct GpuModeGuard {
         bool saved;
         GpuModeGuard() : saved(gpu::GPU_MODE) {}

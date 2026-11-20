@@ -1,5 +1,6 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/gpu/mxm.cuh"
+#include "kernels/gpu/common.cuh"
 
 namespace WaveSem3D
 {
@@ -152,7 +153,7 @@ void compute_forces_heat_gpu(
     if(nspec_used <= 0) return;
 
     // get stream
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // get shared memory size
     size_t shmem_size = (NGLL3PAD + 2 * NGLL2) * sizeof(Real);
@@ -162,7 +163,7 @@ void compute_forces_heat_gpu(
     const int nblocks = nspec_used;
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (nblocks <= 0) return;
 
     compute_forces_heat_kernel<<<nblocks,nthreads,shmem_size,stream>>>(

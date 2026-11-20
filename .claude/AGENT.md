@@ -837,3 +837,61 @@ Tests: `tests/unit_tests/westervelt_kernel.cpp`, `AttenuationPowerLaw` in
 `tests/unit_tests/attenuation.cpp`, `tests/adjoint_fd/westervelt*`,
 `EXAMPLES/westervelt` (Fubini, Mendousse, 1-D reference, MPI, rescaled units,
 beta = 0 bitwise equal to `xfwd_ac`), `EXAMPLES/powerlaw_acoustic`.
+
+## 16. GPU portability: CUDA and HIP from one source (2026-11-20)
+
+Plan and decisions: `.claude/plans/gpu-portability.md` (S0-S3, S3b done; S4 AMD
+hardware deferred; Metal M0/MB drafted, not started).
+
+Status: **HIP is compiled, never run.** Every GPU here is NVIDIA. The HIP build
+compiles and links for `gfx90a;gfx942` (also checked: `gfx1030;gfx1100;gfx1201`)
+and passes `test-host`; nothing has run on an AMD device. Do not claim AMD
+results until S4 (device tests + examples on AMD, compared with CPU).
+
+Layout (keep it this small; the user rejected extra layers and shared macro
+tables):
+
+| File | Role |
+|---|---|
+| `src/share/gpu/gpu.hpp` | vendor-free host API (`malloc_device`, `memcpy_async`, `stream_synchronize`, `Event`, `pointer_kind`, typed `allocate`/`copy*`). Host `.cpp` files include only this. |
+| `src/share/gpu/resource.cpp` | the one CUDA/HIP backend file; local `GPU(name)` = `cuda##name` / `hip##name`, `#ifdef WSEM_GPU_HIP` where names differ; start-up check that the device arch is in `WSEM_HIP_ARCH_LIST` |
+| `src/share/gpu/utils.cuh` | device side only: vendor include, `gpu::gpuStream_t`, `WSEM_LAUNCH_BOUNDS`, `gpu::warp_size = WSEM_WARP_SIZE`, `max_block_threads/warps` |
+| `src/kernels/gpu/*.cu` | kernels + launchers; streams as `auto stream = (gpu::gpuStream_t)gpu::stream_compute;`, runtime calls only through `gpu.hpp` |
+| `src/share/quadrature/quadrature.cu` | `__constant__` tables; file-local `to_symbol` with its own `#ifdef` |
+| `src/share/MemoryPool.cpp` | Thrust fill, `thrust::hip` / `thrust::cuda` by `#ifdef` |
+
+Rules for GPU code:
+- No new vendor names outside `resource.cpp`, `quadrature.cu`, `MemoryPool.cpp`
+  and `utils.cuh`; a kernel file that needs the runtime calls `gpu.hpp`.
+- A helper used by one or two kernels lives in that kernel (local lambda), not
+  in `utils.cuh`.
+- Warp reductions use `gpu::warp_size` lanes (`lane = tid % warp_size`,
+  `[max_block_warps]` shared slots), never a literal 32/31/5, no `warpSize`, no
+  `__AMDGCN_WAVEFRONT_SIZE`. Shuffles: `__shfl_down_sync(0xffffffffu, ...)` on
+  CUDA, `__shfl_down(v, off, gpu::warp_size)` on HIP. The 4 reduction kernels:
+  `reduceAbsMax` (utils.cu), `wdot_kernel`/`wdot_sum_kernel` (spmat_blas.cu),
+  `hydrostatic_residual_kernel` (gravity.cu).
+- Block-level sharing goes through `__syncthreads()`; nothing may rely on
+  warp-synchronous execution (wave64 on AMD).
+- `__launch_bounds__` only via `WSEM_LAUNCH_BOUNDS` (HIP reads the second
+  argument differently, so it is dropped there).
+
+CMake: `WSEM_GPU_BACKEND=CUDA|HIP`, `WSEM_HIP_ARCH` (list, or empty/`native` =
+`amdgpu-arch`), `WSEM_HIP_WAVEFRONT=AUTO|32|64`. The warp size is derived from
+the archs: gfx8/9 -> 64, RDNA gfx10-12 -> 32; a mixed list is a FATAL_ERROR
+(HIP 6.4's `hip_runtime.h` refuses wave64 on RDNA). CUDA is always 32.
+`CUDA_SEPARABLE_COMPILATION` is off; there are no cross-file device symbols.
+
+Build on this cluster: `sbatch benchmarks/build_hip.sh [build_dir [bin_dir]]`
+(GPU node; keeps `fwi/work`, points CMake at the CVMFS HIP 6.4.1 / rocm-llvm 19,
+does not load the `hip` module, which would drop OpenMPI/HDF5). CI has a
+`backend: hip` entry in a `rocm/dev-ubuntu-24.04` container (not yet run on
+GitHub).
+
+Validation: GPU seismograms are not run-to-run reproducible (float atomics in
+the force scatter, 1e-7 to 4e-4 of peak), so "unchanged" means SASS identical
+function by function (`cuobjdump -sass`, compared with
+`/lustre10/scratch/nqdu/wsem_gpu_port/scripts/sass_compare.py`) plus test-device
+7/7 and ctest 36/36 on CUDA. HIP builds are checked with
+`scripts/wavefront_check.py` (every kernel's `.wavefront_size` equals
+`WSEM_WARP_SIZE`).

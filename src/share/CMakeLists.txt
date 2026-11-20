@@ -1,15 +1,16 @@
 file(GLOB_RECURSE SOURCE "*.cpp")
 
 if(WSEM_ENABLE_GPU)
-    # compile CUDA sources (e.g. quadrature/gll_device.cu) into shared only when
-    # GPU support is enabled
-    file(GLOB_RECURSE CUDA_SOURCE "*.cu")
-    list(APPEND SOURCE ${CUDA_SOURCE})
+    # compile the device sources (e.g. quadrature/quadrature.cu) into shared only
+    # when GPU support is enabled, as CUDA or HIP
+    file(GLOB_RECURSE GPU_SOURCE "*.cu")
+    list(APPEND SOURCE ${GPU_SOURCE})
+    set_source_files_properties(${GPU_SOURCE} PROPERTIES LANGUAGE ${WSEM_GPU_LANG})
 
     # MemoryPool.cpp uses thrust::fill for the device fill path, so it must be
-    # compiled by nvcc rather than the host C++ compiler.
+    # compiled by the device compiler rather than the host C++ compiler.
     set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/MemoryPool.cpp
-                                PROPERTIES LANGUAGE CUDA)
+                                PROPERTIES LANGUAGE ${WSEM_GPU_LANG})
 endif()
 
 add_library(shared ${SOURCE})
@@ -17,6 +18,13 @@ add_library(shared ${SOURCE})
 target_link_libraries(shared ${EXTERNAL_LIBS})
 
 if(WSEM_ENABLE_GPU)
-    set_target_properties(shared PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
-    set_target_properties(shared PROPERTIES CUDA_ARCHITECTURES ${CUDA_ARCHITECTURES})
+    if(WSEM_GPU_BACKEND STREQUAL "CUDA")
+        set_target_properties(shared PROPERTIES CUDA_ARCHITECTURES ${CUDA_ARCHITECTURES})
+    else()
+        # rocThrust/rocPRIM headers only: their CMake targets pull in hip::device,
+        # whose -x hip / --hip-link options assume clang is also the C++ compiler
+        target_include_directories(shared PRIVATE
+            $<TARGET_PROPERTY:roc::rocthrust,INTERFACE_INCLUDE_DIRECTORIES>
+            $<TARGET_PROPERTY:roc::rocprim,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
 endif()

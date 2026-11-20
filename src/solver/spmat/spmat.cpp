@@ -2,7 +2,7 @@
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 
-#include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / CUDA dispatch)
+#include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / GPU dispatch)
 #include "share/gpu/gpu.hpp"          // gpu::GPU_MODE
 
 #include <fmt/base.h>
@@ -51,7 +51,7 @@ double SpMatOpBase::parallel_dot(View<const Tx,1> x, View<const Ty,1> y) const
     const int64_t n = x.extent(0);
     View<const Real,1> w = this->weights();
 
-    // weighted local dot (host loop or CUDA kernel per gpu_mode_); an extent
+    // weighted local dot (host loop or GPU kernel per gpu_mode_); an extent
     // other than n means unit weights.
     if(w.extent(0) != (size_t)n) {
         w = View<const Real,1>(static_cast<const Real*>(nullptr), 0);

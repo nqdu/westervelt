@@ -76,21 +76,30 @@ __global__ void wdot_kernel(const Tx* __restrict__ x, const Ty* __restrict__ y,
         s += (double)x[i] * (double)y[i] * wi;
     }
 
-    // warp reduction
-    for(int offset = 16; offset > 0; offset >>= 1)
-        s += __shfl_down_sync(0xffffffff, s, offset);
+    // warp sum over gpu::warp_size lanes; lane 0 of each warp ends with the sum
+    auto warp_sum = [](double v) {
+        for (int off = gpu::warp_size / 2; off > 0; off >>= 1)
+#ifndef WSEM_GPU_HIP
+            v += __shfl_down_sync(0xffffffffu, v, off);
+#else
+            v += __shfl_down(v, off, gpu::warp_size);
+#endif
+        return v;
+    };
 
-    __shared__ double warpSum[32];
-    int lane = threadIdx.x & 31;
-    int warp = threadIdx.x >> 5;
+    // one slot per warp, so blockDim.x <= gpu::max_block_threads
+    s = warp_sum(s);
+
+    __shared__ double warpSum[gpu::max_block_warps];
+    int lane = threadIdx.x % gpu::warp_size;
+    int warp = threadIdx.x / gpu::warp_size;
     if(lane == 0) warpSum[warp] = s;
     __syncthreads();
 
     if(warp == 0) {
-        int nWarps = (blockDim.x + 31) >> 5;
+        int nWarps = (blockDim.x + gpu::warp_size - 1) / gpu::warp_size;
         s = (lane < nWarps) ? warpSum[lane] : 0.0;
-        for(int offset = 16; offset > 0; offset >>= 1)
-            s += __shfl_down_sync(0xffffffff, s, offset);
+        s = warp_sum(s);
         if(lane == 0) partial[blockIdx.x] = s;
     }
 }
@@ -100,21 +109,30 @@ __global__ void wdot_sum_kernel(const double* __restrict__ partial, int m, doubl
     double s = 0.0;
     for(int i = threadIdx.x; i < m; i += blockDim.x) s += partial[i];
 
-    // warp reduction
-    for(int offset = 16; offset > 0; offset >>= 1)
-        s += __shfl_down_sync(0xffffffff, s, offset);
+    // warp sum over gpu::warp_size lanes; lane 0 of each warp ends with the sum
+    auto warp_sum = [](double v) {
+        for (int off = gpu::warp_size / 2; off > 0; off >>= 1)
+#ifndef WSEM_GPU_HIP
+            v += __shfl_down_sync(0xffffffffu, v, off);
+#else
+            v += __shfl_down(v, off, gpu::warp_size);
+#endif
+        return v;
+    };
 
-    __shared__ double warpSum[32];
-    int lane = threadIdx.x & 31;
-    int warp = threadIdx.x >> 5;
+    // one slot per warp, so blockDim.x <= gpu::max_block_threads
+    s = warp_sum(s);
+
+    __shared__ double warpSum[gpu::max_block_warps];
+    int lane = threadIdx.x % gpu::warp_size;
+    int warp = threadIdx.x / gpu::warp_size;
     if(lane == 0) warpSum[warp] = s;
     __syncthreads();
 
     if(warp == 0) {
-        int nWarps = (blockDim.x + 31) >> 5;
+        int nWarps = (blockDim.x + gpu::warp_size - 1) / gpu::warp_size;
         s = (lane < nWarps) ? warpSum[lane] : 0.0;
-        for(int offset = 16; offset > 0; offset >>= 1)
-            s += __shfl_down_sync(0xffffffff, s, offset);
+        s = warp_sum(s);
         if(lane == 0) *result = s;
     }
 }
@@ -156,12 +174,12 @@ inline int wdot_blocks(int64_t n, int threads) {
  * Allocated on first use and kept for the life of the process, on whatever
  * device is current -- a rank selects its device once, in
  * gpuResourceManager::init(), before any solver runs. It used to be a
- * cudaMalloc/cudaFree pair per dot, three times per CG iteration.
+ * malloc/free pair per dot, three times per CG iteration.
  */
 inline double* wdot_scratch() {
     static double* d_buf = nullptr;
     if(d_buf == nullptr) {
-        gpuErrchk(cudaMalloc(&d_buf, (WDOT_MAX_BLOCKS + 1) * sizeof(double)));
+        gpuErrchk(gpu::allocate(d_buf, WDOT_MAX_BLOCKS + 1));
     }
     return d_buf;
 }
@@ -173,11 +191,11 @@ template<typename Tx, typename Ty>
 void spmat_axpy_gpu(double a, View<const Tx,1> x, View<Ty,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
-    cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
     int blocks, threads; launch_config(n, blocks, threads);
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (blocks <= 0) return;
 
     axpy_kernel<Tx,Ty><<<blocks, threads, 0, stream>>>(a, x.data_handle(),
@@ -188,11 +206,11 @@ void spmat_axpy_gpu(double a, View<const Tx,1> x, View<Ty,1> y) {
 void spmat_hadamard_gpu(View<const Real,1> x, View<const Real,1> w, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
-    cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
     int blocks, threads; launch_config(n, blocks, threads);
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (blocks <= 0) return;
 
     hadamard_kernel<<<blocks, threads, 0, stream>>>(x.data_handle(), w.data_handle(),
@@ -203,11 +221,11 @@ void spmat_hadamard_gpu(View<const Real,1> x, View<const Real,1> w, View<Real,1>
 void spmat_scal_gpu(Real a, View<Real,1> x) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
-    cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
     int blocks, threads; launch_config(n, blocks, threads);
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (blocks <= 0) return;
 
     scal_kernel<<<blocks, threads, 0, stream>>>(a, x.data_handle(), n);
@@ -218,11 +236,11 @@ template<typename Tx, typename Ty>
 void spmat_copy_scaled_gpu(double a, View<const Tx,1> x, View<Ty,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
-    cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
     int blocks, threads; launch_config(n, blocks, threads);
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (blocks <= 0) return;
 
     copy_scaled_kernel<Tx,Ty><<<blocks, threads, 0, stream>>>(a, x.data_handle(),
@@ -233,11 +251,11 @@ void spmat_copy_scaled_gpu(double a, View<const Tx,1> x, View<Ty,1> y) {
 void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y) {
     const int64_t n = x.extent(0);
     if(n == 0) return;
-    cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
     int blocks, threads; launch_config(n, blocks, threads);
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (blocks <= 0) return;
 
     xpby_kernel<<<blocks, threads, 0, stream>>>(x.data_handle(), b, y.data_handle(), n);
@@ -248,13 +266,14 @@ template<typename Tx, typename Ty>
 double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1> w) {
     const int64_t n = x.extent(0);
     if(n == 0) return 0.0;
-    cudaStream_t stream = (cudaStream_t)gpu::stream_compute;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     double* d_partial = wdot_scratch();
     double* d_result = d_partial + WDOT_MAX_BLOCKS;
 
     // n > 0 here, so blocks >= 1 and neither launch has an empty grid
-    const int threads = 256;
+    constexpr int threads = 256;
+    static_assert(threads <= gpu::max_block_threads, "the dot kernels keep one slot per warp, max_block_warps slots");
     const int blocks = wdot_blocks(n, threads);
     const Real* wp = (w.extent(0) == (size_t)n) ? w.data_handle() : nullptr;
     wdot_kernel<Tx,Ty><<<blocks, threads, 0, stream>>>(x.data_handle(), y.data_handle(),
@@ -264,9 +283,9 @@ double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1>
     wdot_sum_kernel<<<1, threads, 0, stream>>>(d_partial, blocks, d_result);
 
     double result = 0.0;
-    gpuErrchk(cudaMemcpyAsync(&result, d_result, sizeof(double),
-                              cudaMemcpyDeviceToHost, stream));
-    gpuErrchk(cudaStreamSynchronize(stream));
+    gpuErrchk(gpu::memcpy_async(&result, d_result, sizeof(double),
+                                gpu::MemcpyKind::DeviceToHost, gpu::stream_compute));
+    gpuErrchk(gpu::stream_synchronize(gpu::stream_compute));
     return result;
 }
 

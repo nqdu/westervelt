@@ -12,7 +12,7 @@ using gpu::NGLL3PAD;
 
 namespace {
 
-// One CUDA block handles one element; blockDim.x == gpu::NGLL3PAD threads, of
+// One GPU block handles one element; blockDim.x == gpu::NGLL3PAD threads, of
 // which only the first NGLLEM participate. See frechet_ac.cpp for the parameters.
 
 /** @brief density kernel, one block per element and one thread per GLL point */
@@ -112,7 +112,7 @@ void compute_rho_kl_ac_gpu(
     const int nspec = static_cast<int>(rho_kl.extent(0));
     if (nspec <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_rho_kl_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(dt, b_displ, a_accel, xrho, rho_kl);
 }
 
@@ -125,7 +125,7 @@ void compute_hess_kl_ac_gpu(
     const int nspec = static_cast<int>(hess_kl.extent(0));
     if (nspec <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_hess_kl_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(dt, b_accel, a_accel, hess_kl);
 }
 
@@ -140,7 +140,7 @@ void compute_noatt_kl_ac_gpu(
     const int nspec = static_cast<int>(kappa_kl.extent(0));
     if (nspec <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_noatt_kl_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(dt, b_chi, a_ddchi, conn, xkappa, kappa_kl);
 }
 
@@ -161,7 +161,7 @@ void compute_att_kl_ac_gpu(
     const int nspec = static_cast<int>(kappa_kl.extent(0));
     if (nspec <= 0) return;
 
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     compute_att_kl_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
         dt, NSLS, b_chi, a_ddchi, a_att_ddchi, conn, xkappa,
         scale_kappa, scale_kappa_dqi, Dfac_k, Dfac_k_dqi, kappa_kl, Qk_kl);

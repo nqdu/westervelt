@@ -255,7 +255,7 @@ static void update_M_rhs_and_force(
  * @param offset_pml  subtracted from ispec to reach the absorbing-only arrays
  * @param is_rk       false: advance M with the analytic recurrence and use the updated M
  *                    in the force. true: write dM/dt to pml_M_rhs and use the stage M
- * @param gpu_mode    dispatch to the CUDA kernel; every View must then be device memory
+ * @param gpu_mode    dispatch to the GPU kernel; every View must then be device memory
  *                    and the trailing extent must be NGLL3PAD
  */
 template<typename ConstitutiveModel>

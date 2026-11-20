@@ -24,10 +24,10 @@ namespace {
  * @brief 1 / (number of ranks sharing each dof), written into `dst`
  *
  * The exchange has to run on `dst`, i.e. on the DEVICE copy under gpu_mode:
- * PhysicsHalo::sync_data packs the field with a CUDA kernel, so handing it a
+ * PhysicsHalo::sync_data packs the field with a GPU kernel, so handing it a
  * host std::vector's pointer is an invalid device read. That fault does not
  * report here -- it is sticky, and surfaces as a std::bad_alloc out of the next
- * cudaMalloc, which is a long way from the cause.
+ * device allocation, which is a long way from the cause.
  *
  * The counting and the reciprocal stay on the host (there is no reciprocal
  * kernel, and this runs once at setup), so the price is three small copies.

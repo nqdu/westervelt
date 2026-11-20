@@ -76,7 +76,7 @@ update_M_rhs_and_force(
  * variable (Newmark or its RK right-hand side, depending on is_rk) at each
  * GLL point as a side effect.
  */
-__global__ void __launch_bounds__(gpu::NGLL3PAD,4)
+__global__ void WSEM_LAUNCH_BOUNDS(gpu::NGLL3PAD,4)
 compute_pml_force_ac_gpu_kernel(
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
@@ -302,7 +302,7 @@ void compute_pml_force_ac_gpu(
     if (nspec_used <= 0) return;
 
     // get current stream for kernel launch
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // get shared memory size
     size_t shmem_bytes = NDIM * NGLL3PAD * sizeof(Real);

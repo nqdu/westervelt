@@ -23,7 +23,7 @@ python3 tests/adjoint_fd/misfit.py --type cc --syn OUTPUT_FILES/seismograms_el.h
 
 # 3. adjoint run: the forward field is rebuilt backward in time next to the adjoint
 #    field, and the kernels go to OUTPUT_FILES/frechet.h5
-mpirun -np $NPROC ./bin/xfwd_el --adjoint          # add --gpu_mode for a CUDA build
+mpirun -np $NPROC ./bin/xfwd_el --adjoint          # add --gpu_mode for a GPU build (CUDA or HIP)
 ```
 
 For `xasi`, run `misfit.py` once per seismogram file (`seismograms_el.h5` with the
