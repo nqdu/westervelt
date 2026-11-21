@@ -143,6 +143,10 @@ if (WSEM_ENABLE_GPU)
     # objects inside the static libraries must not make amdclang (PIE by default)
     # the linker of objects the C++ compiler built without -fPIC
     set(CMAKE_HIP_LINKER_PREFERENCE_PROPAGATES OFF)
+    # ...and the HIP objects are position independent, whatever either compiler
+    # defaults to: Ubuntu's gcc links PIE by default, while ROCm's apt amdclang
+    # builds non-PIC objects (R_X86_64_32S relocations, CI 2026-11-21)
+    add_compile_options($<$<COMPILE_LANGUAGE:HIP>:-fPIC>)
     add_definitions(-DWSEM_USE_GPU -DWSEM_GPU_HIP -DWSEM_WARP_SIZE=${_hip_warp})
     # the built archs, features stripped, for the device check at start-up
     # (share/gpu/resource.cpp)
