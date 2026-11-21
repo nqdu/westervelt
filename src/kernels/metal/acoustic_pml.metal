@@ -13,9 +13,9 @@ using namespace wsem;
 static inline void update_pml_M_and_force(
     int ispec_abs, int q,
     thread const float *m_cur,
-    DView<device float,3> rhs,
-    DView<device float,3> Me,
-    DView<device const float,4> coef,
+    DView<device float*,3> rhs,
+    DView<device float*,3> Me,
+    DView<device const float*,4> coef,
     thread float &temp)
 {
     for(int i = 0; i < NDIM; i ++) {
@@ -33,9 +33,9 @@ static inline void update_pml_M_and_force(
 static inline void update_M_rhs_and_force(
     int ispec_abs, int q,
     thread const float *m_cur,
-    DView<device float,3> rhs,
-    DView<device float,3> Me,
-    DView<device const float,4> coef,
+    DView<device float*,3> rhs,
+    DView<device float*,3> Me,
+    DView<device const float*,4> coef,
     thread float &temp)
 {
     for(int i = 0; i < NDIM; i ++) {
@@ -88,17 +88,17 @@ void compute_pml_force_ac_gpu_kernel(
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
     static_assert(NGLL3PAD == 128, "max_total_threads_per_threadgroup above");
-    const DView<device const float,4> pml_time_coef{pml_time_coef_p,
+    const DView<device const float*,4> pml_time_coef{pml_time_coef_p,
         {p.pml_time_coef_e0, p.pml_time_coef_e1, p.pml_time_coef_e2, p.pml_time_coef_e3}};
-    const DView<device const float,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device const float,2> jacodet{jacodet_p, {p.jacodet_e0, p.jacodet_e1}};
-    const DView<device const float,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const float,3> displ{displ_p, {p.displ_e0, p.displ_e1, p.displ_e2}};
-    const DView<device float,3>       pml_M{pml_M_p, {p.pml_M_e0, p.pml_M_e1, p.pml_M_e2}};
-    const DView<device float,3>       pml_M_rhs{pml_M_rhs_p, {p.pml_M_rhs_e0, p.pml_M_rhs_e1, p.pml_M_rhs_e2}};
-    const DView<device float,1>       force{force_p, {p.force_e0}};
+    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
+    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
+    const DView<device const float*,2> jacodet{jacodet_p, {p.jacodet_e0, p.jacodet_e1}};
+    const DView<device const float*,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const float*,3> displ{displ_p, {p.displ_e0, p.displ_e1, p.displ_e2}};
+    const DView<device float*,3>       pml_M{pml_M_p, {p.pml_M_e0, p.pml_M_e1, p.pml_M_e2}};
+    const DView<device float*,3>       pml_M_rhs{pml_M_rhs_p, {p.pml_M_rhs_e0, p.pml_M_rhs_e1, p.pml_M_rhs_e2}};
+    const DView<device float*,1>       force{force_p, {p.force_e0}};
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ielem = ispec + p.offset;
@@ -110,8 +110,8 @@ void compute_pml_force_ac_gpu_kernel(
     int j = ij / NGLL;
     int i = ij - j * NGLL;
 
-    const Fixed2<threadgroup float,NGLL3PAD> sh_force{shmem};
-    const Fixed2<threadgroup float,NGLL> sh_hpT{shmem + NDIM * NGLL3PAD};
+    const Fixed2<threadgroup float*,NGLL3PAD> sh_force{shmem};
+    const Fixed2<threadgroup float*,NGLL> sh_hpT{shmem + NDIM * NGLL3PAD};
     float u[NDIM], grad[NDIM], temp[NDIM];
     float m_cur[NDIM];   // current-step RHS; pml_M_rhs holds the previous
     float temp_f;

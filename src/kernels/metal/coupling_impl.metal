@@ -72,28 +72,28 @@ struct coupling_el2ac_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const float,3> norm{norm_p, {p.norm_e0, p.norm_e1, p.norm_e2}};
-    const DView<device const float,2> jacoSFw{jacoSFw_p, {p.jacoSFw_e0, p.jacoSFw_e1}};
-    const DView<device const int,2>   ibool{ibool_p, {p.ibool_e0, p.ibool_e1}};
-    const DView<device const int,1>   ig2local_el{ig2local_el_p, {p.ig2local_el_e0}};
-    const DView<device const int,1>   ig2local_ac{ig2local_ac_p, {p.ig2local_ac_e0}};
-    const DView<device const int,1>   elem_lookup_wd{elem_lookup_wd_p, {p.elem_lookup_wd_e0}};
-    const DView<device const int,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float,3> jump_wd{jump_wd_p, {p.jump_wd_e0, p.jump_wd_e1, p.jump_wd_e2}};
-    const DView<device const int,1>   g2abs_map{g2abs_map_p, {p.g2abs_map_e0}};
-    const DView<device const float,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device const float,2> displ{displ_p, {p.displ_e0, p.displ_e1}};
-    const DView<device const int,1>   face2pml{face2pml_p, {p.face2pml_e0}};
-    const DView<device const float,4> coefs{coefs_p, {p.coefs_e0, p.coefs_e1, p.coefs_e2, p.coefs_e3}};
-    const DView<device float,4>       pml_coupl_xi{pml_coupl_xi_p,
+    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
+    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
+    const DView<device const float*,3> norm{norm_p, {p.norm_e0, p.norm_e1, p.norm_e2}};
+    const DView<device const float*,2> jacoSFw{jacoSFw_p, {p.jacoSFw_e0, p.jacoSFw_e1}};
+    const DView<device const int*,2>   ibool{ibool_p, {p.ibool_e0, p.ibool_e1}};
+    const DView<device const int*,1>   ig2local_el{ig2local_el_p, {p.ig2local_el_e0}};
+    const DView<device const int*,1>   ig2local_ac{ig2local_ac_p, {p.ig2local_ac_e0}};
+    const DView<device const int*,1>   elem_lookup_wd{elem_lookup_wd_p, {p.elem_lookup_wd_e0}};
+    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
+    const DView<device const float*,3> jump_wd{jump_wd_p, {p.jump_wd_e0, p.jump_wd_e1, p.jump_wd_e2}};
+    const DView<device const int*,1>   g2abs_map{g2abs_map_p, {p.g2abs_map_e0}};
+    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
+    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
+    const DView<device const float*,2> displ{displ_p, {p.displ_e0, p.displ_e1}};
+    const DView<device const int*,1>   face2pml{face2pml_p, {p.face2pml_e0}};
+    const DView<device const float*,4> coefs{coefs_p, {p.coefs_e0, p.coefs_e1, p.coefs_e2, p.coefs_e3}};
+    const DView<device float*,4>       pml_coupl_xi{pml_coupl_xi_p,
         {p.pml_coupl_xi_e0, p.pml_coupl_xi_e1, p.pml_coupl_xi_e2, p.pml_coupl_xi_e3}};
-    const DView<device float,4>       pml_coupl_xi_rhs{pml_coupl_xi_rhs_p,
+    const DView<device float*,4>       pml_coupl_xi_rhs{pml_coupl_xi_rhs_p,
         {p.pml_coupl_xi_rhs_e0, p.pml_coupl_xi_rhs_e1, p.pml_coupl_xi_rhs_e2, p.pml_coupl_xi_rhs_e3}};
-    const DView<device float,3>       pml_prev_el{pml_prev_el_p, {p.pml_prev_el_e0, p.pml_prev_el_e1, p.pml_prev_el_e2}};
-    const DView<device float,1>       force_ac{force_ac_p, {p.force_ac_e0}};
+    const DView<device float*,3>       pml_prev_el{pml_prev_el_p, {p.pml_prev_el_e0, p.pml_prev_el_e1, p.pml_prev_el_e2}};
+    const DView<device float*,1>       force_ac{force_ac_p, {p.force_ac_e0}};
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.nfaces * NGLLSF) return;
@@ -132,7 +132,7 @@ struct coupling_el2ac_params {
     int iface1 = p.ENABLE_PML ? face2pml(iface) : -1;
     const int iel_abs = (iface1 >= 0) ? g2abs_map(ielem) : -1;
     if(iface1 >= 0) {
-        const Fixed3<device float,NDIM,NGLLSF> xi_view{&pml_coupl_xi(iface1, 0, 0, 0)};
+        const Fixed3<device float*,NDIM,NGLLSF> xi_view{&pml_coupl_xi(iface1, 0, 0, 0)};
         if(!p.is_rk) {
             // update pml_coupl_xi and pml_prev_el
             for(int l = 0; l < NDIM; l++) {
@@ -154,7 +154,7 @@ struct coupling_el2ac_params {
         }
         else {
             // d(xi_{li})/dt = -beta_l xi_{li} + u_i
-            const Fixed3<device float,NDIM,NGLLSF> rhs_view{&pml_coupl_xi_rhs(iface1, 0, 0, 0)};
+            const Fixed3<device float*,NDIM,NGLLSF> rhs_view{&pml_coupl_xi_rhs(iface1, 0, 0, 0)};
             for(int l = 0; l < NDIM; l++) {
                 float b = coefs(iface1, 0, l, igll2);
                 for(int i = 0; i < NDIM; i++) {
@@ -169,8 +169,8 @@ struct coupling_el2ac_params {
             dotprod += n[i] * xi_view(i,i,igll2)* Rtrans(iel_abs,i,igll3);
         }
 #else
-        const Fixed3<device const float,NDIM,NGLL3PAD> Rs{&Rsum(iel_abs, 0, 0)};
-        const Fixed4<device const float,NDIM,NDIM,NGLL3PAD> Rt{&Rtrans(iel_abs, 0, 0)};
+        const Fixed3<device const float*,NDIM,NGLL3PAD> Rs{&Rsum(iel_abs, 0, 0)};
+        const Fixed4<device const float*,NDIM,NDIM,NGLL3PAD> Rt{&Rtrans(iel_abs, 0, 0)};
         for(int i= 0; i < NDIM; i++) {
             for(int j = 0; j < NDIM; j++) {
                 dotprod += n[j] * u[i] * Rs(i,j,igll3);
@@ -256,28 +256,28 @@ struct coupling_ac2el_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const float,3> norm{norm_p, {p.norm_e0, p.norm_e1, p.norm_e2}};
-    const DView<device const float,2> jacoSFw{jacoSFw_p, {p.jacoSFw_e0, p.jacoSFw_e1}};
-    const DView<device const int,2>   ibool{ibool_p, {p.ibool_e0, p.ibool_e1}};
-    const DView<device const int,1>   ig2local_el{ig2local_el_p, {p.ig2local_el_e0}};
-    const DView<device const int,1>   ig2local_ac{ig2local_ac_p, {p.ig2local_ac_e0}};
-    const DView<device const int,1>   elem_lookup_wd{elem_lookup_wd_p, {p.elem_lookup_wd_e0}};
-    const DView<device const int,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float,3> jump_wd{jump_wd_p, {p.jump_wd_e0, p.jump_wd_e1, p.jump_wd_e2}};
-    const DView<device const int,1>   g2abs_map{g2abs_map_p, {p.g2abs_map_e0}};
-    const DView<device const float,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device const float,1> ddchi{ddchi_p, {p.ddchi_e0}};
-    const DView<device const int,1>   face2pml{face2pml_p, {p.face2pml_e0}};
-    const DView<device const float,4> coefs{coefs_p, {p.coefs_e0, p.coefs_e1, p.coefs_e2, p.coefs_e3}};
-    const DView<device float,3>       pml_coupl_zeta{pml_coupl_zeta_p,
+    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
+    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
+    const DView<device const float*,3> norm{norm_p, {p.norm_e0, p.norm_e1, p.norm_e2}};
+    const DView<device const float*,2> jacoSFw{jacoSFw_p, {p.jacoSFw_e0, p.jacoSFw_e1}};
+    const DView<device const int*,2>   ibool{ibool_p, {p.ibool_e0, p.ibool_e1}};
+    const DView<device const int*,1>   ig2local_el{ig2local_el_p, {p.ig2local_el_e0}};
+    const DView<device const int*,1>   ig2local_ac{ig2local_ac_p, {p.ig2local_ac_e0}};
+    const DView<device const int*,1>   elem_lookup_wd{elem_lookup_wd_p, {p.elem_lookup_wd_e0}};
+    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
+    const DView<device const float*,3> jump_wd{jump_wd_p, {p.jump_wd_e0, p.jump_wd_e1, p.jump_wd_e2}};
+    const DView<device const int*,1>   g2abs_map{g2abs_map_p, {p.g2abs_map_e0}};
+    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
+    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
+    const DView<device const float*,1> ddchi{ddchi_p, {p.ddchi_e0}};
+    const DView<device const int*,1>   face2pml{face2pml_p, {p.face2pml_e0}};
+    const DView<device const float*,4> coefs{coefs_p, {p.coefs_e0, p.coefs_e1, p.coefs_e2, p.coefs_e3}};
+    const DView<device float*,3>       pml_coupl_zeta{pml_coupl_zeta_p,
         {p.pml_coupl_zeta_e0, p.pml_coupl_zeta_e1, p.pml_coupl_zeta_e2}};
-    const DView<device float,3>       pml_coupl_zeta_rhs{pml_coupl_zeta_rhs_p,
+    const DView<device float*,3>       pml_coupl_zeta_rhs{pml_coupl_zeta_rhs_p,
         {p.pml_coupl_zeta_rhs_e0, p.pml_coupl_zeta_rhs_e1, p.pml_coupl_zeta_rhs_e2}};
-    const DView<device float,2>       pml_prev_ac{pml_prev_ac_p, {p.pml_prev_ac_e0, p.pml_prev_ac_e1}};
-    const DView<device float,2>       force_el{force_el_p, {p.force_el_e0, p.force_el_e1}};
+    const DView<device float*,2>       pml_prev_ac{pml_prev_ac_p, {p.pml_prev_ac_e0, p.pml_prev_ac_e1}};
+    const DView<device float*,2>       force_el{force_el_p, {p.force_el_e0, p.force_el_e1}};
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.nfaces * NGLLSF) return;

@@ -25,9 +25,9 @@ struct halo_pack_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device int,1>         nbr_indices{nbr_indices_p, {p.nbr_indices_e0}};
-    const DView<device float,2>       buf_sd{buf_sd_p, {p.buf_sd_e0, p.buf_sd_e1}};
-    const DView<device const float,2> data{data_p, {p.data_e0, p.data_e1}};
+    const DView<device int*,1>         nbr_indices{nbr_indices_p, {p.nbr_indices_e0}};
+    const DView<device float*,2>       buf_sd{buf_sd_p, {p.buf_sd_e0, p.buf_sd_e1}};
+    const DView<device const float*,2> data{data_p, {p.data_e0, p.data_e1}};
 
     int idx = blockIdx_x * blockDim_x + threadIdx_x;
     int comm_size = nbr_indices.extent(0);
@@ -57,9 +57,9 @@ struct halo_unpack_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   nbr_indices{nbr_indices_p, {p.nbr_indices_e0}};
-    const DView<device const float,2> buf_rv{buf_rv_p, {p.buf_rv_e0, p.buf_rv_e1}};
-    const DView<device float,2>       data{data_p, {p.data_e0, p.data_e1}};
+    const DView<device const int*,1>   nbr_indices{nbr_indices_p, {p.nbr_indices_e0}};
+    const DView<device const float*,2> buf_rv{buf_rv_p, {p.buf_rv_e0, p.buf_rv_e1}};
+    const DView<device float*,2>       data{data_p, {p.data_e0, p.data_e1}};
 
     int idx = blockIdx_x * blockDim_x + threadIdx_x;
     int comm_size = nbr_indices.extent(0);

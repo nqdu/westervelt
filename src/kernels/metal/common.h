@@ -13,7 +13,7 @@
 // - then `constant P& p [[buffer(n)]]`, n = number of buffers: one 4-byte field
 //   per param in the same order -- the R extents of each View where the View
 //   appears, each scalar (bool/char as int) where it appears;
-// - Views are rebuilt as DView<device const float,3> displ{displ_p, {p.displ_e0,
+// - Views are rebuilt as DView<device const float*,3> displ{displ_p, {p.displ_e0,
 //   p.displ_e1, p.displ_e2}}, so the body reads like the CUDA one;
 // - dynamic shared memory is `threadgroup float* shmem [[threadgroup(0)]]`,
 //   sized by the launcher's shmem (rounded up to 16 B by the backend); a static
@@ -56,22 +56,25 @@ constant constexpr int MAX_BLOCK_WARPS = 1024 / WARP_SIZE;   // gpu::max_block_w
 /**
  * @brief a View on the MSL side: pointer + extents, row-major (layout_right)
  *
- * T carries the address space, e.g. DView<device const float,3>. Aggregate, so
- * it is built as {ptr, e0, e1, ...}.
+ * P is the pointer type with its address space, e.g. DView<device const float*,3>:
+ * the Metal compiler rejects `T*` / `T&` of a template parameter T (no explicit
+ * address space in the template definition), so the struct holds a P and the
+ * accessors return decltype(auto), i.e. `device const float&`. Aggregate, so it
+ * is built as {ptr, e0, e1, ...}.
  */
-template <typename T, int R>
+template <typename P, int R>
 struct DView {
-    T *ptr;
+    P ptr;
     uint e[R];
 
     uint extent(int r) const { return e[r]; }
     uint size() const { uint n = 1; for(int r = 0; r < R; ++r) n *= e[r]; return n; }
 
-    T &operator()(uint i0) const { return ptr[i0]; }
-    T &operator[](uint i0) const { return ptr[i0]; }
-    T &operator()(uint i0, uint i1) const { return ptr[i0 * e[1] + i1]; }
-    T &operator()(uint i0, uint i1, uint i2) const { return ptr[(i0 * e[1] + i1) * e[2] + i2]; }
-    T &operator()(uint i0, uint i1, uint i2, uint i3) const
+    decltype(auto) operator()(uint i0) const { return ptr[i0]; }
+    decltype(auto) operator[](uint i0) const { return ptr[i0]; }
+    decltype(auto) operator()(uint i0, uint i1) const { return ptr[i0 * e[1] + i1]; }
+    decltype(auto) operator()(uint i0, uint i1, uint i2) const { return ptr[(i0 * e[1] + i1) * e[2] + i2]; }
+    decltype(auto) operator()(uint i0, uint i1, uint i2, uint i3) const
     {
         return ptr[((i0 * e[1] + i1) * e[2] + i2) * e[3] + i3];
     }
@@ -79,20 +82,21 @@ struct DView {
 
 // ViewFixed<T,E0,E1,...> of the CUDA kernels: a slab pointer with compile-time
 // row-major extents (E0 is not needed for indexing). Built as {&view(ie,0,0)}.
-template <typename T, int E1>
+// P is a pointer type with its address space, as for DView.
+template <typename P, int E1>
 struct Fixed2 {
-    T *p;
-    T &operator()(int a, int b) const { return p[a * E1 + b]; }
+    P p;
+    decltype(auto) operator()(int a, int b) const { return p[a * E1 + b]; }
 };
-template <typename T, int E1, int E2>
+template <typename P, int E1, int E2>
 struct Fixed3 {
-    T *p;
-    T &operator()(int a, int b, int c) const { return p[(a * E1 + b) * E2 + c]; }
+    P p;
+    decltype(auto) operator()(int a, int b, int c) const { return p[(a * E1 + b) * E2 + c]; }
 };
-template <typename T, int E1, int E2, int E3>
+template <typename P, int E1, int E2, int E3>
 struct Fixed4 {
-    T *p;
-    T &operator()(int a, int b, int c, int d) const { return p[((a * E1 + b) * E2 + c) * E3 + d]; }
+    P p;
+    decltype(auto) operator()(int a, int b, int c, int d) const { return p[((a * E1 + b) * E2 + c) * E3 + d]; }
 };
 
 // ---------------------------------------------------------------------------
@@ -274,9 +278,9 @@ inline void atomic_max_nonneg(device float *addr, float v)
 /// kernels::LinearElastic. args(): buffers mu, kappa, c21; params their
 /// extents (2, 2, 3 words), then anisotropy
 struct LinearElastic {
-    DView<device const float,2> mu;
-    DView<device const float,2> kappa;
-    DView<device const float,3> c21;
+    DView<device const float*,2> mu;
+    DView<device const float*,2> kappa;
+    DView<device const float*,3> c21;
     bool anisotropy;
 
     void compute_stress(int ispec, int q,
@@ -370,16 +374,16 @@ struct LinearElastic {
 /// nine (2,2,2,2,3,3,4,4,2 words), is_rk, the extents of c21 (3), anisotropy.
 /// compute_stress advances att_eps (Newmark): call once per point per step.
 struct ViscoElastic {
-    DView<device const float,2> scale_k, scale_m;
-    DView<device const float,2> xkappa;
-    DView<device const float,2> xmu;
-    DView<device const float,3> Dfac_k;
-    DView<device const float,3> Dfac_m;
-    DView<device float,4> att_eps;
-    DView<device float,4> att_eps_rhs;
-    DView<device const float,2> mem_coef;
+    DView<device const float*,2> scale_k, scale_m;
+    DView<device const float*,2> xkappa;
+    DView<device const float*,2> xmu;
+    DView<device const float*,3> Dfac_k;
+    DView<device const float*,3> Dfac_m;
+    DView<device float*,4> att_eps;
+    DView<device float*,4> att_eps_rhs;
+    DView<device const float*,2> mem_coef;
     bool is_rk;
-    DView<device const float,3> c21;
+    DView<device const float*,3> c21;
     bool anisotropy;
 
     void step_memory(int ispec, int p, int q,

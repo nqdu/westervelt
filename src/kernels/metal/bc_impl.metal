@@ -56,11 +56,11 @@ struct dirichlet_bc_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const float,3> bc_field{bc_field_p, {p.bc_field_e0, p.bc_field_e1, p.bc_field_e2}};
-    const DView<device float,2>       field{field_p, {p.field_e0, p.field_e1}};
+    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
+    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const float*,3> bc_field{bc_field_p, {p.bc_field_e0, p.bc_field_e1, p.bc_field_e2}};
+    const DView<device float*,2>       field{field_p, {p.field_e0, p.field_e1}};
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.ntotal) return;
@@ -101,11 +101,11 @@ struct roller_bc_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const float,3> normal_vec{normal_vec_p, {p.normal_vec_e0, p.normal_vec_e1, p.normal_vec_e2}};
-    const DView<device float,2>       field{field_p, {p.field_e0, p.field_e1}};
+    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
+    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const float*,3> normal_vec{normal_vec_p, {p.normal_vec_e0, p.normal_vec_e1, p.normal_vec_e2}};
+    const DView<device float*,2>       field{field_p, {p.field_e0, p.field_e1}};
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.ntotal) return;
@@ -154,13 +154,13 @@ struct traction_bc_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const float,2> jacoSF{jacoSF_p, {p.jacoSF_e0, p.jacoSF_e1}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const float,3> traction_vec{traction_vec_p,
+    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
+    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
+    const DView<device const float*,2> jacoSF{jacoSF_p, {p.jacoSF_e0, p.jacoSF_e1}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const float*,3> traction_vec{traction_vec_p,
         {p.traction_vec_e0, p.traction_vec_e1, p.traction_vec_e2}};
-    const DView<device float,2>       field{field_p, {p.field_e0, p.field_e1}};
+    const DView<device float*,2>       field{field_p, {p.field_e0, p.field_e1}};
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.ntotal) return;
@@ -206,14 +206,14 @@ struct discontinuity_bc_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const float,2> jacoSF{jacoSF_p, {p.jacoSF_e0, p.jacoSF_e1}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const float,2> mass_wd{mass_wd_p, {p.mass_wd_e0, p.mass_wd_e1}};
-    const DView<device const float,3> accel_bc{accel_bc_p, {p.accel_bc_e0, p.accel_bc_e1, p.accel_bc_e2}};
-    const DView<device const float,3> trac_bc{trac_bc_p, {p.trac_bc_e0, p.trac_bc_e1, p.trac_bc_e2}};
-    const DView<device float,2>       field{field_p, {p.field_e0, p.field_e1}};
+    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
+    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
+    const DView<device const float*,2> jacoSF{jacoSF_p, {p.jacoSF_e0, p.jacoSF_e1}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const float*,2> mass_wd{mass_wd_p, {p.mass_wd_e0, p.mass_wd_e1}};
+    const DView<device const float*,3> accel_bc{accel_bc_p, {p.accel_bc_e0, p.accel_bc_e1, p.accel_bc_e2}};
+    const DView<device const float*,3> trac_bc{trac_bc_p, {p.trac_bc_e0, p.trac_bc_e1, p.trac_bc_e2}};
+    const DView<device float*,2>       field{field_p, {p.field_e0, p.field_e1}};
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.ntotal) return;

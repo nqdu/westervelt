@@ -111,13 +111,13 @@ struct fill_abs_buffer_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device float,2> f0{f0_p, {p.f0_e0, p.f0_e1}};
-    const DView<device float,2> f1{f1_p, {p.f1_e0, p.f1_e1}};
-    const DView<device float,2> f2{f2_p, {p.f2_e0, p.f2_e1}};
-    const DView<device float,3> field_abs_inner{field_abs_inner_p,
+    const DView<device float*,2> f0{f0_p, {p.f0_e0, p.f0_e1}};
+    const DView<device float*,2> f1{f1_p, {p.f1_e0, p.f1_e1}};
+    const DView<device float*,2> f2{f2_p, {p.f2_e0, p.f2_e1}};
+    const DView<device float*,3> field_abs_inner{field_abs_inner_p,
         {p.field_abs_inner_e0, p.field_abs_inner_e1, p.field_abs_inner_e2}};
-    const DView<device const int,2> node_ids{node_ids_p, {p.node_ids_e0, p.node_ids_e1}};
-    const DView<device const int,2> conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const int*,2> node_ids{node_ids_p, {p.node_ids_e0, p.node_ids_e1}};
+    const DView<device const int*,2> conn{conn_p, {p.conn_e0, p.conn_e1}};
 
     int idx = blockIdx_x * blockDim_x + threadIdx_x;
     int ncomp = f0.extent(1);

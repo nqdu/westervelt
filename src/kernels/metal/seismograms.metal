@@ -37,11 +37,11 @@ struct seismogram_dof_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device float,2> field{field_p, {p.field_e0, p.field_e1}};
-    const DView<device int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device int,1>   recv_elemnts{recv_elemnts_p, {p.recv_elemnts_e0}};
-    const DView<device float,2> recv_terms{recv_terms_p, {p.recv_terms_e0, p.recv_terms_e1}};
-    const DView<device float,3> seismo{seismo_p, {p.seismo_e0, p.seismo_e1, p.seismo_e2}};
+    const DView<device float*,2> field{field_p, {p.field_e0, p.field_e1}};
+    const DView<device int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device int*,1>   recv_elemnts{recv_elemnts_p, {p.recv_elemnts_e0}};
+    const DView<device float*,2> recv_terms{recv_terms_p, {p.recv_terms_e0, p.recv_terms_e1}};
+    const DView<device float*,3> seismo{seismo_p, {p.seismo_e0, p.seismo_e1, p.seismo_e2}};
 
     const int ib = blockIdx_x;
     const int irloc = ib / p.ncomp;
@@ -92,10 +92,10 @@ struct seismogram_elemwise_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device float,3> field{field_p, {p.field_e0, p.field_e1, p.field_e2}};
-    const DView<device int,1>   recv_elemnts{recv_elemnts_p, {p.recv_elemnts_e0}};
-    const DView<device float,2> recv_terms{recv_terms_p, {p.recv_terms_e0, p.recv_terms_e1}};
-    const DView<device float,3> seismo{seismo_p, {p.seismo_e0, p.seismo_e1, p.seismo_e2}};
+    const DView<device float*,3> field{field_p, {p.field_e0, p.field_e1, p.field_e2}};
+    const DView<device int*,1>   recv_elemnts{recv_elemnts_p, {p.recv_elemnts_e0}};
+    const DView<device float*,2> recv_terms{recv_terms_p, {p.recv_terms_e0, p.recv_terms_e1}};
+    const DView<device float*,3> seismo{seismo_p, {p.seismo_e0, p.seismo_e1, p.seismo_e2}};
 
     const int ib = blockIdx_x;
     const int irloc = ib / p.ncomp;

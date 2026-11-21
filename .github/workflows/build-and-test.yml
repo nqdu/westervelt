@@ -194,9 +194,11 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DEXECUTABLE_OUTPUT_PATH=${{ github.workspace }}/build/bin
 
+      # -k 0: keep going after a failed file, so one run reports the errors of
+      # every .metal file (the MSL kernels are only compiled here)
       - name: Build project
         run: |
-          cmake --build build -j$(sysctl -n hw.ncpu)
+          cmake --build build -j$(sysctl -n hw.ncpu) -- -k 0
           ls -l build/bin/wsem.metallib
 
       - name: Run tests

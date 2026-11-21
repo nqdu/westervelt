@@ -33,7 +33,7 @@ static inline int stf_index(float t, float t0, float dt, int nt)
 /// linearly interpolate stf at time t on the global grid of nt samples, stf
 /// holding the window from sample it_offset; 0 outside the grid or the window
 static inline float interpolate_stf(float t, float t0, float dt, int nt, int it_offset,
-                                    DView<device const float,3> stf, int isrc, int idim)
+                                    DView<device const float*,3> stf, int isrc, int idim)
 {
     const int it = stf_index(t, t0, dt, nt);
     if(it < 0) {
@@ -74,11 +74,11 @@ struct add_forward_source_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device float,2>       field{field_p, {p.field_e0, p.field_e1}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int,1>   evts_elemnts{evts_elemnts_p, {p.evts_elemnts_e0}};
-    const DView<device const float,3> evts_terms{evts_terms_p, {p.evts_terms_e0, p.evts_terms_e1, p.evts_terms_e2}};
-    const DView<device const float,3> stf_func{stf_func_p, {p.stf_func_e0, p.stf_func_e1, p.stf_func_e2}};
+    const DView<device float*,2>       field{field_p, {p.field_e0, p.field_e1}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const int*,1>   evts_elemnts{evts_elemnts_p, {p.evts_elemnts_e0}};
+    const DView<device const float*,3> evts_terms{evts_terms_p, {p.evts_terms_e0, p.evts_terms_e1, p.evts_terms_e2}};
+    const DView<device const float*,3> stf_func{stf_func_p, {p.stf_func_e0, p.stf_func_e1, p.stf_func_e2}};
 
     const int tid = blockIdx_x * blockDim_x + threadIdx_x;
     if (tid >= p.nevts * p.ncomp * NGLLEM) return;
@@ -130,14 +130,14 @@ struct add_forward_source_visco_ac_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device float,1>       field{field_p, {p.field_e0}};
-    const DView<device const int,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int,1>   evts_elemnts{evts_elemnts_p, {p.evts_elemnts_e0}};
-    const DView<device const uchar,1> evts_is_force{evts_is_force_p, {p.evts_is_force_e0}};
-    const DView<device const float,2> evts_terms{evts_terms_p, {p.evts_terms_e0, p.evts_terms_e1}};
-    const DView<device const float,3> stf_func{stf_func_p, {p.stf_func_e0, p.stf_func_e1, p.stf_func_e2}};
-    const DView<device const float,2> scale_kappa{scale_kappa_p, {p.scale_kappa_e0, p.scale_kappa_e1}};
-    const DView<device const float,3> Dfactor_k{Dfactor_k_p, {p.Dfactor_k_e0, p.Dfactor_k_e1, p.Dfactor_k_e2}};
+    const DView<device float*,1>       field{field_p, {p.field_e0}};
+    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
+    const DView<device const int*,1>   evts_elemnts{evts_elemnts_p, {p.evts_elemnts_e0}};
+    const DView<device const uchar*,1> evts_is_force{evts_is_force_p, {p.evts_is_force_e0}};
+    const DView<device const float*,2> evts_terms{evts_terms_p, {p.evts_terms_e0, p.evts_terms_e1}};
+    const DView<device const float*,3> stf_func{stf_func_p, {p.stf_func_e0, p.stf_func_e1, p.stf_func_e2}};
+    const DView<device const float*,2> scale_kappa{scale_kappa_p, {p.scale_kappa_e0, p.scale_kappa_e1}};
+    const DView<device const float*,3> Dfactor_k{Dfactor_k_p, {p.Dfactor_k_e0, p.Dfactor_k_e1, p.Dfactor_k_e2}};
 
     const int tid = blockIdx_x * blockDim_x + threadIdx_x;
     if (tid >= p.nevts * NGLLEM) return;
