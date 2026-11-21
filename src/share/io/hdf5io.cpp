@@ -614,9 +614,11 @@ get_slab_loc(
         offset += shape_all[i*ndims];
     }
 
-    for (int i = 0; i < ndims; ++i) { 
+    // count[0] from shape_all, i.e. 0 on the ranks out_rank excludes (their
+    // local_shape[0] would select past the dataset extent)
+    for (int i = 0; i < ndims; ++i) {
         start[i] = (i == 0 ? offset : 0);
-        count[i] = (i == 0 ? local_shape[0] : dim_all[i]);
+        count[i] = (i == 0 ? shape_all[myrank*ndims] : dim_all[i]);
     }
 
     return dim_all;
