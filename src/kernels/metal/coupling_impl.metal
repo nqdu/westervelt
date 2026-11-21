@@ -72,28 +72,40 @@ struct coupling_el2ac_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const float*,3> norm{norm_p, {p.norm_e0, p.norm_e1, p.norm_e2}};
-    const DView<device const float*,2> jacoSFw{jacoSFw_p, {p.jacoSFw_e0, p.jacoSFw_e1}};
-    const DView<device const int*,2>   ibool{ibool_p, {p.ibool_e0, p.ibool_e1}};
-    const DView<device const int*,1>   ig2local_el{ig2local_el_p, {p.ig2local_el_e0}};
-    const DView<device const int*,1>   ig2local_ac{ig2local_ac_p, {p.ig2local_ac_e0}};
-    const DView<device const int*,1>   elem_lookup_wd{elem_lookup_wd_p, {p.elem_lookup_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,3> jump_wd{jump_wd_p, {p.jump_wd_e0, p.jump_wd_e1, p.jump_wd_e2}};
-    const DView<device const int*,1>   g2abs_map{g2abs_map_p, {p.g2abs_map_e0}};
-    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device const float*,2> displ{displ_p, {p.displ_e0, p.displ_e1}};
-    const DView<device const int*,1>   face2pml{face2pml_p, {p.face2pml_e0}};
-    const DView<device const float*,4> coefs{coefs_p, {p.coefs_e0, p.coefs_e1, p.coefs_e2, p.coefs_e3}};
-    const DView<device float*,4>       pml_coupl_xi{pml_coupl_xi_p,
-        {p.pml_coupl_xi_e0, p.pml_coupl_xi_e1, p.pml_coupl_xi_e2, p.pml_coupl_xi_e3}};
-    const DView<device float*,4>       pml_coupl_xi_rhs{pml_coupl_xi_rhs_p,
-        {p.pml_coupl_xi_rhs_e0, p.pml_coupl_xi_rhs_e1, p.pml_coupl_xi_rhs_e2, p.pml_coupl_xi_rhs_e3}};
-    const DView<device float*,3>       pml_prev_el{pml_prev_el_p, {p.pml_prev_el_e0, p.pml_prev_el_e1, p.pml_prev_el_e2}};
-    const DView<device float*,1>       force_ac{force_ac_p, {p.force_ac_e0}};
+    device const int *faces = faces_p;
+    device const int *gll_nodes = gll_nodes_p;
+    const uint gll_nodes_e1 = p.gll_nodes_e1;
+    device const float *norm = norm_p;
+    const uint norm_e1 = p.norm_e1, norm_e2 = p.norm_e2;
+    device const float *jacoSFw = jacoSFw_p;
+    const uint jacoSFw_e1 = p.jacoSFw_e1;
+    device const int *ibool = ibool_p;
+    const uint ibool_e1 = p.ibool_e1;
+    device const int *ig2local_el = ig2local_el_p;
+    device const int *ig2local_ac = ig2local_ac_p;
+    device const int *elem_lookup_wd = elem_lookup_wd_p;
+    const uint elem_lookup_wd_e0 = p.elem_lookup_wd_e0;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *jump_wd = jump_wd_p;
+    const uint jump_wd_e1 = p.jump_wd_e1, jump_wd_e2 = p.jump_wd_e2;
+    device const int *g2abs_map = g2abs_map_p;
+    device const float *Rsum = Rsum_p;
+    const uint Rsum_e1 = p.Rsum_e1, Rsum_e2 = p.Rsum_e2;
+    device const float *Rtrans = Rtrans_p;
+    const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
+    device const float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1;
+    device const int *face2pml = face2pml_p;
+    device const float *coefs = coefs_p;
+    const uint coefs_e1 = p.coefs_e1, coefs_e2 = p.coefs_e2, coefs_e3 = p.coefs_e3;
+    device float *pml_coupl_xi = pml_coupl_xi_p;
+    const uint pml_coupl_xi_e1 = p.pml_coupl_xi_e1, pml_coupl_xi_e2 = p.pml_coupl_xi_e2, pml_coupl_xi_e3 = p.pml_coupl_xi_e3;
+    device float *pml_coupl_xi_rhs = pml_coupl_xi_rhs_p;
+    const uint pml_coupl_xi_rhs_e1 = p.pml_coupl_xi_rhs_e1, pml_coupl_xi_rhs_e2 = p.pml_coupl_xi_rhs_e2, pml_coupl_xi_rhs_e3 = p.pml_coupl_xi_rhs_e3;
+    device float *pml_prev_el = pml_prev_el_p;
+    const uint pml_prev_el_e1 = p.pml_prev_el_e1, pml_prev_el_e2 = p.pml_prev_el_e2;
+    device float *force_ac = force_ac_p;
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.nfaces * NGLLSF) return;
@@ -101,25 +113,25 @@ struct coupling_el2ac_params {
     const int iface = idx / NGLLSF;
     const int igll2 = idx - iface * NGLLSF;
 
-    const int ielem = faces(iface);
-    const int igll3 = gll_nodes(iface, igll2);
+    const int ielem = faces[iface];
+    const int igll3 = gll_nodes[iface * gll_nodes_e1 + igll2];
 
-    const int ig = ibool(ielem, igll3);
-    int inode = ig2local_el(ig);
+    const int ig = ibool[ielem * ibool_e1 + igll3];
+    int inode = ig2local_el[ig];
 
     const int ispec = ielem - p.offset_el;
     int jump_node = -1;
-    if(ispec >= 0 && ispec < static_cast<int>(elem_lookup_wd.extent(0))) {
-        const int side = elem_lookup_wd(ispec);
-        if(side >= 0) jump_node = conn_wd(side, igll3);
+    if(ispec >= 0 && ispec < static_cast<int>(elem_lookup_wd_e0)) {
+        const int side = elem_lookup_wd[ispec];
+        if(side >= 0) jump_node = conn_wd[side * conn_wd_e1 + igll3];
     }
-    const float jacow = jacoSFw(iface, igll2);
+    const float jacow = jacoSFw[iface * jacoSFw_e1 + igll2];
     float n[NDIM], u[NDIM];
     for(int idim = 0; idim < NDIM; idim++) {
-        n[idim] = norm(iface, igll2, idim);
-        u[idim] = displ(inode, idim);
+        n[idim] = norm[(iface * norm_e1 + igll2) * norm_e2 + idim];
+        u[idim] = displ[inode * displ_e1 + idim];
         if(jump_node >= 0)
-            u[idim] += jump_wd(jump_node/NGLLSF, jump_node%NGLLSF, idim);
+            u[idim] += jump_wd[((jump_node/NGLLSF) * jump_wd_e1 + (jump_node%NGLLSF)) * jump_wd_e2 + idim];
 
         if(p.SIMU_TYPE == 'A') {
             u[idim] = -u[idim];
@@ -129,57 +141,57 @@ struct coupling_el2ac_params {
     float dotprod = 0.0f;
     // PML memory-variable coupling applies only to faces inside the absorbing
     // layer (iface1 >= 0)
-    int iface1 = p.ENABLE_PML ? face2pml(iface) : -1;
-    const int iel_abs = (iface1 >= 0) ? g2abs_map(ielem) : -1;
+    int iface1 = p.ENABLE_PML ? face2pml[iface] : -1;
+    const int iel_abs = (iface1 >= 0) ? g2abs_map[ielem] : -1;
     if(iface1 >= 0) {
-        const Fixed3<device float*,NDIM,NGLLSF> xi_view{&pml_coupl_xi(iface1, 0, 0, 0)};
+        device float *xi_view = &pml_coupl_xi[((iface1 * pml_coupl_xi_e1) * pml_coupl_xi_e2) * pml_coupl_xi_e3];
         if(!p.is_rk) {
             // update pml_coupl_xi and pml_prev_el
             for(int l = 0; l < NDIM; l++) {
-                float c0 = coefs(iface1, 0, l, igll2);
-                float c1 = coefs(iface1, 1, l, igll2);
-                float c2 = coefs(iface1, 2, l, igll2);
+                float c0 = coefs[((iface1 * coefs_e1) * coefs_e2 + l) * coefs_e3 + igll2];
+                float c1 = coefs[((iface1 * coefs_e1 + 1) * coefs_e2 + l) * coefs_e3 + igll2];
+                float c2 = coefs[((iface1 * coefs_e1 + 2) * coefs_e2 + l) * coefs_e3 + igll2];
                 for(int i = 0; i < NDIM; i++) {
-                    float xi = xi_view(l, i, igll2);
+                    float xi = xi_view[(l * NDIM + i) * NGLLSF + igll2];
                     float u_curr = u[i];
-                    float u_prev = pml_prev_el(iface1, i, igll2);
-                    xi_view(l, i, igll2) = c0 * xi +
+                    float u_prev = pml_prev_el[(iface1 * pml_prev_el_e1 + i) * pml_prev_el_e2 + igll2];
+                    xi_view[(l * NDIM + i) * NGLLSF + igll2] = c0 * xi +
                                             c1 * u_prev +
                                             c2 * u_curr;
                 }
             }
             for(int i = 0; i < NDIM; i++) {
-                pml_prev_el(iface1, i, igll2) = u[i];
+                pml_prev_el[(iface1 * pml_prev_el_e1 + i) * pml_prev_el_e2 + igll2] = u[i];
             }
         }
         else {
             // d(xi_{li})/dt = -beta_l xi_{li} + u_i
-            const Fixed3<device float*,NDIM,NGLLSF> rhs_view{&pml_coupl_xi_rhs(iface1, 0, 0, 0)};
+            device float *rhs_view = &pml_coupl_xi_rhs[((iface1 * pml_coupl_xi_rhs_e1) * pml_coupl_xi_rhs_e2) * pml_coupl_xi_rhs_e3];
             for(int l = 0; l < NDIM; l++) {
-                float b = coefs(iface1, 0, l, igll2);
+                float b = coefs[((iface1 * coefs_e1) * coefs_e2 + l) * coefs_e3 + igll2];
                 for(int i = 0; i < NDIM; i++) {
-                    rhs_view(l, i, igll2) = -b * xi_view(l, i, igll2) + u[i];
+                    rhs_view[(l * NDIM + i) * NGLLSF + igll2] = -b * xi_view[(l * NDIM + i) * NGLLSF + igll2] + u[i];
                 }
             }
         }
 
 #ifndef WSEM_USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
-            dotprod += n[i] * u[i] * Rsum(iel_abs,i,igll3);
-            dotprod += n[i] * xi_view(i,i,igll2)* Rtrans(iel_abs,i,igll3);
+            dotprod += n[i] * u[i] * Rsum[(iel_abs * Rsum_e1 + i) * Rsum_e2 + igll3];
+            dotprod += n[i] * xi_view[(i * NDIM + i) * NGLLSF + igll2]* Rtrans[(iel_abs * Rtrans_e1 + i) * Rtrans_e2 + igll3];
         }
 #else
-        const Fixed3<device const float*,NDIM,NGLL3PAD> Rs{&Rsum(iel_abs, 0, 0)};
-        const Fixed4<device const float*,NDIM,NDIM,NGLL3PAD> Rt{&Rtrans(iel_abs, 0, 0)};
+        device const float *Rs = &Rsum[(iel_abs * Rsum_e1) * Rsum_e2];
+        device const float *Rt = &Rtrans[(iel_abs * Rtrans_e1) * Rtrans_e2];
         for(int i= 0; i < NDIM; i++) {
             for(int j = 0; j < NDIM; j++) {
-                dotprod += n[j] * u[i] * Rs(i,j,igll3);
+                dotprod += n[j] * u[i] * Rs[(i * NDIM + j) * NGLL3PAD + igll3];
             }
         }
         for(int l = 0; l < NDIM; l++) {
             for(int i= 0; i < NDIM; i++) {
                 for(int j = 0; j < NDIM; j++) {
-                    dotprod += n[j] * xi_view(l,i,igll2) * Rt(l,i,j,igll3);
+                    dotprod += n[j] * xi_view[(l * NDIM + i) * NGLLSF + igll2] * Rt[((l * NDIM + i) * NDIM + j) * NGLL3PAD + igll3];
                 }
             }
         }
@@ -191,8 +203,8 @@ struct coupling_el2ac_params {
         }
     }
 
-    int inode_ac = ig2local_ac(ig);
-    atomic_add(&force_ac(inode_ac), dotprod * jacow);
+    int inode_ac = ig2local_ac[ig];
+    atomic_add(&force_ac[inode_ac], dotprod * jacow);
 }
 
 /// params of add_coupling_forces_ac2el_kernel, in launcher order
@@ -256,28 +268,40 @@ struct coupling_ac2el_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device const int*,1>   faces{faces_p, {p.faces_e0}};
-    const DView<device const int*,2>   gll_nodes{gll_nodes_p, {p.gll_nodes_e0, p.gll_nodes_e1}};
-    const DView<device const float*,3> norm{norm_p, {p.norm_e0, p.norm_e1, p.norm_e2}};
-    const DView<device const float*,2> jacoSFw{jacoSFw_p, {p.jacoSFw_e0, p.jacoSFw_e1}};
-    const DView<device const int*,2>   ibool{ibool_p, {p.ibool_e0, p.ibool_e1}};
-    const DView<device const int*,1>   ig2local_el{ig2local_el_p, {p.ig2local_el_e0}};
-    const DView<device const int*,1>   ig2local_ac{ig2local_ac_p, {p.ig2local_ac_e0}};
-    const DView<device const int*,1>   elem_lookup_wd{elem_lookup_wd_p, {p.elem_lookup_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,3> jump_wd{jump_wd_p, {p.jump_wd_e0, p.jump_wd_e1, p.jump_wd_e2}};
-    const DView<device const int*,1>   g2abs_map{g2abs_map_p, {p.g2abs_map_e0}};
-    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device const float*,1> ddchi{ddchi_p, {p.ddchi_e0}};
-    const DView<device const int*,1>   face2pml{face2pml_p, {p.face2pml_e0}};
-    const DView<device const float*,4> coefs{coefs_p, {p.coefs_e0, p.coefs_e1, p.coefs_e2, p.coefs_e3}};
-    const DView<device float*,3>       pml_coupl_zeta{pml_coupl_zeta_p,
-        {p.pml_coupl_zeta_e0, p.pml_coupl_zeta_e1, p.pml_coupl_zeta_e2}};
-    const DView<device float*,3>       pml_coupl_zeta_rhs{pml_coupl_zeta_rhs_p,
-        {p.pml_coupl_zeta_rhs_e0, p.pml_coupl_zeta_rhs_e1, p.pml_coupl_zeta_rhs_e2}};
-    const DView<device float*,2>       pml_prev_ac{pml_prev_ac_p, {p.pml_prev_ac_e0, p.pml_prev_ac_e1}};
-    const DView<device float*,2>       force_el{force_el_p, {p.force_el_e0, p.force_el_e1}};
+    device const int *faces = faces_p;
+    device const int *gll_nodes = gll_nodes_p;
+    const uint gll_nodes_e1 = p.gll_nodes_e1;
+    device const float *norm = norm_p;
+    const uint norm_e1 = p.norm_e1, norm_e2 = p.norm_e2;
+    device const float *jacoSFw = jacoSFw_p;
+    const uint jacoSFw_e1 = p.jacoSFw_e1;
+    device const int *ibool = ibool_p;
+    const uint ibool_e1 = p.ibool_e1;
+    device const int *ig2local_el = ig2local_el_p;
+    device const int *ig2local_ac = ig2local_ac_p;
+    device const int *elem_lookup_wd = elem_lookup_wd_p;
+    const uint elem_lookup_wd_e0 = p.elem_lookup_wd_e0;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *jump_wd = jump_wd_p;
+    const uint jump_wd_e1 = p.jump_wd_e1, jump_wd_e2 = p.jump_wd_e2;
+    device const int *g2abs_map = g2abs_map_p;
+    device const float *Rsum = Rsum_p;
+    const uint Rsum_e1 = p.Rsum_e1, Rsum_e2 = p.Rsum_e2;
+    device const float *Rtrans = Rtrans_p;
+    const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
+    device const float *ddchi = ddchi_p;
+    device const int *face2pml = face2pml_p;
+    device const float *coefs = coefs_p;
+    const uint coefs_e1 = p.coefs_e1, coefs_e2 = p.coefs_e2, coefs_e3 = p.coefs_e3;
+    device float *pml_coupl_zeta = pml_coupl_zeta_p;
+    const uint pml_coupl_zeta_e1 = p.pml_coupl_zeta_e1, pml_coupl_zeta_e2 = p.pml_coupl_zeta_e2;
+    device float *pml_coupl_zeta_rhs = pml_coupl_zeta_rhs_p;
+    const uint pml_coupl_zeta_rhs_e1 = p.pml_coupl_zeta_rhs_e1, pml_coupl_zeta_rhs_e2 = p.pml_coupl_zeta_rhs_e2;
+    device float *pml_prev_ac = pml_prev_ac_p;
+    const uint pml_prev_ac_e1 = p.pml_prev_ac_e1;
+    device float *force_el = force_el_p;
+    const uint force_el_e1 = p.force_el_e1;
 
     const int idx = blockIdx_x * blockDim_x + threadIdx_x;
     if (idx >= p.nfaces * NGLLSF) return;
@@ -285,26 +309,26 @@ struct coupling_ac2el_params {
     const int iface = idx / NGLLSF;
     const int igll2 = idx - iface * NGLLSF;
 
-    const int ielem = faces(iface);
-    const int igll3 = gll_nodes(iface, igll2);
+    const int ielem = faces[iface];
+    const int igll3 = gll_nodes[iface * gll_nodes_e1 + igll2];
 
-    const float jacow = jacoSFw(iface, igll2);
+    const float jacow = jacoSFw[iface * jacoSFw_e1 + igll2];
     float n[NDIM], force[NDIM];
     for(int idim = 0; idim < NDIM; idim++) {
-        n[idim] = norm(iface, igll2, idim);
+        n[idim] = norm[(iface * norm_e1 + igll2) * norm_e2 + idim];
     }
 
-    const int ig = ibool(ielem, igll3);
-    const int inode_ac = ig2local_ac(ig);
+    const int ig = ibool[ielem * ibool_e1 + igll3];
+    const int inode_ac = ig2local_ac[ig];
 
-    float chi_dotdot = ddchi(inode_ac);
+    float chi_dotdot = ddchi[inode_ac];
     const int ispec = ielem - p.offset_ac;
-    if(ispec >= 0 && ispec < static_cast<int>(elem_lookup_wd.extent(0))) {
-        const int side = elem_lookup_wd(ispec);
+    if(ispec >= 0 && ispec < static_cast<int>(elem_lookup_wd_e0)) {
+        const int side = elem_lookup_wd[ispec];
         if(side >= 0) {
-            const int jump_node = conn_wd(side, igll3);
+            const int jump_node = conn_wd[side * conn_wd_e1 + igll3];
             if(jump_node >= 0)
-                chi_dotdot += jump_wd(jump_node/NGLLSF, jump_node%NGLLSF, 0);
+                chi_dotdot += jump_wd[((jump_node/NGLLSF) * jump_wd_e1 + (jump_node%NGLLSF)) * jump_wd_e2];
         }
     }
     if (p.SIMU_TYPE == 'A') {
@@ -313,50 +337,50 @@ struct coupling_ac2el_params {
 
     // PML memory-variable coupling applies only to faces inside the absorbing
     // layer (iface1 >= 0)
-    int iface1 = p.ENABLE_PML ? face2pml(iface) : -1;
-    const int iel_abs = (iface1 >= 0) ? g2abs_map(ielem) : -1;
+    int iface1 = p.ENABLE_PML ? face2pml[iface] : -1;
+    const int iel_abs = (iface1 >= 0) ? g2abs_map[ielem] : -1;
     if(iface1 >= 0) {
 
         if(!p.is_rk) {
             // update pml_coupl_zeta and pml_prev_ac
-            float ddchi_prev = pml_prev_ac(iface1,igll2);
+            float ddchi_prev = pml_prev_ac[iface1 * pml_prev_ac_e1 + igll2];
             for(int l = 0; l  < NDIM; l ++) {
-                float c0 = coefs(iface1,0,l,igll2);
-                float c1 = coefs(iface1,1,l,igll2);
-                float c2 = coefs(iface1,2,l,igll2);
-                float zeta = pml_coupl_zeta(iface1,l,igll2);
-                pml_coupl_zeta(iface1,l,igll2) = c0 * zeta +
+                float c0 = coefs[((iface1 * coefs_e1) * coefs_e2 + l) * coefs_e3 + igll2];
+                float c1 = coefs[((iface1 * coefs_e1 + 1) * coefs_e2 + l) * coefs_e3 + igll2];
+                float c2 = coefs[((iface1 * coefs_e1 + 2) * coefs_e2 + l) * coefs_e3 + igll2];
+                float zeta = pml_coupl_zeta[(iface1 * pml_coupl_zeta_e1 + l) * pml_coupl_zeta_e2 + igll2];
+                pml_coupl_zeta[(iface1 * pml_coupl_zeta_e1 + l) * pml_coupl_zeta_e2 + igll2] = c0 * zeta +
                                                     c1 * ddchi_prev +
                                                     c2 * chi_dotdot;
             }
-            pml_prev_ac(iface1,igll2) = chi_dotdot;
+            pml_prev_ac[iface1 * pml_prev_ac_e1 + igll2] = chi_dotdot;
         }
         else {
             // d(zeta_l)/dt = -beta_l zeta_l + chi_dotdot
             for(int l = 0; l  < NDIM; l ++) {
-                float b = coefs(iface1,0,l,igll2);
-                pml_coupl_zeta_rhs(iface1,l,igll2) =
-                    -b * pml_coupl_zeta(iface1,l,igll2) + chi_dotdot;
+                float b = coefs[((iface1 * coefs_e1) * coefs_e2 + l) * coefs_e3 + igll2];
+                pml_coupl_zeta_rhs[(iface1 * pml_coupl_zeta_rhs_e1 + l) * pml_coupl_zeta_rhs_e2 + igll2] =
+                    -b * pml_coupl_zeta[(iface1 * pml_coupl_zeta_e1 + l) * pml_coupl_zeta_e2 + igll2] + chi_dotdot;
             }
         }
 
 #ifndef WSEM_USE_CURVSYS
         for(int i= 0; i < NDIM; i++) {
-            force[i] = Rsum(iel_abs,i,igll3) * n[i] * chi_dotdot;
-            force[i] += pml_coupl_zeta(iface1,i,igll2) * Rtrans(iel_abs,i,igll3) * n[i];
+            force[i] = Rsum[(iel_abs * Rsum_e1 + i) * Rsum_e2 + igll3] * n[i] * chi_dotdot;
+            force[i] += pml_coupl_zeta[(iface1 * pml_coupl_zeta_e1 + i) * pml_coupl_zeta_e2 + igll2] * Rtrans[(iel_abs * Rtrans_e1 + i) * Rtrans_e2 + igll3] * n[i];
         }
 #else
         for(int i= 0; i < NDIM; i++) {
             force[i] = 0.0f;
             for(int k = 0; k < NDIM; k++) {
-                force[i] += Rsum(iel_abs,i*NDIM+k,igll3) * n[k] * chi_dotdot;
+                force[i] += Rsum[(iel_abs * Rsum_e1 + (i*NDIM+k)) * Rsum_e2 + igll3] * n[k] * chi_dotdot;
             }
 
             for(int l = 0; l < NDIM; l++) {
-                float temp = pml_coupl_zeta(iface1,l,igll2);
+                float temp = pml_coupl_zeta[(iface1 * pml_coupl_zeta_e1 + l) * pml_coupl_zeta_e2 + igll2];
                 for(int k = 0; k < NDIM; k++) {
                     int idx2 = l*NDIM*NDIM + i*NDIM + k;
-                    force[i] += temp * Rtrans(iel_abs,idx2,igll3) * n[k];
+                    force[i] += temp * Rtrans[(iel_abs * Rtrans_e1 + idx2) * Rtrans_e2 + igll3] * n[k];
                 }
             }
         }
@@ -368,10 +392,10 @@ struct coupling_ac2el_params {
         }
     }
 
-    const int inode_el = ig2local_el(ig);
+    const int inode_el = ig2local_el[ig];
     for(int idim = 0; idim < NDIM; idim++) {
         float tmp =  - force[idim] * jacow;
-        atomic_add(&force_el(inode_el, idim), tmp);
+        atomic_add(&force_el[inode_el * force_el_e1 + idim], tmp);
     }
 }
 

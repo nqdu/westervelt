@@ -16,27 +16,27 @@ using namespace wsem;
 static inline void update_pml_N(
     int ie, int q,
     thread const float *grad,
-    DView<device float*,3> grad_prev,
-    DView<device const float*,4> coef,
-    DView<device float*,3> N)
+    device float *grad_prev, uint grad_prev_e1, uint grad_prev_e2,
+    device const float *coef, uint coef_e1, uint coef_e2, uint coef_e3,
+    device float *N, uint N_e1, uint N_e2)
 {
 #ifndef WSEM_USE_CURVSYS
     for(int i=0;i<NDIM;++i) {
-        N(ie,i,q) = coef(ie,0,i,q) * N(ie,i,q) +
-                    coef(ie,1,i,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,i,q) * grad[i];
-        grad_prev(ie,i,q) = grad[i];
+        N[(ie * N_e1 + i) * N_e2 + q] = coef[((ie * coef_e1) * coef_e2 + i) * coef_e3 + q] * N[(ie * N_e1 + i) * N_e2 + q] +
+                    coef[((ie * coef_e1 + 1) * coef_e2 + i) * coef_e3 + q] * grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] +
+                    coef[((ie * coef_e1 + 2) * coef_e2 + i) * coef_e3 + q] * grad[i];
+        grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] = grad[i];
     }
 #else
     for(int l = 0; l < NDIM; l ++) {
     for(int i = 0; i < NDIM; i ++) {
         int idx = l * NDIM + i;
-        N(ie,idx,q) = coef(ie,0,l,q) * N(ie,idx,q) +
-                    coef(ie,1,l,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,l,q) * grad[i];
+        N[(ie * N_e1 + idx) * N_e2 + q] = coef[((ie * coef_e1) * coef_e2 + l) * coef_e3 + q] * N[(ie * N_e1 + idx) * N_e2 + q] +
+                    coef[((ie * coef_e1 + 1) * coef_e2 + l) * coef_e3 + q] * grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] +
+                    coef[((ie * coef_e1 + 2) * coef_e2 + l) * coef_e3 + q] * grad[i];
     }}
     for(int i = 0; i < NDIM; i ++) {
-        grad_prev(ie,i,q) = grad[i];
+        grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] = grad[i];
     }
 #endif
 }
@@ -45,19 +45,19 @@ static inline void update_pml_N(
 static inline void compute_N_rhs(
     int ie, int q,
     thread const float *grad,
-    DView<device const float*,4> coef,
-    DView<device float*,3> N,
-    DView<device float*,3> N_rhs)
+    device const float *coef, uint coef_e1, uint coef_e2, uint coef_e3,
+    device float *N, uint N_e1, uint N_e2,
+    device float *N_rhs, uint N_rhs_e1, uint N_rhs_e2)
 {
 #ifndef WSEM_USE_CURVSYS
     for(int i = 0; i < NDIM; ++i) {
-        N_rhs(ie,i,q) = -coef(ie,0,i,q) * N(ie,i,q) + grad[i];
+        N_rhs[(ie * N_rhs_e1 + i) * N_rhs_e2 + q] = -coef[((ie * coef_e1) * coef_e2 + i) * coef_e3 + q] * N[(ie * N_e1 + i) * N_e2 + q] + grad[i];
     }
 #else
     for(int l = 0; l < NDIM; l ++) {
     for(int i = 0; i < NDIM; i ++) {
         int idx = l * NDIM + i;
-        N_rhs(ie,idx,q) = -coef(ie,0,l,q) * N(ie,idx,q) + grad[i];
+        N_rhs[(ie * N_rhs_e1 + idx) * N_rhs_e2 + q] = -coef[((ie * coef_e1) * coef_e2 + l) * coef_e3 + q] * N[(ie * N_e1 + idx) * N_e2 + q] + grad[i];
     }}
 #endif
 }
@@ -67,29 +67,29 @@ static inline void compute_pml_displ(
     int ie, int q,
     const float rhoinv,
     thread const float *grad,
-    DView<device const float*,3> Rsum,
-    DView<device const float*,3> Rtrans,
-    DView<device float*,3> N,
+    device const float *Rsum, uint Rsum_e1, uint Rsum_e2,
+    device const float *Rtrans, uint Rtrans_e1, uint Rtrans_e2,
+    device float *N, uint N_e1, uint N_e2,
     thread float &ux, thread float &uy, thread float &uz)
 {
 #ifndef WSEM_USE_CURVSYS
-    ux = Rsum(ie,0,q) * grad[0] + Rtrans(ie,0,q) * N(ie,0,q);
-    uy = Rsum(ie,1,q) * grad[1] + Rtrans(ie,1,q) * N(ie,1,q);
-    uz = Rsum(ie,2,q) * grad[2] + Rtrans(ie,2,q) * N(ie,2,q);
+    ux = Rsum[(ie * Rsum_e1) * Rsum_e2 + q] * grad[0] + Rtrans[(ie * Rtrans_e1) * Rtrans_e2 + q] * N[(ie * N_e1) * N_e2 + q];
+    uy = Rsum[(ie * Rsum_e1 + 1) * Rsum_e2 + q] * grad[1] + Rtrans[(ie * Rtrans_e1 + 1) * Rtrans_e2 + q] * N[(ie * N_e1 + 1) * N_e2 + q];
+    uz = Rsum[(ie * Rsum_e1 + 2) * Rsum_e2 + q] * grad[2] + Rtrans[(ie * Rtrans_e1 + 2) * Rtrans_e2 + q] * N[(ie * N_e1 + 2) * N_e2 + q];
 #else
     ux = 0; uy = 0; uz = 0;
     for(int j = 0; j < NDIM; j ++) {
-        ux += Rsum(ie,0*NDIM+j,q) * grad[j];
-        uy += Rsum(ie,1*NDIM+j,q) * grad[j];
-        uz += Rsum(ie,2*NDIM+j,q) * grad[j];
+        ux += Rsum[(ie * Rsum_e1 + (0*NDIM+j)) * Rsum_e2 + q] * grad[j];
+        uy += Rsum[(ie * Rsum_e1 + (1*NDIM+j)) * Rsum_e2 + q] * grad[j];
+        uz += Rsum[(ie * Rsum_e1 + (2*NDIM+j)) * Rsum_e2 + q] * grad[j];
     }
     // the device Rtrans is padded to NGLL3PAD on its last axis
-    const Fixed4<device const float*,NDIM,NDIM,NGLL3PAD> Rt{&Rtrans(ie,0,0)};
+    device const float *Rt = &Rtrans[(ie * Rtrans_e1) * Rtrans_e2];
     for(int l = 0; l < NDIM; l ++) {
         for(int j = 0; j < NDIM; j ++) {
-            ux += Rt(l,0,j,q) * N(ie,l*NDIM+j,q);
-            uy += Rt(l,1,j,q) * N(ie,l*NDIM+j,q);
-            uz += Rt(l,2,j,q) * N(ie,l*NDIM+j,q);
+            ux += Rt[((l * NDIM) * NDIM + j) * NGLL3PAD + q] * N[(ie * N_e1 + (l*NDIM+j)) * N_e2 + q];
+            uy += Rt[((l * NDIM + 1) * NDIM + j) * NGLL3PAD + q] * N[(ie * N_e1 + (l*NDIM+j)) * N_e2 + q];
+            uz += Rt[((l * NDIM + 2) * NDIM + j) * NGLL3PAD + q] * N[(ie * N_e1 + (l*NDIM+j)) * N_e2 + q];
         }
     }
 #endif
@@ -102,33 +102,33 @@ static inline void compute_pml_displ(
 /// wd_jump_dev: interface jump at element-local node q, or 0
 static inline float wd_jump_dev(
     int ispec_wd, int q,
-    DView<device const int*,2> conn_wd,
-    DView<device const float*,3> field_wd)
+    device const int *conn_wd, uint conn_wd_e1,
+    device const float *field_wd, uint field_wd_e1, uint field_wd_e2)
 {
     if(ispec_wd < 0) return 0.0f;
-    const int idx = conn_wd(ispec_wd, q);
+    const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
     if(idx < 0) return 0.0f;
     const int iface0 = idx / NGLL2;
     const int igll2  = idx - iface0 * NGLL2;
-    return field_wd(iface0, igll2, 0);
+    return field_wd[(iface0 * field_wd_e1 + igll2) * field_wd_e2];
 }
 
 /// wd_jump2_dev: both jumps from one conn_wd decode
 static inline void wd_jump2_dev(
     int ispec_wd, int q,
-    DView<device const int*,2> conn_wd,
-    DView<device const float*,3> field_a,
-    DView<device const float*,3> field_b,
+    device const int *conn_wd, uint conn_wd_e1,
+    device const float *field_a, uint field_a_e1, uint field_a_e2,
+    device const float *field_b, uint field_b_e1, uint field_b_e2,
     thread float &ja, thread float &jb)
 {
     ja = 0.0f; jb = 0.0f;
     if(ispec_wd < 0) return;
-    const int idx = conn_wd(ispec_wd, q);
+    const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
     if(idx < 0) return;
     const int iface0 = idx / NGLL2;
     const int igll2  = idx - iface0 * NGLL2;
-    ja = field_a(iface0, igll2, 0);
-    jb = field_b(iface0, igll2, 0);
+    ja = field_a[(iface0 * field_a_e1 + igll2) * field_a_e2];
+    jb = field_b[(iface0 * field_b_e1 + igll2) * field_b_e2];
 }
 
 // ---------------------------------------------------------------------------
@@ -169,44 +169,51 @@ struct displ_ac_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,1> chi{chi_p, {p.chi_e0}};
-    const DView<device const float*,2> xrho{xrho_p, {p.xrho_e0, p.xrho_e1}};
-    const DView<device const float*,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   elem_look_up_wd{elem_look_up_wd_p, {p.elem_look_up_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,2> chi_wd{chi_wd_p, {p.chi_wd_e0, p.chi_wd_e1}};
-    const DView<device float*,3>       displ{displ_p, {p.displ_e0, p.displ_e1, p.displ_e2}};
+    device const float *chi = chi_p;
+    device const float *xrho = xrho_p;
+    const uint xrho_e1 = p.xrho_e1;
+    device const float *jacomat = jacomat_p;
+    const uint jacomat_e1 = p.jacomat_e1, jacomat_e2 = p.jacomat_e2, jacomat_e3 = p.jacomat_e3;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    const uint elem_look_up_wd_e0 = p.elem_look_up_wd_e0;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *chi_wd = chi_wd_p;
+    const uint chi_wd_e1 = p.chi_wd_e1;
+    device float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;
 
     threadgroup float *sh_chi = shmem;                       // [NGLL3PAD]
-    const Fixed2<threadgroup float*,NGLL> sh_hp{shmem + NGLL3PAD};
+    threadgroup float *sh_hp = shmem + NGLL3PAD;
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ielem = ispec + p.offset;
     const int q = threadIdx_x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
     // elem_lookup is sized nspec and keyed on ispec
-    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
-    const float rhoinv = 1.0f / (xrho(ispec,igll3));
+    const bool has_wd = (elem_look_up_wd_e0) > 0 && elem_look_up_wd[ispec] >= 0;
+    const float rhoinv = 1.0f / (xrho[ispec * xrho_e1 + igll3]);
     if (q < NGLLEM) {
-        sh_chi[q] = chi(conn(ispec, q));
+        sh_chi[q] = chi[conn[ispec * conn_e1 + q]];
 
         // add discontinuity
         if(has_wd) {
-            const int ispec_wd = elem_look_up_wd(ispec);
-            const int idx = conn_wd(ispec_wd, q);
+            const int ispec_wd = elem_look_up_wd[ispec];
+            const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
             if(idx >= 0) {
                 // chi_wd is keyed on the face encoded in conn_wd
                 int iface0 = idx / NGLL2;
                 int igll2 = idx - iface0 * NGLL2;
-                sh_chi[q] += chi_wd(iface0, igll2);
+                sh_chi[q] += chi_wd[iface0 * chi_wd_e1 + igll2];
             }
         }
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hp(r,c) = hprime[r * NGLL + c];
+        sh_hp[r * NGLL + c] = hprime[r * NGLL + c];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -216,27 +223,27 @@ struct displ_ac_params {
     const int i  = ij - j * NGLL;
 
     threadgroup const float *chi_ptr = sh_chi;
-    threadgroup const float *hp = sh_hp.p;
+    threadgroup const float *hp = sh_hp;
     float dchidxi[NDIM],temp[NDIM];
     for(int a = 0; a < NDIM; ++a) {
         compute_dchidxi_single(
             chi_ptr,hp,i,j,k,a,dchidxi[a]);
     }
 
-    temp[0] = dchidxi[0] * jacomat(ielem,0,0,igll3) +
-              dchidxi[1] * jacomat(ielem,1,0,igll3) +
-              dchidxi[2] * jacomat(ielem,2,0,igll3);
-    temp[1] = dchidxi[0] * jacomat(ielem,0,1,igll3) +
-              dchidxi[1] * jacomat(ielem,1,1,igll3) +
-              dchidxi[2] * jacomat(ielem,2,1,igll3);
-    temp[2] = dchidxi[0] * jacomat(ielem,0,2,igll3) +
-              dchidxi[1] * jacomat(ielem,1,2,igll3) +
-              dchidxi[2] * jacomat(ielem,2,2,igll3);
+    temp[0] = dchidxi[0] * jacomat[((ielem * jacomat_e1) * jacomat_e2) * jacomat_e3 + igll3] +
+              dchidxi[1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2) * jacomat_e3 + igll3] +
+              dchidxi[2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2) * jacomat_e3 + igll3];
+    temp[1] = dchidxi[0] * jacomat[((ielem * jacomat_e1) * jacomat_e2 + 1) * jacomat_e3 + igll3] +
+              dchidxi[1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2 + 1) * jacomat_e3 + igll3] +
+              dchidxi[2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2 + 1) * jacomat_e3 + igll3];
+    temp[2] = dchidxi[0] * jacomat[((ielem * jacomat_e1) * jacomat_e2 + 2) * jacomat_e3 + igll3] +
+              dchidxi[1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2 + 2) * jacomat_e3 + igll3] +
+              dchidxi[2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2 + 2) * jacomat_e3 + igll3];
 
     if(q < NGLLEM) {
-        displ(ispec, 0, q) = temp[0] * rhoinv;
-        displ(ispec, 1, q) = temp[1] * rhoinv;
-        displ(ispec, 2, q) = temp[2] * rhoinv;
+        displ[(ispec * displ_e1) * displ_e2 + q] = temp[0] * rhoinv;
+        displ[(ispec * displ_e1 + 1) * displ_e2 + q] = temp[1] * rhoinv;
+        displ[(ispec * displ_e1 + 2) * displ_e2 + q] = temp[2] * rhoinv;
     }
 }
 
@@ -292,48 +299,60 @@ struct pml_displ_ac_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,1> chi{chi_p, {p.chi_e0}};
-    const DView<device const float*,2> xrho{xrho_p, {p.xrho_e0, p.xrho_e1}};
-    const DView<device const float*,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   elem_look_up_wd{elem_look_up_wd_p, {p.elem_look_up_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,2> chi_wd{chi_wd_p, {p.chi_wd_e0, p.chi_wd_e1}};
-    const DView<device const float*,4> pml_time_coef{pml_time_coef_p,
-        {p.pml_time_coef_e0, p.pml_time_coef_e1, p.pml_time_coef_e2, p.pml_time_coef_e3}};
-    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device float*,3> displ{displ_p, {p.displ_e0, p.displ_e1, p.displ_e2}};
-    const DView<device float*,3> pml_chi_grad{pml_chi_grad_p, {p.pml_chi_grad_e0, p.pml_chi_grad_e1, p.pml_chi_grad_e2}};
-    const DView<device float*,3> pml_N{pml_N_p, {p.pml_N_e0, p.pml_N_e1, p.pml_N_e2}};
-    const DView<device float*,3> pml_N_rhs{pml_N_rhs_p, {p.pml_N_rhs_e0, p.pml_N_rhs_e1, p.pml_N_rhs_e2}};
+    device const float *chi = chi_p;
+    device const float *xrho = xrho_p;
+    const uint xrho_e1 = p.xrho_e1;
+    device const float *jacomat = jacomat_p;
+    const uint jacomat_e1 = p.jacomat_e1, jacomat_e2 = p.jacomat_e2, jacomat_e3 = p.jacomat_e3;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    const uint elem_look_up_wd_e0 = p.elem_look_up_wd_e0;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *chi_wd = chi_wd_p;
+    const uint chi_wd_e1 = p.chi_wd_e1;
+    device const float *pml_time_coef = pml_time_coef_p;
+    const uint pml_time_coef_e1 = p.pml_time_coef_e1, pml_time_coef_e2 = p.pml_time_coef_e2, pml_time_coef_e3 = p.pml_time_coef_e3;
+    device const float *Rsum = Rsum_p;
+    const uint Rsum_e1 = p.Rsum_e1, Rsum_e2 = p.Rsum_e2;
+    device const float *Rtrans = Rtrans_p;
+    const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
+    device float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;
+    device float *pml_chi_grad = pml_chi_grad_p;
+    const uint pml_chi_grad_e1 = p.pml_chi_grad_e1, pml_chi_grad_e2 = p.pml_chi_grad_e2;
+    device float *pml_N = pml_N_p;
+    const uint pml_N_e1 = p.pml_N_e1, pml_N_e2 = p.pml_N_e2;
+    device float *pml_N_rhs = pml_N_rhs_p;
+    const uint pml_N_rhs_e1 = p.pml_N_rhs_e1, pml_N_rhs_e2 = p.pml_N_rhs_e2;
 
     threadgroup float *sh_chi = shmem;                       // [NGLL3PAD]
-    const Fixed2<threadgroup float*,NGLL> sh_hp{shmem + NGLL3PAD};
+    threadgroup float *sh_hp = shmem + NGLL3PAD;
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ielem = ispec + p.offset;
     const int q = threadIdx_x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
-    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
-    const float rhoinv = 1.0f / (xrho(ispec,igll3));
+    const bool has_wd = (elem_look_up_wd_e0) > 0 && elem_look_up_wd[ispec] >= 0;
+    const float rhoinv = 1.0f / (xrho[ispec * xrho_e1 + igll3]);
     if (q < NGLLEM) {
-        sh_chi[q] = chi(conn(ispec, q));
+        sh_chi[q] = chi[conn[ispec * conn_e1 + q]];
 
         if(has_wd) {
-            const int ispec_wd = elem_look_up_wd(ispec);
-            const int idx = conn_wd(ispec_wd, q);
+            const int ispec_wd = elem_look_up_wd[ispec];
+            const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
             if(idx >= 0) {
                 int iface0 = idx / NGLL2;
                 int igll2 = idx - iface0 * NGLL2;
-                sh_chi[q] += chi_wd(iface0, igll2);
+                sh_chi[q] += chi_wd[iface0 * chi_wd_e1 + igll2];
             }
         }
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hp(r,c) = hprime[r * NGLL + c];
+        sh_hp[r * NGLL + c] = hprime[r * NGLL + c];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -343,39 +362,39 @@ struct pml_displ_ac_params {
     const int i  = ij - j * NGLL;
 
     threadgroup const float *chi_ptr = sh_chi;
-    threadgroup const float *hp = sh_hp.p;
+    threadgroup const float *hp = sh_hp;
     float dchidxi[NDIM],temp[NDIM];
     for(int a = 0; a < NDIM; ++a) {
         compute_dchidxi_single(
             chi_ptr,hp,i,j,k,a,dchidxi[a]);
     }
 
-    temp[0] = dchidxi[0] * jacomat(ielem,0,0,igll3) +
-              dchidxi[1] * jacomat(ielem,1,0,igll3) +
-              dchidxi[2] * jacomat(ielem,2,0,igll3);
-    temp[1] = dchidxi[0] * jacomat(ielem,0,1,igll3) +
-              dchidxi[1] * jacomat(ielem,1,1,igll3) +
-              dchidxi[2] * jacomat(ielem,2,1,igll3);
-    temp[2] = dchidxi[0] * jacomat(ielem,0,2,igll3) +
-              dchidxi[1] * jacomat(ielem,1,2,igll3) +
-              dchidxi[2] * jacomat(ielem,2,2,igll3);
+    temp[0] = dchidxi[0] * jacomat[((ielem * jacomat_e1) * jacomat_e2) * jacomat_e3 + igll3] +
+              dchidxi[1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2) * jacomat_e3 + igll3] +
+              dchidxi[2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2) * jacomat_e3 + igll3];
+    temp[1] = dchidxi[0] * jacomat[((ielem * jacomat_e1) * jacomat_e2 + 1) * jacomat_e3 + igll3] +
+              dchidxi[1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2 + 1) * jacomat_e3 + igll3] +
+              dchidxi[2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2 + 1) * jacomat_e3 + igll3];
+    temp[2] = dchidxi[0] * jacomat[((ielem * jacomat_e1) * jacomat_e2 + 2) * jacomat_e3 + igll3] +
+              dchidxi[1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2 + 2) * jacomat_e3 + igll3] +
+              dchidxi[2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2 + 2) * jacomat_e3 + igll3];
 
     // padding threads clamp onto a real point: no memory-variable update for them
     const int ispec_pml = ispec - p.offset_pml;
     if(q < NGLLEM) {
         if(!p.is_rk) {
-            update_pml_N(ispec_pml, q, temp, pml_chi_grad, pml_time_coef, pml_N);
+            update_pml_N(ispec_pml, q, temp, pml_chi_grad, pml_chi_grad_e1, pml_chi_grad_e2, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2);
         }
         else {
-            compute_N_rhs(ispec_pml, q, temp, pml_time_coef, pml_N, pml_N_rhs);
+            compute_N_rhs(ispec_pml, q, temp, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_rhs, pml_N_rhs_e1, pml_N_rhs_e2);
         }
 
-        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rtrans, pml_N,
+        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rsum_e1, Rsum_e2, Rtrans, Rtrans_e1, Rtrans_e2, pml_N, pml_N_e1, pml_N_e2,
                           dchidxi[0], dchidxi[1], dchidxi[2]);
 
-        displ(ispec, 0, q) = dchidxi[0];
-        displ(ispec, 1, q) = dchidxi[1];
-        displ(ispec, 2, q) = dchidxi[2];
+        displ[(ispec * displ_e1) * displ_e2 + q] = dchidxi[0];
+        displ[(ispec * displ_e1 + 1) * displ_e2 + q] = dchidxi[1];
+        displ[(ispec * displ_e1 + 2) * displ_e2 + q] = dchidxi[2];
     }
 }
 
@@ -416,39 +435,43 @@ struct internal_force_ac_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,3> displ{displ_p, {p.displ_e0, p.displ_e1, p.displ_e2}};
-    const DView<device const float*,2> jacodet{jacodet_p, {p.jacodet_e0, p.jacodet_e1}};
-    const DView<device const float*,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device float*,1>       force{force_p, {p.force_e0}};
+    device const float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;
+    device const float *jacodet = jacodet_p;
+    const uint jacodet_e1 = p.jacodet_e1;
+    device const float *jacomat = jacomat_p;
+    const uint jacomat_e1 = p.jacomat_e1, jacomat_e2 = p.jacomat_e2, jacomat_e3 = p.jacomat_e3;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device float *force = force_p;
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ielem = ispec + p.offset;
     const int q = threadIdx_x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
 
-    const Fixed2<threadgroup float*,NGLL3PAD> sh_u{shmem};               // [NDIM][NGLL3PAD]
-    const Fixed2<threadgroup float*,NGLL> sh_hpT{shmem + NDIM * NGLL3PAD};  // [NGLL][NGLL]
+    threadgroup float *sh_u = shmem;               // [NDIM][NGLL3PAD]
+    threadgroup float *sh_hpT = shmem + NDIM * NGLL3PAD;  // [NGLL][NGLL]
 
     // fill shared memory with the weighted flux u_a(q) and hprime transpose
     if(q < NGLLEM) {
-        const float J = jacodet(ielem, q) * wgll3d[q];
-        const float u0 = displ(ispec, 0, q);
-        const float u1 = displ(ispec, 1, q);
-        const float u2 = displ(ispec, 2, q);
+        const float J = jacodet[ielem * jacodet_e1 + q] * wgll3d[q];
+        const float u0 = displ[(ispec * displ_e1) * displ_e2 + q];
+        const float u1 = displ[(ispec * displ_e1 + 1) * displ_e2 + q];
+        const float u2 = displ[(ispec * displ_e1 + 2) * displ_e2 + q];
         for(int a = 0; a < NDIM; ++a) {
-            sh_u(a, q) = J * (u0 * jacomat(ielem, a, 0, q) +
-                              u1 * jacomat(ielem, a, 1, q) +
-                              u2 * jacomat(ielem, a, 2, q));
+            sh_u[a * NGLL3PAD + q] = J * (u0 * jacomat[((ielem * jacomat_e1 + a) * jacomat_e2) * jacomat_e3 + q] +
+                              u1 * jacomat[((ielem * jacomat_e1 + a) * jacomat_e2 + 1) * jacomat_e3 + q] +
+                              u2 * jacomat[((ielem * jacomat_e1 + a) * jacomat_e2 + 2) * jacomat_e3 + q]);
         }
     }
     else {
-        sh_u(0, q) = sh_u(1, q) = sh_u(2, q) = 0.0f;
+        sh_u[q] = sh_u[1 * NGLL3PAD + q] = sh_u[2 * NGLL3PAD + q] = 0.0f;
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hpT(r,c) = hprimeT[r * NGLL + c];
+        sh_hpT[r * NGLL + c] = hprimeT[r * NGLL + c];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -462,20 +485,20 @@ struct internal_force_ac_params {
     for(int a = 0; a < NDIM; ++a) {
         float part;
         compute_dchidxi_single(
-            &sh_u(a,0), sh_hpT.p, i,j,k,a, part);
+            &sh_u[a * NGLL3PAD], sh_hpT, i,j,k,a, part);
         f0 -= part;
     }
 
     // scatter to the global force: element-interior nodes are owned by this
     // threadgroup alone, the face/edge/corner nodes are shared
     if(q < NGLLEM) {
-        const int inode = conn(ispec, q);
+        const int inode = conn[ispec * conn_e1 + q];
         const bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
         if(is_on_edge) {
-            atomic_add(&force(inode), f0);
+            atomic_add(&force[inode], f0);
         }
         else {
-            force(inode) += f0;
+            force[inode] += f0;
         }
     }
 }
@@ -522,46 +545,53 @@ struct att_force_ac_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,3> att_ddchi{att_ddchi_p, {p.att_ddchi_e0, p.att_ddchi_e1, p.att_ddchi_e2}};
-    const DView<device const float*,1> ddchi_prev{ddchi_prev_p, {p.ddchi_prev_e0}};
-    const DView<device const float*,2> mem_coef{mem_coef_p, {p.mem_coef_e0, p.mem_coef_e1}};
-    const DView<device const float*,3> Dfactor_k{Dfactor_k_p, {p.Dfactor_k_e0, p.Dfactor_k_e1, p.Dfactor_k_e2}};
-    const DView<device const float*,2> xkappa{xkappa_p, {p.xkappa_e0, p.xkappa_e1}};
-    const DView<device const float*,2> jacodet{jacodet_p, {p.jacodet_e0, p.jacodet_e1}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   elem_look_up_wd{elem_look_up_wd_p, {p.elem_look_up_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,3> ddchi_wd_prev{ddchi_wd_prev_p,
-        {p.ddchi_wd_prev_e0, p.ddchi_wd_prev_e1, p.ddchi_wd_prev_e2}};
-    const DView<device float*,1>       force{force_p, {p.force_e0}};
+    device const float *att_ddchi = att_ddchi_p;
+    const uint att_ddchi_e1 = p.att_ddchi_e1, att_ddchi_e2 = p.att_ddchi_e2;
+    device const float *ddchi_prev = ddchi_prev_p;
+    device const float *mem_coef = mem_coef_p;
+    const uint mem_coef_e1 = p.mem_coef_e1;
+    device const float *Dfactor_k = Dfactor_k_p;
+    const uint Dfactor_k_e1 = p.Dfactor_k_e1, Dfactor_k_e2 = p.Dfactor_k_e2;
+    device const float *xkappa = xkappa_p;
+    const uint xkappa_e1 = p.xkappa_e1;
+    device const float *jacodet = jacodet_p;
+    const uint jacodet_e1 = p.jacodet_e1;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *ddchi_wd_prev = ddchi_wd_prev_p;
+    const uint ddchi_wd_prev_e1 = p.ddchi_wd_prev_e1, ddchi_wd_prev_e2 = p.ddchi_wd_prev_e2;
+    device float *force = force_p;
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ielem = ispec + p.offset;
     const int q = threadIdx_x;
     if(q >= NGLLEM) return;
 
-    const int inode = conn(ispec, q);
-    const int ispec_wd = p.has_wd ? elem_look_up_wd(ispec) : -1;
+    const int inode = conn[ispec * conn_e1 + q];
+    const int ispec_wd = p.has_wd ? elem_look_up_wd[ispec] : -1;
 
     // rk uses the stage value g^p straight, (7.14); newmark its explicit
     // predictor, (7.18)
     float acc = 0.0f;
     if(p.is_rk) {
         for(int s = 0; s < p.nsls; ++s) {
-            acc += Dfactor_k(ispec,s,q) * att_ddchi(ispec,s,q);
+            acc += Dfactor_k[(ispec * Dfactor_k_e1 + s) * Dfactor_k_e2 + q] * att_ddchi[(ispec * att_ddchi_e1 + s) * att_ddchi_e2 + q];
         }
     }
     else {
         // chi..n as the negative side sees it, (8.17)
-        const float gprev = ddchi_prev(inode) +
-                            wd_jump_dev(ispec_wd, q, conn_wd, ddchi_wd_prev);
+        const float gprev = ddchi_prev[inode] +
+                            wd_jump_dev(ispec_wd, q, conn_wd, conn_wd_e1, ddchi_wd_prev, ddchi_wd_prev_e1, ddchi_wd_prev_e2);
         for(int s = 0; s < p.nsls; ++s) {
-            const float v = mem_coef(s,0) * att_ddchi(ispec,s,q) + mem_coef(s,1) * gprev;
-            acc += Dfactor_k(ispec,s,q) * v;
+            const float v = mem_coef[s * mem_coef_e1] * att_ddchi[(ispec * att_ddchi_e1 + s) * att_ddchi_e2 + q] + mem_coef[s * mem_coef_e1 + 1] * gprev;
+            acc += Dfactor_k[(ispec * Dfactor_k_e1 + s) * Dfactor_k_e2 + q] * v;
         }
     }
 
-    const float f0 = -wgll3d[q] * jacodet(ielem, q) * acc / xkappa(ispec,q);
+    const float f0 = -wgll3d[q] * jacodet[ielem * jacodet_e1 + q] * acc / xkappa[ispec * xkappa_e1 + q];
 
     const int k = q / NGLL2;
     const int ij = q - k * NGLL2;
@@ -570,10 +600,10 @@ struct att_force_ac_params {
     const bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 ||
                              i == 0 || i == NGLL-1);
     if(is_on_edge) {
-        atomic_add(&force(inode), f0);
+        atomic_add(&force[inode], f0);
     }
     else {
-        force(inode) += f0;
+        force[inode] += f0;
     }
 }
 
@@ -608,34 +638,39 @@ struct update_att_ddchi_ac_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device float*,3>       att_ddchi{att_ddchi_p, {p.att_ddchi_e0, p.att_ddchi_e1, p.att_ddchi_e2}};
-    const DView<device const float*,1> ddchi_prev{ddchi_prev_p, {p.ddchi_prev_e0}};
-    const DView<device const float*,1> ddchi{ddchi_p, {p.ddchi_e0}};
-    const DView<device const float*,2> mem_coef{mem_coef_p, {p.mem_coef_e0, p.mem_coef_e1}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   elem_look_up_wd{elem_look_up_wd_p, {p.elem_look_up_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,3> ddchi_wd_prev{ddchi_wd_prev_p,
-        {p.ddchi_wd_prev_e0, p.ddchi_wd_prev_e1, p.ddchi_wd_prev_e2}};
-    const DView<device const float*,3> ddchi_wd{ddchi_wd_p, {p.ddchi_wd_e0, p.ddchi_wd_e1, p.ddchi_wd_e2}};
+    device float *att_ddchi = att_ddchi_p;
+    const uint att_ddchi_e1 = p.att_ddchi_e1, att_ddchi_e2 = p.att_ddchi_e2;
+    device const float *ddchi_prev = ddchi_prev_p;
+    device const float *ddchi = ddchi_p;
+    device const float *mem_coef = mem_coef_p;
+    const uint mem_coef_e1 = p.mem_coef_e1;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *ddchi_wd_prev = ddchi_wd_prev_p;
+    const uint ddchi_wd_prev_e1 = p.ddchi_wd_prev_e1, ddchi_wd_prev_e2 = p.ddchi_wd_prev_e2;
+    device const float *ddchi_wd = ddchi_wd_p;
+    const uint ddchi_wd_e1 = p.ddchi_wd_e1, ddchi_wd_e2 = p.ddchi_wd_e2;
 
     const int ispec = blockIdx_x;
     const int q = threadIdx_x;
     if(q >= NGLLEM) return;
 
-    const int inode = conn(ispec, q);
-    const int ispec_wd = p.has_wd ? elem_look_up_wd(ispec) : -1;
+    const int inode = conn[ispec * conn_e1 + q];
+    const int ispec_wd = p.has_wd ? elem_look_up_wd[ispec] : -1;
 
     // both accelerations are the negative-side ones on the interface, (8.17)
     float jp, jc;
-    wd_jump2_dev(ispec_wd, q, conn_wd, ddchi_wd_prev, ddchi_wd, jp, jc);
-    const float a_prev = ddchi_prev(inode) + jp;
-    const float a_cur  = ddchi(inode)      + jc;
+    wd_jump2_dev(ispec_wd, q, conn_wd, conn_wd_e1, ddchi_wd_prev, ddchi_wd_prev_e1, ddchi_wd_prev_e2, ddchi_wd, ddchi_wd_e1, ddchi_wd_e2, jp, jc);
+    const float a_prev = ddchi_prev[inode] + jp;
+    const float a_cur  = ddchi[inode]      + jc;
 
     for(int s = 0; s < p.nsls; ++s) {
-        att_ddchi(ispec,s,q) = mem_coef(s,0) * att_ddchi(ispec,s,q)
-                             + mem_coef(s,1) * a_prev
-                             + mem_coef(s,2) * a_cur;
+        att_ddchi[(ispec * att_ddchi_e1 + s) * att_ddchi_e2 + q] = mem_coef[s * mem_coef_e1] * att_ddchi[(ispec * att_ddchi_e1 + s) * att_ddchi_e2 + q]
+                             + mem_coef[s * mem_coef_e1 + 1] * a_prev
+                             + mem_coef[s * mem_coef_e1 + 2] * a_cur;
     }
 }
 
@@ -668,26 +703,31 @@ struct att_ddchi_rhs_ac_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,3> att_ddchi{att_ddchi_p, {p.att_ddchi_e0, p.att_ddchi_e1, p.att_ddchi_e2}};
-    const DView<device const float*,1> ddchi{ddchi_p, {p.ddchi_e0}};
-    const DView<device const float*,2> mem_coef{mem_coef_p, {p.mem_coef_e0, p.mem_coef_e1}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   elem_look_up_wd{elem_look_up_wd_p, {p.elem_look_up_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,3> ddchi_wd{ddchi_wd_p, {p.ddchi_wd_e0, p.ddchi_wd_e1, p.ddchi_wd_e2}};
-    const DView<device float*,3>       att_ddchi_rhs{att_ddchi_rhs_p,
-        {p.att_ddchi_rhs_e0, p.att_ddchi_rhs_e1, p.att_ddchi_rhs_e2}};
+    device const float *att_ddchi = att_ddchi_p;
+    const uint att_ddchi_e1 = p.att_ddchi_e1, att_ddchi_e2 = p.att_ddchi_e2;
+    device const float *ddchi = ddchi_p;
+    device const float *mem_coef = mem_coef_p;
+    const uint mem_coef_e1 = p.mem_coef_e1;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *ddchi_wd = ddchi_wd_p;
+    const uint ddchi_wd_e1 = p.ddchi_wd_e1, ddchi_wd_e2 = p.ddchi_wd_e2;
+    device float *att_ddchi_rhs = att_ddchi_rhs_p;
+    const uint att_ddchi_rhs_e1 = p.att_ddchi_rhs_e1, att_ddchi_rhs_e2 = p.att_ddchi_rhs_e2;
 
     const int ispec = blockIdx_x;
     const int q = threadIdx_x;
     if(q >= NGLLEM) return;
 
-    const int ispec_wd = p.has_wd ? elem_look_up_wd(ispec) : -1;
-    const float a = ddchi(conn(ispec,q)) +
-                    wd_jump_dev(ispec_wd, q, conn_wd, ddchi_wd);
+    const int ispec_wd = p.has_wd ? elem_look_up_wd[ispec] : -1;
+    const float a = ddchi[conn[ispec * conn_e1 + q]] +
+                    wd_jump_dev(ispec_wd, q, conn_wd, conn_wd_e1, ddchi_wd, ddchi_wd_e1, ddchi_wd_e2);
 
     for(int s = 0; s < p.nsls; ++s) {
-        att_ddchi_rhs(ispec,s,q) = -mem_coef(s,0) * att_ddchi(ispec,s,q) + a;
+        att_ddchi_rhs[(ispec * att_ddchi_rhs_e1 + s) * att_ddchi_rhs_e2 + q] = -mem_coef[s * mem_coef_e1] * att_ddchi[(ispec * att_ddchi_e1 + s) * att_ddchi_e2 + q] + a;
     }
 }
 

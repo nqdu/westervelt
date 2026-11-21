@@ -111,36 +111,41 @@ struct fill_abs_buffer_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device float*,2> f0{f0_p, {p.f0_e0, p.f0_e1}};
-    const DView<device float*,2> f1{f1_p, {p.f1_e0, p.f1_e1}};
-    const DView<device float*,2> f2{f2_p, {p.f2_e0, p.f2_e1}};
-    const DView<device float*,3> field_abs_inner{field_abs_inner_p,
-        {p.field_abs_inner_e0, p.field_abs_inner_e1, p.field_abs_inner_e2}};
-    const DView<device const int*,2> node_ids{node_ids_p, {p.node_ids_e0, p.node_ids_e1}};
-    const DView<device const int*,2> conn{conn_p, {p.conn_e0, p.conn_e1}};
+    device float *f0 = f0_p;
+    const uint f0_e1 = p.f0_e1;
+    device float *f1 = f1_p;
+    const uint f1_e1 = p.f1_e1;
+    device float *f2 = f2_p;
+    const uint f2_e1 = p.f2_e1;
+    device float *field_abs_inner = field_abs_inner_p;
+    const uint field_abs_inner_e0 = p.field_abs_inner_e0, field_abs_inner_e1 = p.field_abs_inner_e1, field_abs_inner_e2 = p.field_abs_inner_e2;
+    device const int *node_ids = node_ids_p;
+    const uint node_ids_e1 = p.node_ids_e1;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
 
     int idx = blockIdx_x * blockDim_x + threadIdx_x;
-    int ncomp = f0.extent(1);
-    int npts = field_abs_inner.extent(0);
+    int ncomp = f0_e1;
+    int npts = field_abs_inner_e0;
     if (idx >= npts * ncomp) return;
 
     int ipt0 = idx / ncomp;
     int icomp = idx - ipt0 * ncomp;
     int ipt = p.ipt_start + ipt0;
-    int ielem = node_ids(ipt,0);
-    int igll3 = node_ids(ipt,1);
+    int ielem = node_ids[ipt * node_ids_e1];
+    int igll3 = node_ids[ipt * node_ids_e1 + 1];
     int ispec = ielem - p.elem_offset;
-    int inode = conn(ispec,igll3);
+    int inode = conn[ispec * conn_e1 + igll3];
 
     if(p.write) {
-        field_abs_inner(ipt0,0,icomp) = f0(inode,icomp);
-        field_abs_inner(ipt0,1,icomp) = f1(inode,icomp);
-        field_abs_inner(ipt0,2,icomp) = f2(inode,icomp);
+        field_abs_inner[(ipt0 * field_abs_inner_e1) * field_abs_inner_e2 + icomp] = f0[inode * f0_e1 + icomp];
+        field_abs_inner[(ipt0 * field_abs_inner_e1 + 1) * field_abs_inner_e2 + icomp] = f1[inode * f1_e1 + icomp];
+        field_abs_inner[(ipt0 * field_abs_inner_e1 + 2) * field_abs_inner_e2 + icomp] = f2[inode * f2_e1 + icomp];
     }
     else {
-        f0(inode,icomp) = field_abs_inner(ipt0,0,icomp);
-        f1(inode,icomp) = field_abs_inner(ipt0,1,icomp);
-        f2(inode,icomp) = field_abs_inner(ipt0,2,icomp);
+        f0[inode * f0_e1 + icomp] = field_abs_inner[(ipt0 * field_abs_inner_e1) * field_abs_inner_e2 + icomp];
+        f1[inode * f1_e1 + icomp] = field_abs_inner[(ipt0 * field_abs_inner_e1 + 1) * field_abs_inner_e2 + icomp];
+        f2[inode * f2_e1 + icomp] = field_abs_inner[(ipt0 * field_abs_inner_e1 + 2) * field_abs_inner_e2 + icomp];
     }
 
 }

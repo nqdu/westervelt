@@ -1,6 +1,6 @@
 # Plan: GPU portability (HIP backend, Metal backend)
 
-Status (2026-11-21): rev. 7. HIP S0-S3, S3b, S5 done and pushed (9e4ed10; CI fixes d265d00, a9de714); S4/S6 wait for AMD hardware. Metal: MT0, MT1, MT2 sources, R1 (Metal launchers in metal/<family>.metal, .cu back to plain <<<>>>, metal-cpp fetched by CMake; U16-U19) and K1 (31 launches / 32 MSL kernels ported, U15) done on the cluster and committed, checked on Linux only (4.11); a macOS 26 CI job (build + host tests, Metal device suites informational) added; next: the first macOS CI run, then the Mac session (4.5 checklist); W1 not taken.
+Status (2026-11-21): rev. 7. HIP S0-S3, S3b, S5 done and pushed (9e4ed10; CI fixes d265d00, a9de714); S4/S6 wait for AMD hardware. Metal: MT0, MT1, MT2 sources, R1 (Metal launchers in metal/<family>.metal, .cu back to plain <<<>>>, metal-cpp fetched by CMake; U16-U19) and K1 (31 launches / 32 MSL kernels ported, U15) done on the cluster and committed, checked on Linux only (4.11); a macOS 26 CI job (build + host tests, Metal device suites informational) added. macOS CI: the full Metal build (metallib + launchers under AppleClang) passed from d339517; R2 (U20) replaced DView/Fixed by raw pointers. Next: the macOS CI run of R2, then the Mac session (4.5 checklist); W1 not taken.
 - Planner: this session. Implementer: an Opus subagent, per `.claude/AGENT.md`
   "Which model does what". The implementer does not change the decisions
   below. It reports, stage by stage, what it found and what it could not check.
@@ -497,15 +497,17 @@ backend-specific.
   - argument kinds other than View/pointer/4-byte scalar (e.g. a struct by
     value) are a compile error; MT1 lists any such kernel argument.
 - **`src/kernels/metal/<family>.metal`**: one per in-scope `.cu`, kernels
-  only. **`src/kernels/metal/common.h`**: MSL `DView<T,R>` (pointer +
-  extents + `operator()`, ~20 lines, no stdlib, no inheritance), the
-  `mxm.cuh` helpers overloaded for `threadgroup`/`device`, `NGLL`/`NGLL3PAD`,
-  and `simd_sum`/`simd_max` reductions.
+  only. **`src/kernels/metal/common.h`**: the `mxm.cuh` helpers for any
+  address space, `NGLL`/`NGLL3PAD`, atomics, `simd_sum`/`simd_max`
+  reductions, the constitutive models. No View wrapper type (U20: raw
+  pointers only).
 - **MSL kernel convention**: buffers first, in launcher argument order, as
   `[[buffer(i)]]`; then `constant P& p [[buffer(n)]]` with one 4-byte field
-  per param in the same order; views rebuilt as
-  `DView<device const float,3> displ{displ_p, p.displ_e0, p.displ_e1, p.displ_e2};`
-  so the body reads like the CUDA one. Shared memory:
+  per param in the same order; a View stays a raw pointer,
+  `device const float *displ = displ_p;` with its extents
+  `const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;`, and
+  `displ(ispec,c,q)` of the CUDA body is written
+  `displ[(ispec * displ_e1 + c) * displ_e2 + q]` (U20). Shared memory:
   `threadgroup float* sh [[threadgroup(0)]]`, sized by the launcher's
   `shmem`. `threadIdx.x` / `blockIdx.x` → `[[thread_position_in_threadgroup]]`
   / `[[threadgroup_position_in_grid]]`; `__syncthreads` →
@@ -1238,6 +1240,16 @@ How the ports read:
   `metal/<family>.metal` (launcher half under `#ifndef __METAL_VERSION__`,
   MSL kernels under it). The launcher extracts pointers/extents from the
   Views. Refines U16.
+- U20 (user, 2026-11-21): no View wrapper in the MSL halves ("always stick
+  to raw pointers"): `DView`/`Fixed2/3/4` are gone; kernels and device
+  helpers take `device/threadgroup T*` plus `uint` extents, models hold
+  pointers plus extents, indices are written out row-major. Done as R2 by
+  `wsem_gpu_port/scripts/r2_rawptr.py`; checked by `r2_exec_diff.py` (all 32
+  kernels run as C++ on Linux, old vs new, random data, plain and CURVSYS,
+  3 seeds: 1476 buffers bit-identical; three planted index bugs all caught)
+  and a no-DView guard in `metal_checks.sh`. Background: the first macOS CI
+  run (7d6b26f) showed that xcrun metal rejects `T*`/`T&` of a template
+  parameter in the template definition.
 - W1 (open; recommended: not now): port `westervelt.cu` in K1 too (it is in
   the V4 scope, but was not in the user's request of 2026-11-21).
 - V1 (user, 2026-11-20: yes): no standalone prototype; the first kernel is

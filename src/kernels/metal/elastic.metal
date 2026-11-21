@@ -19,37 +19,37 @@ using namespace wsem;
 /// grad_prev for the next time step. Touches only index (ie, *, *, q)
 static inline void update_pml_N_dev(
     int ie, int q,
-    DView<device float*,4> grad_prev,
+    device float *grad_prev, uint grad_prev_e1, uint grad_prev_e2, uint grad_prev_e3,
     thread const float (&grad)[NDIM][NDIM],
-    DView<device const float*,4> coef0,
-    DView<device float*,4> N
+    device const float *coef0, uint coef0_e1, uint coef0_e2, uint coef0_e3,
+    device float *N, uint N_e1, uint N_e2, uint N_e3
 )
 {
-    const Fixed3<device const float*,NDIM,NGLL3PAD> coef{&coef0(ie,0,0,0)};
-    const Fixed3<device float*,NDIM,NGLL3PAD> gview{&grad_prev(ie,0,0,0)};
+    device const float *coef = &coef0[((ie * coef0_e1) * coef0_e2) * coef0_e3];
+    device float *gview = &grad_prev[((ie * grad_prev_e1) * grad_prev_e2) * grad_prev_e3];
 
 #ifndef WSEM_USE_CURVSYS
-    const Fixed3<device float*,NDIM,NGLL3PAD> Nview{&N(ie,0,0,0)};
+    device float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
     for(int i=0;i<NDIM;++i) {
     for(int j=0;j<NDIM;++j) {
-        Nview(i,j,q) = coef(0,j,q) * Nview(i,j,q) +
-                      coef(1,j,q) * gview(i,j,q) +
-                      coef(2,j,q) * grad[i][j];
-        gview(i,j,q) = grad[i][j];
+        Nview[(i * NDIM + j) * NGLL3PAD + q] = coef[j * NGLL3PAD + q] * Nview[(i * NDIM + j) * NGLL3PAD + q] +
+                      coef[(1 * NDIM + j) * NGLL3PAD + q] * gview[(i * NDIM + j) * NGLL3PAD + q] +
+                      coef[(2 * NDIM + j) * NGLL3PAD + q] * grad[i][j];
+        gview[(i * NDIM + j) * NGLL3PAD + q] = grad[i][j];
     }}
 #else
-    const Fixed3<device float*,NDIM*NDIM,NGLL3PAD> Nview{&N(ie,0,0,0)};
+    device float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
     for(int l = 0; l < NDIM; l ++) {
     for(int i = 0; i < NDIM; i ++) {
     for(int j = 0; j < NDIM; j ++) {
         int idx = i*NDIM + j;
-        Nview(l,idx,q) =  coef(0,l,q) * Nview(l,idx,q) +
-                         coef(1,l,q) * gview(i,j,q) +
-                         coef(2,l,q) * grad[i][j];
+        Nview[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] =  coef[l * NGLL3PAD + q] * Nview[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] +
+                         coef[(1 * NDIM + l) * NGLL3PAD + q] * gview[(i * NDIM + j) * NGLL3PAD + q] +
+                         coef[(2 * NDIM + l) * NGLL3PAD + q] * grad[i][j];
     }}}
     for(int i = 0; i < NDIM; i ++) {
     for(int j = 0; j < NDIM; j ++) {
-        gview(i,j,q) = grad[i][j];
+        gview[(i * NDIM + j) * NGLL3PAD + q] = grad[i][j];
     }}
 #endif
 }
@@ -58,30 +58,30 @@ static inline void update_pml_N_dev(
 static inline void compute_N_rhs(
     int ie, int q,
     thread const float (&grad)[NDIM][NDIM],
-    DView<device const float*,4> coef0,
-    DView<device float*,4> N,
-    DView<device float*,4> N_rhs
+    device const float *coef0, uint coef0_e1, uint coef0_e2, uint coef0_e3,
+    device float *N, uint N_e1, uint N_e2, uint N_e3,
+    device float *N_rhs, uint N_rhs_e1, uint N_rhs_e2, uint N_rhs_e3
 )
 {
-    const Fixed2<device const float*,NGLL3PAD> coef{&coef0(ie,0,0,0)};
+    device const float *coef = &coef0[((ie * coef0_e1) * coef0_e2) * coef0_e3];
 
 #ifndef WSEM_USE_CURVSYS
     // dN{ij} = -beta_j N{ij} + u_{i,j}, beta_j = coef(ie,0,j,q)
-    const Fixed3<device const float*,NDIM,NGLL3PAD> Nview{&N(ie,0,0,0)};
-    const Fixed3<device float*,NDIM,NGLL3PAD> N_rhs_view{&N_rhs(ie,0,0,0)};
+    device const float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
+    device float *N_rhs_view = &N_rhs[((ie * N_rhs_e1) * N_rhs_e2) * N_rhs_e3];
     for(int i=0;i<NDIM;++i) {
     for(int j=0;j<NDIM;++j) {
-        N_rhs_view(i,j,q) = -coef(j,q) * Nview(i,j,q) + grad[i][j];
+        N_rhs_view[(i * NDIM + j) * NGLL3PAD + q] = -coef[j * NGLL3PAD + q] * Nview[(i * NDIM + j) * NGLL3PAD + q] + grad[i][j];
     }}
 #else
     // dN(l,i,j.:) = -beta(l,i,j) * N(l,i,j) + u_{i,j}
-    const Fixed3<device const float*,NDIM*NDIM,NGLL3PAD> Nview{&N(ie,0,0,0)};
-    const Fixed3<device float*,NDIM*NDIM,NGLL3PAD> N_rhs_view{&N_rhs(ie,0,0,0)};
+    device const float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
+    device float *N_rhs_view = &N_rhs[((ie * N_rhs_e1) * N_rhs_e2) * N_rhs_e3];
     for(int l = 0; l < NDIM; l ++) {
     for(int i = 0; i < NDIM; i ++) {
         for(int j = 0; j < NDIM; j ++) {
             int idx = i*NDIM + j;
-            N_rhs_view(l,idx,q) = -coef(l,q) * Nview(l,idx,q) + grad[i][j];
+            N_rhs_view[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] = -coef[l * NGLL3PAD + q] * Nview[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] + grad[i][j];
         }
     }}
 #endif
@@ -91,7 +91,7 @@ static inline void compute_N_rhs(
 /// (grad0: current du/dx in, stretched gradient out)
 static inline void compute_pml_grad_dev(
     int ie, int q,
-    DView<device float*,4> Ne,
+    device float *Ne, uint Ne_e1, uint Ne_e2, uint Ne_e3,
     device const float *Rs,   // row-major [comp][q], NGLL3PAD stride
     device const float *Rt,   // row-major [comp][q], NGLL3PAD stride
     thread float (&grad0)[NDIM][NDIM]
@@ -105,17 +105,17 @@ static inline void compute_pml_grad_dev(
     }}
 
 #ifndef WSEM_USE_CURVSYS
-    grad0[0][0] = G[0][0] * Rs[0*NGLL3PAD+q] + Ne(ie,0,0,q) * Rt[0*NGLL3PAD+q];
-    grad0[0][1] = G[0][1] * Rs[1*NGLL3PAD+q] + Ne(ie,0,1,q) * Rt[1*NGLL3PAD+q];
-    grad0[0][2] = G[0][2] * Rs[2*NGLL3PAD+q] + Ne(ie,0,2,q) * Rt[2*NGLL3PAD+q];
+    grad0[0][0] = G[0][0] * Rs[0*NGLL3PAD+q] + Ne[((ie * Ne_e1) * Ne_e2) * Ne_e3 + q] * Rt[0*NGLL3PAD+q];
+    grad0[0][1] = G[0][1] * Rs[1*NGLL3PAD+q] + Ne[((ie * Ne_e1) * Ne_e2 + 1) * Ne_e3 + q] * Rt[1*NGLL3PAD+q];
+    grad0[0][2] = G[0][2] * Rs[2*NGLL3PAD+q] + Ne[((ie * Ne_e1) * Ne_e2 + 2) * Ne_e3 + q] * Rt[2*NGLL3PAD+q];
 
-    grad0[1][0] = G[1][0] * Rs[0*NGLL3PAD+q] + Ne(ie,1,0,q) * Rt[0*NGLL3PAD+q];
-    grad0[1][1] = G[1][1] * Rs[1*NGLL3PAD+q] + Ne(ie,1,1,q) * Rt[1*NGLL3PAD+q];
-    grad0[1][2] = G[1][2] * Rs[2*NGLL3PAD+q] + Ne(ie,1,2,q) * Rt[2*NGLL3PAD+q];
+    grad0[1][0] = G[1][0] * Rs[0*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 1) * Ne_e2) * Ne_e3 + q] * Rt[0*NGLL3PAD+q];
+    grad0[1][1] = G[1][1] * Rs[1*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 1) * Ne_e2 + 1) * Ne_e3 + q] * Rt[1*NGLL3PAD+q];
+    grad0[1][2] = G[1][2] * Rs[2*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 1) * Ne_e2 + 2) * Ne_e3 + q] * Rt[2*NGLL3PAD+q];
 
-    grad0[2][0] = G[2][0] * Rs[0*NGLL3PAD+q] + Ne(ie,2,0,q) * Rt[0*NGLL3PAD+q];
-    grad0[2][1] = G[2][1] * Rs[1*NGLL3PAD+q] + Ne(ie,2,1,q) * Rt[1*NGLL3PAD+q];
-    grad0[2][2] = G[2][2] * Rs[2*NGLL3PAD+q] + Ne(ie,2,2,q) * Rt[2*NGLL3PAD+q];
+    grad0[2][0] = G[2][0] * Rs[0*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 2) * Ne_e2) * Ne_e3 + q] * Rt[0*NGLL3PAD+q];
+    grad0[2][1] = G[2][1] * Rs[1*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 2) * Ne_e2 + 1) * Ne_e3 + q] * Rt[1*NGLL3PAD+q];
+    grad0[2][2] = G[2][2] * Rs[2*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 2) * Ne_e2 + 2) * Ne_e3 + q] * Rt[2*NGLL3PAD+q];
 #else
     for(int i = 0; i < NDIM; i ++) {
     for(int j = 0; j < NDIM; j ++) {
@@ -125,7 +125,7 @@ static inline void compute_pml_grad_dev(
             grad0[i][j] += Rs[(i*NDIM + l) * NGLL3PAD + q] * G[j][l];
             for(int p = 0; p < NDIM; p ++) {
                 int l0 = (l*NDIM + i) * NDIM + p;
-                grad0[i][j] += Rt[l0*NGLL3PAD+q] * Ne(ie,l,j*NDIM+p,q);
+                grad0[i][j] += Rt[l0*NGLL3PAD+q] * Ne[((ie * Ne_e1 + l) * Ne_e2 + (j*NDIM+p)) * Ne_e3 + q];
             }
         }
     }}
@@ -169,54 +169,61 @@ struct strain_el_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,2> displ{displ_p, {p.displ_e0, p.displ_e1}};
-    const DView<device const float*,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   elem_look_up_wd{elem_look_up_wd_p, {p.elem_look_up_wd_e0}};
-    const DView<device const int*,2>   conn_wd{conn_wd_p, {p.conn_wd_e0, p.conn_wd_e1}};
-    const DView<device const float*,3> displ_wd{displ_wd_p, {p.displ_wd_e0, p.displ_wd_e1, p.displ_wd_e2}};
-    const DView<device float*,3>       strain{strain_p, {p.strain_e0, p.strain_e1, p.strain_e2}};
+    device const float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1;
+    device const float *jacomat = jacomat_p;
+    const uint jacomat_e1 = p.jacomat_e1, jacomat_e2 = p.jacomat_e2, jacomat_e3 = p.jacomat_e3;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    const uint elem_look_up_wd_e0 = p.elem_look_up_wd_e0;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *displ_wd = displ_wd_p;
+    const uint displ_wd_e1 = p.displ_wd_e1, displ_wd_e2 = p.displ_wd_e2;
+    device float *strain = strain_p;
+    const uint strain_e1 = p.strain_e1, strain_e2 = p.strain_e2;
 
     // shared memory buffers for displacements and hprime
-    const Fixed2<threadgroup float*,NGLL3PAD> sh_u{shmem};
-    const Fixed2<threadgroup float*,NGLL> sh_hp{shmem + 3 * NGLL3PAD};
+    threadgroup float *sh_u = shmem;
+    threadgroup float *sh_hp = shmem + 3 * NGLL3PAD;
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ielem = ispec + p.offset;
     const int q = threadIdx_x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
     // elem_lookup is sized nspec and keyed on ispec = ielem - offset, not on ielem
-    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
+    const bool has_wd = (elem_look_up_wd_e0) > 0 && elem_look_up_wd[ispec] >= 0;
 
     // fill shared memory with displacements at every GLL point of this element
     if (q < NGLLEM) {
-        const int inode = conn(ispec, q);
+        const int inode = conn[ispec * conn_e1 + q];
         for (int d = 0; d < NDIM; ++d) {
-            sh_u(d,q) = displ(inode, d);
+            sh_u[d * NGLL3PAD + q] = displ[inode * displ_e1 + d];
         }
 
         if(has_wd) {
-            const int ispec_wd = elem_look_up_wd(ispec);
-            const int idx = conn_wd(ispec_wd, q);
+            const int ispec_wd = elem_look_up_wd[ispec];
+            const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
             if(idx >= 0) {
                 // displ_wd is keyed on the face encoded in conn_wd, not on ispec_wd
                 int iface0 = idx / NGLL2;
                 int igll2 = idx - iface0 * NGLL2;
                 for(int d = 0; d < NDIM; ++d) {
-                    sh_u(d,q) += displ_wd(iface0, igll2, d);
+                    sh_u[d * NGLL3PAD + q] += displ_wd[(iface0 * displ_wd_e1 + igll2) * displ_wd_e2 + d];
                 }
             }
         }
     }
     else {
         for (int d = 0; d < NDIM; ++d) {
-            sh_u(d,q) = 0;
+            sh_u[d * NGLL3PAD + q] = 0;
         }
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hp(r,c) = hprime[r * NGLL + c];
+        sh_hp[r * NGLL + c] = hprime[r * NGLL + c];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -228,30 +235,30 @@ struct strain_el_params {
     float dudxi[3][3];
 
     compute_dudxi(
-        &sh_u(0,0), &sh_u(1,0), &sh_u(2,0),
-        sh_hp.p,
+        &sh_u[0], &sh_u[1 * NGLL3PAD], &sh_u[2 * NGLL3PAD],
+        sh_hp,
         i, j, k, dudxi
     );
 
     float grad0[NDIM][NDIM];
     for(int a = 0; a < NDIM; ++a) {
         for(int n = 0; n < NDIM; ++n) {
-            grad0[a][n] = dudxi[a][0] * jacomat(ielem, 0, n, igll3) +
-                          dudxi[a][1] * jacomat(ielem, 1, n, igll3) +
-                          dudxi[a][2] * jacomat(ielem, 2, n, igll3);
+            grad0[a][n] = dudxi[a][0] * jacomat[((ielem * jacomat_e1) * jacomat_e2 + n) * jacomat_e3 + igll3] +
+                          dudxi[a][1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2 + n) * jacomat_e3 + igll3] +
+                          dudxi[a][2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2 + n) * jacomat_e3 + igll3];
         }
     }
 
     // store strain in Voigt form at every GLL point
     if (q < NGLLEM) {
         const float onehalf = 0.5f;   // `half` is a type in MSL
-        const Fixed2<device float*,NGLL3PAD> st{&strain(ispec, 0, 0)};
-        st(0, q) = grad0[0][0];
-        st(1, q) = grad0[1][1];
-        st(2, q) = grad0[2][2];
-        st(3, q) = onehalf * (grad0[1][2] + grad0[2][1]);
-        st(4, q) = onehalf * (grad0[0][2] + grad0[2][0]);
-        st(5, q) = onehalf * (grad0[0][1] + grad0[1][0]);
+        device float *st = &strain[(ispec * strain_e1) * strain_e2];
+        st[q] = grad0[0][0];
+        st[1 * NGLL3PAD + q] = grad0[1][1];
+        st[2 * NGLL3PAD + q] = grad0[2][2];
+        st[3 * NGLL3PAD + q] = onehalf * (grad0[1][2] + grad0[2][1]);
+        st[4 * NGLL3PAD + q] = onehalf * (grad0[0][2] + grad0[2][0]);
+        st[5 * NGLL3PAD + q] = onehalf * (grad0[0][1] + grad0[1][0]);
     }
 }
 
@@ -299,21 +306,30 @@ struct pml_strain_el_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device const float*,2> displ{displ_p, {p.displ_e0, p.displ_e1}};
-    const DView<device const float*,4> jacomat{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const float*,4> pml_time_coef{pml_time_coef_p,
-        {p.pml_time_coef_e0, p.pml_time_coef_e1, p.pml_time_coef_e2, p.pml_time_coef_e3}};
-    const DView<device const float*,3> Rsum{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}};
-    const DView<device const float*,3> Rtrans{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}};
-    const DView<device float*,3>       strain{strain_p, {p.strain_e0, p.strain_e1, p.strain_e2}};
-    const DView<device float*,4>       pml_grad{pml_grad_p, {p.pml_grad_e0, p.pml_grad_e1, p.pml_grad_e2, p.pml_grad_e3}};
-    const DView<device float*,4>       pml_N{pml_N_p, {p.pml_N_e0, p.pml_N_e1, p.pml_N_e2, p.pml_N_e3}};
-    const DView<device float*,4>       pml_N_rhs{pml_N_rhs_p, {p.pml_N_rhs_e0, p.pml_N_rhs_e1, p.pml_N_rhs_e2, p.pml_N_rhs_e3}};
+    device const float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1;
+    device const float *jacomat = jacomat_p;
+    const uint jacomat_e1 = p.jacomat_e1, jacomat_e2 = p.jacomat_e2, jacomat_e3 = p.jacomat_e3;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const float *pml_time_coef = pml_time_coef_p;
+    const uint pml_time_coef_e1 = p.pml_time_coef_e1, pml_time_coef_e2 = p.pml_time_coef_e2, pml_time_coef_e3 = p.pml_time_coef_e3;
+    device const float *Rsum = Rsum_p;
+    const uint Rsum_e1 = p.Rsum_e1, Rsum_e2 = p.Rsum_e2;
+    device const float *Rtrans = Rtrans_p;
+    const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
+    device float *strain = strain_p;
+    const uint strain_e1 = p.strain_e1, strain_e2 = p.strain_e2;
+    device float *pml_grad = pml_grad_p;
+    const uint pml_grad_e1 = p.pml_grad_e1, pml_grad_e2 = p.pml_grad_e2, pml_grad_e3 = p.pml_grad_e3;
+    device float *pml_N = pml_N_p;
+    const uint pml_N_e1 = p.pml_N_e1, pml_N_e2 = p.pml_N_e2, pml_N_e3 = p.pml_N_e3;
+    device float *pml_N_rhs = pml_N_rhs_p;
+    const uint pml_N_rhs_e1 = p.pml_N_rhs_e1, pml_N_rhs_e2 = p.pml_N_rhs_e2, pml_N_rhs_e3 = p.pml_N_rhs_e3;
 
     // shared memory buffers for displacements and hprime
-    const Fixed2<threadgroup float*,NGLL3PAD> sh_u{shmem};
-    const Fixed2<threadgroup float*,NGLL> sh_hp{shmem + 3 * NGLL3PAD};
+    threadgroup float *sh_u = shmem;
+    threadgroup float *sh_hp = shmem + 3 * NGLL3PAD;
 
     const int ispec = blockIdx_x + p.ispec_start;
     const int ispec_pml = ispec - p.offset_pml;
@@ -322,20 +338,20 @@ struct pml_strain_el_params {
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
     // fill shared memory with displacements at every GLL point of this element
     if (q < NGLLEM) {
-        const int inode = conn(ispec, q);
+        const int inode = conn[ispec * conn_e1 + q];
         for (int d = 0; d < NDIM; ++d) {
-            sh_u(d,q) = displ(inode, d);
+            sh_u[d * NGLL3PAD + q] = displ[inode * displ_e1 + d];
         }
     }
     else {
         for (int d = 0; d < NDIM; ++d) {
-            sh_u(d,q) = 0;
+            sh_u[d * NGLL3PAD + q] = 0;
         }
     }
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hp(r,c) = hprime[r * NGLL + c];
+        sh_hp[r * NGLL + c] = hprime[r * NGLL + c];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -347,34 +363,34 @@ struct pml_strain_el_params {
     float dudxi[3][3];
 
     compute_dudxi(
-        &sh_u(0,0), &sh_u(1,0), &sh_u(2,0),
-        sh_hp.p,
+        &sh_u[0], &sh_u[1 * NGLL3PAD], &sh_u[2 * NGLL3PAD],
+        sh_hp,
         i, j, k, dudxi
     );
 
     float grad0[NDIM][NDIM];
     for(int a = 0; a < NDIM; ++a) {
         for(int n = 0; n < NDIM; ++n) {
-            grad0[a][n] = dudxi[a][0] * jacomat(ielem, 0, n, igll3) +
-                          dudxi[a][1] * jacomat(ielem, 1, n, igll3) +
-                          dudxi[a][2] * jacomat(ielem, 2, n, igll3);
+            grad0[a][n] = dudxi[a][0] * jacomat[((ielem * jacomat_e1) * jacomat_e2 + n) * jacomat_e3 + igll3] +
+                          dudxi[a][1] * jacomat[((ielem * jacomat_e1 + 1) * jacomat_e2 + n) * jacomat_e3 + igll3] +
+                          dudxi[a][2] * jacomat[((ielem * jacomat_e1 + 2) * jacomat_e2 + n) * jacomat_e3 + igll3];
         }
     }
 
     if(q < NGLLEM) {
         if (!p.is_rk) {
             // update N from grad and grad_prev, then save grad to grad_prev
-            update_pml_N_dev(ispec_pml, q, pml_grad, grad0, pml_time_coef, pml_N);
+            update_pml_N_dev(ispec_pml, q, pml_grad, pml_grad_e1, pml_grad_e2, pml_grad_e3, grad0, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_e3);
         }
         else {
             // right-hand side of the PML memory variable N
-            compute_N_rhs(ispec_pml, q, grad0, pml_time_coef, pml_N, pml_N_rhs);
+            compute_N_rhs(ispec_pml, q, grad0, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_e3, pml_N_rhs, pml_N_rhs_e1, pml_N_rhs_e2, pml_N_rhs_e3);
         }
 
         // stretched gradient at every GLL point
         compute_pml_grad_dev(
-            ispec_pml, q, pml_N,
-            &Rsum(ispec_pml,0,0), &Rtrans(ispec_pml,0,0),
+            ispec_pml, q, pml_N, pml_N_e1, pml_N_e2, pml_N_e3,
+            &Rsum[(ispec_pml * Rsum_e1) * Rsum_e2], &Rtrans[(ispec_pml * Rtrans_e1) * Rtrans_e2],
             grad0
         );
     }
@@ -382,13 +398,13 @@ struct pml_strain_el_params {
     // store strain in Voigt form at every GLL point
     if (q < NGLLEM) {
         const float onehalf = 0.5f;   // `half` is a type in MSL
-        const Fixed2<device float*,NGLL3PAD> st{&strain(ispec, 0, 0)};
-        st(0, q) = grad0[0][0];
-        st(1, q) = grad0[1][1];
-        st(2, q) = grad0[2][2];
-        st(3, q) = onehalf * (grad0[1][2] + grad0[2][1]);
-        st(4, q) = onehalf * (grad0[0][2] + grad0[2][0]);
-        st(5, q) = onehalf * (grad0[0][1] + grad0[1][0]);
+        device float *st = &strain[(ispec * strain_e1) * strain_e2];
+        st[q] = grad0[0][0];
+        st[1 * NGLL3PAD + q] = grad0[1][1];
+        st[2 * NGLL3PAD + q] = grad0[2][2];
+        st[3 * NGLL3PAD + q] = onehalf * (grad0[1][2] + grad0[2][1]);
+        st[4 * NGLL3PAD + q] = onehalf * (grad0[0][2] + grad0[2][0]);
+        st[5 * NGLL3PAD + q] = onehalf * (grad0[0][1] + grad0[1][0]);
     }
 }
 
@@ -406,30 +422,30 @@ struct pml_strain_el_params {
 template <typename ConstitutiveModel>
 static inline void internal_force_el(
     ConstitutiveModel model,
-    DView<device const float*,3> strain,
-    DView<device const float*,2> jacodet,
-    DView<device const float*,4> jacomat,
-    DView<device const int*,2>   conn,
-    DView<device float*,2>       force,
+    device const float *strain, uint strain_e1, uint strain_e2,
+    device const float *jacodet, uint jacodet_e1,
+    device const float *jacomat, uint jacomat_e1, uint jacomat_e2, uint jacomat_e3,
+    device const int *conn, uint conn_e1,
+    device float *force, uint force_e1,
     int ispec_start, int offset,
     constant float *hprimeT,
     constant float *wgll3d,
     threadgroup float *shmem, uint threadIdx_x, uint blockIdx_x)
 {
-    const Fixed2<threadgroup float*,NGLL3PAD> sh_u{shmem};
-    const Fixed2<threadgroup float*,NGLL> sh_hpT{shmem + 3 * NGLL3PAD};
+    threadgroup float *sh_u = shmem;
+    threadgroup float *sh_hpT = shmem + 3 * NGLL3PAD;
 
     const int ispec = blockIdx_x + ispec_start;
     const int ielem = ispec + offset;
     const int q = threadIdx_x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
 
-    float exx = strain(ispec, 0, igll3);
-    float eyy = strain(ispec, 1, igll3);
-    float ezz = strain(ispec, 2, igll3);
-    float eyz = strain(ispec, 3, igll3);
-    float exz = strain(ispec, 4, igll3);
-    float exy = strain(ispec, 5, igll3);
+    float exx = strain[(ispec * strain_e1) * strain_e2 + igll3];
+    float eyy = strain[(ispec * strain_e1 + 1) * strain_e2 + igll3];
+    float ezz = strain[(ispec * strain_e1 + 2) * strain_e2 + igll3];
+    float eyz = strain[(ispec * strain_e1 + 3) * strain_e2 + igll3];
+    float exz = strain[(ispec * strain_e1 + 4) * strain_e2 + igll3];
+    float exy = strain[(ispec * strain_e1 + 5) * strain_e2 + igll3];
     float sxx = 0, syy = 0, szz = 0, syz = 0, sxz = 0, sxy = 0;
 
     // padding threads clamp onto igll3 = NGLLEM-1: a stateful law must not run there
@@ -445,33 +461,33 @@ static inline void internal_force_el(
     const int ij = igll3 - k * NGLL2;
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
-    const int inode = conn(ispec, igll3);
+    const int inode = conn[ispec * conn_e1 + igll3];
 
     // fill sh_hpT with hprimeT for this element
     if (q < NGLL2) {
         const int r = q / NGLL;
         const int c = q - r * NGLL;
-        sh_hpT(r,c) = hprimeT[r * NGLL + c];
+        sh_hpT[r * NGLL + c] = hprimeT[r * NGLL + c];
     }
 
     float tempx = 0, tempy = 0, tempz = 0;
-    float weight = jacodet(ielem, igll3) * wgll3d[igll3];
+    float weight = jacodet[ielem * jacodet_e1 + igll3] * wgll3d[igll3];
 
     for (int ic = 0; ic < NDIM; ++ic) {
-        const float j0x = jacomat(ielem, ic, 0, igll3);
-        const float j0y = jacomat(ielem, ic, 1, igll3);
-        const float j0z = jacomat(ielem, ic, 2, igll3);
+        const float j0x = jacomat[((ielem * jacomat_e1 + ic) * jacomat_e2) * jacomat_e3 + igll3];
+        const float j0y = jacomat[((ielem * jacomat_e1 + ic) * jacomat_e2 + 1) * jacomat_e3 + igll3];
+        const float j0z = jacomat[((ielem * jacomat_e1 + ic) * jacomat_e2 + 2) * jacomat_e3 + igll3];
 
         if (q < NGLLEM) {
-            sh_u(0,q) = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
-            sh_u(1,q) = (sxy * j0x + syy * j0y + syz * j0z) * weight;
-            sh_u(2,q) = (sxz * j0x + syz * j0y + szz * j0z) * weight;
+            sh_u[q] = (sxx * j0x + sxy * j0y + sxz * j0z) * weight;
+            sh_u[1 * NGLL3PAD + q] = (sxy * j0x + syy * j0y + syz * j0z) * weight;
+            sh_u[2 * NGLL3PAD + q] = (sxz * j0x + syz * j0y + szz * j0z) * weight;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         float dx, dy, dz;
         compute_dudxi_single(
-            &sh_u(0,0), &sh_u(1,0), &sh_u(2,0), sh_hpT.p, i, j, k, ic, dx, dy, dz
+            &sh_u[0], &sh_u[1 * NGLL3PAD], &sh_u[2 * NGLL3PAD], sh_hpT, i, j, k, ic, dx, dy, dz
         );
         tempx += dx;
         tempy += dy;
@@ -485,15 +501,15 @@ static inline void internal_force_el(
 
         if(is_on_edge) {
             // shared with neighboring elements: atomic
-            atomic_add(&force(inode, 0), -tempx);
-            atomic_add(&force(inode, 1), -tempy);
-            atomic_add(&force(inode, 2), -tempz);
+            atomic_add(&force[inode * force_e1], -tempx);
+            atomic_add(&force[inode * force_e1 + 1], -tempy);
+            atomic_add(&force[inode * force_e1 + 2], -tempz);
         }
         else {
             // owned by this element alone
-            force(inode, 0) -= tempx;
-            force(inode, 1) -= tempy;
-            force(inode, 2) -= tempz;
+            force[inode * force_e1] -= tempx;
+            force[inode * force_e1 + 1] -= tempy;
+            force[inode * force_e1 + 2] -= tempz;
         }
     }
 }
@@ -533,16 +549,16 @@ void compute_internal_force_el_kernel_LinearElastic(
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
     const LinearElastic model{
-        {mu_p, {p.mu_e0, p.mu_e1}},
-        {kappa_p, {p.kappa_e0, p.kappa_e1}},
-        {c21_p, {p.c21_e0, p.c21_e1, p.c21_e2}},
+        mu_p, p.mu_e1,
+        kappa_p, p.kappa_e1,
+        c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
     internal_force_el(model,
-        DView<device const float*,3>{strain_p, {p.strain_e0, p.strain_e1, p.strain_e2}},
-        DView<device const float*,2>{jacodet_p, {p.jacodet_e0, p.jacodet_e1}},
-        DView<device const float*,4>{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}},
-        DView<device const int*,2>{conn_p, {p.conn_e0, p.conn_e1}},
-        DView<device float*,2>{force_p, {p.force_e0, p.force_e1}},
+        strain_p, p.strain_e1, p.strain_e2,
+        jacodet_p, p.jacodet_e1,
+        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
+        conn_p, p.conn_e1,
+        force_p, p.force_e1,
         p.ispec_start, p.offset, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x);
 }
 
@@ -598,24 +614,24 @@ void compute_internal_force_el_kernel_ViscoElastic(
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
     const ViscoElastic model{
-        {scale_k_p, {p.scale_k_e0, p.scale_k_e1}},
-        {scale_m_p, {p.scale_m_e0, p.scale_m_e1}},
-        {xkappa_p, {p.xkappa_e0, p.xkappa_e1}},
-        {xmu_p, {p.xmu_e0, p.xmu_e1}},
-        {Dfac_k_p, {p.Dfac_k_e0, p.Dfac_k_e1, p.Dfac_k_e2}},
-        {Dfac_m_p, {p.Dfac_m_e0, p.Dfac_m_e1, p.Dfac_m_e2}},
-        {att_eps_p, {p.att_eps_e0, p.att_eps_e1, p.att_eps_e2, p.att_eps_e3}},
-        {att_eps_rhs_p, {p.att_eps_rhs_e0, p.att_eps_rhs_e1, p.att_eps_rhs_e2, p.att_eps_rhs_e3}},
-        {mem_coef_p, {p.mem_coef_e0, p.mem_coef_e1}},
+        scale_k_p, p.scale_k_e1,
+        scale_m_p, p.scale_m_e1,
+        xkappa_p, p.xkappa_e1,
+        xmu_p, p.xmu_e1,
+        Dfac_k_p, p.Dfac_k_e1, p.Dfac_k_e2,
+        Dfac_m_p, p.Dfac_m_e1, p.Dfac_m_e2,
+        att_eps_p, p.att_eps_e1, p.att_eps_e2, p.att_eps_e3,
+        att_eps_rhs_p, p.att_eps_rhs_e1, p.att_eps_rhs_e2, p.att_eps_rhs_e3,
+        mem_coef_p, p.mem_coef_e1,
         p.is_rk != 0,
-        {c21_p, {p.c21_e0, p.c21_e1, p.c21_e2}},
+        c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
     internal_force_el(model,
-        DView<device const float*,3>{strain_p, {p.strain_e0, p.strain_e1, p.strain_e2}},
-        DView<device const float*,2>{jacodet_p, {p.jacodet_e0, p.jacodet_e1}},
-        DView<device const float*,4>{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}},
-        DView<device const int*,2>{conn_p, {p.conn_e0, p.conn_e1}},
-        DView<device float*,2>{force_p, {p.force_e0, p.force_e1}},
+        strain_p, p.strain_e1, p.strain_e2,
+        jacodet_p, p.jacodet_e1,
+        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
+        conn_p, p.conn_e1,
+        force_p, p.force_e1,
         p.ispec_start, p.offset, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x);
 }
 

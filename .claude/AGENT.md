@@ -945,7 +945,18 @@ Metal checks on Linux (no Metal compiler here): `bash
   in the metal launcher halves, and no `WaveSem3D::` symbol left undefined;
 - `msl_signature_check.py` (drift check; `--table` prints the coverage table):
   CUDA launch vs Metal launch per kernel, and the MSL `[[buffer(i)]]` list and
-  params struct vs the CUDA kernel parameters.
+  params struct vs the CUDA kernel parameters;
+- a guard that no `DView`/`Fixed2/3/4` is back in `metal/`: the MSL halves use
+  raw pointers only (user, 2026-11-21): a View is `device T *x` plus
+  `const uint x_e1 = p.x_e1, ...`, indexed row-major by hand. xcrun metal also
+  rejects `T*`/`T&` of a template parameter, so no generic wrapper works there.
+
+Not part of `metal_checks.sh` because it needs a reference version:
+`r2_exec_diff.py <old_metal_dir> <new_metal_dir> <work_dir>` runs every MSL
+kernel of both versions as C++ on Linux (`wsem_gpu_port/metal/mslshim_exec`:
+threads of a threadgroup run one at a time between barriers, deterministic)
+on the same random data and compares all buffers bit for bit, plain and
+`WSEM_USE_CURVSYS`. Use it for any mechanical rewrite of the MSL halves.
 
 Validation: GPU seismograms are not run-to-run reproducible (float atomics in
 the force scatter, 1e-7 to 4e-4 of peak), so "unchanged" means SASS identical

@@ -21,45 +21,45 @@ static constexpr int voigt(int a, int b) { return (a == b) ? a : (6 - a - b); }
 static inline void update_pml_M_and_force_dev(
     int ie, int q,
     thread const float (&rhs)[NDIM][NDIM],
-    DView<device float*,4> rhs_prev0,
-    DView<device float*,4> Me0,
-    DView<device const float*,4> coef0,
+    device float *rhs_prev0, uint rhs_prev0_e1, uint rhs_prev0_e2, uint rhs_prev0_e3,
+    device float *Me0, uint Me0_e1, uint Me0_e2, uint Me0_e3,
+    device const float *coef0, uint coef0_e1, uint coef0_e2, uint coef0_e3,
     thread float &tempx, thread float &tempy, thread float &tempz)
 {
-    const Fixed3<device float*,NDIM,NGLL3PAD> Me{&Me0(ie, 0, 0, 0)};
-    const Fixed3<device float*,NDIM,NGLL3PAD> rhsp{&rhs_prev0(ie, 0, 0, 0)};
-    const Fixed3<device const float*,NDIM,NGLL3PAD> coef{&coef0(ie, 0, 0, 0)};
+    device float *Me = &Me0[((ie * Me0_e1) * Me0_e2) * Me0_e3];
+    device float *rhsp = &rhs_prev0[((ie * rhs_prev0_e1) * rhs_prev0_e2) * rhs_prev0_e3];
+    device const float *coef = &coef0[((ie * coef0_e1) * coef0_e2) * coef0_e3];
 #ifndef WSEM_USE_CURVSYS
     // Cartesian: time-coef indexed by tensor column; force is the row-sum of Me
     for(int ii = 0; ii < NDIM; ii ++) {
     for(int jj = 0; jj < NDIM; jj ++) {
         const float g_cur  = rhs[ii][jj];
-        const float g_prev = rhsp(ii, jj, q);
-        Me(ii, jj, q) = coef(0, jj, q) * Me(ii, jj, q)
-                      + coef(1, jj, q) * g_prev
-                      + coef(2, jj, q) * g_cur;
-        rhsp(ii, jj, q) = g_cur;
+        const float g_prev = rhsp[(ii * NDIM + jj) * NGLL3PAD + q];
+        Me[(ii * NDIM + jj) * NGLL3PAD + q] = coef[jj * NGLL3PAD + q] * Me[(ii * NDIM + jj) * NGLL3PAD + q]
+                      + coef[(1 * NDIM + jj) * NGLL3PAD + q] * g_prev
+                      + coef[(2 * NDIM + jj) * NGLL3PAD + q] * g_cur;
+        rhsp[(ii * NDIM + jj) * NGLL3PAD + q] = g_cur;
     }}
     for(int jj = 0; jj < NDIM; jj ++) {
-        tempx += Me(0, jj, q);
-        tempy += Me(1, jj, q);
-        tempz += Me(2, jj, q);
+        tempx += Me[jj * NGLL3PAD + q];
+        tempy += Me[(1 * NDIM + jj) * NGLL3PAD + q];
+        tempz += Me[(2 * NDIM + jj) * NGLL3PAD + q];
     }
 #else
     // curvilinear: time-coef indexed by tensor row; force is the column-sum of Me
     for(int l = 0; l < NDIM; l ++) {
     for(int ii = 0; ii < NDIM; ii ++) {
         const float g_cur  = rhs[l][ii];
-        const float g_prev = rhsp(l, ii, q);
-        Me(l, ii, q) = coef(0, l, q) * Me(l, ii, q)
-                     + coef(1, l, q) * g_prev
-                     + coef(2, l, q) * g_cur;
-        rhsp(l, ii, q) = g_cur;
+        const float g_prev = rhsp[(l * NDIM + ii) * NGLL3PAD + q];
+        Me[(l * NDIM + ii) * NGLL3PAD + q] = coef[l * NGLL3PAD + q] * Me[(l * NDIM + ii) * NGLL3PAD + q]
+                     + coef[(1 * NDIM + l) * NGLL3PAD + q] * g_prev
+                     + coef[(2 * NDIM + l) * NGLL3PAD + q] * g_cur;
+        rhsp[(l * NDIM + ii) * NGLL3PAD + q] = g_cur;
     }}
     for(int l = 0; l < NDIM; l ++) {
-        tempx += Me(l, 0, q);
-        tempy += Me(l, 1, q);
-        tempz += Me(l, 2, q);
+        tempx += Me[(l * NDIM) * NGLL3PAD + q];
+        tempy += Me[(l * NDIM + 1) * NGLL3PAD + q];
+        tempz += Me[(l * NDIM + 2) * NGLL3PAD + q];
     }
 #endif
 }
@@ -68,36 +68,36 @@ static inline void update_pml_M_and_force_dev(
 static inline void update_M_rhs_and_force(
     int ie, int q,
     thread const float (&rhs)[NDIM][NDIM],
-    DView<device float*,4> rhs_prev0,
-    DView<device float*,4> Me0,
-    DView<device const float*,4> coef0,
+    device float *rhs_prev0, uint rhs_prev0_e1, uint rhs_prev0_e2, uint rhs_prev0_e3,
+    device float *Me0, uint Me0_e1, uint Me0_e2, uint Me0_e3,
+    device const float *coef0, uint coef0_e1, uint coef0_e2, uint coef0_e3,
     thread float &tempx, thread float &tempy, thread float &tempz
 )
 {
-    const Fixed3<device float*,NDIM,NGLL3PAD> Me{&Me0(ie, 0, 0, 0)};
-    const Fixed3<device float*,NDIM,NGLL3PAD> rhsp{&rhs_prev0(ie, 0, 0, 0)};
-    const Fixed2<device const float*,NGLL3PAD> coef{&coef0(ie, 0, 0, 0)};
+    device float *Me = &Me0[((ie * Me0_e1) * Me0_e2) * Me0_e3];
+    device float *rhsp = &rhs_prev0[((ie * rhs_prev0_e1) * rhs_prev0_e2) * rhs_prev0_e3];
+    device const float *coef = &coef0[((ie * coef0_e1) * coef0_e2) * coef0_e3];
 #ifndef WSEM_USE_CURVSYS
     // rhsp(ii,jj,q) = - coef(jj,q)* Me(ii,jj,q) + rhs[ii][jj]
     for(int ii = 0; ii < NDIM; ii ++) {
     for(int jj = 0; jj < NDIM; jj ++) {
-        rhsp(ii, jj, q) = - coef(jj, q) * Me(ii, jj, q) + rhs[ii][jj];
+        rhsp[(ii * NDIM + jj) * NGLL3PAD + q] = - coef[jj * NGLL3PAD + q] * Me[(ii * NDIM + jj) * NGLL3PAD + q] + rhs[ii][jj];
     }}
     for(int jj = 0; jj < NDIM; jj ++) {
-        tempx += Me(0, jj, q);
-        tempy += Me(1, jj, q);
-        tempz += Me(2, jj, q);
+        tempx += Me[jj * NGLL3PAD + q];
+        tempy += Me[(1 * NDIM + jj) * NGLL3PAD + q];
+        tempz += Me[(2 * NDIM + jj) * NGLL3PAD + q];
     }
 #else
     // rhsp(l,ii,q) = - coef(l,q)* Me(l,ii,q) + rhs[l][ii]
     for(int l = 0; l < NDIM; l ++) {
     for(int ii = 0; ii < NDIM; ii ++) {
-        rhsp(l, ii, q) = - coef(l, q) * Me(l, ii, q) + rhs[l][ii];
+        rhsp[(l * NDIM + ii) * NGLL3PAD + q] = - coef[l * NGLL3PAD + q] * Me[(l * NDIM + ii) * NGLL3PAD + q] + rhs[l][ii];
     }}
     for(int l = 0; l < NDIM; l ++) {
-        tempx += Me(l, 0, q);
-        tempy += Me(l, 1, q);
-        tempz += Me(l, 2, q);
+        tempx += Me[(l * NDIM) * NGLL3PAD + q];
+        tempy += Me[(l * NDIM + 1) * NGLL3PAD + q];
+        tempz += Me[(l * NDIM + 2) * NGLL3PAD + q];
     }
 #endif
 }
@@ -110,16 +110,16 @@ static inline void update_M_rhs_and_force(
 template <typename ConstitutiveModel>
 static inline void pml_force_el(
     ConstitutiveModel model,
-    DView<device const float*,3> strain,
-    DView<device float*,4> pml_M,
-    DView<device const float*,4> pml_time_coef,
-    DView<device const float*,3> Rsum,
-    DView<device const float*,3> Rtrans,
-    DView<device float*,4> pml_M_rhs,
-    DView<device const float*,2> jacodet,
-    DView<device const float*,4> jacomat,
-    DView<device const int*,2>  conn,
-    DView<device float*,2>       force,
+    device const float *strain, uint strain_e1, uint strain_e2,
+    device float *pml_M, uint pml_M_e1, uint pml_M_e2, uint pml_M_e3,
+    device const float *pml_time_coef, uint pml_time_coef_e1, uint pml_time_coef_e2, uint pml_time_coef_e3,
+    device const float *Rsum, uint Rsum_e1, uint Rsum_e2,
+    device const float *Rtrans, uint Rtrans_e1, uint Rtrans_e2,
+    device float *pml_M_rhs, uint pml_M_rhs_e1, uint pml_M_rhs_e2, uint pml_M_rhs_e3,
+    device const float *jacodet, uint jacodet_e1,
+    device const float *jacomat, uint jacomat_e1, uint jacomat_e2, uint jacomat_e3,
+    device const int *conn, uint conn_e1,
+    device float *force, uint force_e1,
     int ispec_start,
     int offset, int offset_pml,
     const bool is_rk,
@@ -149,8 +149,8 @@ static inline void pml_force_el(
     if (q < NGLLEM) {
         model.compute_stress(
             ispec, igll3,
-            strain(ispec, 0, igll3), strain(ispec, 1, igll3), strain(ispec, 2, igll3),
-            strain(ispec, 3, igll3), strain(ispec, 4, igll3), strain(ispec, 5, igll3),
+            strain[(ispec * strain_e1) * strain_e2 + igll3], strain[(ispec * strain_e1 + 1) * strain_e2 + igll3], strain[(ispec * strain_e1 + 2) * strain_e2 + igll3],
+            strain[(ispec * strain_e1 + 3) * strain_e2 + igll3], strain[(ispec * strain_e1 + 4) * strain_e2 + igll3], strain[(ispec * strain_e1 + 5) * strain_e2 + igll3],
             sigma[0], sigma[1], sigma[2], sigma[3], sigma[4], sigma[5]
         );
     }
@@ -160,7 +160,7 @@ static inline void pml_force_el(
     const int ij = igll3 - k * NGLL2;
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
-    const float weight = wgll_elem[igll3] * jacodet(ielem,q);
+    const float weight = wgll_elem[igll3] * jacodet[ielem * jacodet_e1 + q];
 
     // step 2: differentiate the weighted stress and contract Rtrans/Rsum into
     // Mrhs (RHS of the memory-tensor update) and fpml (volume force)
@@ -168,14 +168,14 @@ static inline void pml_force_el(
     float fpml[NDIM];
 
     // this element's jacomat slab
-    const Fixed3<device const float*,NDIM,NGLL3PAD> jm{&jacomat(ielem, 0, 0, 0)};
+    device const float *jm = &jacomat[((ielem * jacomat_e1) * jacomat_e2) * jacomat_e3];
 
 #ifndef WSEM_USE_CURVSYS
     // Cartesian: differentiate sigma_ab*weight*jacomat(ic,b) into grad[a][b], then
     // contract the NDIM-component Rtrans/Rsum
-    const Fixed3<threadgroup float*,NDIM,NGLL3PAD> sh_u{shmem};
-    const Fixed2<device const float*,NGLL3PAD> Rt{&Rtrans(ispec_abs, 0, 0)};
-    const Fixed2<device const float*,NGLL3PAD> Rs{&Rsum(ispec_abs, 0, 0)};
+    threadgroup float *sh_u = shmem;
+    device const float *Rt = &Rtrans[(ispec_abs * Rtrans_e1) * Rtrans_e2];
+    device const float *Rs = &Rsum[(ispec_abs * Rsum_e1) * Rsum_e2];
     for(int a = 0; a < NDIM; a ++)
     for(int b = 0; b < NDIM; b ++) Mrhs[a][b] = 0.0f;
 
@@ -183,14 +183,14 @@ static inline void pml_force_el(
         if (q < NGLLEM) {
             for(int a = 0; a < NDIM; a ++)
             for(int b = 0; b < NDIM; b ++) {
-                sh_u(a,b,q) = sigma[voigt(a,b)] * weight * jm(ic, b, q); // NGLL3PAD-strided
+                sh_u[(a * NDIM + b) * NGLL3PAD + q] = sigma[voigt(a,b)] * weight * jm[(ic * NDIM + b) * NGLL3PAD + q]; // NGLL3PAD-strided
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         for(int a = 0; a < NDIM; a ++) {
             compute_dudxi_single(
-                &sh_u(a, 0, 0), &sh_u(a, 1, 0), &sh_u(a, 2, 0),
+                &sh_u[(a * NDIM) * NGLL3PAD], &sh_u[(a * NDIM + 1) * NGLL3PAD], &sh_u[(a * NDIM + 2) * NGLL3PAD],
                 sh_hpT, i, j, k, ic,
                 fpml[0], fpml[1], fpml[2]
             );
@@ -203,7 +203,7 @@ static inline void pml_force_el(
 
     fpml[0] = fpml[1] = fpml[2] = 0.0f;
     for(int a = 0; a < NDIM; a ++) {
-        float rs = Rs(a, igll3);
+        float rs = Rs[a * NGLL3PAD + igll3];
         fpml[0] -= Mrhs[0][a] * rs;
         fpml[1] -= Mrhs[1][a] * rs;
         fpml[2] -= Mrhs[2][a] * rs;
@@ -211,7 +211,7 @@ static inline void pml_force_el(
     if (q < NGLLEM) {
         for(int a = 0; a < NDIM; a ++)
         for(int b = 0; b < NDIM; b ++)
-            Mrhs[a][b] = -Mrhs[a][b] * Rt(b, igll3);
+            Mrhs[a][b] = -Mrhs[a][b] * Rt[b * NGLL3PAD + igll3];
     }
 #else
     // curvilinear (V2): differentiate the 6 unique Voigt stresses once into
@@ -219,7 +219,7 @@ static inline void pml_force_el(
     // 27-component Rtrans / 9-component Rsum once
     //   Mrhs[l][a] = -sum_bc d[voigt(a,b)][c] Rtrans(l,b,c)
     //   fpml[a]    = -sum_bc d[voigt(a,b)][c] Rsum(b,c)
-    const Fixed2<threadgroup float*,NGLL3PAD> sh_op{shmem};
+    threadgroup float *sh_op = shmem;
     float d[6][NDIM];
     for(int I = 0; I < 6; I ++)
     for(int c = 0; c < NDIM; c ++) d[I][c] = 0.0f;
@@ -228,7 +228,7 @@ static inline void pml_force_el(
         if (q < NGLLEM) {
             for(int I = 0; I < 6; I ++) {
             for(int c = 0; c < NDIM; c ++) {
-                sh_op(I*NDIM+c, q) = sigma[I] * weight * jm(ic, c, q);
+                sh_op[(I*NDIM+c) * NGLL3PAD + q] = sigma[I] * weight * jm[(ic * NDIM + c) * NGLL3PAD + q];
             }}
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -236,7 +236,7 @@ static inline void pml_force_el(
         for(int I = 0; I < 6; I ++) {
         for(int c = 0; c < NDIM; c ++) {
             float dv;
-            compute_dchidxi_single(&sh_op(I*NDIM+c, 0), sh_hpT, i, j, k, ic, dv);
+            compute_dchidxi_single(&sh_op[(I*NDIM+c) * NGLL3PAD], sh_hpT, i, j, k, ic, dv);
             d[I][c] += dv;
         }}
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -247,14 +247,14 @@ static inline void pml_force_el(
         fpml[a] = 0.0f;
     }
     // element-local slabs of Rtrans and Rsum
-    const Fixed4<device const float*,NDIM,NDIM,NGLL3PAD> Rt{&Rtrans(ispec_abs, 0, 0)};
-    const Fixed3<device const float*,NDIM,NGLL3PAD> Rs{&Rsum(ispec_abs, 0, 0)};
+    device const float *Rt = &Rtrans[(ispec_abs * Rtrans_e1) * Rtrans_e2];
+    device const float *Rs3 = &Rsum[(ispec_abs * Rsum_e1) * Rsum_e2];
     for(int b = 0; b < NDIM; b ++) {
     for(int c = 0; c < NDIM; c ++) {
-        const float R0 = Rt(0, b, c, igll3);
-        const float R1 = Rt(1, b, c, igll3);
-        const float R2 = Rt(2, b, c, igll3);
-        const float rs = Rs(b, c, igll3);
+        const float R0 = Rt[(b * NDIM + c) * NGLL3PAD + igll3];
+        const float R1 = Rt[((1 * NDIM + b) * NDIM + c) * NGLL3PAD + igll3];
+        const float R2 = Rt[((2 * NDIM + b) * NDIM + c) * NGLL3PAD + igll3];
+        const float rs = Rs3[(b * NDIM + c) * NGLL3PAD + igll3];
         for(int a = 0; a < NDIM; a ++) {
             const float dv = d[voigt(a, b)][c];
             Mrhs[0][a] -= dv * R0;
@@ -272,28 +272,28 @@ static inline void pml_force_el(
         if(!is_rk) {
             update_pml_M_and_force_dev(
                 ispec_abs, q,
-                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                Mrhs, pml_M_rhs, pml_M_rhs_e1, pml_M_rhs_e2, pml_M_rhs_e3, pml_M, pml_M_e1, pml_M_e2, pml_M_e3, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3,
                 fpml[0], fpml[1], fpml[2]
             );
         }
         else {
             update_M_rhs_and_force(
                 ispec_abs, q,
-                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                Mrhs, pml_M_rhs, pml_M_rhs_e1, pml_M_rhs_e2, pml_M_rhs_e3, pml_M, pml_M_e1, pml_M_e2, pml_M_e3, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3,
                 fpml[0], fpml[1], fpml[2]
             );
         }
 
-        const int inode = conn(ispec, igll3);
+        const int inode = conn[ispec * conn_e1 + igll3];
         bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
         if(is_on_edge) {
-            atomic_add(&force(inode, 0), fpml[0]);
-            atomic_add(&force(inode, 1), fpml[1]);
-            atomic_add(&force(inode, 2), fpml[2]);
+            atomic_add(&force[inode * force_e1], fpml[0]);
+            atomic_add(&force[inode * force_e1 + 1], fpml[1]);
+            atomic_add(&force[inode * force_e1 + 2], fpml[2]);
         } else {
-            force(inode, 0) += fpml[0];
-            force(inode, 1) += fpml[1];
-            force(inode, 2) += fpml[2];
+            force[inode * force_e1] += fpml[0];
+            force[inode * force_e1 + 1] += fpml[1];
+            force[inode * force_e1 + 2] += fpml[2];
         }
     }
 }
@@ -347,22 +347,21 @@ void compute_pml_force_el_kernel_LinearElastic(
 {
     static_assert(NGLL3PAD == 128, "max_total_threads_per_threadgroup above");
     const LinearElastic model{
-        {mu_p, {p.mu_e0, p.mu_e1}},
-        {kappa_p, {p.kappa_e0, p.kappa_e1}},
-        {c21_p, {p.c21_e0, p.c21_e1, p.c21_e2}},
+        mu_p, p.mu_e1,
+        kappa_p, p.kappa_e1,
+        c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
     pml_force_el(model,
-        DView<device const float*,3>{strain_p, {p.strain_e0, p.strain_e1, p.strain_e2}},
-        DView<device float*,4>{pml_M_p, {p.pml_M_e0, p.pml_M_e1, p.pml_M_e2, p.pml_M_e3}},
-        DView<device const float*,4>{pml_time_coef_p,
-            {p.pml_time_coef_e0, p.pml_time_coef_e1, p.pml_time_coef_e2, p.pml_time_coef_e3}},
-        DView<device const float*,3>{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}},
-        DView<device const float*,3>{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}},
-        DView<device float*,4>{pml_M_rhs_p, {p.pml_M_rhs_e0, p.pml_M_rhs_e1, p.pml_M_rhs_e2, p.pml_M_rhs_e3}},
-        DView<device const float*,2>{jacodet_p, {p.jacodet_e0, p.jacodet_e1}},
-        DView<device const float*,4>{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}},
-        DView<device const int*,2>{conn_p, {p.conn_e0, p.conn_e1}},
-        DView<device float*,2>{force_p, {p.force_e0, p.force_e1}},
+        strain_p, p.strain_e1, p.strain_e2,
+        pml_M_p, p.pml_M_e1, p.pml_M_e2, p.pml_M_e3,
+        pml_time_coef_p, p.pml_time_coef_e1, p.pml_time_coef_e2, p.pml_time_coef_e3,
+        Rsum_p, p.Rsum_e1, p.Rsum_e2,
+        Rtrans_p, p.Rtrans_e1, p.Rtrans_e2,
+        pml_M_rhs_p, p.pml_M_rhs_e1, p.pml_M_rhs_e2, p.pml_M_rhs_e3,
+        jacodet_p, p.jacodet_e1,
+        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
+        conn_p, p.conn_e1,
+        force_p, p.force_e1,
         p.ispec_start, p.offset, p.offset_pml, p.is_rk != 0,
         wgll_elem, hprimeT, shmem, threadIdx_x, blockIdx_x);
 }

@@ -37,22 +37,26 @@ struct seismogram_dof_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device float*,2> field{field_p, {p.field_e0, p.field_e1}};
-    const DView<device int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device int*,1>   recv_elemnts{recv_elemnts_p, {p.recv_elemnts_e0}};
-    const DView<device float*,2> recv_terms{recv_terms_p, {p.recv_terms_e0, p.recv_terms_e1}};
-    const DView<device float*,3> seismo{seismo_p, {p.seismo_e0, p.seismo_e1, p.seismo_e2}};
+    device float *field = field_p;
+    const uint field_e1 = p.field_e1;
+    device int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device int *recv_elemnts = recv_elemnts_p;
+    device float *recv_terms = recv_terms_p;
+    const uint recv_terms_e1 = p.recv_terms_e1;
+    device float *seismo = seismo_p;
+    const uint seismo_e1 = p.seismo_e1, seismo_e2 = p.seismo_e2;
 
     const int ib = blockIdx_x;
     const int irloc = ib / p.ncomp;
     const int icomp = ib - irloc * p.ncomp;
-    const int ispec = recv_elemnts(irloc);
+    const int ispec = recv_elemnts[irloc];
     const int q = threadIdx_x;
 
     float partial = 0;
     for(int idx = q; idx < NGLLEM; idx += TPD) {
-        const int inode = conn(ispec,idx);
-        partial += recv_terms(irloc,idx) * field(inode,icomp);
+        const int inode = conn[ispec * conn_e1 + idx];
+        partial += recv_terms[irloc * recv_terms_e1 + idx] * field[inode * field_e1 + icomp];
     }
     sh_u[q] = partial;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -65,7 +69,7 @@ struct seismogram_dof_params {
     }
 
     if(q == 0) {
-        seismo(p.it,irloc,icomp) = sh_u[0];
+        seismo[(p.it * seismo_e1 + irloc) * seismo_e2 + icomp] = sh_u[0];
     }
 }
 
@@ -92,20 +96,23 @@ struct seismogram_elemwise_params {
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
-    const DView<device float*,3> field{field_p, {p.field_e0, p.field_e1, p.field_e2}};
-    const DView<device int*,1>   recv_elemnts{recv_elemnts_p, {p.recv_elemnts_e0}};
-    const DView<device float*,2> recv_terms{recv_terms_p, {p.recv_terms_e0, p.recv_terms_e1}};
-    const DView<device float*,3> seismo{seismo_p, {p.seismo_e0, p.seismo_e1, p.seismo_e2}};
+    device float *field = field_p;
+    const uint field_e1 = p.field_e1, field_e2 = p.field_e2;
+    device int *recv_elemnts = recv_elemnts_p;
+    device float *recv_terms = recv_terms_p;
+    const uint recv_terms_e1 = p.recv_terms_e1;
+    device float *seismo = seismo_p;
+    const uint seismo_e1 = p.seismo_e1, seismo_e2 = p.seismo_e2;
 
     const int ib = blockIdx_x;
     const int irloc = ib / p.ncomp;
     const int icomp = ib - irloc * p.ncomp;
-    const int ispec = recv_elemnts(irloc);
+    const int ispec = recv_elemnts[irloc];
     const int q = threadIdx_x;
 
     float partial = 0;
     for(int idx = q; idx < NGLLEM; idx += TPD) {
-        partial += recv_terms(irloc,idx) * field(ispec,icomp,idx);
+        partial += recv_terms[irloc * recv_terms_e1 + idx] * field[(ispec * field_e1 + icomp) * field_e2 + idx];
     }
     sh_s[q] = partial;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -118,7 +125,7 @@ struct seismogram_elemwise_params {
     }
 
     if(q == 0) {
-        seismo(p.it,irloc,icomp) = sh_s[0];
+        seismo[(p.it * seismo_e1 + irloc) * seismo_e2 + icomp] = sh_s[0];
     }
 }
 

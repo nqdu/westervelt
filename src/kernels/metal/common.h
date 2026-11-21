@@ -1,7 +1,7 @@
 // Shared definitions of the Metal backend (gpu-portability plan 4.3, 4.10).
 // Like a .metal file, this header has two halves:
-// - under __METAL_VERSION__ (xcrun metal): the MSL helpers of the kernels, DView,
-//   the mxm.cuh derivative helpers, atomics, the constitutive models;
+// - under __METAL_VERSION__ (xcrun metal): the MSL helpers of the kernels, the
+//   mxm.cuh derivative helpers, atomics, the constitutive models;
 // - otherwise (the C++ compiler, launcher halves of metal/*.metal): the launch
 //   template gpu::metal::launch, plus the few launcher helpers of
 //   kernels/gpu/common.cuh and share/gpu/utils.cuh (grid_size, WAVESEM_BLOCK,
@@ -13,8 +13,10 @@
 // - then `constant P& p [[buffer(n)]]`, n = number of buffers: one 4-byte field
 //   per param in the same order -- the R extents of each View where the View
 //   appears, each scalar (bool/char as int) where it appears;
-// - Views are rebuilt as DView<device const float*,3> displ{displ_p, {p.displ_e0,
-//   p.displ_e1, p.displ_e2}}, so the body reads like the CUDA one;
+// - arrays stay raw pointers: a View is used as `device const float *displ`
+//   (its buffer) with its extents `const uint displ_e1 = p.displ_e1, ...`, and
+//   displ(ispec,c,q) of the CUDA body is written displ[(ispec * displ_e1 + c) *
+//   displ_e2 + q];
 // - dynamic shared memory is `threadgroup float* shmem [[threadgroup(0)]]`,
 //   sized by the launcher's shmem (rounded up to 16 B by the backend); a static
 //   __shared__ array is a fixed-size threadgroup array in the kernel (shmem 0);
@@ -53,51 +55,12 @@ static_assert(NGLLEM <= NGLL3PAD, "one thread per GLL point of an element");
 constant constexpr int WARP_SIZE       = 32;
 constant constexpr int MAX_BLOCK_WARPS = 1024 / WARP_SIZE;   // gpu::max_block_warps
 
-/**
- * @brief a View on the MSL side: pointer + extents, row-major (layout_right)
- *
- * P is the pointer type with its address space, e.g. DView<device const float*,3>:
- * the Metal compiler rejects `T*` / `T&` of a template parameter T (no explicit
- * address space in the template definition), so the struct holds a P and the
- * accessors return decltype(auto), i.e. `device const float&`. Aggregate, so it
- * is built as {ptr, e0, e1, ...}.
- */
-template <typename P, int R>
-struct DView {
-    P ptr;
-    uint e[R];
-
-    uint extent(int r) const { return e[r]; }
-    uint size() const { uint n = 1; for(int r = 0; r < R; ++r) n *= e[r]; return n; }
-
-    decltype(auto) operator()(uint i0) const { return ptr[i0]; }
-    decltype(auto) operator[](uint i0) const { return ptr[i0]; }
-    decltype(auto) operator()(uint i0, uint i1) const { return ptr[i0 * e[1] + i1]; }
-    decltype(auto) operator()(uint i0, uint i1, uint i2) const { return ptr[(i0 * e[1] + i1) * e[2] + i2]; }
-    decltype(auto) operator()(uint i0, uint i1, uint i2, uint i3) const
-    {
-        return ptr[((i0 * e[1] + i1) * e[2] + i2) * e[3] + i3];
-    }
-};
-
-// ViewFixed<T,E0,E1,...> of the CUDA kernels: a slab pointer with compile-time
-// row-major extents (E0 is not needed for indexing). Built as {&view(ie,0,0)}.
-// P is a pointer type with its address space, as for DView.
-template <typename P, int E1>
-struct Fixed2 {
-    P p;
-    decltype(auto) operator()(int a, int b) const { return p[a * E1 + b]; }
-};
-template <typename P, int E1, int E2>
-struct Fixed3 {
-    P p;
-    decltype(auto) operator()(int a, int b, int c) const { return p[(a * E1 + b) * E2 + c]; }
-};
-template <typename P, int E1, int E2, int E3>
-struct Fixed4 {
-    P p;
-    decltype(auto) operator()(int a, int b, int c, int d) const { return p[((a * E1 + b) * E2 + c) * E3 + d]; }
-};
+// Arrays are raw pointers with their address space (no View wrapper): a View
+// argument arrives as its pointer plus its extents in the params struct, and the
+// kernel indexes it row-major (layout_right) by hand, e.g. for displ(ispec,c,q)
+//     displ[(ispec * displ_e1 + c) * displ_e2 + q]
+// with `const uint displ_e1 = p.displ_e1, ...` copied at the top of the kernel.
+// A ViewFixed slab of the CUDA kernels is a pointer with compile-time strides.
 
 // ---------------------------------------------------------------------------
 //  Derivative helpers of kernels/gpu/mxm.cuh, line for line, for any address
@@ -278,9 +241,9 @@ inline void atomic_max_nonneg(device float *addr, float v)
 /// kernels::LinearElastic. args(): buffers mu, kappa, c21; params their
 /// extents (2, 2, 3 words), then anisotropy
 struct LinearElastic {
-    DView<device const float*,2> mu;
-    DView<device const float*,2> kappa;
-    DView<device const float*,3> c21;
+    device const float *mu; uint mu_e1;
+    device const float *kappa; uint kappa_e1;
+    device const float *c21; uint c21_e1, c21_e2;
     bool anisotropy;
 
     void compute_stress(int ispec, int q,
@@ -306,8 +269,8 @@ struct LinearElastic {
                             thread float &syz, thread float &sxz, thread float &sxy) const
     {
         const float tr = exx + eyy + ezz;
-        const float kappa_q = this->kappa(ispec, q);
-        const float mu_q = this->mu(ispec, q);
+        const float kappa_q = this->kappa[ispec * kappa_e1 + q];
+        const float mu_q = this->mu[ispec * mu_e1 + q];
 
         // kappa is the bulk modulus K = lambda + (2/3) mu
         const float lambda_q = kappa_q - (2.0f / 3.0f) * mu_q;
@@ -326,31 +289,31 @@ struct LinearElastic {
                               thread float &sxx, thread float &syy, thread float &szz,
                               thread float &syz, thread float &sxz, thread float &sxy) const
     {
-        const float c11 = this->c21(ispec, 0, q);
-        const float c12 = this->c21(ispec, 1, q);
-        const float c13 = this->c21(ispec, 2, q);
-        const float c14 = this->c21(ispec, 3, q);
-        const float c15 = this->c21(ispec, 4, q);
-        const float c16 = this->c21(ispec, 5, q);
+        const float c11 = this->c21[(ispec * c21_e1) * c21_e2 + q];
+        const float c12 = this->c21[(ispec * c21_e1 + 1) * c21_e2 + q];
+        const float c13 = this->c21[(ispec * c21_e1 + 2) * c21_e2 + q];
+        const float c14 = this->c21[(ispec * c21_e1 + 3) * c21_e2 + q];
+        const float c15 = this->c21[(ispec * c21_e1 + 4) * c21_e2 + q];
+        const float c16 = this->c21[(ispec * c21_e1 + 5) * c21_e2 + q];
 
-        const float c22 = this->c21(ispec, 6, q);
-        const float c23 = this->c21(ispec, 7, q);
-        const float c24 = this->c21(ispec, 8, q);
-        const float c25 = this->c21(ispec, 9, q);
-        const float c26 = this->c21(ispec, 10, q);
+        const float c22 = this->c21[(ispec * c21_e1 + 6) * c21_e2 + q];
+        const float c23 = this->c21[(ispec * c21_e1 + 7) * c21_e2 + q];
+        const float c24 = this->c21[(ispec * c21_e1 + 8) * c21_e2 + q];
+        const float c25 = this->c21[(ispec * c21_e1 + 9) * c21_e2 + q];
+        const float c26 = this->c21[(ispec * c21_e1 + 10) * c21_e2 + q];
 
-        const float c33 = this->c21(ispec, 11, q);
-        const float c34 = this->c21(ispec, 12, q);
-        const float c35 = this->c21(ispec, 13, q);
-        const float c36 = this->c21(ispec, 14, q);
+        const float c33 = this->c21[(ispec * c21_e1 + 11) * c21_e2 + q];
+        const float c34 = this->c21[(ispec * c21_e1 + 12) * c21_e2 + q];
+        const float c35 = this->c21[(ispec * c21_e1 + 13) * c21_e2 + q];
+        const float c36 = this->c21[(ispec * c21_e1 + 14) * c21_e2 + q];
 
-        const float c44 = this->c21(ispec, 15, q);
-        const float c45 = this->c21(ispec, 16, q);
-        const float c46 = this->c21(ispec, 17, q);
+        const float c44 = this->c21[(ispec * c21_e1 + 15) * c21_e2 + q];
+        const float c45 = this->c21[(ispec * c21_e1 + 16) * c21_e2 + q];
+        const float c46 = this->c21[(ispec * c21_e1 + 17) * c21_e2 + q];
 
-        const float c55 = this->c21(ispec, 18, q);
-        const float c56 = this->c21(ispec, 19, q);
-        const float c66 = this->c21(ispec, 20, q);
+        const float c55 = this->c21[(ispec * c21_e1 + 18) * c21_e2 + q];
+        const float c56 = this->c21[(ispec * c21_e1 + 19) * c21_e2 + q];
+        const float c66 = this->c21[(ispec * c21_e1 + 20) * c21_e2 + q];
         const float two = 2.0f;
 
         sxx = c11 * exx + c16 * two * exy + c12 * eyy +
@@ -374,16 +337,17 @@ struct LinearElastic {
 /// nine (2,2,2,2,3,3,4,4,2 words), is_rk, the extents of c21 (3), anisotropy.
 /// compute_stress advances att_eps (Newmark): call once per point per step.
 struct ViscoElastic {
-    DView<device const float*,2> scale_k, scale_m;
-    DView<device const float*,2> xkappa;
-    DView<device const float*,2> xmu;
-    DView<device const float*,3> Dfac_k;
-    DView<device const float*,3> Dfac_m;
-    DView<device float*,4> att_eps;
-    DView<device float*,4> att_eps_rhs;
-    DView<device const float*,2> mem_coef;
+    device const float *scale_k; uint scale_k_e1;
+    device const float *scale_m; uint scale_m_e1;
+    device const float *xkappa; uint xkappa_e1;
+    device const float *xmu; uint xmu_e1;
+    device const float *Dfac_k; uint Dfac_k_e1, Dfac_k_e2;
+    device const float *Dfac_m; uint Dfac_m_e1, Dfac_m_e2;
+    device float *att_eps; uint att_eps_e1, att_eps_e2, att_eps_e3;
+    device float *att_eps_rhs; uint att_eps_rhs_e1, att_eps_rhs_e2, att_eps_rhs_e3;
+    device const float *mem_coef; uint mem_coef_e1;
     bool is_rk;
-    DView<device const float*,3> c21;
+    device const float *c21; uint c21_e1, c21_e2;
     bool anisotropy;
 
     void step_memory(int ispec, int p, int q,
@@ -394,40 +358,40 @@ struct ViscoElastic {
     {
         if(!is_rk) {
             // Newmark: att_eps stores the shifted b = att + r s
-            const float c0 = mem_coef(p,0), c1 = mem_coef(p,1), c2 = mem_coef(p,2);
+            const float c0 = mem_coef[p * mem_coef_e1], c1 = mem_coef[p * mem_coef_e1 + 1], c2 = mem_coef[p * mem_coef_e1 + 2];
             const float r = c1 / c0;
 
-            mxx = c0 * att_eps(ispec,p,0,q) + c2 * exx;
-            myy = c0 * att_eps(ispec,p,1,q) + c2 * eyy;
-            mzz = c0 * att_eps(ispec,p,2,q) + c2 * ezz;
-            myz = c0 * att_eps(ispec,p,3,q) + c2 * eyz;
-            mxz = c0 * att_eps(ispec,p,4,q) + c2 * exz;
-            mxy = c0 * att_eps(ispec,p,5,q) + c2 * exy;
+            mxx = c0 * att_eps[((ispec * att_eps_e1 + p) * att_eps_e2) * att_eps_e3 + q] + c2 * exx;
+            myy = c0 * att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 1) * att_eps_e3 + q] + c2 * eyy;
+            mzz = c0 * att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 2) * att_eps_e3 + q] + c2 * ezz;
+            myz = c0 * att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 3) * att_eps_e3 + q] + c2 * eyz;
+            mxz = c0 * att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 4) * att_eps_e3 + q] + c2 * exz;
+            mxy = c0 * att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 5) * att_eps_e3 + q] + c2 * exy;
 
-            att_eps(ispec,p,0,q) = mxx + r * exx;
-            att_eps(ispec,p,1,q) = myy + r * eyy;
-            att_eps(ispec,p,2,q) = mzz + r * ezz;
-            att_eps(ispec,p,3,q) = myz + r * eyz;
-            att_eps(ispec,p,4,q) = mxz + r * exz;
-            att_eps(ispec,p,5,q) = mxy + r * exy;
+            att_eps[((ispec * att_eps_e1 + p) * att_eps_e2) * att_eps_e3 + q] = mxx + r * exx;
+            att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 1) * att_eps_e3 + q] = myy + r * eyy;
+            att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 2) * att_eps_e3 + q] = mzz + r * ezz;
+            att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 3) * att_eps_e3 + q] = myz + r * eyz;
+            att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 4) * att_eps_e3 + q] = mxz + r * exz;
+            att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 5) * att_eps_e3 + q] = mxy + r * exy;
         }
         else {
             // RK: att_eps is att; only its derivative is produced here
-            const float w = mem_coef(p,0);
+            const float w = mem_coef[p * mem_coef_e1];
 
-            mxx = att_eps(ispec,p,0,q);
-            myy = att_eps(ispec,p,1,q);
-            mzz = att_eps(ispec,p,2,q);
-            myz = att_eps(ispec,p,3,q);
-            mxz = att_eps(ispec,p,4,q);
-            mxy = att_eps(ispec,p,5,q);
+            mxx = att_eps[((ispec * att_eps_e1 + p) * att_eps_e2) * att_eps_e3 + q];
+            myy = att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 1) * att_eps_e3 + q];
+            mzz = att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 2) * att_eps_e3 + q];
+            myz = att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 3) * att_eps_e3 + q];
+            mxz = att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 4) * att_eps_e3 + q];
+            mxy = att_eps[((ispec * att_eps_e1 + p) * att_eps_e2 + 5) * att_eps_e3 + q];
 
-            att_eps_rhs(ispec,p,0,q) = -w * mxx + exx;
-            att_eps_rhs(ispec,p,1,q) = -w * myy + eyy;
-            att_eps_rhs(ispec,p,2,q) = -w * mzz + ezz;
-            att_eps_rhs(ispec,p,3,q) = -w * myz + eyz;
-            att_eps_rhs(ispec,p,4,q) = -w * mxz + exz;
-            att_eps_rhs(ispec,p,5,q) = -w * mxy + exy;
+            att_eps_rhs[((ispec * att_eps_rhs_e1 + p) * att_eps_rhs_e2) * att_eps_rhs_e3 + q] = -w * mxx + exx;
+            att_eps_rhs[((ispec * att_eps_rhs_e1 + p) * att_eps_rhs_e2 + 1) * att_eps_rhs_e3 + q] = -w * myy + eyy;
+            att_eps_rhs[((ispec * att_eps_rhs_e1 + p) * att_eps_rhs_e2 + 2) * att_eps_rhs_e3 + q] = -w * mzz + ezz;
+            att_eps_rhs[((ispec * att_eps_rhs_e1 + p) * att_eps_rhs_e2 + 3) * att_eps_rhs_e3 + q] = -w * myz + eyz;
+            att_eps_rhs[((ispec * att_eps_rhs_e1 + p) * att_eps_rhs_e2 + 4) * att_eps_rhs_e3 + q] = -w * mxz + exz;
+            att_eps_rhs[((ispec * att_eps_rhs_e1 + p) * att_eps_rhs_e2 + 5) * att_eps_rhs_e3 + q] = -w * mxy + exy;
         }
     }
 
@@ -457,13 +421,13 @@ struct ViscoElastic {
         const float twothirds = 2.0f / 3.0f;
         const float tr = exx + eyy + ezz;
 
-        const float sk = scale_k(ispec, q);
-        const float sm = scale_m(ispec, q);
-        const int nsls = int(Dfac_k.extent(1));
+        const float sk = scale_k[ispec * scale_k_e1 + q];
+        const float sm = scale_m[ispec * scale_m_e1 + q];
+        const int nsls = int(Dfac_k_e1);
 
         {
-            const float kappa_q = this->xkappa(ispec, q);
-            const float mu_q = this->xmu(ispec, q);
+            const float kappa_q = this->xkappa[ispec * xkappa_e1 + q];
+            const float mu_q = this->xmu[ispec * xmu_e1 + q];
 
             float coef_iso = kappa_q * sk - twothirds * mu_q * sm;
             float coef_shr = two * mu_q * sm;
@@ -477,8 +441,8 @@ struct ViscoElastic {
             sxy = coef_shr * exy;
 
             for(int p = 0; p < nsls; p++) {
-                const float sk_p = Dfac_k(ispec,p,q);
-                const float sm_p = Dfac_m(ispec,p,q);
+                const float sk_p = Dfac_k[(ispec * Dfac_k_e1 + p) * Dfac_k_e2 + q];
+                const float sm_p = Dfac_m[(ispec * Dfac_m_e1 + p) * Dfac_m_e2 + q];
 
                 float mxx, myy, mzz, myz, mxz, mxy;
                 this->step_memory(ispec,p,q,exx,eyy,ezz,eyz,exz,exy,mxx,myy,mzz,myz,mxz,mxy);
@@ -508,17 +472,17 @@ struct ViscoElastic {
         const float third = 1.0f / 3.0f;
         const float tr = exx + eyy + ezz;
 
-        const float sk = scale_k(ispec, q);
-        const float sm = scale_m(ispec, q);
-        const int nsls = int(Dfac_k.extent(1));
+        const float sk = scale_k[ispec * scale_k_e1 + q];
+        const float sm = scale_m[ispec * scale_m_e1 + q];
+        const int nsls = int(Dfac_k_e1);
 
-        const float c11 = c21(ispec, 0,q), c12 = c21(ispec, 1,q), c13 = c21(ispec, 2,q);
-        const float c14 = c21(ispec, 3,q), c15 = c21(ispec, 4,q), c16 = c21(ispec, 5,q);
-        const float c22 = c21(ispec, 6,q), c23 = c21(ispec, 7,q), c24 = c21(ispec, 8,q);
-        const float c25 = c21(ispec, 9,q), c26 = c21(ispec,10,q), c33 = c21(ispec,11,q);
-        const float c34 = c21(ispec,12,q), c35 = c21(ispec,13,q), c36 = c21(ispec,14,q);
-        const float c44 = c21(ispec,15,q), c45 = c21(ispec,16,q), c46 = c21(ispec,17,q);
-        const float c55 = c21(ispec,18,q), c56 = c21(ispec,19,q), c66 = c21(ispec,20,q);
+        const float c11 = c21[(ispec * c21_e1) * c21_e2 + q], c12 = c21[(ispec * c21_e1 + 1) * c21_e2 + q], c13 = c21[(ispec * c21_e1 + 2) * c21_e2 + q];
+        const float c14 = c21[(ispec * c21_e1 + 3) * c21_e2 + q], c15 = c21[(ispec * c21_e1 + 4) * c21_e2 + q], c16 = c21[(ispec * c21_e1 + 5) * c21_e2 + q];
+        const float c22 = c21[(ispec * c21_e1 + 6) * c21_e2 + q], c23 = c21[(ispec * c21_e1 + 7) * c21_e2 + q], c24 = c21[(ispec * c21_e1 + 8) * c21_e2 + q];
+        const float c25 = c21[(ispec * c21_e1 + 9) * c21_e2 + q], c26 = c21[(ispec * c21_e1 + 10) * c21_e2 + q], c33 = c21[(ispec * c21_e1 + 11) * c21_e2 + q];
+        const float c34 = c21[(ispec * c21_e1 + 12) * c21_e2 + q], c35 = c21[(ispec * c21_e1 + 13) * c21_e2 + q], c36 = c21[(ispec * c21_e1 + 14) * c21_e2 + q];
+        const float c44 = c21[(ispec * c21_e1 + 15) * c21_e2 + q], c45 = c21[(ispec * c21_e1 + 16) * c21_e2 + q], c46 = c21[(ispec * c21_e1 + 17) * c21_e2 + q];
+        const float c55 = c21[(ispec * c21_e1 + 18) * c21_e2 + q], c56 = c21[(ispec * c21_e1 + 19) * c21_e2 + q], c66 = c21[(ispec * c21_e1 + 20) * c21_e2 + q];
 
         const float Ebar  = (c11 + c22 + c33) * third;
         const float mubar = (c44 + c55 + c66) * third;
@@ -552,8 +516,8 @@ struct ViscoElastic {
 
         // memory-variable part, one mechanism at a time
         for(int p = 0; p < nsls; p++) {
-            const float sk_p = Dfac_k(ispec,p,q);
-            const float sm_p = Dfac_m(ispec,p,q);
+            const float sk_p = Dfac_k[(ispec * Dfac_k_e1 + p) * Dfac_k_e2 + q];
+            const float sm_p = Dfac_m[(ispec * Dfac_m_e1 + p) * Dfac_m_e2 + q];
 
             float mxx, myy, mzz, myz, mxz, mxy;
             this->step_memory(ispec,p,q,exx,eyy,ezz,eyz,exz,exy,mxx,myy,mzz,myz,mxz,mxy);

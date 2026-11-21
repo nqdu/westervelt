@@ -33,19 +33,19 @@ static inline int stf_index(float t, float t0, float dt, int nt)
 /// linearly interpolate stf at time t on the global grid of nt samples, stf
 /// holding the window from sample it_offset; 0 outside the grid or the window
 static inline float interpolate_stf(float t, float t0, float dt, int nt, int it_offset,
-                                    DView<device const float*,3> stf, int isrc, int idim)
+                                    device const float *stf, uint stf_e1, uint stf_e2, int isrc, int idim)
 {
     const int it = stf_index(t, t0, dt, nt);
     if(it < 0) {
         return 0.0f;
     }
     const int il = it - it_offset;
-    if(il < 0 || il + 1 >= static_cast<int>(stf.extent(2))) {
+    if(il < 0 || il + 1 >= static_cast<int>(stf_e2)) {
         return 0.0f;
     }
 
     const float coef = (t - (t0 + it * dt)) / dt;
-    return stf(isrc,idim,il) + coef * (stf(isrc,idim,il + 1) - stf(isrc,idim,il));
+    return stf[(isrc * stf_e1 + idim) * stf_e2 + il] + coef * (stf[(isrc * stf_e1 + idim) * stf_e2 + (il + 1)] - stf[(isrc * stf_e1 + idim) * stf_e2 + il]);
 }
 
 /// params of add_forward_source_kernel, in launcher order: field(2), conn(2),
@@ -74,11 +74,15 @@ struct add_forward_source_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device float*,2>       field{field_p, {p.field_e0, p.field_e1}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   evts_elemnts{evts_elemnts_p, {p.evts_elemnts_e0}};
-    const DView<device const float*,3> evts_terms{evts_terms_p, {p.evts_terms_e0, p.evts_terms_e1, p.evts_terms_e2}};
-    const DView<device const float*,3> stf_func{stf_func_p, {p.stf_func_e0, p.stf_func_e1, p.stf_func_e2}};
+    device float *field = field_p;
+    const uint field_e1 = p.field_e1;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *evts_elemnts = evts_elemnts_p;
+    device const float *evts_terms = evts_terms_p;
+    const uint evts_terms_e1 = p.evts_terms_e1, evts_terms_e2 = p.evts_terms_e2;
+    device const float *stf_func = stf_func_p;
+    const uint stf_func_e1 = p.stf_func_e1, stf_func_e2 = p.stf_func_e2;
 
     const int tid = blockIdx_x * blockDim_x + threadIdx_x;
     if (tid >= p.nevts * p.ncomp * NGLLEM) return;
@@ -88,13 +92,13 @@ struct add_forward_source_params {
     const int icomp = (tid / NGLLEM) % p.ncomp;
     const int iev = tid / (NGLLEM * p.ncomp);
 
-    const int ispec = evts_elemnts(iev);
-    const int inode = conn(ispec, igll);
+    const int ispec = evts_elemnts[iev];
+    const int inode = conn[ispec * conn_e1 + igll];
 
     // evts_terms / stf_func are shaped (nevts, ncomp, ...) to match field.extent(1),
     // so each output component reads its own source component.
-    const float stf = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_func, iev, icomp);
-    atomic_add(&field(inode,icomp), evts_terms(iev,icomp,igll) * stf);
+    const float stf = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_func, stf_func_e1, stf_func_e2, iev, icomp);
+    atomic_add(&field[inode * field_e1 + icomp], evts_terms[(iev * evts_terms_e1 + icomp) * evts_terms_e2 + igll] * stf);
 }
 
 /// params of add_forward_source_visco_ac_kernel, in launcher order: field(1),
@@ -130,14 +134,19 @@ struct add_forward_source_visco_ac_params {
     uint blockIdx_x  [[threadgroup_position_in_grid]],
     uint blockDim_x  [[threads_per_threadgroup]])
 {
-    const DView<device float*,1>       field{field_p, {p.field_e0}};
-    const DView<device const int*,2>   conn{conn_p, {p.conn_e0, p.conn_e1}};
-    const DView<device const int*,1>   evts_elemnts{evts_elemnts_p, {p.evts_elemnts_e0}};
-    const DView<device const uchar*,1> evts_is_force{evts_is_force_p, {p.evts_is_force_e0}};
-    const DView<device const float*,2> evts_terms{evts_terms_p, {p.evts_terms_e0, p.evts_terms_e1}};
-    const DView<device const float*,3> stf_func{stf_func_p, {p.stf_func_e0, p.stf_func_e1, p.stf_func_e2}};
-    const DView<device const float*,2> scale_kappa{scale_kappa_p, {p.scale_kappa_e0, p.scale_kappa_e1}};
-    const DView<device const float*,3> Dfactor_k{Dfactor_k_p, {p.Dfactor_k_e0, p.Dfactor_k_e1, p.Dfactor_k_e2}};
+    device float *field = field_p;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *evts_elemnts = evts_elemnts_p;
+    device const uchar *evts_is_force = evts_is_force_p;
+    device const float *evts_terms = evts_terms_p;
+    const uint evts_terms_e1 = p.evts_terms_e1;
+    device const float *stf_func = stf_func_p;
+    const uint stf_func_e1 = p.stf_func_e1, stf_func_e2 = p.stf_func_e2;
+    device const float *scale_kappa = scale_kappa_p;
+    const uint scale_kappa_e1 = p.scale_kappa_e1;
+    device const float *Dfactor_k = Dfactor_k_p;
+    const uint Dfactor_k_e1 = p.Dfactor_k_e1, Dfactor_k_e2 = p.Dfactor_k_e2;
 
     const int tid = blockIdx_x * blockDim_x + threadIdx_x;
     if (tid >= p.nevts * NGLLEM) return;
@@ -145,23 +154,23 @@ struct add_forward_source_visco_ac_params {
     const int igll = tid % NGLLEM;
     const int iev = tid / NGLLEM;
 
-    const int ispec = evts_elemnts(iev);
-    const int inode = conn(ispec, igll);
-    const float S = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_func, iev, 0);
+    const int ispec = evts_elemnts[iev];
+    const int inode = conn[ispec * conn_e1 + igll];
+    const float S = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_func, stf_func_e1, stf_func_e2, iev, 0);
 
     // unfiltered when there is nothing to filter with (nsls == 0), or when the
     // event is a force source
-    if(p.nsls == 0 || evts_is_force(iev)) {
-        atomic_add(&field(inode), evts_terms(iev,igll) * S);
+    if(p.nsls == 0 || evts_is_force[iev]) {
+        atomic_add(&field[inode], evts_terms[iev * evts_terms_e1 + igll] * S);
         return;
     }
 
-    float acc = scale_kappa(ispec,igll) * S;
+    float acc = scale_kappa[ispec * scale_kappa_e1 + igll] * S;
     for(int q = 0; q < p.nsls; ++q) {
-        const float gp = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_func, iev, 1 + q);
-        acc += Dfactor_k(ispec,q,igll) * gp;
+        const float gp = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_func, stf_func_e1, stf_func_e2, iev, 1 + q);
+        acc += Dfactor_k[(ispec * Dfactor_k_e1 + q) * Dfactor_k_e2 + igll] * gp;
     }
-    atomic_add(&field(inode), evts_terms(iev,igll) * acc);
+    atomic_add(&field[inode], evts_terms[iev * evts_terms_e1 + igll] * acc);
 }
 
 #else // the launchers
