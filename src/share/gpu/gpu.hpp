@@ -5,7 +5,8 @@
 // here, so every host .cpp includes only this file. The one backend file,
 // share/gpu/resource.cpp, implements it for CUDA and HIP (the vendor header
 // comes from share/gpu/utils.cuh, which only the .cu files, resource.cpp and
-// MemoryPool.cpp include).
+// MemoryPool.cpp include). The Metal backend is share/gpu/resource_metal.cpp;
+// its launch primitives are declared at the end, METAL only.
 //
 // Everything below the stream/initialize block exists only in a GPU build
 // (WSEM_USE_GPU): a CPU build that calls it fails to link, which is the point.
@@ -43,6 +44,10 @@ extern gpuResourceManager manager_;
 int device_count(); // number of usable GPU devices, 0 if none (or if built without GPU support)
 
 void initialize (bool has_gpu); // global initialization of GPU resources, including streams and device selection
+
+/// the GPU backend this build was compiled for; None in a CPU build
+enum class Backend { Cuda, Hip, Metal, None };
+Backend backend();
 
 void sync_copy_stream(); // synchronize the copy stream
 void sync_compute_stream(); // synchronize the compute stream
@@ -170,6 +175,22 @@ Error copy2DAsync(T *dst, std::size_t dpitch, const T *src, std::size_t spitch,
     const MemcpyKind kind = dev2host ? MemcpyKind::DeviceToHost : MemcpyKind::HostToDevice;
     return memcpy2d_async(dst, dpitch, src, spitch, width * sizeof(T), height, kind, stream);
 }
+
+#if defined(WSEM_USE_GPU) && defined(WSEM_GPU_METAL)
+// Launch primitives of the Metal backend (resource_metal.cpp), used by
+// gpu::metal::launch in kernels/metal/common.h.
+namespace metal {
+
+/// the MTL::Buffer holding ptr (any address inside an allocation of this API),
+/// at ptr's offset, into buffer slot `slot`; nullptr binds a dummy buffer
+void bind_buffer(const void *ptr, int slot);
+/// `bytes` of `data` as an inline constant buffer at `slot`
+void bind_params(const void *data, std::size_t bytes, int slot);
+/// run kernel `name` on grid x block threads, `shmem` bytes at [[threadgroup(0)]]
+void dispatch(const char *name, int grid, int block, std::size_t shmem);
+
+} // namespace metal
+#endif
 
 } // namespace gpu
 

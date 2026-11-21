@@ -144,6 +144,7 @@ TEST(HeatKernel, RecoversTheLaplacianOnAQuadratic)
 // diverging simulation. Compare it against the host kernel on the same input.
 TEST(HeatKernelDevice, MatchesHostOnAQuadratic)
 {
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "heat is not on the Metal backend (plan 4.1)";
     using gpu::NGLL3PAD;
 
     // device suites only run under `make test-device`, which expects a GPU

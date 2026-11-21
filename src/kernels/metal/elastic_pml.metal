@@ -1,0 +1,445 @@
+// Metal counterpart of kernels/gpu/elastic_pml.cu (gpu-portability plan 4.10):
+// the MSL kernel (xcrun metal, __METAL_VERSION__ defined) and the Metal launcher
+// (C++ compiler, -x c++), line for line with the CUDA ones.
+//
+// As in elastic.metal, the constitutive model reaches the kernel through args():
+// the body is a template, and each instantiated model has a thin [[kernel]]
+// (host name compute_pml_force_el_kernel_<Model>). Only LinearElastic is
+// instantiated, as in CUDA.
+
+#if defined(__METAL_VERSION__)
+
+#include "common.h"
+
+using namespace wsem;
+
+// Voigt(a,b) -> packed index: diagonal (a==b) -> a, off-diagonal -> 6-a-b
+static constexpr int voigt(int a, int b) { return (a == b) ? a : (6 - a - b); }
+
+/// Newmark: advance this element's PML memory tensor (Me = c0*Me + c1*rhs_prev
+/// + c2*rhs) and add its contribution to the force
+static inline void update_pml_M_and_force_dev(
+    int ie, int q,
+    thread const float (&rhs)[NDIM][NDIM],
+    DView<device float,4> rhs_prev0,
+    DView<device float,4> Me0,
+    DView<device const float,4> coef0,
+    thread float &tempx, thread float &tempy, thread float &tempz)
+{
+    const Fixed3<device float,NDIM,NGLL3PAD> Me{&Me0(ie, 0, 0, 0)};
+    const Fixed3<device float,NDIM,NGLL3PAD> rhsp{&rhs_prev0(ie, 0, 0, 0)};
+    const Fixed3<device const float,NDIM,NGLL3PAD> coef{&coef0(ie, 0, 0, 0)};
+#ifndef WSEM_USE_CURVSYS
+    // Cartesian: time-coef indexed by tensor column; force is the row-sum of Me
+    for(int ii = 0; ii < NDIM; ii ++) {
+    for(int jj = 0; jj < NDIM; jj ++) {
+        const float g_cur  = rhs[ii][jj];
+        const float g_prev = rhsp(ii, jj, q);
+        Me(ii, jj, q) = coef(0, jj, q) * Me(ii, jj, q)
+                      + coef(1, jj, q) * g_prev
+                      + coef(2, jj, q) * g_cur;
+        rhsp(ii, jj, q) = g_cur;
+    }}
+    for(int jj = 0; jj < NDIM; jj ++) {
+        tempx += Me(0, jj, q);
+        tempy += Me(1, jj, q);
+        tempz += Me(2, jj, q);
+    }
+#else
+    // curvilinear: time-coef indexed by tensor row; force is the column-sum of Me
+    for(int l = 0; l < NDIM; l ++) {
+    for(int ii = 0; ii < NDIM; ii ++) {
+        const float g_cur  = rhs[l][ii];
+        const float g_prev = rhsp(l, ii, q);
+        Me(l, ii, q) = coef(0, l, q) * Me(l, ii, q)
+                     + coef(1, l, q) * g_prev
+                     + coef(2, l, q) * g_cur;
+        rhsp(l, ii, q) = g_cur;
+    }}
+    for(int l = 0; l < NDIM; l ++) {
+        tempx += Me(l, 0, q);
+        tempy += Me(l, 1, q);
+        tempz += Me(l, 2, q);
+    }
+#endif
+}
+
+/// RK counterpart: dMe/dt = -beta*Me + rhs; the force picks up the current Me
+static inline void update_M_rhs_and_force(
+    int ie, int q,
+    thread const float (&rhs)[NDIM][NDIM],
+    DView<device float,4> rhs_prev0,
+    DView<device float,4> Me0,
+    DView<device const float,4> coef0,
+    thread float &tempx, thread float &tempy, thread float &tempz
+)
+{
+    const Fixed3<device float,NDIM,NGLL3PAD> Me{&Me0(ie, 0, 0, 0)};
+    const Fixed3<device float,NDIM,NGLL3PAD> rhsp{&rhs_prev0(ie, 0, 0, 0)};
+    const Fixed2<device const float,NGLL3PAD> coef{&coef0(ie, 0, 0, 0)};
+#ifndef WSEM_USE_CURVSYS
+    // rhsp(ii,jj,q) = - coef(jj,q)* Me(ii,jj,q) + rhs[ii][jj]
+    for(int ii = 0; ii < NDIM; ii ++) {
+    for(int jj = 0; jj < NDIM; jj ++) {
+        rhsp(ii, jj, q) = - coef(jj, q) * Me(ii, jj, q) + rhs[ii][jj];
+    }}
+    for(int jj = 0; jj < NDIM; jj ++) {
+        tempx += Me(0, jj, q);
+        tempy += Me(1, jj, q);
+        tempz += Me(2, jj, q);
+    }
+#else
+    // rhsp(l,ii,q) = - coef(l,q)* Me(l,ii,q) + rhs[l][ii]
+    for(int l = 0; l < NDIM; l ++) {
+    for(int ii = 0; ii < NDIM; ii ++) {
+        rhsp(l, ii, q) = - coef(l, q) * Me(l, ii, q) + rhs[l][ii];
+    }}
+    for(int l = 0; l < NDIM; l ++) {
+        tempx += Me(l, 0, q);
+        tempy += Me(l, 1, q);
+        tempz += Me(l, 2, q);
+    }
+#endif
+}
+
+/**
+ * @brief elastic PML internal force: the body of compute_pml_force_el_kernel<Model>,
+ *        line for line. One threadgroup per element, thread q owns GLL point q.
+ * shmem: NSLAB slabs of NGLL3PAD (Cartesian 9, curvilinear 6*NDIM), then sh_hpT.
+ */
+template <typename ConstitutiveModel>
+static inline void pml_force_el(
+    ConstitutiveModel model,
+    DView<device const float,3> strain,
+    DView<device float,4> pml_M,
+    DView<device const float,4> pml_time_coef,
+    DView<device const float,3> Rsum,
+    DView<device const float,3> Rtrans,
+    DView<device float,4> pml_M_rhs,
+    DView<device const float,2> jacodet,
+    DView<device const float,4> jacomat,
+    DView<device const int,2>  conn,
+    DView<device float,2>       force,
+    int ispec_start,
+    int offset, int offset_pml,
+    const bool is_rk,
+    constant float *wgll_elem,
+    constant float *hprimeT,
+    threadgroup float *shmem, uint threadIdx_x, uint blockIdx_x
+)
+{
+#ifdef WSEM_USE_CURVSYS
+    constexpr int NSLAB = 6*NDIM;
+#else
+    constexpr int NSLAB = NDIM*NDIM;
+#endif
+    threadgroup float *sh_hpT = shmem + NSLAB*NGLL3PAD;
+
+    const int ispec = blockIdx_x + ispec_start;
+    const int ispec_abs = ispec - offset_pml;
+    const int ielem = ispec + offset;
+    const int q = threadIdx_x;
+    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+
+    if (q < NGLL2) sh_hpT[q] = hprimeT[q];
+
+    // step 1: stress at this GLL point (per-thread registers)
+    float sigma[6] = {0, 0, 0, 0, 0, 0};
+    // padding threads clamp onto a real point: no law evaluation for them
+    if (q < NGLLEM) {
+        model.compute_stress(
+            ispec, igll3,
+            strain(ispec, 0, igll3), strain(ispec, 1, igll3), strain(ispec, 2, igll3),
+            strain(ispec, 3, igll3), strain(ispec, 4, igll3), strain(ispec, 5, igll3),
+            sigma[0], sigma[1], sigma[2], sigma[3], sigma[4], sigma[5]
+        );
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);   // publish sh_hpT
+
+    const int k  = igll3 / NGLL2;
+    const int ij = igll3 - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+    const float weight = wgll_elem[igll3] * jacodet(ielem,q);
+
+    // step 2: differentiate the weighted stress and contract Rtrans/Rsum into
+    // Mrhs (RHS of the memory-tensor update) and fpml (volume force)
+    float Mrhs[NDIM][NDIM];
+    float fpml[NDIM];
+
+    // this element's jacomat slab
+    const Fixed3<device const float,NDIM,NGLL3PAD> jm{&jacomat(ielem, 0, 0, 0)};
+
+#ifndef WSEM_USE_CURVSYS
+    // Cartesian: differentiate sigma_ab*weight*jacomat(ic,b) into grad[a][b], then
+    // contract the NDIM-component Rtrans/Rsum
+    const Fixed3<threadgroup float,NDIM,NGLL3PAD> sh_u{shmem};
+    const Fixed2<device const float,NGLL3PAD> Rt{&Rtrans(ispec_abs, 0, 0)};
+    const Fixed2<device const float,NGLL3PAD> Rs{&Rsum(ispec_abs, 0, 0)};
+    for(int a = 0; a < NDIM; a ++)
+    for(int b = 0; b < NDIM; b ++) Mrhs[a][b] = 0.0f;
+
+    for(int ic = 0; ic < NDIM; ic ++) {
+        if (q < NGLLEM) {
+            for(int a = 0; a < NDIM; a ++)
+            for(int b = 0; b < NDIM; b ++) {
+                sh_u(a,b,q) = sigma[voigt(a,b)] * weight * jm(ic, b, q); // NGLL3PAD-strided
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for(int a = 0; a < NDIM; a ++) {
+            compute_dudxi_single(
+                &sh_u(a, 0, 0), &sh_u(a, 1, 0), &sh_u(a, 2, 0),
+                sh_hpT, i, j, k, ic,
+                fpml[0], fpml[1], fpml[2]
+            );
+            Mrhs[a][0] += fpml[0];
+            Mrhs[a][1] += fpml[1];
+            Mrhs[a][2] += fpml[2];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    fpml[0] = fpml[1] = fpml[2] = 0.0f;
+    for(int a = 0; a < NDIM; a ++) {
+        float rs = Rs(a, igll3);
+        fpml[0] -= Mrhs[0][a] * rs;
+        fpml[1] -= Mrhs[1][a] * rs;
+        fpml[2] -= Mrhs[2][a] * rs;
+    }
+    if (q < NGLLEM) {
+        for(int a = 0; a < NDIM; a ++)
+        for(int b = 0; b < NDIM; b ++)
+            Mrhs[a][b] = -Mrhs[a][b] * Rt(b, igll3);
+    }
+#else
+    // curvilinear (V2): differentiate the 6 unique Voigt stresses once into
+    // d[I][c] = d(sigma_I)/dx_c (summed over ic), then contract the full
+    // 27-component Rtrans / 9-component Rsum once
+    //   Mrhs[l][a] = -sum_bc d[voigt(a,b)][c] Rtrans(l,b,c)
+    //   fpml[a]    = -sum_bc d[voigt(a,b)][c] Rsum(b,c)
+    const Fixed2<threadgroup float,NGLL3PAD> sh_op{shmem};
+    float d[6][NDIM];
+    for(int I = 0; I < 6; I ++)
+    for(int c = 0; c < NDIM; c ++) d[I][c] = 0.0f;
+
+    for(int ic = 0; ic < NDIM; ic ++) {
+        if (q < NGLLEM) {
+            for(int I = 0; I < 6; I ++) {
+            for(int c = 0; c < NDIM; c ++) {
+                sh_op(I*NDIM+c, q) = sigma[I] * weight * jm(ic, c, q);
+            }}
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for(int I = 0; I < 6; I ++) {
+        for(int c = 0; c < NDIM; c ++) {
+            float dv;
+            compute_dchidxi_single(&sh_op(I*NDIM+c, 0), sh_hpT, i, j, k, ic, dv);
+            d[I][c] += dv;
+        }}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    for(int a = 0; a < NDIM; a ++) {
+        Mrhs[0][a] = Mrhs[1][a] = Mrhs[2][a] = 0.0f;
+        fpml[a] = 0.0f;
+    }
+    // element-local slabs of Rtrans and Rsum
+    const Fixed4<device const float,NDIM,NDIM,NGLL3PAD> Rt{&Rtrans(ispec_abs, 0, 0)};
+    const Fixed3<device const float,NDIM,NGLL3PAD> Rs{&Rsum(ispec_abs, 0, 0)};
+    for(int b = 0; b < NDIM; b ++) {
+    for(int c = 0; c < NDIM; c ++) {
+        const float R0 = Rt(0, b, c, igll3);
+        const float R1 = Rt(1, b, c, igll3);
+        const float R2 = Rt(2, b, c, igll3);
+        const float rs = Rs(b, c, igll3);
+        for(int a = 0; a < NDIM; a ++) {
+            const float dv = d[voigt(a, b)][c];
+            Mrhs[0][a] -= dv * R0;
+            Mrhs[1][a] -= dv * R1;
+            Mrhs[2][a] -= dv * R2;
+            fpml[a]    -= dv * rs;
+        }
+    }}
+#endif
+
+    // step 3 (common): advance the PML memory tensor and scatter the volume force
+    if (q < NGLLEM) {
+        // pml_M_rhs: the persistent previous-RHS buffer under Newmark, the rk
+        // residual slot under RK
+        if(!is_rk) {
+            update_pml_M_and_force_dev(
+                ispec_abs, q,
+                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                fpml[0], fpml[1], fpml[2]
+            );
+        }
+        else {
+            update_M_rhs_and_force(
+                ispec_abs, q,
+                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                fpml[0], fpml[1], fpml[2]
+            );
+        }
+
+        const int inode = conn(ispec, igll3);
+        bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
+        if(is_on_edge) {
+            atomic_add(&force(inode, 0), fpml[0]);
+            atomic_add(&force(inode, 1), fpml[1]);
+            atomic_add(&force(inode, 2), fpml[2]);
+        } else {
+            force(inode, 0) += fpml[0];
+            force(inode, 1) += fpml[1];
+            force(inode, 2) += fpml[2];
+        }
+    }
+}
+
+/// params of compute_pml_force_el_kernel<LinearElastic>, in launcher order: the
+/// model (mu(2), kappa(2), c21(3) extents, anisotropy), strain(3), pml_M(4),
+/// pml_time_coef(4), Rsum(3), Rtrans(3), pml_M_rhs(4), jacodet(2), jacomat(4),
+/// conn(2), force(2) extents, ispec_start, offset, offset_pml, is_rk
+struct pml_force_el_LinearElastic_params {
+    uint mu_e0, mu_e1;
+    uint kappa_e0, kappa_e1;
+    uint c21_e0, c21_e1, c21_e2;
+    int anisotropy;
+    uint strain_e0, strain_e1, strain_e2;
+    uint pml_M_e0, pml_M_e1, pml_M_e2, pml_M_e3;
+    uint pml_time_coef_e0, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3;
+    uint Rsum_e0, Rsum_e1, Rsum_e2;
+    uint Rtrans_e0, Rtrans_e1, Rtrans_e2;
+    uint pml_M_rhs_e0, pml_M_rhs_e1, pml_M_rhs_e2, pml_M_rhs_e3;
+    uint jacodet_e0, jacodet_e1;
+    uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3;
+    uint conn_e0, conn_e1;
+    uint force_e0, force_e1;
+    int ispec_start;
+    int offset, offset_pml;
+    int is_rk;
+};
+
+/// compute_pml_force_el_kernel<LinearElastic>
+[[max_total_threads_per_threadgroup(128)]] [[host_name("compute_pml_force_el_kernel_LinearElastic")]] [[kernel]]
+void compute_pml_force_el_kernel_LinearElastic(
+    device const float *mu_p            [[buffer(0)]],
+    device const float *kappa_p         [[buffer(1)]],
+    device const float *c21_p           [[buffer(2)]],
+    device const float *strain_p        [[buffer(3)]],
+    device float       *pml_M_p         [[buffer(4)]],
+    device const float *pml_time_coef_p [[buffer(5)]],
+    device const float *Rsum_p          [[buffer(6)]],
+    device const float *Rtrans_p        [[buffer(7)]],
+    device float       *pml_M_rhs_p     [[buffer(8)]],
+    device const float *jacodet_p       [[buffer(9)]],
+    device const float *jacomat_p       [[buffer(10)]],
+    device const int   *conn_p          [[buffer(11)]],
+    device float       *force_p         [[buffer(12)]],
+    constant float     *wgll_elem       [[buffer(13)]],
+    constant float     *hprimeT         [[buffer(14)]],
+    constant pml_force_el_LinearElastic_params &p [[buffer(15)]],
+    threadgroup float  *shmem           [[threadgroup(0)]],
+    uint threadIdx_x [[thread_position_in_threadgroup]],
+    uint blockIdx_x  [[threadgroup_position_in_grid]])
+{
+    static_assert(NGLL3PAD == 128, "max_total_threads_per_threadgroup above");
+    const LinearElastic model{
+        {mu_p, {p.mu_e0, p.mu_e1}},
+        {kappa_p, {p.kappa_e0, p.kappa_e1}},
+        {c21_p, {p.c21_e0, p.c21_e1, p.c21_e2}},
+        p.anisotropy != 0};
+    pml_force_el(model,
+        DView<device const float,3>{strain_p, {p.strain_e0, p.strain_e1, p.strain_e2}},
+        DView<device float,4>{pml_M_p, {p.pml_M_e0, p.pml_M_e1, p.pml_M_e2, p.pml_M_e3}},
+        DView<device const float,4>{pml_time_coef_p,
+            {p.pml_time_coef_e0, p.pml_time_coef_e1, p.pml_time_coef_e2, p.pml_time_coef_e3}},
+        DView<device const float,3>{Rsum_p, {p.Rsum_e0, p.Rsum_e1, p.Rsum_e2}},
+        DView<device const float,3>{Rtrans_p, {p.Rtrans_e0, p.Rtrans_e1, p.Rtrans_e2}},
+        DView<device float,4>{pml_M_rhs_p, {p.pml_M_rhs_e0, p.pml_M_rhs_e1, p.pml_M_rhs_e2, p.pml_M_rhs_e3}},
+        DView<device const float,2>{jacodet_p, {p.jacodet_e0, p.jacodet_e1}},
+        DView<device const float,4>{jacomat_p, {p.jacomat_e0, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3}},
+        DView<device const int,2>{conn_p, {p.conn_e0, p.conn_e1}},
+        DView<device float,2>{force_p, {p.force_e0, p.force_e1}},
+        p.ispec_start, p.offset, p.offset_pml, p.is_rk != 0,
+        wgll_elem, hprimeT, shmem, threadIdx_x, blockIdx_x);
+}
+
+#else // the launchers
+
+#include "kernels/metal/common.h"
+#include "share/quadrature/libgll.hpp"
+#include "kernels/constituitive.hpp"
+
+namespace WaveSem3D
+{
+namespace kernels
+{
+
+constexpr int NDIM = constants::NDIM;
+using constants::NGLL;
+using constants::NGLLEM;
+using gpu::NGLL3PAD;
+
+/** @brief elastic PML internal force (see gpu/elastic_pml.cu) */
+template<typename ConstitutiveModel>
+void compute_pml_force_el_gpu(
+    const ConstitutiveModel& model,
+    View<const Real,3> strain,
+    View<Real,4> pml_M,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,4> pml_M_rhs,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk
+)
+{
+    static_assert(NDIM == 3, "compute_pml_force_el is hardcoded for NDIM == 3");
+
+    if (nspec_used <= 0) return;
+
+    // shared = operand buffer + sh_hpT (Cartesian: NDIM*NDIM slabs; curvilinear:
+    // 6*NDIM slabs, ~9.1 KiB), under the 32 KiB of threadgroup memory
+#ifndef WSEM_USE_CURVSYS
+    size_t shmem_bytes = sizeof(Real) * (NDIM*NDIM*NGLL3PAD + NGLL*NGLL);
+#else
+    size_t shmem_bytes = sizeof(Real) * (6*NDIM*NGLL3PAD + NGLL*NGLL);
+#endif
+    gpu::metal::launch(gpu::metal::kernel_name<ConstitutiveModel>("compute_pml_force_el_kernel"), nspec_used, NGLL3PAD, shmem_bytes)(
+        model, strain, pml_M, pml_time_coef,
+        Rsum, Rtrans, pml_M_rhs, jacodet, jacomat,
+        conn, force, ispec_start, offset, offset_pml, is_rk,
+        libgll::d_wgll_elem.data_handle(),
+        libgll::d_hprimeT.data_handle()
+    );
+}
+
+// Only LinearElastic, as in gpu/elastic_pml.cu: the PML runs the elastic law
+// even under attenuation (see solver/elastic/compute_forces.cpp)
+template void compute_pml_force_el_gpu<LinearElastic>(
+    const LinearElastic& model,
+    View<const Real,3> strain,
+    View<Real,4> pml_M,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,4> pml_M_rhs,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml, const bool is_rk);
+
+} // namespace kernels
+} // namespace WaveSem3D
+
+#endif // __METAL_VERSION__

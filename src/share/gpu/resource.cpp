@@ -1,11 +1,12 @@
-// The one GPU backend file: implements share/gpu/gpu.hpp for CUDA and HIP.
-// A CPU build compiles only the stubs at the top (GPU_MODE, the stream ids,
-// device_count() == 0, ...).
+// The CUDA/HIP backend file: implements share/gpu/gpu.hpp for CUDA and HIP.
+// A CPU build compiles only the stubs (GPU_MODE, the stream ids,
+// device_count() == 0, ...). Under WSEM_GPU_METAL only the globals,
+// initialize() and backend() come from here; resource_metal.cpp has the rest.
 
 #include "share/gpu/gpu.hpp"
 #include "share/mpi/mpi.hpp"
 
-#ifdef WSEM_USE_GPU
+#if defined(WSEM_USE_GPU) && !defined(WSEM_GPU_METAL)
 #include "share/gpu/utils.cuh"   // the vendor runtime header
 
 // Runtime names: HIP's hipX is CUDA's cudaX for every name written GPU(X)
@@ -36,6 +37,32 @@ int64_t stream_copy = 1;
 namespace detail {
 
 gpuResourceManager manager_;
+
+} // namespace detail
+
+void initialize (bool has_gpu)
+{
+    GPU_MODE = has_gpu;
+
+    detail::manager_.init();
+}
+
+Backend backend()
+{
+#if !defined(WSEM_USE_GPU)
+    return Backend::None;
+#elif defined(WSEM_GPU_METAL)
+    return Backend::Metal;
+#elif defined(WSEM_GPU_HIP)
+    return Backend::Hip;
+#else
+    return Backend::Cuda;
+#endif
+}
+
+#ifndef WSEM_GPU_METAL
+
+namespace detail {
 
 void
 gpuResourceManager::init()
@@ -173,13 +200,6 @@ int device_count()
 #else
     return 0;
 #endif
-}
-
-void initialize (bool has_gpu)
-{
-    GPU_MODE = has_gpu;
-
-    detail::manager_.init();
 }
 
 void sync_copy_stream()
@@ -348,6 +368,8 @@ Error stream_wait_event(int64_t stream, Event ev)
 }
 
 #endif // WSEM_USE_GPU
+
+#endif // !WSEM_GPU_METAL
 
 } // namespace gpu
 

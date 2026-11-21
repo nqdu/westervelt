@@ -726,6 +726,7 @@ void ensure_gpu_initialized()
 
 TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
 {
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
     ASSERT_TRUE(gpu_available()) << "no GPU device available";
 
     using gpu::NGLL3PAD;
@@ -839,6 +840,7 @@ TEST(ThermoelasticKernelDevice, VolumeOperatorsMatchHost)
 // only in the empty case.
 TEST(ThermoelasticKernelDevice, InterfaceOperatorsMatchHost)
 {
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
     ASSERT_TRUE(gpu_available()) << "no GPU device available";
 
     using gpu::NGLL3PAD;

@@ -290,6 +290,11 @@ void TASISolver::initialize()
 {
     using namespace constants;
 
+    if(gpu::GPU_MODE && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("TASISolver: not supported on the Metal GPU backend (implicit, "
+                   "double-precision Krylov step); run without --gpu_mode\n");
+    }
+
     // the implicit step and conduction cannot be run backward in time, so a
     // reconstruction either reads the saved fields or replays from a checkpoint
     if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD) {

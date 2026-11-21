@@ -11,6 +11,7 @@
 
 #ifdef WSEM_USE_GPU
 #include "share/gpu/gpu.hpp"     // gpu::allocate / free_device / memcpy / pointer_kind / gpuErrchk
+#ifndef WSEM_GPU_METAL
 #include "share/gpu/utils.cuh"   // gpu::gpuStream_t, for Thrust
 #include <thrust/fill.h>
 #include <thrust/device_ptr.h>
@@ -20,6 +21,7 @@ namespace thrust_device = thrust::hip;
 #else
 #include <thrust/system/cuda/execution_policy.h>
 namespace thrust_device = thrust::cuda;
+#endif
 #endif
 #endif
 
@@ -213,8 +215,9 @@ void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_
 // ============================================================
 //  fill_impl_ — set every element of a contiguous 1-D view to `value`, backing
 //  the detail::fill<> wrapper in tensor.hpp. Host uses std::fill; device memory
-//  uses thrust::fill (this TU is compiled as device code under GPU builds, see
-//  the share CMakeLists). Explicitly instantiated below for the element types in use.
+//  uses thrust::fill (this TU is compiled as device code under CUDA/HIP builds, see
+//  the share CMakeLists), or std::fill after a sync under METAL. Explicitly
+//  instantiated below for the element types in use.
 // ============================================================
 template<typename T>
 void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
@@ -222,7 +225,15 @@ void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
     if (n == 0) return;
     T* d = dst.data_handle();
 
-#ifdef WSEM_USE_GPU
+#if defined(WSEM_USE_GPU) && defined(WSEM_GPU_METAL)
+    // device memory is shared with the host: wait for the queued work on it,
+    // then fill from the host (a queued fill becomes a blocking one)
+    if (gpu::GPU_MODE && is_device_ptr_(d)) {
+        gpuErrchk(gpu::stream_synchronize(stream_id == -1 ? gpu::stream_compute : stream_id));
+        std::fill(d, d + n, value);
+        return;
+    }
+#elif defined(WSEM_USE_GPU)
     if (gpu::GPU_MODE && is_device_ptr_(d)) {
         thrust::device_ptr<T> p(d);
         if (stream_id == -1) {

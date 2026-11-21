@@ -400,6 +400,7 @@ constexpr Real kGpuTol = 1e-4;   // float build, atomics, a different summation 
 
 TEST(TASIBlocksDevice, ElasticBlockAdotxAndCgMatchHost)
 {
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
     ASSERT_TRUE(gpu_available()) << "no GPU device available";
 
     libgll::initialize();

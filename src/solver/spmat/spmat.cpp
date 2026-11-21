@@ -21,7 +21,14 @@ namespace WaveSem3D
 
 SpMatOpBase::SpMatOpBase()
     : gpu_mode_(gpu::GPU_MODE)
-{}
+{
+    // every Krylov operator is built at solver init; the Metal backend has no
+    // double-precision BLAS-1 kernels for it
+    if(gpu_mode_ && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("SpMatOpBase: implicit (Krylov) solves are not supported on the "
+                   "Metal GPU backend; run without --gpu_mode\n");
+    }
+}
 
 
 void SpMatOpBase::init_workspace_()

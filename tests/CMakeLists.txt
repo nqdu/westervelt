@@ -23,6 +23,10 @@ function(wsem_add_test name target)
     add_test(NAME ${name}_device
              COMMAND ${ARG_LAUNCHER} $<TARGET_FILE:${target}> --gtest_filter=*Device.*)
     set_tests_properties(${name}_device PROPERTIES LABELS device)
+    if(WSEM_GPU_BACKEND STREQUAL "METAL")
+      # the kernels are in the metallib next to the executables, not next to the tests
+      set_tests_properties(${name}_device PROPERTIES ENVIRONMENT "WSEM_METALLIB=${WSEM_METALLIB_FILE}")
+    endif()
   endif()
 endfunction()
 
@@ -63,6 +67,24 @@ wsem_add_test(unit_radial_profile unit_radial_profile)
 add_executable(unit_locate_points unit_tests/locate_points.cpp)
 target_link_libraries(unit_locate_points mesh shared GTest::gtest_main ${MPI_C_LIBRARIES})
 wsem_add_test(unit_locate_points unit_locate_points)
+
+# unit_gpu_api : the byte-level GPU API of share/gpu/gpu.hpp, every backend.
+# Own main (GTest::gtest) + MPI: gpu::initialize() picks a device by mpi::rank().
+add_executable(unit_gpu_api unit_tests/gpu_api.cpp)
+target_link_libraries(unit_gpu_api shared ${MPI_C_LIBRARIES} fmt GTest::gtest)
+wsem_add_test(unit_gpu_api unit_gpu_api DEVICE)
+
+# unit_acoustic_force : compute_internal_force_ac, device vs host, and the timings
+# of the Metal go/no-go (plan 4.5, MT2). Own main + MPI.
+add_executable(unit_acoustic_force unit_tests/acoustic_force_device.cpp)
+target_link_libraries(unit_acoustic_force kernels shared ${MPI_C_LIBRARIES} fmt GTest::gtest)
+wsem_add_test(unit_acoustic_force unit_acoustic_force DEVICE)
+
+# unit_elastic_force : compute_internal_force_el<LinearElastic>, device vs host
+# (the first kernel with a constitutive model; plan 4.10, K1.3). Own main + MPI.
+add_executable(unit_elastic_force unit_tests/elastic_force_device.cpp)
+target_link_libraries(unit_elastic_force kernels shared ${MPI_C_LIBRARIES} fmt GTest::gtest)
+wsem_add_test(unit_elastic_force unit_elastic_force DEVICE)
 
 # unit_stf_window : source time functions kept on the device one window at a time
 add_executable(unit_stf_window unit_tests/stf_window.cpp)

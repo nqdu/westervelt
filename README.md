@@ -49,10 +49,12 @@ overwrite each other's binaries.
 | Option | Default | Description |
 |---|---|---|
 | `CMAKE_BUILD_TYPE` | `RELEASE` | Release or Debug build type |
-| `WSEM_GPU_BACKEND` | `CUDA` | GPU backend: `CUDA` (NVIDIA) or `HIP` (AMD) |
+| `WSEM_GPU_BACKEND` | `CUDA` | GPU backend: `CUDA` (NVIDIA), `HIP` (AMD) or `METAL` (Apple silicon, experimental) |
 | `WSEM_CUDA_ARCH` | `native` | CUDA compute architecture, e.g. `90` for H100 |
 | `WSEM_HIP_ARCH` | empty | AMD GPU architectures, e.g. `gfx90a;gfx942`; empty or `native` = the GPUs of the configuring machine |
 | `WSEM_HIP_WAVEFRONT` | `AUTO` | HIP warp (wavefront) size: `AUTO` takes it from `WSEM_HIP_ARCH`; `32`/`64` only require that size |
+| `WSEM_METALCPP_DIR` | empty | METAL: an existing metal-cpp; empty = cloned into `external/metal-cpp` |
+| `WSEM_METALCPP_TAG` | `release/metal-cpp_macOS26_iOS26` | METAL: metal-cpp branch/tag cloned when `WSEM_METALCPP_DIR` is empty |
 | `WSEM_USE_DOUBLE` | `OFF` | Enable double precision |
 | `WSEM_USE_BLAS` | `OFF` | Locate a BLAS library (currently no code calls BLAS, so this has no effect) |
 | `WSEM_USE_UNROLL` | `ON` | Enable loop unrolling for older CPUs |
@@ -79,6 +81,11 @@ cmake .. -DWSEM_ENABLE_GPU=ON -DWSEM_CUDA_ARCH=80
 **GPU-accelerated build (AMD, HIP):**
 ```bash
 cmake .. -DWSEM_ENABLE_GPU=ON -DWSEM_GPU_BACKEND=HIP -DWSEM_HIP_ARCH="gfx90a;gfx942"
+```
+
+**GPU-accelerated build (Apple silicon, Metal; experimental, see below):**
+```bash
+bash benchmarks/build_metal.sh            # configure + build + host and device tests
 ```
 
 **Curvilinear mesh with quadratic elements:**
@@ -119,6 +126,19 @@ warp size of 32.
 (Alliance CVMFS software stack). It shows the CMake flags needed when the HIP
 compiler and the host compiler, MPI and HDF5 come from different installs.
 
+**Metal status: written and checked on Linux, not yet validated on a Mac** (the
+macOS CI job builds it; see [Running Tests](#running-tests)). The Metal
+backend (macOS 26+, Apple silicon, single precision, forward simulations only)
+has its kernels in `src/kernels/metal/*.metal` (MSL, compiled into
+`wsem.metallib` next to the executables) and its host side on
+[metal-cpp](https://developer.apple.com/metal/cpp/), which CMake clones on the
+first configure. It needs Xcode 26 with the Metal toolchain
+(`xcodebuild -downloadComponent MetalToolchain`); `benchmarks/build_metal.sh`
+builds and runs the tests. Ported: the acoustic, elastic and fluid-solid forward
+solvers with PML and attenuation. Adjoint runs, TASI, GASI, the heat solver,
+the Krylov (gravity) solvers and the Westervelt solver stop at start-up or at
+their first unported kernel with a message.
+
 ## External Dependencies
 
 Third-party libraries are automatically cloned and built on first configure into `external/`:
@@ -144,8 +164,12 @@ make test-device    # the GPU tests, only in a -DWSEM_ENABLE_GPU=ON build, needs
 ```
 
 A gtest suite whose name ends in `Device` is a GPU test: `test-host` leaves it out
-and `test-device` runs only those suites. CI runs `test-host` alone, since its
-runners have no GPU.
+and `test-device` runs only those suites. CI (`.github/workflows/build-and-test.yml`)
+builds the CPU, CUDA and HIP backends on Linux and the Metal backend on a macOS 26
+runner, and runs `test-host` for each, since the runners have no usable GPU. The
+Metal job also runs the Metal device suites, informational only (they do not fail
+the job): the macOS runner is a virtual machine whose Metal device may be missing
+or limited.
 
 ## Executables
 

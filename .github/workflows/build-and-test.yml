@@ -152,3 +152,61 @@ jobs:
       - name: Run tests
         if: ${{ matrix.run_tests }}
         run: ctest --test-dir build -L host --output-on-failure -j$(nproc)
+
+  # Apple silicon, Metal backend (gpu-portability plan, section 4). Needs Xcode 26:
+  # the kernels are compiled with -std=metal4.0 and metal-cpp is the macOS 26
+  # release. Builds the launchers (C++), the MSL kernels into wsem.metallib, and
+  # runs the host tests, which hold every CPU suite as well.
+  macos:
+    runs-on: macos-26
+    name: metal
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      OMP_NUM_THREADS: 1
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+
+      - name: Install system packages
+        run: |
+          brew install cmake ninja open-mpi hdf5-mpi
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix)" >> ${GITHUB_ENV}
+
+      # Since Xcode 26 the Metal compiler is a separately downloaded component;
+      # the runner image may or may not carry it.
+      - name: Metal toolchain
+        run: |
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Configure project
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCXX=mpic++ \
+            -DWSEM_ENABLE_GPU=ON \
+            -DWSEM_GPU_BACKEND=METAL \
+            -DWSEM_BUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DEXECUTABLE_OUTPUT_PATH=${{ github.workspace }}/build/bin
+
+      - name: Build project
+        run: |
+          cmake --build build -j$(sysctl -n hw.ncpu)
+          ls -l build/bin/wsem.metallib
+
+      - name: Run tests
+        run: ctest --test-dir build -L host --output-on-failure -j$(sysctl -n hw.ncpu)
+
+      # Hosted macOS runners are VMs: a paravirtual Metal device may be missing or
+      # lack features, so the device suites that exist on Metal (benchmarks/
+      # build_metal.sh) are informational and do not fail the job.
+      - name: Run Metal device tests (informational)
+        continue-on-error: true
+        run: |
+          ctest --test-dir build --output-on-failure \
+            -R '^unit_(gpu_api|acoustic_force|elastic_force)_device$'

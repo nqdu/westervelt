@@ -30,8 +30,8 @@ option(WSEM_USE_CURVSYS "Use curvilinear system" OFF)
 option(WSEM_ENABLE_GPU "Use GPU acceleration" OFF)
 option(WSEM_ENABLE_GPU_AWARE "Enable CUDA-Aware MPI" OFF)
 # read only when WSEM_ENABLE_GPU=ON
-set(WSEM_GPU_BACKEND "CUDA" CACHE STRING "GPU backend: CUDA or HIP")
-set_property(CACHE WSEM_GPU_BACKEND PROPERTY STRINGS CUDA HIP)
+set(WSEM_GPU_BACKEND "CUDA" CACHE STRING "GPU backend: CUDA, HIP or METAL")
+set_property(CACHE WSEM_GPU_BACKEND PROPERTY STRINGS CUDA HIP METAL)
 set(WSEM_HIP_ARCH "" CACHE STRING "AMD GPU architectures of the HIP backend, e.g. gfx90a;gfx942 (empty or native: those of this machine)")
 set(WSEM_HIP_WAVEFRONT "AUTO" CACHE STRING "HIP wavefront (warp) size: AUTO (from WSEM_HIP_ARCH), or 32/64 to require that size")
 set_property(CACHE WSEM_HIP_WAVEFRONT PROPERTY STRINGS AUTO 32 64)
@@ -52,7 +52,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 # WSEM_USE_GPU is the backend-neutral define; WSEM_GPU_CUDA / WSEM_GPU_HIP name
 # the backend. WSEM_GPU_LANG is the CMake language of the device sources (the .cu
-# files and MemoryPool.cpp), GPU_LIBS what the host side links against.
+# files and MemoryPool.cpp; CUDA/HIP only), GPU_LIBS what the host side links against.
 if (WSEM_ENABLE_GPU)
   if(WSEM_GPU_BACKEND STREQUAL "CUDA")
     project(WaveSem3D LANGUAGES C CXX CUDA)
@@ -158,10 +158,30 @@ if (WSEM_ENABLE_GPU)
     find_package(hip REQUIRED)
     find_package(rocthrust REQUIRED)   # thrust::fill in MemoryPool.cpp
     set(GPU_LIBS hip::host)
+  elseif(WSEM_GPU_BACKEND STREQUAL "METAL")
+    # Apple silicon, macOS 26+, fp32 forward only (gpu-portability plan, section 4).
+    # No .cu is compiled: src/kernels/metal/<family>.metal holds the MSL kernels
+    # (-> wsem.metallib) and the Metal launchers (compiled as C++), see
+    # src/kernels/CMakeLists.txt; the host side is metal-cpp
+    # (src/share/gpu/resource_metal.cpp), found or fetched below.
+    if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+      message(FATAL_ERROR "WSEM_GPU_BACKEND=METAL builds on macOS (Apple silicon) only")
+    endif()
+    if(WSEM_USE_DOUBLE)
+      message(FATAL_ERROR "WSEM_GPU_BACKEND=METAL is fp32 only (MSL has no double): set WSEM_USE_DOUBLE=OFF")
+    endif()
+    project(WaveSem3D LANGUAGES C CXX)
+    find_program(WSEM_XCRUN xcrun REQUIRED)
+    # WSEM_WARP_SIZE: the Apple SIMD-group width, checked at start-up
+    add_definitions(-DWSEM_USE_GPU -DWSEM_GPU_METAL -DWSEM_WARP_SIZE=32)
+    set(GPU_LIBS "-framework Foundation" "-framework Metal" "-framework QuartzCore")
   else()
-    message(FATAL_ERROR "WSEM_GPU_BACKEND must be CUDA or HIP, got '${WSEM_GPU_BACKEND}'")
+    message(FATAL_ERROR "WSEM_GPU_BACKEND must be CUDA, HIP or METAL, got '${WSEM_GPU_BACKEND}'")
   endif()
-  set(WSEM_GPU_LANG ${WSEM_GPU_BACKEND})
+  # METAL compiles no .cu (its launchers are C++, its kernels MSL)
+  if(NOT WSEM_GPU_BACKEND STREQUAL "METAL")
+    set(WSEM_GPU_LANG ${WSEM_GPU_BACKEND})
+  endif()
   message(STATUS "Enable GPU acceleration, backend ${WSEM_GPU_BACKEND}")
   if(WSEM_ENABLE_GPU_AWARE)
     message(STATUS "Enable GPU-Aware MPI")
@@ -259,6 +279,7 @@ endif()
 # it is not already present. This lets the tree be shipped either with the source
 # vendored under external/ or empty (in which case it is fetched on first
 # configure). Fetching is skipped entirely once the source directory exists.
+#   fetch_dep_source(<name> <url> <tag> <dest> [hint...])   hint: appended to the failure message
 find_package(Git REQUIRED)
 function(fetch_dep_source name url tag dest)
     if(EXISTS ${DEPS_SRC}/${dest})
@@ -270,7 +291,7 @@ function(fetch_dep_source name url tag dest)
                 ${DEPS_SRC}/${dest}
         RESULT_VARIABLE _clone)
     if(_clone)
-        message(FATAL_ERROR "Failed to clone dependency '${name}' from ${url} (exit ${_clone})")
+        message(FATAL_ERROR "Failed to clone dependency '${name}' from ${url} (exit ${_clone}). ${ARGN}")
     endif()
 endfunction()
 
@@ -283,6 +304,24 @@ fetch_dep_source(googletest https://github.com/google/googletest.git v1.14.0 goo
 
 # mdspan is header-only
 include_directories(${DEPS_SRC}/mdspan/include)
+
+# metal-cpp (METAL only, headers only): WSEM_METALCPP_DIR if it holds
+# Metal/Metal.hpp, else a shallow clone of WSEM_METALCPP_TAG into
+# external/metal-cpp (kept once present; delete it to change the tag)
+if(WSEM_ENABLE_GPU AND WSEM_GPU_BACKEND STREQUAL "METAL")
+    set(WSEM_METALCPP_DIR "" CACHE PATH "metal-cpp headers (the folder holding Foundation/ and Metal/); empty: fetched into external/metal-cpp")
+    set(WSEM_METALCPP_TAG "release/metal-cpp_macOS26_iOS26" CACHE STRING "metal-cpp branch or tag fetched when WSEM_METALCPP_DIR is not set")
+    if(NOT EXISTS "${WSEM_METALCPP_DIR}/Metal/Metal.hpp")
+        fetch_dep_source(metal-cpp https://github.com/apple/metal-cpp.git ${WSEM_METALCPP_TAG} metal-cpp
+            "Download metal-cpp (https://developer.apple.com/metal/cpp/) and pass -DWSEM_METALCPP_DIR=<path>")
+        if(NOT EXISTS "${DEPS_SRC}/metal-cpp/Metal/Metal.hpp")
+            message(FATAL_ERROR "${DEPS_SRC}/metal-cpp has no Metal/Metal.hpp: remove it to fetch again, "
+                                "or pass -DWSEM_METALCPP_DIR=<path to metal-cpp>")
+        endif()
+        set(WSEM_METALCPP_DIR "${DEPS_SRC}/metal-cpp")   # this configure only; the cache keeps the override
+    endif()
+    message(STATUS "metal-cpp: ${WSEM_METALCPP_DIR}")
+endif()
 
 # --- auto-generated wrapper CMakeLists for metis and gtest (no external/deps/ needed) ---
 

@@ -1,6 +1,6 @@
 # Plan: GPU portability (HIP backend, Metal backend)
 
-Status (2026-11-20): rev. 6. HIP S0-S3, S3b and S5 done (uncommitted); S4/S6 wait for AMD hardware. Metal support planned (section 4, MT0-MT6), not started.
+Status (2026-11-21): rev. 7. HIP S0-S3, S3b, S5 done and pushed (9e4ed10; CI fixes d265d00, a9de714); S4/S6 wait for AMD hardware. Metal: MT0, MT1, MT2 sources, R1 (Metal launchers in metal/<family>.metal, .cu back to plain <<<>>>, metal-cpp fetched by CMake; U16-U19) and K1 (31 launches / 32 MSL kernels ported, U15) done on the cluster and committed, checked on Linux only (4.11); a macOS 26 CI job (build + host tests, Metal device suites informational) added; next: the first macOS CI run, then the Mac session (4.5 checklist); W1 not taken.
 - Planner: this session. Implementer: an Opus subagent, per `.claude/AGENT.md`
   "Which model does what". The implementer does not change the decisions
   below. It reports, stage by stage, what it found and what it could not check.
@@ -409,6 +409,8 @@ go/no-go (V1). Written against the code as it is after S0-S3b and S5.
 
 ### 4.2 Design: one launcher for every backend
 
+*Superseded by 4.10 (U16): Metal has its own launchers and the .cu files carry no Metal code.*
+
 The physics `.cpp` files and the `xxx_gpu(View...)` launchers in
 `src/kernels/gpu/*.cu` stay **one copy for CUDA, HIP and Metal** (user,
 2026-11-20). Metal adds only MSL kernels and one backend file. A launcher
@@ -583,6 +585,66 @@ planner/implementer split (no Metal compiler on Linux).
 
 Order: MT0 → MT1 → (Mac) MT2 → go/no-go → MT3 → MT4 → MT5 → MT6.
 
+**MT2 on the Mac: checklist** (rev. 2026-11-21 after R1/K1, 4.11). The sources
+were written and checked on the cluster (4.9, 4.10, 4.11). The Mac session builds,
+runs and fixes; it ports no further kernels.
+1. Prerequisites:
+   - Xcode 26 and `xcodebuild -downloadComponent MetalToolchain` (check
+     `xcrun -sdk macosx metal --version`);
+   - `brew install cmake open-mpi hdf5-mpi`;
+   - metal-cpp: nothing to do, CMake clones `release/metal-cpp_macOS26_iOS26`
+     into `external/metal-cpp` (`WSEM_METALCPP_DIR` / `METALCPP=` to use a copy).
+2. Precondition: `CPU_ONLY=1 bash benchmarks/build_metal.sh` builds and
+   `test-host` passes. If AppleClang rejects the `-march=native` that
+   CMakeLists adds for `Clang`, use `-mcpu=native` for AppleClang.
+3. `bash benchmarks/build_metal.sh`. It configures METAL, builds everything
+   plus `wsem.metallib`, runs `test-host`, then `GpuApiDevice`,
+   `AcousticForceDevice` and `ElasticForceDevice`.
+4. Check first, since none of these could be checked on Linux:
+   - (a) **AppleClang compiles a `.metal` source as C++** (`LANGUAGE CXX`,
+     `-x c++`; CMake 3.25+ adds `-x c++` itself under CMP0119): the launcher
+     halves of `src/kernels/metal/*.metal` and `src/share/quadrature/quadrature.metal`
+     must land in `libkernels`/`libshared`. If not, the fallback is a one-line
+     `.cpp` per family that `#include`s its `.metal` (report, do not apply
+     without the planner).
+   - (b) `xcrun metal` accepts the kernel halves (`common.h` and the 11 ported
+     families). On Linux only two shims checked them (C++17; C++ for OpenCL with
+     real address spaces, which caught `half` used as a name). Watch:
+     - `DView<device const float,N>` (address space in a template argument),
+       and the `const` model structs calling `const` members;
+     - `constant constexpr` globals, `static constexpr` functions (`voigt`);
+     - the `(device atomic_float*)` / `(device atomic_uint*)` casts;
+     - lambdas (`warp_max` in `reduceAbsMax_f`), `threadgroup` arrays declared
+       in a kernel (`warpMax`);
+     - attribute order `[[max_total_threads_per_threadgroup(128)]] [[host_name(..)]] [[kernel]]`;
+     - `-fmetal-math-mode=safe -fmetal-math-fp32-functions=precise` accepted.
+   - (c) `threadExecutionWidth == 32`: the backend aborts at the first pipeline
+     otherwise.
+   - (d) The registry: interior pointers (sub-views), null pointers (empty
+     Views) -> dummy buffer. `GpuApiDevice` covers it.
+   - (e) The link: every `xxx_gpu` of `kernels/*.cpp` is defined once in
+     `metal/*.metal` (Linux link check, 97/97); a signature typo would be a link
+     error here.
+5. Gate: `test-host` green, `GpuApiDevice` 5/5, `AcousticForceDevice.MatchesHostFp32`
+   and `ElasticForceDevice.LinearElasticMatchesHostFp32` (max rel. error vs host
+   fp32 < 1e-5 each).
+6. Go/no-go numbers (`AcousticForceDevice.ThroughputAndSyncCost` prints them):
+   - max rel. error vs host fp32;
+   - elements/s of the device vs the host, and vs the H100 reference printed
+     by the same test in the cluster's CUDA gate (4.9);
+   - launch + sync (one commit + wait per launch) vs batched launch, i.e. the
+     commit overhead per step.
+
+   Report them to the user; the deck runs (7) follow on go.
+7. Decks, CPU-fp32 vs Metal, field by field (`wsem_gpu_port/scripts/run_examples.sh`
+   to run, `compare.py` to compare; tolerance set from the first run, expected
+   ~1e-5 of peak):
+   - the S0 acoustic deck, the elastic deck, the fluid-solid (ASI) deck;
+   - each with PML off and on, and with attenuation where the deck has it;
+   - NP=1 and NP=2 (staged halo).
+   Any abort names its launcher ("<name>: not available on the Metal
+   backend"): that run is out of scope (4.11 table), not a failure.
+
 Size: MT1 is mechanical (90 launch lines, ~20 guards). The new code is
 `resource_metal.cpp`, `common.h` and 12 `.metal` files porting the in-scope
 kernel bodies.
@@ -605,6 +667,525 @@ kernel bodies.
   - 64-bit atomics beyond `atomic_ulong` min/max (relaxed).
 - Pointer kernel arguments need an address-space attribute.
 
+### 4.7 MT0 results (2026-11-20)
+
+Counts: 88 `__global__` definitions (99 device functions with the template
+instances), 90 launches, all 1-D.
+
+**Apple limits** (Metal Feature Set Tables of 2026-10-23, MSL 4.1). M1 is
+Apple7, M2 Apple8, M3/M4 Apple9, M5 Apple10.
+
+| Limit | Value | In scope here |
+|---|---|---|
+| Buffer argument table per kernel | 31 (Apple2-11) | max 20 (coupling) |
+| Threadgroup memory | 32 KB (Apple4+) | max 9316 B (`compute_pml_force_el` curvsys) |
+| Threadgroup memory length | multiple of 16 B | 612 and 1636 B are not: MT2's `dispatch` rounds up |
+| `setBytes` inline data | 4 KB | max 49 words = 196 B |
+| Threads per threadgroup | 1024 | 128 / 256 |
+| Float atomics | Apple7+; MSL: `atomic_float` add/sub on device memory (Metal 3+) | `atomicAdd(float*)` |
+| `atomic_fetch_max_explicit` on `atomic_uint` | Metal 1+ (Table 6.27) | `reduceAbsMax` |
+
+- The `device float*` → `device atomic_float*` cast: the spec does not state
+  it. It is the usual idiom; MT2 checks it in its first kernel, which has an
+  atomic scatter.
+- The SIMD-group width is not in the tables. MT2 checks at startup that
+  `threadExecutionWidth` equals `WSEM_WARP_SIZE` = 32.
+- Xcode 26 ships the Metal toolchain as a separate component:
+  `xcodebuild -downloadComponent MetalToolchain` (or Xcode > Settings >
+  Components). Without it `xcrun metal` fails with "missing Metal Toolchain".
+- MSL lists only suffixed float literals (`0.5f`). The ports write `f`
+  wherever the CUDA source has `0.0`, `2./3.` etc.
+
+**Per solver (forward run, GPU path, from the `kernels::` calls in `solver/`):**
+
+| Solver | Kernel files |
+|---|---|
+| `xfwd_ac` | acoustic, acoustic_pml, sources (`visco_ac`), seismograms, utils, timescheme (Newmark/RK), halo, bc_impl |
+| `xfwd_el` | elastic, elastic_pml, sources (forward), seismograms, utils, timescheme, halo, bc_impl |
+| `xasi` | the two above + coupling_impl |
+| `xwestervelt` | as `xfwd_ac` + westervelt (`westervelt_solve_accel`) |
+
+This matches 4.1. Kernels in in-scope files that no forward run calls:
+- adjoint only: `add_adjoint_source_kernel`, `compute_nl_kl_ac_kernel`;
+- TASI/heat only: the 5 implicit timescheme kernels.
+
+`fill_abs_buffer` runs in forward runs that save the boundary state.
+
+**Per kernel, in scope.** All are fp32-clean: the only `double` is the
+`reduceAbsMax<double>` instance, unused when `Real` is float. "bufs" counts
+Views and pointers. "words" counts the 4-byte params, including the View
+extents. "tg" is threadgroup bytes in fp32. Nothing in scope needs anything
+outside MSL. The CUDA constructs map as follows:
+- dynamic `__shared__` → `[[threadgroup(0)]]`;
+- `__shfl_down_sync` → `simd_shuffle_down`/`simd_max` (Apple7+);
+- `__float_as_uint` → `as_type<uint>`;
+- `__launch_bounds__(128,4)` → `[[max_total_threads_per_threadgroup(128)]]`
+  (the occupancy hint is dropped);
+- `WSEM_USE_CURVSYS` → the same `#if` in the `.metal` files;
+- the `ViewFixed` slabs in the kernel bodies → fixed strides in `common.h`.
+
+| File | Kernel | bufs | words | tg | atomics | Notes |
+|---|---|---|---|---|---|---|
+| utils | `reduceAbsMax<Real>` | 2 | 1 | 128 | max (uint) | warp shuffle |
+| utils | `apply_massinv_kernel` | 2 | 1 | 0 | | |
+| utils | `fill_abs_buffer_kernel` | 6 | 16 | 0 | | bool |
+| timescheme | `newmark_update_kernel_0/1` | 3/2 | 3/2 | 0 | | |
+| timescheme | `RK_update_kernel_1/2` | 2/2 | 3/3 | 0 | | |
+| timescheme | 5 implicit kernels | 3-5 | 2-7 | 0 | | TASI/heat only |
+| sources | `add_forward_source_kernel` | 5 | 18 | 0 | add f | |
+| sources | `add_forward_source_visco_ac_kernel` | 8 | 22 | 0 | add f | uint8 View |
+| sources | `add_adjoint_source_kernel` | 5 | 17 | 0 | add f | adjoint only |
+| seismograms | `compute_seismogram_dof_kernel` | 5 | 12 | 512 | | tree reduction |
+| seismograms | `compute_seismogram_elemwise_kernel` | 4 | 11 | 512 | | tree reduction |
+| halo | `halo_pack_buffer_kernel` | 3 | 5 | 0 | | |
+| halo | `halo_unpack_buffer_kernel` | 3 | 5 | 0 | add f | |
+| acoustic | `compute_displ_ac_kernel` | 9 | 19 | 612 | | |
+| acoustic | `compute_pml_displ_ac_kernel` | 15 | 40 | 612 | | bool |
+| acoustic | `compute_internal_force_ac_kernel` | 7 | 14 | 1636 | add f | MT2 first kernel |
+| acoustic | `compute_att_force_ac_kernel` | 12 | 27 | 0 | add f | |
+| acoustic | `update_att_ddchi_ac_kernel` | 9 | 20 | 0 | | |
+| acoustic | `compute_att_ddchi_rhs_ac_kernel` | 8 | 19 | 0 | | |
+| acoustic_pml | `compute_pml_force_ac_gpu_kernel` | 12 | 32 | 1636 | add f | bool, launch bounds |
+| elastic | `compute_strain_el_kernel` | 8 | 19 | 1636 | | |
+| elastic | `compute_pml_strain_el_kernel` | 11 | 37 | 1636 | | bool |
+| elastic | `compute_internal_force_el_kernel<LinearElastic>` | 7+3 | 15+8 | 1636 | add f | **model by value** (C1) |
+| elastic | `compute_internal_force_el_kernel<ViscoElastic>` | 7+10 | 15+29 | 1636 | add f | **model by value** (C1) |
+| elastic_pml | `compute_pml_force_el_kernel<LinearElastic>` | 12+3 | 35+8 | 4708 (curvsys 9316) | add f | **model by value** (C1), bool, launch bounds |
+| bc_impl | `apply_dirichlet_zero/identity_kernel` | 2/3 | 2/6 | 0 | | |
+| bc_impl | `apply_dirichlet_bc_kernel` | 5 | 15 | 0 | | |
+| bc_impl | `apply_roller/traction/discontinuity_bc_kernel` | 5/6/8 | 15/17/22 | 0 | add f | |
+| coupling_impl | `add_coupling_forces_el2ac_kernel` | 20 | 49 | 0 | add f | `char`, 2 bool |
+| coupling_impl | `add_coupling_forces_ac2el_kernel` | 20 | 46 | 0 | add f | `char`, 2 bool |
+| westervelt | `westervelt_solve_accel_kernel` | 6 | 3 | 0 | add (int) | bool |
+| westervelt | `compute_nl_kl_ac_kernel` | 4 | 7 | 0 | | adjoint only |
+
+**Out of scope** (49 kernels) are in frechet_ac, frechet_el, frechet_heat,
+adjoint_ops, heat_eq, thermoelastic, gravity and spmat_blas.
+- They need at most 27 buffers and 67 words.
+- fp64 appears in spmat_blas (double accumulation, `double` and `int64_t`
+  scalars) and in gravity's `hydrostatic_residual_kernel` (a double CAS atomic
+  into a `double*`).
+- gravity's `grad_source_kernel` takes an `enum class GradSource`, a 4-byte
+  enum, accepted as a word.
+
+**Corrections** (proposed by MT0; accepted by the planner 2026-11-20 as D8/D9,
+section 5, and applied)
+
+- **C1 (blocks the METAL compile of elastic.cu and elastic_pml.cu, in scope).**
+  `compute_internal_force_el_kernel<Model>` and
+  `compute_pml_force_el_kernel<Model>` take the constitutive model **by
+  value**:
+  - `LinearElastic` holds 3 Views + a bool (3 buffers, 8 words);
+  - `ViscoElastic` holds 10 Views + 2 bools (10 buffers, 29 words).
+
+  Under 4.3 that is a compile error, and the syntax gate shows exactly this.
+  With the model's members counted, the kernels still fit the limits (17
+  buffers / 44 words at most). Options:
+  - (a) A model lists its members, e.g. `auto args() const { return
+    std::tie(mu, kappa, c21, anisotropy); }`, and `gpu::metal::launch` expands
+    any argument that has `args()` in place. The MSL side rebuilds the struct
+    from those slots. Launch sites stay one to one: about 10 lines in
+    `utils.cuh` and one member per model.
+  - (b) The two launchers pass the members explicitly under `#ifdef
+    WSEM_GPU_METAL`.
+  - (c) The model goes in an argument buffer. That needs Tier-2 argument
+    buffers and `useResource`, i.e. more backend code.
+
+  Recommended: (a). **Accepted (D8), applied:** `LinearElastic::args()` and
+  `ViscoElastic::args()` return `std::tie` of the members in declaration order,
+  and `gpu::metal::launch` expands any argument that has `args()` (trait
+  `has_args`). The MSL order is written next to each `args()`.
+- **C2 (blocks the METAL compile of spmat_blas.cu, out of scope).**
+  - `axpy_kernel` and `copy_scaled_kernel` take `double a`, and all 7 kernels
+    take `int64_t n`, so the gate fails there.
+  - The file is never run on Metal (`SpMatOpBase` refuses), but it must still
+    compile for `libkernels` to link.
+
+  Options:
+  - (a) The 7 spmat launchers abort under METAL (`#ifdef WSEM_GPU_METAL`,
+    `"... not on the Metal backend"`).
+  - (b) CMake leaves spmat_blas.cu out under METAL, and `spmat_blas.cpp`'s GPU
+    branch aborts.
+  - (c) `launch` accepts 8-byte scalars as two words. MSL has `long` but no
+    `double`, so this only makes sense once there is an fp64 strategy.
+
+  Recommended: (a). It keeps the static_assert strict for every in-scope
+  kernel. **Accepted (D9), applied:** under `WSEM_GPU_METAL` the spmat launches
+  are replaced by `mpi::abort("<launcher>: not available on the Metal backend
+  (fp64)")`.
+
+Small things, handled in MT1:
+- `char SIMU_TYPE` (coupling) is widened to int, like bool.
+- 4-byte enums are accepted as a word.
+- `reduceAbsMax` launches via `_T` with `Real`.
+- View extents are checked at run time to fit `uint`; otherwise it aborts with
+  the kernel name.
+- `gpu::grid_size` returns unsigned and is converted to int.
+
+Notes for MT2:
+- An empty View can reach a launcher with a null `data_handle()` (e.g. no weak
+  discontinuity), so `bind_buffer` must accept `nullptr`.
+- `dispatch` rounds `shmem` up to a multiple of 16 B.
+
+### 4.8 MT1 results (2026-11-20)
+
+- All 90 launches are written `WSEM_LAUNCH`/`WSEM_LAUNCH_T`: 84 plain, 6 `_T`
+  (`reduceAbsMax<Real>`, the 2 model kernels, the 3 spmat templates).
+- 32 `#ifndef WSEM_GPU_METAL` sections cover the 20 kernel files; `mxm.cuh`
+  has its own guard.
+- `sources.cu`'s `SRC_BLOCK` moved out of the guarded anonymous namespace.
+- `acoustic_pml.cu`'s two `dim3` lines are now `int`.
+- Refusals at init on `gpu::backend() == Metal` (with `--gpu_mode`):
+  - `AdjointOpt::initialize` (every `--adjoint`);
+  - `TASISolver::initialize`, `GASISolver::initialize`, `HeatSolver::initialize`;
+  - `SpMatOpBase::SpMatOpBase` (every Krylov operator, e.g. `xfwd_grav0`).
+- The MT2 sources are written on the cluster (section 4.9); the Mac session
+  builds, runs and fixes them.
+- Gates (logs in `wsem_gpu_port/logs/*mt1*`):
+
+  | Gate | Result |
+  |---|---|
+  | CUDA sm_90 SASS vs HEAD 9e4ed10 | 99/99 + 8/8 functions identical, 0 different |
+  | CUDA tests | test-device 7/7, ctest 36/36 |
+  | HIP gfx90a;gfx942 | builds, test-host 29/29, 113 kernels per arch wave64, the same 12 warnings as before |
+  | CPU | builds (the same 3 warnings), ctest 29/29 |
+  | METAL syntax (`scripts/metal_syntax.sh`, gcc 12.3 and clang 19) | 19/22 files ok |
+
+  The 3 files the syntax gate failed had only the intended static_asserts:
+  - `elastic.cu`: model by value, 2 instances (C1);
+  - `elastic_pml.cu`: model by value, 1 instance (C1);
+  - `spmat_blas.cu`: `double`, `int64_t` (C2).
+
+  With D8/D9 applied, all 22 files pass (section 4.9).
+
+### 4.9 MT2 sources, written on the cluster (2026-11-20)
+
+The sources below are syntax-checked only, never built on macOS. The Mac
+session follows the checklist in 4.5.
+
+| File | What |
+|---|---|
+| `src/share/gpu/resource.cpp` | CUDA/HIP part under `!WSEM_GPU_METAL`; the globals, `initialize()` and `backend()` are shared |
+| `src/share/gpu/resource_metal.cpp` | the Metal backend (4.3), the one TU with `NS_/MTL_PRIVATE_IMPLEMENTATION` |
+| `CMakeLists.txt`, `src/share/`, `src/kernels/CMakeLists.txt` | METAL branch (see below) |
+| `src/kernels/metal/common.h` | `DView`, `dchidxi_single`/`dudxi_single`/`dudxi` for any address space, `atomic_add`, `atomic_max_nonneg` |
+| `src/kernels/metal/acoustic.metal` | `compute_internal_force_ac_kernel` only |
+| `tests/unit_tests/gpu_api.cpp` | `GpuApiDevice` (5 tests), on every backend |
+| `tests/unit_tests/acoustic_force_device.cpp` | `AcousticForceDevice`: device vs host fp32, plus the go/no-go timings |
+| `benchmarks/build_metal.sh` | the Mac runbook script |
+
+`resource_metal.cpp` (4.3):
+- device and one queue;
+- `StorageModeShared` buffers with a sorted registry mapping a pointer to
+  (buffer, offset);
+- copies are flush + wait + `std::memcpy`; events are sync points;
+- the metallib comes from `$WSEM_METALLIB` or the executable's directory;
+- a pipeline cache, which aborts with `"<name>: not implemented on the Metal
+  backend"` for a missing kernel;
+- `threadExecutionWidth == WSEM_WARP_SIZE` is checked at the first pipeline;
+- `bind_buffer(nullptr)` binds a 16-byte dummy buffer;
+- `dispatch` rounds `shmem` up to 16 B.
+
+CMake METAL branch:
+- refuses non-Darwin hosts and `WSEM_USE_DOUBLE`;
+- needs `WSEM_METALCPP_DIR`;
+- links the Foundation, Metal and QuartzCore frameworks;
+- compiles the `.cu` files with `LANGUAGE CXX` + `-x c++`;
+- builds `.metal` → `.air` → `wsem.metallib` in `EXECUTABLE_OUTPUT_PATH`, with
+  `-DWSEM_NPOL` read from `include/constants.hpp`;
+- `resource_metal.cpp` is filtered out of every other build;
+- the device tests get `WSEM_METALLIB` in their environment.
+
+`NGLL` is not a compile definition: it is `NPOL + 1` in `constants.hpp`
+(`NPOL = 4`), and only `WSEM_DIM` is a `-D`. MSL rejects that header's plain
+`constexpr` program-scope globals, since they must be `constant`. So CMake
+reads `NPOL` from it, and `common.h` sets `NGLL = WSEM_NPOL + 1`. That keeps a
+single source of truth.
+
+The out-of-scope `*Device` suites skip on Metal: HeatKernel, ThermoelasticKernel
+(2 tests), TASIOperator, TASIBlocks.
+
+Gates (logs `wsem_gpu_port/logs/*mt2*`):
+
+| Gate | Result |
+|---|---|
+| CUDA sm_90 SASS vs HEAD 9e4ed10 | 99/99 + 8/8 identical, 0 different |
+| CUDA tests | test-device 9/9 (+ `unit_gpu_api`, `unit_acoustic_force`), ctest 40/40 |
+| HIP gfx90a;gfx942 | builds, test-host 31/31, the same 12 warnings |
+| CPU | builds (the same 3 warnings), ctest 31/31 |
+| METAL syntax gate, gcc 12.3 and clang 19 | 22/22 |
+| `resource_metal.cpp` | clang 19 `-fsyntax-only -fblocks` passes against metal-cpp (tag `release/metal-cpp_macOS26_iOS26`) with 8 stub macOS headers (`wsem_gpu_port/metal/stubs`) |
+| `acoustic.metal` | clang `-fsyntax-only` as C++17 passes against a `<metal_stdlib>` shim (`wsem_gpu_port/metal/mslshim`) |
+
+Go/no-go reference numbers on one H100 (`AcousticForceDevice`, 32768 elements,
+fp32):
+
+| Quantity | Value |
+|---|---|
+| max rel. error vs host | 6.3e-8 |
+| device | 2.62e8 elements/s |
+| host (1 thread) | 1.33e6 elements/s |
+| launch + sync | 8.7 us |
+| batched launch | 2.7 us |
+
+### 4.10 Metal launchers in the .metal files (U16-U19), acoustic/elastic ports (U15), rev. 2026-11-21
+
+Supersedes the shared-launcher part of 4.2 (WSEM_LAUNCH, `#ifndef
+WSEM_GPU_METAL` in the .cu files, `.cu` compiled as C++) and the MT3-MT5
+order of 4.5 for the files below. Everything else of 4.3/4.4/4.9 stays.
+
+**The idea (U19).** `kernels/<family>.cpp` keeps its pattern unchanged:
+each `xxx_gpu(View...)` is declared with `{}` without `WSEM_USE_GPU`, and `;`
+with it. The `;` case is defined in `gpu/<family>.cu` for CUDA/HIP and in
+`metal/<family>.metal` for Metal. A `.metal` file holds both halves, like a
+`.cu`:
+
+```cpp
+// src/kernels/metal/acoustic.metal
+#if defined(__METAL_VERSION__)        // xcrun metal: the MSL kernels
+#include "common.h"
+[[kernel]] void compute_internal_force_ac_kernel(device const float* displ_p [[buffer(0)]], ...) { ... }
+#else                                 // C++ compiler: the launchers
+#include "kernels/metal/common.h"
+namespace WaveSem3D::kernels {
+void compute_internal_force_ac_gpu(View<const Real,3> displ, ..., View<Real,1> force,
+                                   int ispec_start, int offset)
+{
+    const int nspec_used = ...;                 // host logic as in gpu/acoustic.cu
+    gpu::metal::launch("compute_internal_force_ac_kernel", nspec_used, NGLL3PAD, shmem_bytes)(
+        displ, jacodet, jacomat, conn, libgll::d_hprimeT, libgll::d_wgll_elem,
+        force, ispec_start, offset);           // the CUDA argument list, verbatim
+}
+}
+#endif
+```
+
+`__METAL_VERSION__` is predefined by the Metal compiler (MSL spec, 1.x
+"Preprocessor"). CMake compiles each `.metal` twice: `xcrun metal` -> `.air`
+-> `wsem.metallib` (kernel half), and the C++ compiler with `LANGUAGE CXX`
+and `-x c++` into the `kernels` library (launcher half).
+
+**Binding (pointers and extents out of the Views).** MSL kernels take raw
+pointers (no std library, no mdspan), so the launcher extracts them. One
+call, `gpu::metal::launch(name, grid, block, shmem)(args...)`, takes the CUDA
+argument list as is: each View binds `data_handle()` to the next buffer slot
+and appends its extents (uint) to the params, a pointer binds a buffer, a
+4-byte scalar is one param word, a model expands via `args()`. This is the
+MT1/MT2 template; it moves to the host half of `metal/common.h`.
+`common.h` thus has two halves too: MSL helpers (DView, mxm, atomics, simd)
+under `__METAL_VERSION__`, the launch template otherwise. The backend
+primitives `bind_buffer/bind_params/dispatch` are declared in a METAL-only
+part of `share/gpu/gpu.hpp` and implemented in `resource_metal.cpp`. No new
+`.hpp`/`.cpp` in `src/kernels`.
+
+**Layout after R1.**
+
+| Path | CUDA/HIP build | METAL build |
+|---|---|---|
+| `kernels/*.cpp` (host dispatch, `{}` / `;` declarations) | yes, unchanged | yes, unchanged |
+| `kernels/gpu/*.cu`, `mxm.cuh`, `common.cuh` | yes, **byte for byte 9e4ed10**, plain `<<<>>>` (U17) | no |
+| `kernels/metal/<family>.metal`, one per `.cu` (20) | no | kernel half -> metallib; launcher half -> C++ |
+| `kernels/metal/common.h` | no | both halves |
+| `share/quadrature/quadrature.cu` | yes, 9e4ed10 | no |
+| `share/quadrature/quadrature.metal` (launcher half only: the tables into ordinary buffers, today's METAL branch) | no | C++ only |
+| `share/gpu/utils.cuh` | yes, 9e4ed10 | not included |
+| kept from MT1/MT2: `resource.cpp` split, `resource_metal.cpp`, `gpu::backend()`, `MemoryPool.cpp` METAL branch, `constituitive.hpp` `name`/`args()`, init refusals, `GpuApiDevice`/`AcousticForceDevice` | yes | yes |
+
+**Unported launchers.** Every declared `xxx_gpu` needs a Metal definition to
+link. A family not (yet) ported gets its `metal/<family>.metal` with only a
+launcher half of one-line aborts (`"<name>: not available on the Metal
+backend"`); inside a ported family, the skipped launchers (adjoint-only,
+implicit schemes) abort in the same file. So `gpu/` and `metal/` match one to
+one, 20 files each, and a family is ported by filling its file in.
+
+**metal-cpp (U18).** `WSEM_METALCPP_DIR` stays as an override; if it is
+empty or lacks `Metal/Metal.hpp`, configure clones
+`https://github.com/apple/metal-cpp.git` at `WSEM_METALCPP_TAG` (cache
+variable, default `release/metal-cpp_macOS26_iOS26`) into
+`external/metal-cpp` with the existing `fetch_dep_source` (shallow, skipped
+once present; `external/` is gitignored). The lookup moves below the
+definition of `fetch_dep_source` (METAL only); a failed clone is a
+FATAL_ERROR naming the override. `build_metal.sh` and the README drop the
+manual download.
+
+**Rule for later changes:** a launcher change in `gpu/<family>.cu` is
+mirrored in `metal/<family>.metal`, enforced by the drift check.
+
+**Checks (Linux; scripts in wsem_gpu_port/scripts).**
+- *Drift check* (`msl_signature_check.py`): per kernel, the CUDA launch in
+  `gpu/*.cu` and the Metal launch in the launcher half of `metal/*.metal`
+  have the same argument expressions in the same order (grid/block/shmem
+  where textual); the binding derived from the CUDA kernel's parameter list
+  equals the MSL kernel's `[[buffer(i)]]` list (count, order, element type,
+  const) and params struct (count, order, int/uint/float). Fails on any
+  mismatch or a ported launcher without its MSL kernel.
+- *Link check*: compile `kernels/*.cpp` with the METAL defines and the
+  launcher halves of `metal/*.metal` + `quadrature.metal` (`-x c++ -c`,
+  stub Apple headers); with `nm`, every `*_gpu` undefined in `kernels/*.cpp`
+  is defined exactly once.
+- *Syntax*: `metal_syntax.sh` (launcher halves, `resource_metal.cpp`,
+  `MemoryPool.cpp`), `msl_syntax.sh` (kernel halves through the MSL shim,
+  with `__METAL_VERSION__` defined).
+- *CUDA/HIP/CPU*: SASS vs `sass_w64_*` identical, test-device + ctest, HIP
+  build + test-host, CPU build + tests.
+
+**Stages.**
+- **R1, restructure (cluster).** Save the MT1 `.cu` to
+  `wsem_gpu_port/mt1_cu_backup/` (reference argument lists); restore
+  `kernels/gpu/*.cu`, `mxm.cuh`, `share/gpu/utils.cuh`, `quadrature.cu` to
+  9e4ed10 (tracked `*.bak` untouched). Move the launch template into
+  `common.h`'s host half and the primitives into `gpu.hpp`; add
+  `quadrature.metal`; the 20 `metal/<family>.metal` with launcher halves
+  (acoustic: `compute_internal_force_ac_gpu` real, the rest aborts; other
+  families aborts only); CMake METAL: `kernels/*.cpp` + `metal/*.metal` as
+  CXX (`-x c++`), `metal/*.metal` also -> metallib, share `.cpp` +
+  `quadrature.metal`, no `.cu`; non-METAL builds ignore `.metal`. The
+  metal-cpp fetch (U18), its clone step tested on Linux by a small CMake
+  script calling the same function. Gate: all checks above.
+- **K1, ports (cluster), per family (fill the kernel half, turn the aborts
+  into launchers):**
+  1. utilities: `utils` (incl. `reduceAbsMax_f`), `timescheme` (explicit
+     schemes), `sources`, `seismograms`, `halo`;
+  2. `acoustic`, `acoustic_pml`;
+  3. `elastic`, `elastic_pml` (LinearElastic and ViscoElastic instances);
+  4. `coupling_impl`, `bc_impl`.
+  Stay aborts: launchers reached only by `--adjoint`, implicit schemes
+  (TASI/heat) or Krylov (checked by reachability, each listed with its
+  reason), the out-of-scope families (frechet_*, adjoint_ops, heat_eq,
+  thermoelastic, gravity, spmat_blas) and `westervelt` (W1). Porting rules as
+  4.3: line for line, same accumulation order, f literals, `simd_*` with warp
+  size 32, atomics via `common.h`. The drafts of the stopped run
+  (`metal/acoustic.metal`, `metal/acoustic_pml.metal`, the larger
+  `common.h`) become the kernel halves of K1.2 and are reviewed by the drift
+  check like new code. Gate per family: drift, link, syntax checks clean;
+  after K1.3 one more device test, `ElasticForceDevice` (LinearElastic,
+  device vs host fp32), green on CUDA.
+- **Mac (MT2 checklist, extended).** Build; `GpuApiDevice`,
+  `AcousticForceDevice`, `ElasticForceDevice`; the go/no-go numbers; then
+  CPU-fp32 vs Metal on the S0 acoustic, elastic and fluid-solid decks, PML on
+  and off, NP=1 and 2, field by field (`scripts/run_examples.sh`,
+  `compare.py`).
+
+Size: R1 is a revert plus moving existing code; K1 is ~38 launches / ~40
+kernels across 11 families; ~50 one-line aborts.
+
+Risks: the launcher copies drift (drift check); an abort's signature differs
+from its declaration (link check on Linux, link error on the Mac, never
+silent); AppleClang must accept a `.metal` source as C++ with `-x c++` and
+`LANGUAGE CXX` (as the `.cu` trick did on Linux; first thing the Mac checks);
+MSL ports are only syntax-checked until the Mac run.
+
+### 4.11 R1/K1 results (2026-11-21)
+
+**R1 (restructure).**
+- The MT1 `.cu`, `mxm.cuh`, `utils.cuh`, `quadrature.cu` and the stopped run's
+  drafts are saved in `wsem_gpu_port/mt1_cu_backup/`. `src/kernels/gpu/*.cu` (20,
+  not the tracked `*.bak`), `mxm.cuh`, `share/gpu/utils.cuh`,
+  `share/quadrature/quadrature.cu` are back to 9e4ed10 (`git diff 9e4ed10` on them
+  empty).
+- `gpu::metal::launch` (+ `kernel_name`/`type_tag`, `view_rank`, `has_args`, the
+  4-byte static_asserts, the extent check) moved to the host half of
+  `metal/common.h`, call form `launch(name, grid, block, shmem)(args...)`. The
+  primitives are declared in a `WSEM_GPU_METAL` block at the end of `gpu.hpp`;
+  `resource_metal.cpp` no longer includes `utils.cuh` (uses `WSEM_WARP_SIZE`).
+- 20 `metal/<family>.metal`, `share/quadrature/quadrature.metal`; CMake METAL
+  compiles no `.cu` (`kernels/*.cpp` + `metal/*.metal` as CXX, `-x c++`;
+  share: `.cpp` + `quadrature.metal`); non-METAL builds glob only `*.cu`, so they
+  never see a `.metal`.
+- metal-cpp (U18): `WSEM_METALCPP_DIR` override, else `fetch_dep_source` clones
+  `WSEM_METALCPP_TAG` into `external/metal-cpp`. `fetch_dep_source` got an
+  optional trailing hint, appended to its failure message (it names the
+  override). Tested on Linux with `wsem_gpu_port/scripts/r1_fetch_test.cmake`,
+  which copies `fetch_dep_source` and the METAL lookup out of CMakeLists.txt at
+  run time and runs them under `cmake -P`: clone (f567ed8 "metal-cpp for macOS26,
+  iOS26"), second run skipped, override used without a clone, a bad tag and a
+  clone dir without `Metal/Metal.hpp` both FATAL_ERROR naming the override.
+
+**K1 (ports).** 31 of the 90 launches are ported, 32 MSL kernels (the
+`compute_internal_force_el_kernel` launch has two instances). In the 12 in-scope
+files, 9 launchers abort, each checked by reachability from the solvers:
+
+| File | Launch (kernel) | Metal | Reason |
+|---|---|---|---|
+| utils | `reduceAbsMax` (`reduceAbsMax_f`), `apply_massinv_kernel`, `fill_abs_buffer_kernel` | ported | |
+| timescheme | `newmark_update_kernel_0/1`, `RK_update_kernel_1/2` | ported | |
+| timescheme | `newmark_implicit_{predict,correct,history,advance}_kernel`, `crank_nicolson_advance_kernel` | abort | called only from `solver/timescheme/newmark_implicit.cpp` / `crank_nicolson.cpp`, i.e. TASI and heat, refused on Metal |
+| sources | `add_forward_source_kernel`, `add_forward_source_visco_ac_kernel` | ported | |
+| sources | `add_adjoint_source_kernel` | abort | called only under `SIMU_TYPE == 'A'` (acoustic/elastic `compute_forces.cpp`) and by the heat solver: adjoint |
+| seismograms | `compute_seismogram_dof_kernel`, `compute_seismogram_elemwise_kernel` | ported | |
+| halo | `halo_pack_buffer_kernel`, `halo_unpack_buffer_kernel` | ported | |
+| acoustic | `compute_displ_ac`, `compute_pml_displ_ac`, `compute_internal_force_ac`, `compute_att_force_ac`, `update_att_ddchi_ac`, `compute_att_ddchi_rhs_ac` (`_kernel`) | ported | |
+| acoustic_pml | `compute_pml_force_ac_gpu_kernel` | ported | |
+| elastic | `compute_strain_el_kernel`, `compute_pml_strain_el_kernel`, `compute_internal_force_el_kernel` (`_LinearElastic`, `_ViscoElastic`) | ported | |
+| elastic_pml | `compute_pml_force_el_kernel` (`_LinearElastic`) | ported | |
+| coupling_impl | `add_coupling_forces_el2ac_kernel`, `add_coupling_forces_ac2el_kernel` | ported | |
+| bc_impl | `apply_dirichlet_zero`, `apply_dirichlet_bc`, `apply_roller_bc`, `apply_traction_bc`, `apply_discontinuity_bc` (`_kernel`) | ported | `apply_roller_bc` has no caller today; ported anyway (forward, 30 lines) |
+| bc_impl | `apply_dirichlet_identity_kernel` | abort | `BCManager::apply_identity` (heat, TASI `spmat.cpp`) and `solver/gravity/solve.cpp`: implicit/Krylov only |
+| westervelt | `westervelt_solve_accel_kernel`, `compute_nl_kl_ac_kernel` | abort | W1 not taken; `compute_nl_kl_ac` is adjoint only (`adjoint/WesterveltKernel.cpp`) |
+
+Out-of-scope families, all launchers abort (50 launches): `frechet_ac` 4,
+`frechet_el` 8, `adjoint_ops` 3 (adjoint only); `frechet_heat` 3, `heat_eq` 1,
+`thermoelastic` 6 (TASI/heat); `gravity` 18 (GASI, `solver/GASI/time_evolution.cpp`,
+and the Krylov gravity solves); `spmat_blas` 7 (Krylov, fp64). The full
+90-row table: `python3 wsem_gpu_port/scripts/msl_signature_check.py <src> --table`.
+
+How the ports read:
+- MSL kernel = the CUDA body with `threadIdx_x`/`blockIdx_x`/`blockDim_x`/`gridDim_x`
+  bound to the thread-position attributes, Views rebuilt as `DView` from the
+  buffer pointer and the params extents, `ViewFixed` slabs as `Fixed2/3/4`, the
+  `mxm.cuh` helpers with the same signatures (`compute_dudxi`, `compute_dudxi_single`,
+  `compute_dchidxi_single`, output by reference), `atomicAdd` -> `atomic_add`,
+  `atomicMax` on the bits -> `atomic_max_nonneg`, `__shfl_down_sync` ->
+  `simd_shuffle_down`.
+- Renames forced by MSL: a loop variable `p` clashing with the params struct `p`
+  became `q`/`s`; `const float half` became `onehalf` (`half` is an MSL type).
+- Templated kernels: the body is a `static inline` template, and each instance
+  is a thin `[[host_name("k_<Model>")]] [[kernel]]` with its own buffer list
+  (the model's Views first, as `args()` expands them) that rebuilds the model
+  struct and calls the body.
+- The metallib is compiled with `-fmetal-math-mode=safe
+  -fmetal-math-fp32-functions=precise` (not in 4.3): the default `fast` mode
+  allows reassociation, which would break the CUDA accumulation order, and
+  assumes no INF/NaN; `safe` keeps contraction within a statement, as nvcc does.
+
+**Checks** (Linux; `wsem_gpu_port/scripts/metal_checks.sh`, logs
+`wsem_gpu_port/logs/*r1*`, `*k1*`):
+- New/updated scripts: `metal_syntax.sh` (launcher halves, `quadrature.metal`,
+  `MemoryPool.cpp`, `resource_metal.cpp` vs metal-cpp + stubs), `msl_syntax.sh`
+  (kernel halves; besides the C++17 shim, a C++ for OpenCL 2021 mode with real
+  address spaces, `metal/mslshim_cl`, which catches address-space mismatches and
+  caught `half`), `metal_link_check.sh`, `msl_signature_check.py`,
+  `metal_checks.sh` (all of them, plus `WSEM_USE_CURVSYS` variants).
+  The drift check was tested negatively (swapped launch arguments, a wrong
+  buffer element type, a missing params field, a renamed MSL kernel, a renamed
+  launch: each reported).
+
+| Gate | R1 | K1 (final) |
+|---|---|---|
+| `git diff 9e4ed10` on the reverted files | empty | empty |
+| CUDA sm_90 SASS vs `sass_w64_*` | 99/99 + 8/8 identical | 99/99 + 8/8 identical |
+| CUDA test-device / ctest | 9/9, 40/40 | 10/10, 42/42 |
+| `ElasticForceDevice` on the H100 | - | max rel. error 7.2e-8 (`AcousticForceDevice` 6.3e-8, 2.66e8 elements/s, launch + sync 9.1 us, batched 2.8 us) |
+| HIP gfx90a;gfx942 | builds, test-host 31/31, 12 warnings | builds, test-host 32/32, 12 warnings |
+| CPU | builds (3 warnings), ctest 31/31 | builds (3 warnings), ctest 32/32 |
+| METAL host syntax, gcc / clang / CURVSYS | 23/23 each | 23/23 each |
+| MSL syntax, both shims, plain / CURVSYS | 20/20 (6 draft kernels in acoustic) | 20/20, 32 kernels |
+| link check | 97/97 `*_gpu` defined once, 0 undefined `WaveSem3D::` symbols | same |
+| drift check | 1 launch ported, ok | 31 ported, ok |
+| METAL CMake branch on Linux (`k1_metal_cmake.sh`: tree copy without the Darwin check, fake `xcrun`) | - | configures; `libkernels` = 21 `.cpp` + 20 `.metal` objects (gcc, `-x c++`; CMake adds a second `-x c++` itself, CMP0119), no `.cu`; `quadrature.metal.o` builds; 20 `.air` rules + `wsem.metallib` run |
+
+**Risks for the Mac** (beyond 4.5's checklist):
+- AppleClang must take `.metal` as C++ (`LANGUAGE CXX` + `-x c++`); first thing
+  to check. Fallback: a one-line `.cpp` including the `.metal` (needs the planner).
+- The kernel halves were only seen by shims: MSL-specific rejections (attribute
+  order, address space in template arguments, lambdas, in-kernel `threadgroup`
+  arrays, the two math-mode options) can only show up in `xcrun metal`.
+- `DView` indexes in 32-bit `uint` (mdspan: `size_t`): a View with more than
+  2^32 elements would wrap. Extents are checked to fit `uint`, products are not.
+- Float atomics in the scatters make Metal runs, like CUDA, not bitwise
+  reproducible; deck tolerances come from the first run.
+- `ElasticForceDevice` covers `LinearElastic` only; the `ViscoElastic` instance
+  (17 buffers, 44 words) is first exercised by the attenuating elastic deck.
 
 ## 5. User decisions (2026-11-20)
 
@@ -640,18 +1221,47 @@ kernel bodies.
   archs and passed as a compile definition (D7), instead of being hard-coded
   per backend.
 - U14 (user, 2026-11-20): plan Metal support (section 4, MT0-MT6).
-- V1 (open; recommended: yes): no standalone prototype; the first kernel is
+- U15 (user, 2026-11-21): port all acoustic/elastic-related kernels of
+  kernels/gpu to kernels/metal now, on the cluster, before the MT2 go/no-go
+  run on the Mac (supersedes "MT3 starts only on go" for these files). The
+  ports are syntax- and signature-checked on Linux; the Mac run validates them.
+- U16 (user, 2026-11-21): a METAL build compiles only src/kernels/metal/
+  (Metal launchers xxx_gpu in metal/*.cpp, MSL kernels in metal/*.metal,
+  abort stubs for the rest) and skips every kernels/gpu/*.cu, which go back to
+  plain CUDA/HIP (no WSEM_LAUNCH, no METAL guards). Supersedes U10/V2's shared
+  launchers; the two launcher copies are kept in step by a check script.
+- U17 (user, 2026-11-21): CUDA/HIP launchers use plain `<<<>>>`; every .cu
+  file is reverted (no WSEM_LAUNCH).
+- U18 (user, 2026-11-21): CMake downloads metal-cpp when it is not found.
+- U19 (user, 2026-11-21): no new host files: `kernels/*.cpp` keep their `{}` /
+  `;` declarations, and the `;` case for Metal is written in
+  `metal/<family>.metal` (launcher half under `#ifndef __METAL_VERSION__`,
+  MSL kernels under it). The launcher extracts pointers/extents from the
+  Views. Refines U16.
+- W1 (open; recommended: not now): port `westervelt.cu` in K1 too (it is in
+  the V4 scope, but was not in the user's request of 2026-11-21).
+- V1 (user, 2026-11-20: yes): no standalone prototype; the first kernel is
   built inside the real code (MT2), and its measurements are the go/no-go.
-- V2 (open; recommended: yes): the launch macro mirrors `<<<>>>` exactly,
+- V2 (user, 2026-11-20: yes): the launch macro mirrors `<<<>>>` exactly,
   `WSEM_LAUNCH(k, grid, block, shmem, stream)(args...)`, keeping the
   `auto stream = (gpu::gpuStream_t)gpu::stream_compute;` lines;
   `WSEM_LAUNCH_T(..., T...)` for templated kernels.
-- V3 (open; recommended: yes): Metal kernels are separate MSL files; the
+- V3 (user, 2026-11-20: yes): Metal kernels are separate MSL files; the
   CUDA/HIP kernel bodies are not shared with Metal (no address-space macros
   in the `.cu` files).
-- V4 (open; recommended: yes): scope as in 4.1 (fp32 forward: acoustic,
+- V4 (user, 2026-11-20: yes): scope as in 4.1 (fp32 forward: acoustic,
   elastic, ASI, Westervelt, PML, attenuation); everything else refused at
   init on Metal.
+
+Planner decisions (not the user's):
+- D8 (planner, 2026-11-20; MT0 correction C1): a constitutive model used as
+  a kernel template argument lists its members through `args()` (a `std::tie`
+  in declaration order); `gpu::metal::launch` expands such an argument in
+  place (Views -> buffer + extents, bools -> int words). Launch sites stay
+  unchanged; the MSL kernel rebuilds the model from those slots.
+- D9 (planner, 2026-11-20; MT0 correction C2): under `WSEM_GPU_METAL` the
+  spmat_blas launchers abort ("<name>: not available on the Metal backend
+  (fp64)"); the 4-byte static_assert stays strict.
 
 ## 6. Risks
 

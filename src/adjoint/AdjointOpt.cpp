@@ -9,6 +9,7 @@
 #include "solver/GASI/GASI.hpp"
 #include "solver/TASI/TASI.hpp"
 #include "solver/westervelt/WesterveltSolver.hpp"
+#include "share/gpu/gpu.hpp"
 #include "share/io/IO.hpp"
 #include "share/io/hdf5io.hpp"
 #include "share/mpi/mpi.hpp"
@@ -177,6 +178,11 @@ void AdjointOpt<Solver>::build(const Mesh *mesh_in, const MaterialDatabase *matd
 template<class Solver>
 void AdjointOpt<Solver>::initialize()
 {
+    if(gpu::GPU_MODE && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("AdjointOpt: --adjoint is not supported on the Metal GPU backend "
+                   "(forward runs only); run it without --gpu_mode\n");
+    }
+
     // the reconstruction checks adjoint.save_state itself, see check_simu_type()
     sol_b->SIMU_TYPE = 'C';
     sol_a->SIMU_TYPE = 'A';
