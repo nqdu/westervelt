@@ -364,6 +364,8 @@ install(DIRECTORY \${GTEST_SRC}/googletest/include/gtest DESTINATION include)
 
 # Configure + build + install a vendored CMake dependency once, into DEPS_PREFIX.
 #   build_dep_once(<name> <source-subdir> <installed-lib-file> [extra -D args...])
+# Its configure/build output (third-party warnings included) is kept out of the
+# log and printed only when that step fails.
 function(build_dep_once name srcdir libfile)
     if(EXISTS ${DEPS_PREFIX}/lib/${libfile})
         return()  # already built
@@ -379,15 +381,15 @@ function(build_dep_once name srcdir libfile)
                 -DCMAKE_POLICY_VERSION_MINIMUM=3.10
                 -DBUILD_SHARED_LIBS=OFF
                 ${ARGN}
-        RESULT_VARIABLE _cfg OUTPUT_QUIET)
+        RESULT_VARIABLE _cfg OUTPUT_VARIABLE _log ERROR_VARIABLE _log)
     if(_cfg)
-        message(FATAL_ERROR "Failed to configure dependency '${name}' (exit ${_cfg})")
+        message(FATAL_ERROR "${_log}\nFailed to configure dependency '${name}' (exit ${_cfg})")
     endif()
     execute_process(
         COMMAND ${CMAKE_COMMAND} --build ${_bld} --target install --parallel
-        RESULT_VARIABLE _bldres OUTPUT_QUIET)
+        RESULT_VARIABLE _bldres OUTPUT_VARIABLE _log ERROR_VARIABLE _log)
     if(_bldres)
-        message(FATAL_ERROR "Failed to build dependency '${name}' (exit ${_bldres})")
+        message(FATAL_ERROR "${_log}\nFailed to build dependency '${name}' (exit ${_bldres})")
     endif()
 endfunction()
 

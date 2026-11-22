@@ -714,8 +714,8 @@ static Real compute_boundary_kernels_impl(
     };
 
     // init T^b_ij and T^a_ij
-    Real T_b[NDIM][NDIM] = {0};
-    Real T_a[NDIM][NDIM] = {0};
+    Real T_b[NDIM][NDIM] = {};
+    Real T_a[NDIM][NDIM] = {};
 
     // get local variables
     if(!ENABLE_ANISO) {

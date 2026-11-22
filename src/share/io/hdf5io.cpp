@@ -20,6 +20,9 @@ namespace WaveSem3D
 
 namespace {
 
+// send_large()/recv_large() serve only the serial-HDF5 fallbacks below
+#ifndef H5_HAVE_PARALLEL
+
 #if MPI_VERSION < 4
 // largest piece send_large()/recv_large() put in one MPI call without MPI-4
 constexpr int64_t kMaxChunkBytes = int64_t(1) << 30;   // 1 GiB, well inside INT_MAX
@@ -91,6 +94,8 @@ int recv_large(void *buf, int64_t count, MPI_Datatype type,
     return MPI_SUCCESS;
 #endif
 }
+
+#endif // !H5_HAVE_PARALLEL
 
 } // namespace
 
@@ -596,7 +601,7 @@ get_slab_loc(
         for(int idim = 1; idim < ndims; idim ++) {
             printf("shape [%d] :\n",idim);
             for(int i = 0; i< nprocs;i++) {
-                printf("%lu ",shape_all[i*ndims + idim]);
+                printf("%llu ",(unsigned long long)shape_all[i*ndims + idim]);
             }
             printf("\n");
         }

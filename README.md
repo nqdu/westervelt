@@ -169,7 +169,10 @@ builds the CPU, CUDA and HIP backends on Linux and the Metal backend on a macOS 
 runner, and runs `test-host` for each, since the runners have no usable GPU. The
 Metal job also runs the Metal device suites, informational only (they do not fail
 the job): the macOS runner is a virtual machine whose Metal device may be missing
-or limited.
+or limited. Every CI job also fails on a compiler or linker warning from the
+project's own sources (`src/`, `include/`, `tests/`, `benchmarks/`; third-party
+code under `external/` is not checked), so keep the build warning-free with GCC,
+Clang/AppleClang, nvcc and hipcc.
 
 ## Executables
 

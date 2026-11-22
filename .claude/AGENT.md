@@ -933,6 +933,20 @@ configure/build with `-DCXX=mpic++ -DWSEM_GPU_BACKEND=METAL`, check
 (`unit_{gpu_api,acoustic_force,elastic_force}_device`) with `continue-on-error`,
 since the hosted VM's paravirtual Metal device may be missing or limited.
 
+CI warnings: every job tees its build into `build.log`, and the last step
+("Check build warnings") fails the job on any `<file>:<line>:<col>: warning` /
+nvcc `<file>(<line>): warning` from `${GITHUB_WORKSPACE}/{src,include,tests,benchmarks}`,
+or any `ld: warning`, and turns each one into an annotation. It runs after the
+tests, so a warning never hides a test result. Third-party output stays out of
+the log: `build_dep_once` (CMakeLists.txt) prints a dependency's configure/build
+output only when that step fails. AppleClang warns about more than GCC
+(`-Wunused-const-variable`, `-Wunused-function`, `-Wmissing-braces`,
+`-Wunneeded-internal-declaration`), and Apple ld warns about a static library
+linked twice. Don't list `fmt` (or any other `ExternalLibraries` member)
+again after `shared`. On the cluster, check with clang++ (rocm-llvm 19,
+`--gcc-install-dir` gcc 12) `-Wall -fsyntax-only` over compile_commands.json
+(`wsem_gpu_port/scripts/warn_cpu.sh`).
+
 Metal checks on Linux (no Metal compiler here): `bash
 /lustre10/scratch/nqdu/wsem_gpu_port/scripts/metal_checks.sh <src> <cpu_build>`
 (the CPU build configured with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`) runs:

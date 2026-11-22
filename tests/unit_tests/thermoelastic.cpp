@@ -583,21 +583,18 @@ TEST(ThermoelasticKernel, MaterialArraysUseIspecAndAlphaUsesIelem)
     auto jm_v   = View<const Real,4>(jm2.data(), 2, NDIM, NDIM, NGLLEM);
 
     constexpr Real poison = 1000.0;
-    std::vector<Real> kappa(NGLLEM), rho(NGLLEM), alpha(NGLLEM);
+    std::vector<Real> kappa(NGLLEM), alpha(NGLLEM);
     for(int q = 0; q < NGLLEM; ++q) {
-        kappa[q] = 1.0 + 0.1 * q; rho[q] = 0.8 + 0.03 * (q % 4); alpha[q] = 0.2 + 0.02 * (q % 6);
+        kappa[q] = 1.0 + 0.1 * q; alpha[q] = 0.2 + 0.02 * (q % 6);
     }
     // region arrays: real at ispec 0, poison at 1; alpha: poison at ielem 0, real at 1
-    std::vector<Real> kappa2(2 * NGLLEM, poison), rho2(2 * NGLLEM, poison), alpha2(2 * NGLLEM, poison);
+    std::vector<Real> kappa2(2 * NGLLEM, poison), alpha2(2 * NGLLEM, poison);
     std::copy(kappa.begin(), kappa.end(), kappa2.begin());
-    std::copy(rho.begin(), rho.end(), rho2.begin());
     std::copy(alpha.begin(), alpha.end(), alpha2.begin() + NGLLEM);
 
     auto k1 = View<const Real,2>(kappa.data(), 1, NGLLEM);
-    auto r1 = View<const Real,2>(rho.data(), 1, NGLLEM);
     auto a1 = View<const Real,2>(alpha.data(), 1, NGLLEM);
     auto k2 = View<const Real,2>(kappa2.data(), 2, NGLLEM);
-    auto r2 = View<const Real,2>(rho2.data(), 2, NGLLEM);
     auto a2 = View<const Real,2>(alpha2.data(), 2, NGLLEM);
 
     const auto sv = random_vec(NGLLEM, 13);

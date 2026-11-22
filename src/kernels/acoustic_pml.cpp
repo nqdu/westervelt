@@ -9,7 +9,6 @@ namespace kernels
 using constants::NDIM;
 using constants::NGLLEM;
 using constants::NGLL;
-constexpr int NGLL2 = NGLL * NGLL;
 
 // Device counterparts of the routines below; the real kernels live in gpu/acoustic_pml.cu.
 // Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them

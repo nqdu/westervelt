@@ -332,7 +332,6 @@ find_free_surface_()
     std::vector<std::tuple<int,int>> free_surface; // pair of element index and face side
 
     int icount = 0;
-    int izcount = 0;
     for(int ilayer = 0; ilayer < nlayers; ilayer ++){
         int nz = nelemz_per_layer[ilayer];
         for(int iz = 0; iz < nz; iz ++) {
@@ -348,7 +347,6 @@ find_free_surface_()
             }
 
         }}}
-        izcount += nz;
         icount += nz * nelemx * nelemy;
     }
 

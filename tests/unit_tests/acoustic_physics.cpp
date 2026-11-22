@@ -49,10 +49,6 @@ TEST(AcousticPhysics, ComputeDisplAcProducesGradient)
     View<int,1> elem_look_up_wd(nullptr, 0);
     View<int,2> conn_wd(nullptr, 0, 0);
     View<Real,2> chi_wd(nullptr, 0, 0);
-    View<Real,3> pml_chi_grad(nullptr, 0, 0, 0);
-    View<Real,3> pml_N(nullptr, 0, 0, 0);
-    View<Real,3> pml_N_rhs(nullptr, 0, 0, 0);
-    View<Real,4> pml_time_coef(nullptr, 0, 0, 0, 0);
 
     kernels::compute_displ_ac(
         chi, xrho, jacomat, conn,
