@@ -172,6 +172,7 @@ initialize(const Mesh &mesh,const SolverConfig &param_in,int physics_id,char sim
         need_open_file = false; // we don't need to open the file for adjoint simulation, as we don't need to read the boundary condition fields
     }
     need_external_file_ = need_open_file; // save the flag for later use
+    rows_forward_ = simu_type_ == 'F' || param_in.SAVE_STATE == CheckpointOption::CKPOINTING;
 
     // warp a function to check if the file exists and has the correct size
     auto check_file_ = [&](const std::string &filename, int64_t nelemnts,
@@ -207,9 +208,9 @@ initialize(const Mesh &mesh,const SolverConfig &param_in,int physics_id,char sim
         }
 
         // open the file for reading. Boundary fields are always collated
-        // (every stage saved); a forward run replays them in time order, a
-        // backward run consumes them back to front.
-        char order = (simu_type_ == 'F') ? 'F' : 'B';
+        // (every stage saved); a forward run and a checkpoint replay read them
+        // in time order, a backward run consumes them back to front.
+        char order = rows_forward_ ? 'F' : 'B';
         io_ptr->open(nelemnts, filename, nt_ * nstages_, nt_dump_ * nstages_, 'r', 0, order,
                      static_cast<int64_t>(it_begin_) * nstages_);
     };
@@ -540,7 +541,7 @@ bool BCManager::next_row_(BoundaryBCBase &bc)
 {
     // backward: stepping state f to f-1 needs row f-1. So the last row only
     // duplicates the final state, and the state before the first step has no row
-    if(simu_type_ == 'C') {
+    if(!rows_forward_) {
         if(nread_ == 0) bc.io_ptr->read();
         if(nread_ == nt_ - 1) return false;
         bc.io_ptr->read();
@@ -549,6 +550,32 @@ bool BCManager::next_row_(BoundaryBCBase &bc)
 
     bc.io_ptr->read();
     return true;
+}
+
+/**
+ * @brief restart the boundary fields at step `it` of this job (0 <= it < nt)
+ *
+ * A checkpointing reconstruction replays its segments last to first, each one
+ * forward from its checkpoint, so before replaying the segment that starts at step
+ * `it` the files go back to row it*nstages. The next read() then loads the first
+ * stage of step `it`, as in the forward run.
+ */
+void BCManager::seek(int it)
+{
+    if(!need_external_file_) return;
+    if(!rows_forward_) {
+        mpi::abort("BCManager::seek() needs the boundary files read in time order "
+                   "(a forward run or a checkpointing reconstruction)\n");
+    }
+    const int row = it * nstages_;
+    for(auto &bc : dirichlet_bcs) {
+        if(bc.is_enabled) bc.io_ptr->seek(row);
+    }
+    for(auto &bc : neumann_bcs) {
+        if(bc.is_enabled) bc.io_ptr->seek(row);
+    }
+    if(discontinuity_bc.is_enabled) discontinuity_bc.io_ptr->seek(row);
+    nread_ = row;
 }
 
 /**

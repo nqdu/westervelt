@@ -152,6 +152,8 @@ void WesterveltSolver::reconstruct_step_(int it)
         acsol -> read_checkpoint();
         // segment 0 starts at window 0, which later segments have replaced
         if(f < param.NT_SAMP) acsol -> stf_window(0);
+        // the boundary files restart at the segment's first step
+        acsol -> bc_ptr->seek(f / param.NT_SAMP * param.NT_SAMP);
         for(int s = f / param.NT_SAMP * param.NT_SAMP; s <= f; ++s) {
             this -> advance_step(s);
             acsol -> store_ckpt_row(s % param.NT_SAMP);

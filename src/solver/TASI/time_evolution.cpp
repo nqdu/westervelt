@@ -522,6 +522,10 @@ void TASISolver::reconstruct_step_(int it)
             elsol->stf_window(0);
             if(acsol) acsol->stf_window(0);
         }
+        // the boundary files restart at the segment's first step
+        elsol->bc_ptr->seek(f / param.NT_SAMP * param.NT_SAMP);
+        if(acsol) acsol->bc_ptr->seek(f / param.NT_SAMP * param.NT_SAMP);
+        if(htsol->bc()) htsol->bc()->seek(f / param.NT_SAMP * param.NT_SAMP);
         for(int s = f / param.NT_SAMP * param.NT_SAMP; s <= f; ++s) {
             this->advance_step_(s);
             const int row = s % param.NT_SAMP;

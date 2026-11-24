@@ -104,6 +104,12 @@ public:
     void write();
     void read();
 
+    // collated forward read only: the next read() returns step `it` of the window
+    // (0 <= it < nstep), so a caller can restart from an earlier step, e.g. a
+    // checkpoint replay jumping back to the start of the previous segment. Waits for
+    // the I/O in flight, then prefetches the block holding `it`.
+    void seek(int it);
+
     // block until any in-flight async read/write completes.
     void wait();
 

@@ -498,8 +498,7 @@ project's own sources.
 - **Westervelt solver:** `xwestervelt` runs on fluid-only meshes. It has no fluid-solid
   coupling and no wavefield-injection (`discontinuity`) surfaces.
 - **Boundary conditions:** a `robin` surface is accepted by the mesher, but no solver
-  applies a condition on it. An adjoint run cannot use the `checkpointing` save mode when
-  the mesh has surfaces driven by prescribed time series (`BC_FIELD/`).
+  applies a condition on it.
 - **Adjoint restrictions:**
   - `xgasi --adjoint` runs on the CPU only, with Newmark time stepping, the
     `checkpointing` or `subsample` save mode, and no fluid attenuation.

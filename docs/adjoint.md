@@ -119,8 +119,6 @@ point by point. The fluid kernels are not affected.
   `xgasi`, or `xwestervelt`.
 - `xwestervelt` with a nonlinear fluid needs `checkpointing` and Newmark (see
   [Westervelt](#westervelt-xwestervelt---adjoint)).
-- `checkpointing` does not work when the mesh has surfaces driven by
-  [boundary field files](mesh.md#boundary-field-files); use `subsample`.
 
 ## Misfits and adjoint sources (`misfit.py`)
 
@@ -396,6 +394,5 @@ solvers.
   differences.
 - The `backward` save mode works only with Newmark and without attenuation, and not at all
   for `xtasi`, `xgasi` and `xwestervelt`.
-- `checkpointing` does not work with surfaces driven by boundary field files.
 - Adjoint runs are not available on the Metal (Apple silicon) backend.
 - A split run (`simulation.it_begin > 0`) cannot save its state for an adjoint run.

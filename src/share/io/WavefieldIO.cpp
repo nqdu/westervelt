@@ -330,6 +330,17 @@ void WavefieldIO::write() {
     }
 }
 
+void WavefieldIO::seek(int it) {
+    if (mode_ != 'r' || layout_ != 0 || order_ != 'F')
+        fail_("seek() requires a collated file opened for forward ('F') reading");
+    if (it < 0 || it >= nt_) fail_("seek(): step outside the wavefield");
+
+    // the block read and the row copy in flight both use buf_cpu
+    wait();
+    prev_idx_ = it - 1;   // read() moves on to `it`
+    start_block_io_(it / ndump_, /*is_write=*/false);
+}
+
 void WavefieldIO::read() {
     if (mode_ != 'r') fail_("read() requires read mode");
 

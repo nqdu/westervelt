@@ -158,6 +158,9 @@ void GASISolver::reconstruct_step_(int it)
             acsol->stf_window(0);
             elsol->stf_window(0);
         }
+        // the boundary files restart at the segment's first step
+        acsol->bc_ptr->seek(f / param.NT_SAMP * param.NT_SAMP);
+        elsol->bc_ptr->seek(f / param.NT_SAMP * param.NT_SAMP);
         for(int s = f / param.NT_SAMP * param.NT_SAMP; s <= f; ++s) {
             this->advance_step(s);
             acsol->store_ckpt_row(s % param.NT_SAMP);
