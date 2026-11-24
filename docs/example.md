@@ -1,292 +1,320 @@
 # Examples
 
-Every directory under `EXAMPLES/` is a self-contained run deck. The input files are in
-`DATA/` (`mesh.yaml`, `config.yaml`, `source.in`, `receivers.in`, plus
-`mesh_files/` and `tomo_files/` where used). Output goes to `OUTPUT_FILES/`. `bin` is a
-symlink to the top-level `bin/`, so build the code first (see the top-level README).
-The mesh and database formats are in [mesh.md](mesh.md).
+Every directory under `EXAMPLES/` is a complete run directory. You can run it as it is,
+or copy it as a starting point for your own model. The inputs are in `DATA/`:
+`mesh.yaml`, `config.yaml`, `source.in`, `receivers.in`, and the `mesh_files/` and
+`tomo_files/` they refer to where used. Output goes to `OUTPUT_FILES/`.
 
-## Common workflow
+Build the code first (see the [README](../README.md)). The commands below assume the
+binaries are in the repository's `bin/`, which is `../../bin` seen from an example
+directory. Many examples also have a `bin` link pointing there. The file formats are
+described in [mesh.md](mesh.md).
 
-Unless the example says otherwise, run it from its own directory:
+## Contents
+
+- [Running an example](#running-an-example)
+- [The examples](#the-examples)
+- [Mesh helpers](#mesh-helpers)
+- [Examples with boundary fields](#examples-with-boundary-fields)
+- [Curvilinear examples](#curvilinear-examples)
+- [Long runs in several jobs](#long-runs-in-several-jobs)
+- [The Westervelt solver (`xwestervelt`)](#the-westervelt-solver-xwestervelt)
+- [Limitations](#limitations)
+
+## Running an example
+
+Unless the example has its own script, run these three steps from its directory:
 
 ```bash
-cd EXAMPLES/<example>
-mpirun -np $NPROC ./bin/xmesh3D
-mpirun -np $NPROC ./bin/xgen_database
-mpirun -np $NPROC ./bin/<solver>          # add --gpu_mode for a GPU build (CUDA or HIP)
+cd EXAMPLES/solid_model
+mkdir -p OUTPUT_FILES
+mpirun -np 4 ../../bin/xmesh3D
+mpirun -np 4 ../../bin/xgen_database
+mpirun -np 4 ../../bin/xfwd_el           # add --gpu_mode in a GPU build
 ```
 
-`<solver>` is the binary that matches the physics in `DATA/mesh.yaml`:
+Use the same number of ranks for all three steps. Replace `xfwd_el` by the solver that
+matches the physics of the example:
 
-| solver | physics |
+| Solver | Physics |
 |---|---|
-| `xfwd_el` | elastic only |
-| `xfwd_ac` | acoustic only |
-| `xwestervelt` | acoustic only, nonlinear (Westervelt), pressure form; see [below](#the-westervelt-solver-xwestervelt) |
-| `xasi` | acoustic and elastic, coupled |
+| `xfwd_el` | Elastic solid only |
+| `xfwd_ac` | Acoustic fluid only |
+| `xwestervelt` | Fluid only, nonlinear (Westervelt equation); see [below](#the-westervelt-solver-xwestervelt) |
+| `xasi` | Fluid and solid, coupled |
 | `xgasi` | `xasi` with self-gravity |
-| `xtasi` | thermoelastic, implicit (`time_scheme: "NewmarkImplicit"`) |
-| `xfwd_heat` | heat conduction |
-| `xfwd_grav0` | the reference gravity field only, a single Poisson solve |
+| `xtasi` | Thermoelastic, implicit (`time_scheme: "NewmarkImplicit"`) |
+| `xfwd_heat` | Heat conduction |
+| `xfwd_grav0` | Reference gravity field only (a single Poisson solve) |
 
-Many decks come with numbered helper scripts. `step1_get_profile.sh` (or `.py`) cuts a
-vertical slice with `xcreate_slice`, `step2_plot.sh` interpolates a snapshot onto it
-with `xinterp_slice` and plots it, `step3_plot_movie.sh` turns the snapshots into
-`animation.gif`, and `step4_benchmark.py` (or `benchmark.py`) compares the
-seismograms against a reference solution.
+Many examples come with numbered helper scripts:
+
+| Script | What it does |
+|---|---|
+| `step1_get_profile.sh` (or `.py`) | Makes a vertical slice of points and locates it in the mesh with `xcreate_slice`. |
+| `step2_plot.sh <snapshot>` | Interpolates a snapshot onto the slice with `xinterp_slice` and plots it (needs GMT). |
+| `step3_plot_movie.sh` | Turns the snapshots into `animation.gif`. |
+| `step4_benchmark.py` (or `benchmark.py`) | Compares the seismograms with a reference solution. |
 
 ## The examples
 
-| example | solver | what it shows | how to run |
+| Example | Solver | What it shows | How to run |
 |---|---|---|---|
-| `solid_model` | `xfwd_el` | elastic layered model, internal mesh | common workflow, then `step1`–`step4` |
-| `fluid_model` | `xfwd_ac` | acoustic counterpart of `solid_model` | common workflow, then `step1`–`step4` |
-| `half_space` | `xfwd_el` | elastic half-space against an analytic solution, `time_scheme: "RK"` | common workflow, then `step4_benchmark.py` |
-| `viscoelastic` | `xfwd_el` | SLS attenuation in a solid, against a reference solution | common workflow, then `benchmark.py` |
-| `viscoacoustic` | `xfwd_ac` | SLS attenuation in a fluid | `./run.sh [NPROC]` (includes the benchmark) |
-| `powerlaw_acoustic` | `xfwd_ac` | power-law attenuation: measured alpha(f), c_p(f) against Westervelt.pdf (7)-(8) | `./run.sh [NPROC] [BINDIR]` |
-| `westervelt` | `xwestervelt` | finite-amplitude plane wave against Fubini and Mendousse, MPI and rescaling checks; `equivalence.py`: beta = 0 against `xfwd_ac` | `./run.sh [BINDIR]` |
-| `coupling_ac_el` | `xasi` | water over a seabed: the acoustic-elastic coupling, against SPECFEM | common workflow, then `step1`–`step4` |
-| `injection` | `xasi` | an FK plane wave injected through discontinuity surfaces | see [below](#injection) |
-| `heat_point_source` | `xfwd_heat` | diffusion of a point heat source | `./step1_run.sh [NPROC]`, then `step2_benchmark.py` |
-| `thermoelastic` | `xtasi` | heat pulse in a solid cube, coupled implicit solve | `./run.sh`, see its `README.md` |
-| `thermo_acoustic_solid` | `xtasi` | `thermoelastic` with a water layer, all six coupling terms | `./run.sh`, see its `README.md` |
-| `global_infinite_gravity` | `xfwd_grav0` | PREM self-gravity with infinite elements | `./run.sh [NP]`, see its `README.md` |
-| `global_point_force` | `xgasi` | the SPECFEM3D_GLOBE `point_force` benchmark | see its `README.md` (quadratic build) |
-| `typhoon_cart` | `xasi` | free surface driven by a tropical cyclone | `./run.sh NPROC [--gpu_mode]`, see its `README.md` |
-| `cube2sph` | `xasi` | a 35° chunk on a sphere of radius 3271 | see [below](#curvilinear-examples) |
-| `typhoon_sphere` | `xasi` | `typhoon_cart` on a 3.6° chunk of the Earth | `./run.sh NPROC`, see its `README.md` |
+| `solid_model` | `xfwd_el` | Elastic half-space, internal mesh, constant model given inline | three steps, then `step1`-`step4` |
+| `fluid_model` | `xfwd_ac` | Acoustic counterpart of `solid_model` | three steps, then `step1`-`step4` |
+| `half_space` | `xfwd_el` | Elastic half-space against an analytic solution, `time_scheme: "RK"` | three steps, then `step4_benchmark.py` |
+| `viscoelastic` | `xfwd_el` | Attenuation in a solid, against a reference solution | three steps, then `benchmark.py` |
+| `viscoacoustic` | `xfwd_ac` | Attenuation in a fluid | `./run.sh [NPROC] [--gpu_mode]` (includes the benchmark) |
+| `powerlaw_acoustic` | `xfwd_ac` | Power-law attenuation: measured attenuation and phase speed against [Westervelt.pdf](theory/Westervelt.pdf) (7)-(8) | `./run.sh [NPROC] [BINDIR]` |
+| `westervelt` | `xwestervelt` | Finite-amplitude plane wave against the Fubini and Mendousse solutions | `./run.sh [BINDIR]`; see [below](#the-example) |
+| `coupling_ac_el` | `xasi` | Water over a seabed: fluid-solid coupling, against SPECFEM | three steps, then `step1`-`step4` |
+| `injection` | `xasi` | A plane wave injected through `discontinuity` surfaces | see [below](#injection) |
+| `heat_point_source` | `xfwd_heat` | Diffusion of a point heat source | `./step1_run.sh [NPROC] [--gpu_mode]`, then `python3 step2_benchmark.py` |
+| `thermoelastic` | `xtasi` | Heat pulse in a solid cube, coupled implicit solve | `./run.sh`; see its `README.md` |
+| `thermo_acoustic_solid` | `xtasi` | `thermoelastic` with a water layer: all the fluid-solid-heat coupling terms | `./run.sh`; see its `README.md` |
+| `global_infinite_gravity` | `xfwd_grav0` | Self-gravity of a PREM Earth, with infinite elements outside | `./run.sh [NP]`; see its `README.md` |
+| `global_point_force` | `xgasi` | The SPECFEM3D_GLOBE `point_force` benchmark | see its `README.md` (needs a quadratic build) |
+| `typhoon_cart` | `xasi` | Free surface driven by a tropical cyclone | `./run.sh NPROC [--gpu_mode]`; see its `README.md` |
+| `cube2sph` | `xasi` | A 35-degree chunk of a sphere of radius 3271 | see [below](#curvilinear-examples) |
+| `typhoon_sphere` | `xasi` | `typhoon_cart` on a 3.6-degree chunk of the Earth | `./run.sh NPROC [--gpu_mode]`; see its `README.md` |
+| `adjoint/` | `xfwd_el`, `xfwd_ac`, `xasi` | Sensitivity kernels of a waveform and a traveltime misfit | see [adjoint.md](adjoint.md) and `EXAMPLES/adjoint/README.md` |
 
-`solid_model/run.sh` and `fluid_model/run.sh` still call `xgenerate_mesh`, which no
-longer exists, and `fluid_model/run.sh` calls `xfwd_el`. Use the common workflow
-for these two instead.
+`solid_model/run.sh` and `fluid_model/run.sh` are out of date: they call `xgenerate_mesh`,
+which no longer exists, and `fluid_model/run.sh` calls `xfwd_el`. Use the three steps
+above for these two.
 
 ## Mesh helpers
 
-`coupling_ac_el` defines its two materials in `mesh.yaml`: tag 1 is elastic for the
-seabed and tag 0 is acoustic for the water column. The mesher finds the coupling
-surface between them by itself (see
-[Materials and domain assignment](mesh.md#materials-and-domain-assignment)).
+`coupling_ac_el` defines two materials in `mesh.yaml`: tag 1 is the solid seabed and tag
+0 the water column. The mesher finds the coupling surface between them by itself (see
+[Material types](mesh.md#material-types)).
+
 `EXAMPLES/coupling_ac_el/DATA/mesh_files/benchmark.py` shows how to write a non-flat
 interface file, such as bathymetry, on a finer control grid with `numpy` (format in
 [Interface file format](mesh.md#interface-file-format)).
 
 ## Examples with boundary fields
 
-Driven surfaces (`dirichlet`, `neumann`, `discontinuity`) read per-rank time series
-from `BC_FIELD/`, in the layout of
-[Boundary field files](mesh.md#boundary-field-files-dirichlet-neumann-discontinuity).
-Two examples generate them.
+*Driven* surfaces (`dirichlet`, `neumann`, `discontinuity`) read time series of
+prescribed values from `BC_FIELD/`, in the layout of
+[Boundary field files](mesh.md#boundary-field-files). Two examples show how to generate
+them.
 
 ### typhoon_cart and typhoon_sphere
 
-These drive the prescribed free surface
-([Discontinuities and free surface](mesh.md#discontinuities-and-free-surface-internal-mode-only))
-with the pressure of a Holland tropical cyclone: `neumann_traction` on the solid side
-and `dirichlet_pressure` on the acoustic side. `wind_field/make_bc_fields.py` (one
-file, shared by both through a symlink) reads the face geometry from `mesh.h5` and
-writes both files.
+These drive the free surface (a
+[prescribed free surface](mesh.md#free-surface-and-special-surfaces)) with the pressure of
+a model tropical cyclone (the Holland model): `neumann_traction` on the solid side and
+`dirichlet_pressure` on the water side. `wind_field/make_bc_fields.py` reads the face
+geometry from `mesh.h5` and writes both files.
 
-It follows `simulation.time_scheme` in `config.yaml`:
+It supports both time schemes, following `simulation.time_scheme` in `config.yaml`:
 
-- **Newmark:** one record per step. `chi.` and `chi` are trapezoid integrals of
-  `chi..`, which is the rule Newmark applies.
-- **RK:** one record per stage, at the end-of-stage times set by
-  `simulation.RK.gamma`. They are integrated with Simpson's rule, using the stage
-  midpoints, so the load keeps the scheme's 4th order. With the standard LDDRK
-  coefficients, the error at dt = 0.02, 0.01, 0.005 against dt = 0.0025 fell at
-  order 4.0–4.1 in both `chi` and the displacement.
+- **Newmark:** one record per step.
+- **RK:** one record per stage, at the times set by `simulation.RK.gamma`. The fields are
+  integrated accurately enough to keep the scheme's 4th order in time.
 
 `python3 wind_field/make_bc_fields.py --key` prints `nstep dt scheme`. `run.sh` stores
-that, together with `NPROC`, in `.nproc` and regenerates `BC_FIELD/` when any of
-them change.
+that, together with the number of ranks, and regenerates `BC_FIELD/` when any of them
+change.
 
 ### injection
 
-`step1_prepare_fk_filed.py` computes an FK plane-wave solution (`DATA/FKMODEL`) on the
-discontinuity surfaces with `wsem.fk` and writes their `BC_FIELD/` files, in parallel
-over faces under MPI (single node only, see the note in the script).
-`step2_benchmark.py` compares the result with the FK solution at the receivers:
+`step1_prepare_fk_filed.py` computes a plane-wave solution in a layered model
+(`DATA/FKMODEL`) on the discontinuity surfaces with the frequency-wavenumber (FK) method,
+and writes their `BC_FIELD/` files. It runs in parallel under MPI, on a single node (see
+the note in the script). `step2_benchmark.py` compares the result with the FK solution at
+the receivers:
 
 ```bash
-mpirun -np $NPROC ./bin/xmesh3D
-mpirun -np $NPROC ./bin/xgen_database
-mpirun -np $N python3 step1_prepare_fk_filed.py
-mpirun -np $NPROC ./bin/xasi
+mpirun -np 4 ./bin/xmesh3D
+mpirun -np 4 ./bin/xgen_database
+mpirun -np 4 python3 step1_prepare_fk_filed.py
+mpirun -np 4 ./bin/xasi
 python3 step2_benchmark.py
 ```
 
 The script writes one record per step, so its files only work with
-`time_scheme: "Newmark"`.
+`time_scheme: "Newmark"`. It imports the `wsem` Python package (`tools/wsem`, linked
+into the example directory), whose FK module needs a compiled Python extension. Build it
+once as described in `tools/wsem/_internal/README.md` (it needs `pybind11`).
+
+## Curvilinear examples
+
+`cube2sph` and `typhoon_sphere` need a `WSEM_USE_CURVSYS=ON` build. They run the workflow
+of [Curvilinear chunk on the sphere](mesh.md#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson),
+in which `xcube2sph` runs between the database and the solver.
+
+- In `cube2sph`, the sources and receivers are given in geographic coordinates.
+  `step0_get_src_recv.sh` copies `DATA/*.in.geo` over `DATA/*.in` and runs
+  `xtrans_src_rec` to convert them.
+- In `typhoon_sphere`, the boundary fields are generated after `xcube2sph`, because they
+  need the bent geometry. Its `bin` link points to `build_curv/bin`, a separate
+  curvilinear build; set `BIN=...` to use another directory.
 
 ## Long runs in several jobs
 
-A forward run can be split into consecutive jobs, each one shorter than the
-allocation limit. Two optional keys of the `simulation` block control it:
+A forward run can be split into consecutive jobs, each shorter than your batch system's
+time limit. Two optional keys of the `simulation` block control it:
 
 ```yaml
 simulation:
-  nstep: 5000                    # steps of THIS job
-  it_begin: 0                    # global index of this job's first step, default 0
-  save_restart: true             # write the state after the last step, default false
+  nstep: 5000          # steps of THIS job
+  it_begin: 0          # global index of this job's first step (default 0)
+  save_restart: true   # write the state after the last step (default false)
 ```
 
-- A job with `save_restart: true` writes its state after its last step,
-  global step `it_begin + nstep - 1`, to `OUTPUT_FILES/RESTART/<physics>_it%08d.h5`,
-  where `<physics>` is `acoustic` (`xfwd_ac`), `elastic` (`xfwd_el`), `asi` (`xasi`),
-  `gasi` (`xgasi`) or `westervelt` (`xwestervelt`).
-- A job with `it_begin > 0` loads `<physics>_it<it_begin - 1>.h5` before its first step,
-  and aborts if that file is missing or was written with another `dt`, time scheme
+- A job with `save_restart: true` writes its final state, at global step
+  `it_begin + nstep - 1`, to `OUTPUT_FILES/RESTART/<physics>_it<step>.h5`. `<physics>` is
+  `acoustic` (`xfwd_ac`), `elastic` (`xfwd_el`), `asi` (`xasi`), `gasi` (`xgasi`) or
+  `westervelt` (`xwestervelt`), and `<step>` has 8 digits.
+- A job with `it_begin > 0` loads the restart file of step `it_begin - 1` before its first
+  step. It stops if that file is missing, or was written with another `dt`, time scheme
   or number of ranks.
-- Sources are evaluated, and boundary fields read, at the global step
-  `it_begin + it`. So the jobs together give the same traces as one straight run;
-  on the same binary and partition they agree bit for bit.
-- Each job writes its own seismogram files, so a job never overwrites those of
-  the jobs before it. The first job, `it_begin: 0`, writes the usual
-  `seismograms_<el|ac>.{h5,bin}`; a later job adds its first global step to the
-  name, `seismograms_<el|ac>_it%08d.{h5,bin}`. Each file holds `npts = nstep`
-  samples per trace, with `t0` the physical time of the first sample and `it_begin`
-  its global step: the h5 attributes `header/t0` and `header/it_begin`, or in a
-  `.bin` file the header `dt, t0` (`Real`), `npts, nrecvs, it_begin` (`int`), before
-  the records `[name length (int), name, npts samples]`. Rerunning a job overwrites
-  only its own file. Snapshots are named by the global step, so they do not collide either.
+- Sources and boundary fields are evaluated at the global step. So the jobs together give
+  the same traces as one straight run; with the same binary and the same number of ranks
+  they agree bit for bit.
 
 For example, 10000 steps in two jobs of 5000:
 
 ```bash
 # job 1: it_begin: 0,    nstep: 5000, save_restart: true
-mpirun -np $NPROC ./bin/xasi      # -> seismograms_el.h5, seismograms_ac.h5
+mpirun -np 4 ./bin/xasi      # -> seismograms_el.h5, seismograms_ac.h5
 # job 2: it_begin: 5000, nstep: 5000 (and save_restart: true to continue)
-mpirun -np $NPROC ./bin/xasi      # -> seismograms_el_it00005000.h5, seismograms_ac_it00005000.h5
+mpirun -np 4 ./bin/xasi      # -> seismograms_el_it00005000.h5, seismograms_ac_it00005000.h5
 ```
 
-The whole record of a trace is the per-job traces concatenated in order of
-`it_begin`.
+**Seismograms.** Each job writes its own seismogram files, so no job overwrites those of
+the jobs before it. The first job (`it_begin: 0`) writes the usual
+`seismograms_<el|ac>.{h5,bin}`. A later job adds its first global step to the name:
+`seismograms_<el|ac>_it<step>.{h5,bin}`. Each file holds `nstep` samples per trace. The
+full record of a trace is the per-job traces joined in order of `it_begin`. Each file
+records the time of its first sample and its first global step:
 
-Boundary-field files have to cover the total length: generate them with `nstep` set
-to the total, here 10000, then set `nstep` back to the job length. The same holds
-for an external source time function (`source.use_external_stf`): every job reads
-the one file, which needs at least `it_begin + nstep` samples, so the total length,
-and may be longer. The solvers evaluate the source time functions on this global axis, but keep only
-one chunk of `source.nt_chunk` steps of it on the device at a time (0, the default,
-is the whole job), so a late job of a long run does not hold the samples of the
-jobs before it. Adjoint sources are chunked the same way. With
-`adjoint.save_state.type: "checkpointing"`, `nt_chunk` is lowered to a divisor of
-`nt_dump`, so each replayed segment starts a chunk. The typhoon
-`run.sh` regenerates `BC_FIELD/` whenever `nstep` changes, so run the solver of
-each job directly as above. Only
-`SIMU_TYPE = F` with `adjoint.save_state.type: "none"` can use `it_begin > 0`.
-`xfwd_el`, `xfwd_ac`, `xasi`, `xgasi` and `xwestervelt` support it; `xtasi` and
-`xfwd_heat` refuse both keys.
+- in an h5 file, as the attributes `header/t0` and `header/it_begin`;
+- in a `.bin` file, as a header `dt, t0` (floating point, in the build's precision) and
+  `npts, nrecvs, it_begin` (integers), followed by one record per trace:
+  `[name length (int), name, npts samples]`.
+
+Snapshots are named by the global step, so they do not collide either.
+
+**Input time series** must cover the whole run:
+
+- Boundary field files: generate them with `nstep` set to the total (10000 here), then set
+  `nstep` back to the job length. The typhoon `run.sh` regenerates `BC_FIELD/` whenever
+  `nstep` changes, so run the solver of each job directly, as above.
+- An external source time function (`source.use_external_stf`) needs at least
+  `it_begin + nstep` samples. Every job reads the same file.
+
+**Restrictions.**
+
+- Only forward runs can be split, and only with `adjoint.save_state.type: "none"`.
+- `xfwd_el`, `xfwd_ac`, `xasi`, `xgasi` and `xwestervelt` support it. `xtasi` and
+  `xfwd_heat` refuse both keys.
 
 ## The Westervelt solver (`xwestervelt`)
 
-`xwestervelt` integrates the Westervelt equation in pressure form,
-`docs/theory/Westervelt.pdf` (5), with the fluid's attenuation (constant Q, or the
-power law of [Power-law fluid](mesh.md#power-law-fluid)) and the nonlinear
-coefficient `beta / kappa0^2`:
+`xwestervelt` solves the Westervelt equation, which describes sound waves of finite
+amplitude in a fluid: the wave steepens as it travels, and energy moves into higher
+harmonics. It is written in pressure form ([Westervelt.pdf](theory/Westervelt.pdf)
+eq. (5)), with the fluid's attenuation (constant Q, or a
+[power law](mesh.md#power-law-fluid)):
 
-$$
-\partial_t^2 (g_\kappa * p) - \nabla\cdot(\rho^{-1}\nabla p)
-  - \frac{\beta}{\kappa_0^2}\,\partial_t^2 (p^2) = f .
-$$
+```text
+d2/dt2 (g_kappa * p) - div(rho^-1 grad p) - (beta / kappa0^2) d2/dt2 (p^2) = f
+```
 
-`kappa0 = rho vp^2` is the stored modulus (the phase modulus at `freq_ref` for a
-power-law fluid) and `beta = 1 + B/2A` comes from the optional last column of the
-fluid model, `rho vp [Qk] alpha0 beta` ([Tomography file format](mesh.md#tomography-file-format));
-without it the fluid is linear. The workflow is the common one, with `xwestervelt` as
-the solver; the mesh must hold fluid elements only.
+Here `p` is the pressure, `g_kappa * p` the attenuation operator applied to it, and
+`kappa0 = rho vp^2` the bulk modulus (the phase modulus at `freq_ref` for a power-law
+fluid).
 
-**How it steps.** It wraps the acoustic solver: the pressure lives where `xfwd_ac`
-keeps its potential (`chi`, `dchi`, `ddchi`), so the mass, stiffness, memory
-variables, PML, sponge and boundary conditions are the acoustic ones. Only the mass
-inverse is replaced, by a nodal solve for explicit Newmark
-(`beta_N = 0`, `gamma_N = 1/2`): per node, with the lumped mass `m`, the lumped
-`D_beta = sum jw beta/kappa0^2`, the predicted `P` and `v = Pdot^pr` and the force
-`r`,
+**Inputs.** The workflow is the usual one, with `xwestervelt` as the solver. The mesh
+must contain fluid elements only. The nonlinearity coefficient `beta = 1 + B/2A` comes
+from the optional last column of the fluid model, `rho vp [Qkappa] alpha0 beta` (see
+[Tomography file format](mesh.md#tomography-file-format)). Without it, the fluid is
+linear.
 
-    a A^2 + b A + c = 0,  a = -d h^2,  b = m - 2 d (P + h v),  c = -(r + 2 d v^2),
-    A = -2 c / (b + sqrt(b^2 - 4 a c)),
+**Time stepping.** Use `time_scheme: "Newmark"` or `"RK"`. With `beta = 0`, the result is
+identical to the linear step. The run stops, naming the step and the largest `|p|`, when
+the wave is about to form a shock on the mesh, which the equation cannot represent. The
+absorbing layers (PML or sponge) stay linear.
 
-and under `time_scheme: "RK"` the algebraic `A = (r + 2 d v^2)/(m - 2 d P)`.
-This is the step of Westervelt.pdf (47)-(50): `d^2(p^2)/dt^2` is the centred second
-difference `[P^2_{n+2} - 2 P^2_{n+1} + P^2_n]/h^2` of (42)-(44), which equals
-`2 P A + (v + h A)^2 + v^2`. (A product-rule form, `2 (Pdot^2 + P A)`, would drop
-`h^2 A^2/2`, a term with a positive time average under which the mean pressure
-drifts as the wave steepens: 6 % of the amplitude at 0.9 shock distances in this
-example's setting.)
+**Sources.** A pressure source (type 0) of amplitude `P` with time function `S(t)` is the
+load `f = (P / kappa0(x_s)) S(t) delta(x - x_s)`. In a homogeneous fluid this means
 
-`beta = 0` is the linear step bit for bit. The run stops, naming the step and the
-largest `|p|`, if the nonlinear mass `kappa_U^-1 - 2 beta p/kappa0^2` (26) or the
-Jacobian of the step stops being positive -- in practice when the wave is about to
-shock on the mesh. `D_beta` is zero in absorbing (PML or sponge) elements, so the
-layers stay linear.
+```text
+p_tt - kappa0 div(rho^-1 grad p) - ... = P S(t) delta(x - x_s)
+```
 
-**Sources.** `f` is the plain load: unlike `xfwd_ac`, a pressure source is never
-filtered by the compliance. A pressure-type source (type 0) of amplitude `P` and
-time function `S(t)` is `f = (P/kappa0(x_s)) S(t) delta(x - x_s)`, i.e. in a
-homogeneous fluid
+in the solver's units (SI when every `scaling.*` factor and `scaling_length` is 1). In
+other units, the physical load is `(P L^3/T^2) S(t) delta(x - x_s) / kappa0`, with `L` =
+`scaling_length` and `T = L sqrt(scaling.density / scaling.modulus)` the time unit. Because
+the nonlinearity depends on the amplitude, **rescale `P` when you change units**. A force
+source (type 1) `F` is the dipole `f = div(F delta(x - x_s))`. Both are the same loads
+`xfwd_ac` uses. So for the same source, the linear `p` of `xwestervelt` equals the
+*potential* `chi` of `xfwd_ac` (not its pressure). `EXAMPLES/westervelt/equivalence.py`
+checks this.
 
-    p_tt - kappa0 div(rho^-1 grad p) - ... = P S(t) delta(x - x_s),
+**Boundary conditions.**
 
-in the solver's units (with every `scaling.*` and `scaling_length` equal to 1, SI). In
-other units the physical load is `(P L^3/T^2) S(t) delta(x - x_s)/kappa0`, `L` the
-`scaling_length` and `T = L sqrt(scaling.density/scaling.modulus)` the time unit: the
-amplitude, which the nonlinearity depends on, has to be rescaled with the units (the
-same holds for `xfwd_ac`'s pressure source, where only the linear amplitude moves). A
-force-type source (type 1) `F` is the dipole `f = div(F delta(x - x_s))`, a body force
-`-rho F`. Both are the nodal loads `xfwd_ac` assembles, so for the same source the
-linear `p` of `xwestervelt` *is* `xfwd_ac`'s potential `chi` (not its pressure
-`-chi_tt`): `EXAMPLES/westervelt/equivalence.py` checks that bit for bit.
+- `dirichlet` surfaces prescribe `[p][dp/dt][d2p/dt2]`, and `neumann` surfaces prescribe
+  `rho^-1 dp/dn`. Both are in the solver's units: pressure unit `scaling.force * L`, time
+  unit `L sqrt(scaling.density / scaling.modulus)`.
+- `free` and `fixed` set `p = 0`.
+- A surface without a condition is rigid: `rho^-1 dp/dn = 0`.
 
-**Boundary conditions.** `dirichlet` surfaces prescribe `[p][dp/dt][d2p/dt2]`,
-`neumann` ones `rho^-1 dp/dn`, both in the solver's units (pressure unit
-`scaling.force * L`, time unit `L sqrt(scaling.density / scaling.modulus)`);
-`free` and `fixed` clamp `p = 0`; a surface without a condition is rigid,
-`rho^-1 dp/dn = 0`. `EXAMPLES/westervelt/make_bc.py` writes a prescribed pressure.
+`EXAMPLES/westervelt/make_bc.py` writes a prescribed pressure.
 
-**Outputs.** `OUTPUT_FILES/seismograms_wv.{h5,bin}`, laid out like
-`seismograms_ac`: `<NET>.<STA>.BXP.semp` is `p` (`seismograms.fields.pressure`), and
-`<NET>.<STA>.BXP.sema` its second time derivative (`seismograms.fields.acceleration`),
-both physical. Snapshots `snap_wv_it<step>` offer `"pressure"` only. Restart files are
-`RESTART/westervelt_it<step>.h5`. Displacement, velocity and strain seismograms and
-the other snapshot fields do not exist in the pressure form and are refused at
-start-up.
+**Outputs.**
 
-**Scaling.** `beta` is stored as given; the solver multiplies it by
-`scale_pressure / scaling.modulus` (`scale_pressure = scaling.force * L`), the
-nondimensional form of `beta p^2/kappa0^2`. Any consistent scaling works for a
-lossless fluid; an attenuating one needs the time unit 1 s, like `xfwd_ac`
-([Power-law fluid](mesh.md#power-law-fluid)).
+- Seismograms: `OUTPUT_FILES/seismograms_wv.{h5,bin}`, laid out like `seismograms_ac`.
+  `NET.STA.BXP.semp` is the pressure (`seismograms.fields.pressure`), and
+  `NET.STA.BXP.sema` its second time derivative (`seismograms.fields.acceleration`), both
+  in physical units.
+- Snapshots: `snap_wv_it<step>`, field `"pressure"` only.
+- Restart files: `RESTART/westervelt_it<step>.h5`.
 
-**Not supported** (refused at start-up): solids or other materials in the mesh (no
-fluid-solid coupling), a `discontinuity` (wavefield injection) surface,
-`time_scheme: "NewmarkImplicit"` and `adjoint.save_state.type: "backward"`. The
-adjoint run, `xwestervelt --adjoint`, is described in
+Displacement, velocity and strain seismograms, and the other snapshot fields, do not
+exist in the pressure form and are refused at start-up.
+
+**Units.** `beta` is stored as given, and the solver converts it to its own units. Any
+consistent scaling works for a lossless fluid. An attenuating fluid needs a time unit of
+1 s, like `xfwd_ac` (see [Units and scaling](mesh.md#units-and-scaling)).
+
+**Not supported** (refused at start-up): solids or other materials in the mesh (there is
+no fluid-solid coupling), a `discontinuity` (wavefield injection) surface,
+`time_scheme: "NewmarkImplicit"`, and `adjoint.save_state.type: "backward"`. The adjoint
+run, `xwestervelt --adjoint`, is described in
 [adjoint.md](adjoint.md#westervelt-xwestervelt---adjoint).
 
-**The example.** `EXAMPLES/westervelt/run.sh` drives a column from its top surface
-with a 10 Hz sine of amplitude `P0 = 5.1 MPa`, chosen for a shock-formation distance
-of 3000 m, and `benchmark.py check` compares the harmonics at five receivers
-(`sigma = z / 3000 m` from 0.1 to 0.9) with the Fubini solution (lossless), the
-Mendousse solution (`y0 = 2`, Gol'dberg number 4) and `reference1d.py`, an independent
-1-D finite-difference integration of the same equation and Prony model; it also
-compares 4 ranks with 1 and rescaled units with unit scaling. It writes
-`westervelt_lossless.png` and `westervelt_lossy.png` (waveforms against the 1-D
-reference). The other figures in the directory were made from the same runs and are
-not regenerated by `run.sh`: `westervelt_fubini.png` (waveforms and harmonic
-amplitudes against Fubini), `westervelt_p_vs_t.png` (the record at `sigma = 0.9`,
-linear, lossless and lossy), `westervelt_p_vs_x.png` (pressure along the column from
-320 receivers), and `westervelt_gaussian_*.png` (a Gaussian pulse in place of the
-sine: `make_bc.py --stf gaussian`, `drive_gaussian` in `params.py`).
+### The example
 
-## Curvilinear examples
+`EXAMPLES/westervelt/run.sh` drives a column of fluid from its top surface with a 10 Hz
+sine wave of amplitude 5.1 MPa, chosen so that a shock would form after 3000 m. Then
+`benchmark.py check` compares the harmonics at five receivers (at 0.1 to 0.9 of the shock
+distance) with:
 
-`cube2sph` and `typhoon_sphere` need a `WSEM_USE_CURVSYS=ON` build and run the
-workflow of [Curvilinear chunk on the sphere](mesh.md#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson):
-`xcube2sph` runs between the database and the solver. For `cube2sph` the
-sources and receivers are given in geographic coordinates and converted with
-`step0_get_src_recv.sh`, which copies `DATA/*.in.geo` over `DATA/*.in` and runs
-`xtrans_src_rec`. In `typhoon_sphere` the boundary fields are generated after
-`xcube2sph`, because they need the deformed geometry.
+- the Fubini solution (lossless);
+- the Mendousse solution (`y0 = 2`, Gol'dberg number 4);
+- `reference1d.py`, an independent 1-D finite-difference solution of the same equation.
+
+It also checks that 4 ranks give the same result as 1, and that rescaled units give the
+same result as unit scaling. It writes `westervelt_lossless.png` and
+`westervelt_lossy.png` (waveforms against the 1-D reference).
+
+The other figures in the directory were made from the same runs and are not regenerated
+by `run.sh`: `westervelt_fubini.png` (waveforms and harmonic amplitudes against Fubini),
+`westervelt_p_vs_t.png` (the record at 0.9 of the shock distance, linear, lossless and
+lossy), `westervelt_p_vs_x.png` (pressure along the column from 320 receivers), and
+`westervelt_gaussian_*.png` (a Gaussian pulse instead of the sine: `make_bc.py --stf
+gaussian`, `drive_gaussian` in `params.py`).
+
+## Limitations
+
+- `solid_model/run.sh` and `fluid_model/run.sh` are out of date; use the three-step
+  workflow for these two examples.
+- The `injection` generator writes Newmark records only, and runs on a single node.
+- Some examples (`global_point_force`, `typhoon_sphere`) need a quadratic or curvilinear
+  build, kept in its own output directory. Their `README.md` files and scripts also
+  contain settings for one particular cluster, which you will need to adapt.
+- `xwestervelt` runs on fluid-only meshes, without injection surfaces.

@@ -1,108 +1,153 @@
-# Building Meshes for WaveSem3D
+# Meshes, material models and boundary conditions
 
-## Overview
+This page is the reference for the inputs of the first two steps of a run:
 
-Mesh construction is driven entirely by `DATA/mesh.yaml`, read by
-`MeshParams::read_mesh_file()` (`src/generate_mesh/initialize.cpp`). This is the
-first stage of the pipeline run by `./bin/xmesh3D`:
+1. `xmesh3D` reads `DATA/mesh.yaml` (and, for an imported mesh, the files in `MESH/`),
+   builds the mesh, splits it into one part per MPI rank, and writes
+   `OUTPUT_FILES/mesh.h5`.
+2. `xgen_database` reads the `materials` and `scaling` blocks of `DATA/config.yaml`,
+   puts the material model on the mesh, and writes `OUTPUT_FILES/database.h5`.
 
-1. `read_mesh_file()` — build the mesh skeleton (element corners, material id per
-   element), either by internally generating a layered hexahedral grid or by
-   reading a mesh exported from an external mesher.
-2. `partition()` — partition elements across MPI ranks with METIS and auto-detect
-   discontinuity (coupling) faces between different material types.
-3. `get_mesh_structrue()`, `get_coupling_surfaces()`, `get_boundary_surfaces()`,
-   `get_MPI_boundaries()`, `set_abs_parameters()` — build connectivity,
-   coupling/boundary face tables, halo exchange lists, and CPML/Sponge profiles.
-4. `mesh.write()` — serialize everything to `OUTPUT_FILES/DATABASES_MPI/` for the
-   solver to read.
+It also covers prescribed boundary data (`BC_FIELD/`) and curved meshes on a sphere.
+For building the code and the overall workflow, see the [README](../README.md).
 
-The very first key in `mesh.yaml` selects the mode:
+**Terms used on this page:**
+
+- *Element*: one hexahedron (brick) of the mesh.
+- *GLL points*: the 5 x 5 x 5 grid of points inside each element where the wavefield
+  and the model are stored.
+- *Material tag*: an integer label (0, 1, 2, ...) attached to every element. You give
+  each tag a material type in `mesh.yaml` and a material model in `config.yaml`.
+- *Material type*: the kind of medium a tag is (fluid, solid, ...). It decides which
+  equations run in its elements.
+- *Coupling surface*: a face between two elements of different material types, for
+  example the sea floor between water and rock.
+
+## Contents
+
+- [Choosing a mesh mode](#choosing-a-mesh-mode)
+- [Internal mesher (`external: false`)](#internal-mesher-external-false)
+- [Imported mesh (`external: true`)](#imported-mesh-external-true)
+- [Boundary field files](#boundary-field-files)
+- [Building the material database](#building-the-material-database)
+- [Attenuation](#attenuation)
+- [Curvilinear chunk on the sphere (`WSEM_USE_CURVSYS=ON`)](#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson)
+- [Limitations](#limitations)
+
+## Choosing a mesh mode
+
+The first key of `mesh.yaml` selects how the mesh is made:
 
 ```yaml
-external: false   # true = read a mesh exported by an external mesher
-                  # false = generate a layered structured grid internally
+external: false   # false: the built-in mesher makes a layered structured mesh
+                  # true:  read a mesh exported from another mesher, from MESH/
 ```
 
-Everything below the `external` flag is either consumed by the internal mesh
-generator ([Internal mesh generation](#internal-mesh-generation-external-false))
-or ignored: for `external: true`, only `grid.scaling_length` is still read from
-`mesh.yaml` ([External mesh](#external-mesh-external-true)); all the geometry is
-instead taken from external mesh files placed in the run directory.
+- Use the **internal mesher** for box-shaped models made of layers whose boundaries
+  are surfaces z(x, y), such as a water layer over a seabed with bathymetry.
+- Use an **imported mesh** for anything else, such as meshes from Gmsh, from a custom
+  script, or from the global-Earth mesh generators in `tools/wsem/`.
 
-## Internal mesh generation (`external: false`)
+Both modes produce the same kind of mesh, so everything after `xmesh3D` works the same
+way in both.
 
-This mode builds a structured mesh: a fixed number of elements in *x*/*y*, with
-the vertical direction subdivided into *layers* bounded by user-supplied 2D
-interfaces (each layer horizontally uniform but not necessarily flat), then
-assigns a material tag to element index ranges. This mirrors the classical
-SPECFEM-style "interfaces + layers" mesh definition.
+## Internal mesher (`external: false`)
 
-### Grid extents and horizontal resolution
+The internal mesher builds a structured mesh: a fixed number of elements in x and y,
+and a stack of *layers* in z. Each layer lies between two interfaces z(x, y), which
+need not be flat, and has its own number of elements in z.
+
+### A complete example
+
+This is `EXAMPLES/coupling_ac_el/DATA/mesh.yaml`, a 13-element solid layer under a
+5-element water layer:
 
 ```yaml
+external: false
+
 grid:
-  scaling_length: 1.0   # length used to non-dimensionalize all coordinates;
-                        # if <= 0, computed automatically as the average of
-                        # the domain's x/y/z half-widths
+  scaling_length: 1.0
   bounds:
     x_min: -60.0
     x_max:  60.0
     y_min: -60.0
     y_max:  60.0
-    z_min: -67.5        # z_max is NOT set here: it is determined by the
-                        # topmost interface (see below)
+    z_min: -67.5          # the top of the mesh comes from the last interface
   elements:
-    nx: 32              # number of elements along x
-    ny: 32              # number of elements along y
+    nx: 32
+    ny: 32
+
+layers:
+  enable_doubling: false  # must be false
+  list:                   # from the bottom up
+    - interface_file: "./DATA/mesh_files/interface_ocean_bottom.dat"
+      nz: 13
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 5
+
+materials:                # one entry per material tag: tag 0, tag 1, ...
+  - type: 0               # tag 0 is a fluid
+  - type: 1               # tag 1 is a solid
+
+domain:                   # which elements carry which tag
+  - material_tag: 1
+    index_range:
+      x: [0, 31]
+      y: [0, 31]
+      z: [0, 12]          # layer 0: elements 0..12 in z -> solid
+  - material_tag: 0
+    index_range:
+      x: [0, 31]
+      y: [0, 31]
+      z: [13, 17]         # layer 1: elements 13..17 in z -> water
+
+boundaries:
+  abc_type: "PML"
+  abs_thickness:
+    x: [2, 2]
+    y: [2, 2]
+    z: [2, 0]             # no absorbing layer at the top: a free surface
+
+physical_groups:          # optional
+  discontinuity:
+    enabled: false
+  prescribed_free_surface:
+    enabled: false
 ```
 
-`x_min`/`x_max`/`y_min`/`y_max` fix the horizontal footprint of every layer (all
-layers share the same *x*-*y* extent). `z_min` is the elevation of the mesh
-floor; the mesh ceiling (`ZMAX`) is computed later from the highest interface.
-All coordinates are divided by `scaling_length` once the mesh is built
-(`MeshParams::create_coordinates_`), so every length quantity in the rest of the
-input deck (source/receiver positions, PML thickness, etc.) is expressed in the
-same non-dimensional units.
+### Keys
+
+| Key | Meaning |
+|---|---|
+| `grid.scaling_length` | Length unit used internally. All coordinates are divided by it. A value `<= 0` means the average half-width of the domain. See [Units and scaling](#units-and-scaling). |
+| `grid.bounds.x_min` ... `y_max` | Horizontal extent of the mesh. Every layer has the same footprint. |
+| `grid.bounds.z_min` | Elevation of the bottom of the mesh. The top is set by the last interface. |
+| `grid.elements.nx`, `ny` | Number of elements in x and y. |
+| `layers.enable_doubling` | Must be `false`. Element doubling between layers is not implemented. |
+| `layers.list[].interface_file` | File describing the interface at the **top** of this layer. |
+| `layers.list[].nz` | Number of elements in z inside this layer. |
+| `materials[].type` | Material type of each material tag, in tag order (see [Material types](#material-types)). |
+| `domain[].material_tag` | Tag given to a block of elements. |
+| `domain[].index_range.x/y/z` | The block, as inclusive element-index ranges (see [Assigning material tags](#assigning-material-tags-to-elements)). |
+| `boundaries.abc_type` | `"PML"`, `"Sponge"` or `"None"` (see [Absorbing boundaries](#absorbing-boundaries)). |
+| `boundaries.abs_thickness.x/y/z` | `[min side, max side]`: number of absorbing element rows on each side. |
+| `physical_groups` | Optional special surfaces (see [Free surface and special surfaces](#free-surface-and-special-surfaces)). |
 
 ### Layers and interfaces
 
-The vertical direction is split into *N* layers stacked from the ground up.
-Layer *i* occupies the volume between interface *i* (its floor) and interface
-*i+1* (its ceiling); it is meshed with `nz` elements, uniformly spaced in *z*
-between the two (interpolated) interface elevations. There are always *N+1*
-interfaces: an implicit flat floor at `z = z_min` (added automatically, do not
-list it) plus one entry in `layers.list` per interface going upward.
+The mesh has N layers stacked from the bottom up, and N + 1 interfaces. The lowest
+interface is the flat floor `z = z_min`, which is added automatically, so do not list
+it. Each entry of `layers.list` adds the interface at the top of one more layer, and
+`nz` gives the number of elements between that interface and the one below. The
+elements of a layer are spaced evenly in z between its two interfaces.
 
-```yaml
-layers:
-  enable_doubling: false   # mesh doubling across layers -- NOT implemented,
-                           # must stay false
-
-  # one interface per layer, ordered from the bottom of the domain upward
-  list:
-    - interface_file: "./DATA/mesh_files/interface_ocean_bottom.dat"
-      nz: 13              # elements in z for the layer BELOW this interface
-    - interface_file: "./DATA/mesh_files/interface_top.dat"
-      nz: 5
-```
-
-Each entry's `interface_file` is the interface *above* that layer, and `nz` is
-the element count *inside* that layer (i.e. between the previous interface, or
-the floor for the first entry, and this one). With 2 entries above, the mesh has
-2 layers: layer 0 from `z_min` to `interface_ocean_bottom` (13 elements), and
-layer 1 from `interface_ocean_bottom` to `interface_top` (5 elements). The
-elevation of the last interface in the list sets `ZMAX`.
-
-`enable_doubling` must be `false`: element doubling across layers is not
-implemented yet (`create_coordinates_` and `find_abs_elements_` abort with an
-explicit message if `use_doubling_layer` ends up true, which only happens when
-this flag is true *and* more than one layer is defined).
+In the example above, layer 0 runs from `z_min` to `interface_ocean_bottom.dat` with 13
+elements, and layer 1 runs from there to `interface_top.dat` with 5 elements.
 
 #### Interface file format
 
-A plain-text file describing a bilinearly interpolated 2D surface *z(x,y)* on a
-regular control grid:
+An interface is a surface z(x, y) given on a regular grid of control points and
+interpolated bilinearly between them. The file is plain text:
 
 ```text
 xmin xmax ymin ymax
@@ -116,14 +161,13 @@ z(1,0)
 z(ny-1,nx-1)
 ```
 
-The first line gives the horizontal extent of the control grid (independent of
-the main mesh's `grid.bounds`, but it must cover it — `Interface::interpolate`
-performs bilinear interpolation and will extrapolate/clip if a query point falls
-outside `[xmin,xmax]` × `[ymin,ymax]`, so in practice make it match or exceed
-the mesh bounds). The second line gives the control grid size `nx ny`. The
-remaining `nx*ny` lines list *z* values row-major in *y* then *x* (i.e. outer
-loop over *y*, inner loop over *x*), one value per line. A flat interface is
-simply a 2×2 grid with a constant *z*:
+- Line 1 is the extent of the control grid. It is independent of `grid.bounds`, but
+  it should cover the mesh, because points outside it are extrapolated.
+- Line 2 is the number of control points in x and y.
+- Then come `nx * ny` elevations, one per line. x varies fastest: all the points of the
+  first row in y, then the next row, and so on.
+
+A flat interface is a 2 x 2 grid with a constant z:
 
 ```text
 -100.0 100.0 -100.0 100.0
@@ -134,126 +178,113 @@ simply a 2×2 grid with a constant *z*:
 -18.75
 ```
 
-Non-flat interfaces (e.g. bathymetry) can use a finer control grid; see
+For a non-flat interface such as bathymetry, use a finer grid. See
 [Mesh helpers](example.md#mesh-helpers) for a script that writes one.
 
-### Materials and domain assignment
+### Material types
 
-```yaml
-materials:
-  - type: 0   # material tag 0 -> physics type 0
-  - type: 1   # material tag 1 -> physics type 1
-```
+Each entry of `materials` declares one material tag (its position in the list: 0, 1,
+2, ...) and gives it a material type:
 
-Each entry declares one *material tag* (its position in the list, 0, 1, 2, …)
-and maps it to a physics type:
+| `type` | Material | Notes |
+|:---:|---|---|
+| 0 | fluid (acoustic) | |
+| 1 | solid (elastic) | |
+| 2 | porous | Not implemented: `xgen_database` stops if the mesh has one. |
+| 3 | gravity | The vacuum region around a global model, used by the self-gravity solvers. It has no mechanical properties. |
 
-| `type` | physics            |
-|:------:|:-------------------|
-| 0      | acoustic (fluid)   |
-| 1      | elastic (solid)    |
-| 2      | poroelastic        |
-| 3      | heat               |
+Heat is not a material type. The heat equation runs over the fluid or solid elements
+you select in `config.yaml` (see [Heat models](#heat-models)).
 
-(see `IO::PHYSICS_NAMES` / `MaterialType` for the authoritative list). A mesh may
-mix multiple physics types, e.g. an elastic seabed under an acoustic water
-column; the acoustic-elastic coupling surface between them is then detected automatically
-during partitioning (any face shared by two elements whose material *types*
-differ becomes a coupling face — no explicit interface list is needed for this).
+A mesh may mix types, for example a solid seabed under a water column. The coupling
+surfaces between different types are found automatically: any face shared by two
+elements of different types becomes a coupling face.
 
-`domain` assigns a material tag to element index ranges, using *element* indices
-(not physical coordinates) in the structured grid described in
-[Layers and interfaces](#layers-and-interfaces): `x`/`y` run over the horizontal
-element indices `[0, nx-1]`/`[0, ny-1]`, and `z` runs over the *global* vertical
-element index across all layers stacked bottom to top (so layer 1 starts right
-after the last element of layer 0):
+### Assigning material tags to elements
 
-```yaml
-domain:
-  - material_tag: 1
-    index_range:
-      x: [0, 31]
-      y: [0, 31]
-      z: [0, 12]     # layer 0 (13 elements, indices 0..12) -> solid
-  - material_tag: 0
-    index_range:
-      x: [0, 31]
-      y: [0, 31]
-      z: [13, 17]    # layer 1 (5 elements, indices 13..17) -> fluid
-```
+`domain` gives a material tag to blocks of elements. The blocks are given by element
+*index*, not by coordinates:
 
-Every element must be covered by exactly one region; `MeshParams` checks that the
-total element count implied by all `domain` entries matches `nelmnts` and aborts
-otherwise. Regions may be finer than whole layers (e.g. to carve out a lens of
-different material within one layer) as long as they tile the mesh exactly once.
+- `x` runs over `[0, nx-1]` and `y` over `[0, ny-1]`.
+- `z` runs over the element index counted through all layers from the bottom, so layer
+  1 starts right after the last element of layer 0.
+- The ranges are inclusive.
+
+Every element must be covered by exactly one block. `xmesh3D` stops if the blocks do
+not add up to the number of elements. Blocks may be smaller than whole layers, for
+example to place a lens of another material inside a layer, as long as they cover the
+mesh exactly once.
 
 ### Absorbing boundaries
 
+Absorbing layers stop waves from reflecting off the edges of the model. `abc_type`
+chooses the kind:
+
+- `"PML"`: a convolutional perfectly matched layer (CPML; theory in
+  [CPML.pdf](theory/CPML.pdf)). This is the recommended choice.
+- `"Sponge"`: simple exponential damping. It is cheaper, but it reflects more.
+- `"None"`: no absorbing layer anywhere, whatever thicknesses are given.
+
+`abs_thickness` gives, for each side, how many rows of elements next to that boundary
+form the absorbing layer. Set a side to `0` to leave it without an absorbing layer;
+that side is then a free surface. The usual setting for a model with a free surface on
+top is `z: [2, 0]`.
+
+The damping profile is set in `config.yaml`, which `xgen_database` reads:
+
 ```yaml
-boundaries:
-  abc_type: "PML"       # "PML", "Sponge", or "None"
-  abs_thickness:
-    x: [2, 2]           # [nelem at x_min side, nelem at x_max side]
-    y: [2, 2]
-    z: [2, 0]           # e.g. no absorbing layer at the free surface (z max)
+materials:
+  pml:
+    f0: 0.4      # dominant frequency of the simulation (Hz); sets the PML frequency shift
+    order: 2     # power of the damping profile across the layer
+    k0: 1.0      # PML stretching: kappa = k0 + k1 * abs_damping
+    k1: 0.0
+  sponge:
+    f0: 0.4      # dominant frequency for the sponge damping
+    order: 2
 ```
 
-`abs_thickness` gives, per side, how many rows of *elements* adjacent to that
-boundary are flagged absorbing (`is_abs_xmin`, … in `find_abs_elements_`); set a
-side to `0` to leave it as a natural/free boundary (typically `z` at the top, for
-a free surface). `abc_type: "None"` disables absorbing layers everywhere
-regardless of the thicknesses given (all `is_abs*` flags are forced false). PML
-gives CPML damping (frequency-dependent, needs `PhysicsHalo`-consistent
-per-material `vpmax`, see `docs/CPML.pdf`); Sponge gives simple exponential
-damping with no memory variables.
+`abs_damping` is the distance into the PML divided by the layer thickness: 0 where
+the PML starts and 1 at the outer boundary, so `kappa` grows from `k0` to `k0 + k1`.
 
-The PML frequency shift is configured by `materials.pml.f0` in
-`DATA/config.yaml`, independently of `materials.sponge.f0`. After frequency
-rescaling, the PML uses `alpha_max = pi * f0` and decreases the shift toward
-the outer boundary. Regenerate the material database with `xgen_database`
-after changing this parameter; editing the solver configuration alone does
-not update the stored PML coefficients.
+Both blocks are read, so keep both even if you use only one kind of layer. The PML
+uses the frequency shift `alpha_max = pi * f0`, decreasing toward the outer boundary.
+The coefficients are stored in the database, so **rerun `xgen_database` after changing
+these values.**
 
-#### PML compatibility at coupling surfaces
+#### PML at coupling surfaces
 
-With PML enabled, **both elements adjacent to every coupling face must have
-the same PML membership**: either both are PML elements or both are outside
-PML. This requirement applies to all coupling surfaces, including
-acoustic–elastic and acoustic–poroelastic interfaces, in both internally
-generated and externally supplied meshes. It does not require the two
-materials to have identical properties or PML coefficients.
+With a PML, **the two elements on either side of every coupling face must both be
+inside the PML or both be outside it.** This applies to every coupling surface, such as
+a water-solid interface, and to internal and imported meshes alike. The two materials
+may still have different properties.
 
-Extend material interfaces consistently through the absorbing layer. For
-example, a water–solid interface may continue through a lateral PML with both
-adjacent elements marked PML. A PML entrance coinciding with that interface,
-with only the water or only the solid element marked PML, is unsupported.
-Adjust the absorbing-layer thickness or the interface layout to avoid such
-faces; for external meshes, also check the absorbing-element assignments.
+In practice, extend material interfaces straight through the absorbing layer. For
+example, a sea floor may continue through a lateral PML with the elements on both sides
+marked PML. An interface that coincides with the inner edge of the PML, so that only
+the water element or only the solid element is in the PML, is not supported. Change the
+absorbing-layer thickness or the interface layout to avoid it. For an imported mesh,
+also check the absorbing-element flags.
 
-`MeshParams::get_coupling_surfaces()` in
-`src/generate_mesh/get_discon.cpp` checks this condition during `xmesh3D` and
-aborts on a violation, reporting the material types, MPI rank, discontinuity
-index, global element IDs, and each element's PML membership. This check
-applies only to PML, not Sponge or disabled absorbing layers.
+`xmesh3D` checks this and stops on a violation. The message names the material types,
+the MPI rank, the global element IDs, and each element's PML membership. The check
+applies only to PML, not to a sponge.
 
-### Discontinuities and free surface (internal mode only)
+### Free surface and special surfaces
 
-The mesh generator automatically tags the outward faces of the outermost layer
-(top/bottom/all four sides) as `"free"` surface faces (`find_free_surface_`,
-gated by the same `NESIDE` used for the absorbing thickness: a side with zero
-absorbing elements gets a `free` boundary there instead). Material-type
-discontinuities (acoustic/elastic coupling, etc.) are detected independently
-during `partition()` from element adjacency + differing material type, not from
-the YAML.
+The mesher marks the outer faces of the mesh that have no absorbing layer (thickness 0
+in `abs_thickness`) as the `free` surface. A free surface needs no input data. The
+coupling surfaces between material types are found separately, as described in
+[Material types](#material-types).
 
-Two further surfaces are configured through `physical_groups`, a map of named
-groups, each with its own `enabled` switch and settings:
+Two more surfaces can be switched on under `physical_groups`. A group that is missing is
+off, so the whole block may be omitted:
 
 ```yaml
 physical_groups:
   discontinuity:
     enabled: true
-    location:            # elements from each edge of the mesh to the box
+    location:          # distance from each edge of the mesh to the box, in elements
       x: [4, 4]
       y: [4, 4]
       z: [4, 4]
@@ -262,72 +293,68 @@ physical_groups:
     enabled: false
 ```
 
-A group that is missing is simply off, so `physical_groups` may be omitted
-entirely.
+**`discontinuity`** creates a closed box-shaped surface inside the mesh, used to inject
+an incoming wavefield (see the `injection` example). The box is
+`[x0, nx - x1) x [y0, ny - y1) x [z0, nz - z1)` in element indices, so `location` counts
+elements inward from each edge. Each face is owned by one element, and its normal points
+out of that element:
 
-`discontinuity` builds the `"discontinuity"` surface
-(`find_discontinuity_surface_`) as the outer boundary of the element box
-`[x0, nx - x1) × [y0, ny - y1) × [z0, nz - z1)`, so `location` counts elements
-from each edge of the mesh inwards. A face is stored as the (element, side) pair
-that owns it and normals always point out of the owning element, which fixes the
-two modes: with `extrapolation: false` the faces belong to the elements *inside*
-the box and the normals point outwards (with `x: [4, 4]`, the box's left plane is
-element 4's xmin face); with `extrapolation: true` the same planes are named
-through the neighbouring elements *outside* the box, whose outward normals point
-back into it (that same plane becomes element 3's xmax face). Faces the free
-surface already owns are dropped in both modes, so the two surfaces never overlap
-— which is why this runs after `find_free_surface_`.
+- With `extrapolation: false`, the faces belong to the elements *inside* the box, and
+  the normals point outward. With `x: [4, 4]`, the left side of the box is the xmin face
+  of element 4.
+- With `extrapolation: true`, the same planes belong to the elements *outside* the box,
+  and the normals point inward. The left side becomes the xmax face of element 3.
 
-`prescribed_free_surface` stops the free surface from being a natural boundary
-condition: in `get_boundary_surfaces` its solid faces become the surface
-`"neumann_traction"` (a prescribed traction) and its acoustic faces
-`"dirichlet_pressure"` (a prescribed pressure), and `"free"` itself is dropped so
-no face is claimed twice. Faces of any other physics stay on `"free"`.
+Faces that are already part of the free surface are left out, so the two surfaces never
+overlap.
 
-All three surfaces are driven ones, so they need the per-step field files of
-[Boundary field files](#boundary-field-files-dirichlet-neumann-discontinuity) at
-run time — named after the surface, e.g.
-`BC_FIELD/neumann_traction_el.bin.rank.<id>` and
-`BC_FIELD/dirichlet_pressure_ac.bin.rank.<id>`.
-[Which faces belong to a rank and a physics](#which-faces-belong-to-a-rank-and-a-physics)
-shows how to pull each rank's faces out of `mesh.h5` to build them.
-[Examples with boundary fields](example.md#examples-with-boundary-fields) has a
-worked case, a free surface driven by a tropical cyclone.
+**`prescribed_free_surface`** replaces the free surface by a surface with prescribed
+values. Its solid faces become the surface `neumann_traction` (a prescribed traction),
+and its fluid faces become `dirichlet_pressure` (a prescribed pressure). Faces of other
+material types stay on `free`.
 
-## External mesh (`external: true`)
+These surfaces need time series of the prescribed values at run time, in the files
+described in [Boundary field files](#boundary-field-files), named after the surface:
+for example `BC_FIELD/neumann_traction_el.bin.rank.00000` and
+`BC_FIELD/dirichlet_pressure_ac.bin.rank.00000`.
+[Which faces belong to a rank](#which-faces-belong-to-a-rank) shows how to get each
+rank's faces from `mesh.h5` in order to write them.
+[Examples with boundary fields](example.md#examples-with-boundary-fields) has a worked
+case: a free surface driven by a tropical cyclone.
 
-Use this mode to import a mesh built by an external mesher/generator (e.g. Gmsh,
-or a custom Python script) as a set of hexahedral elements. Only
-`grid.scaling_length` is still read from `mesh.yaml`
-(`MeshParams::read_external_mesh`); everything else is provided via plain-text
-files that `xmesh3D` reads from the `MESH/` directory of its working directory,
-beside `DATA/` and `OUTPUT_FILES/` (`IO::EXTERNAL_MESH_DIR`). All are read only
-on rank 0 in serial fashion, so there is no need to pre-partition them.
+## Imported mesh (`external: true`)
+
+Use this mode to import a hexahedral mesh made by another program, such as Gmsh, your
+own Python script, or the generators in `tools/wsem/`. In `mesh.yaml`, only
+`grid.scaling_length` is read:
 
 ```yaml
 external: true
 grid:
-  scaling_length: 1.0   # or <= 0 to auto-compute from the mesh's own extent
+  scaling_length: 1.0   # or <= 0 to compute it from the mesh's own extent
 ```
 
-A case directory then looks like:
+The geometry comes from plain-text files in the `MESH/` directory of the run directory:
 
 ```text
 DATA/            mesh.yaml, config.yaml, models, sources, receivers
-MESH/            external_mesh.dat, external_material.dat, and the optional
-                 external_abs.dat, external_boundary_groups.dat and the
-                 surface files it lists
-OUTPUT_FILES/    written by xmesh3D and the later stages
+MESH/            external_mesh.dat and external_material.dat (required),
+                 external_abs.dat and external_boundary_groups.dat (optional),
+                 and the surface files listed in external_boundary_groups.dat
+OUTPUT_FILES/    written by xmesh3D and the later steps
 ```
 
+Write the files for the whole mesh; `xmesh3D` partitions it. Keep every
+`external_*.dat` in `MESH/`: a file left in the run directory itself stops the run with
+a message to move it.
+
 The mesh generators in `tools/wsem/` (`global_mesh.py`, `global_mesh_cube.py`,
-`specfem_globe_mesh.py`) write to `MESH/` by default (`--out`). Keep every
-`external_*.dat` in `MESH/`: one left in the working directory instead stops the
-run with a message to move it.
+`specfem_globe_mesh.py`) write to `MESH/` by default (option `--out`). Run them with
+`--help` for their options.
 
 ### `external_mesh.dat` (required)
 
-Element corner geometry and connectivity:
+Element geometry and connectivity:
 
 ```text
 nelmnts npts
@@ -335,24 +362,22 @@ x_0 y_0 z_0
 x_1 y_1 z_1
 ...
 x_{npts-1} y_{npts-1} z_{npts-1}
-<8 (or 27, quadratic) point ids for element 0, GMSH hex ordering>
-<... for element 1>
+<8 (or 27) point indices of element 0>
+<8 (or 27) point indices of element 1>
 ...
-<... for element nelmnts-1>
+<8 (or 27) point indices of element nelmnts-1>
 ```
 
-Line 1: total element count and total (possibly shared) point count. Next `npts`
-lines: the point coordinates (in physical units — rescaled by `scaling_length` at
-the end of loading). Remaining `nelmnts` lines: for each element, the 0-based
-indices (into the point list above) of its corner control points, in **GMSH
-hexahedron ordering**. Internally these are remapped to this code's own anchor
-ordering via a fixed lookup table (`HEX_GMSH_TABLE` in
-`src/generate_mesh/hex_gmsh_table.hpp`), which also supports 27-node
-(quadratic) hexahedra in a build configured with `-DWSEM_USE_LINEAR_ELEMENT=OFF`
-(or `-DWSEM_USE_CURVSYS=ON`, which implies it). The 27-node order is GMSH's too (corners, mid-edge nodes by corner
-pair, face centres, volume centre), which is not the VTK triquadratic order. Coincident corner points shared between elements should reuse the same
-point index — that is how element adjacency (and hence coupling/MPI faces) is
-discovered.
+- Line 1: the number of elements and the number of points.
+- The next `npts` lines: point coordinates, in physical units.
+- The last `nelmnts` lines: for each element, the 0-based indices of its points in
+  **Gmsh hexahedron order**.
+- Elements have 8 points (linear) in a default build, or 27 points (quadratic) in a
+  build with `-DWSEM_USE_LINEAR_ELEMENT=OFF` (or `-DWSEM_USE_CURVSYS=ON`). The 27-node
+  order is Gmsh's as well: corners, then mid-edge nodes, then face centres, then the
+  volume centre. It is not the VTK triquadratic order.
+- Elements that touch must share point indices. That is how the code finds which
+  elements are neighbours, and hence the coupling surfaces and the MPI boundaries.
 
 ### `external_material.dat` (required)
 
@@ -365,21 +390,18 @@ type_{nmaterial-1}
 matid_0 0
 matid_1 1
 ...
-matid_{nelmnts-1} (nelmnts-1)
+matid_{nelmnts-1} nelmnts-1
 ```
 
-First the number of material tags and one physics `type` per tag (same
-0=acoustic/1=elastic/2=poroelastic/3=heat convention as
-[Materials and domain assignment](#materials-and-domain-assignment)). Then one
-line per element, in element order: its material tag followed by its own element
-index (the second column is a redundant self-check — `read_external_mesh` aborts
-if it does not match the running element counter, so this file's elements must be
-listed 0, 1, …, `nelmnts`-1 in order).
+- First the number of material tags, then the material type of each tag (same codes as
+  in [Material types](#material-types)).
+- Then one line per element, in element order: its material tag, then its own element
+  index. The second column is a check: the elements must be listed in order 0, 1, ...,
+  `nelmnts-1`, or `xmesh3D` stops.
 
 ### `external_abs.dat` (optional)
 
-Omit this file entirely to disable absorbing layers (`ABS_TYPE = 0`, a message is
-printed and the run proceeds with natural boundaries everywhere). If present:
+Without this file there are no absorbing layers (a message is printed). If present:
 
 ```text
 abc_type nelmnts_abs
@@ -387,23 +409,21 @@ ielem flag_xmin flag_xmax flag_ymin flag_ymax flag_zmin flag_zmax
 ...
 ```
 
-`abc_type` is `1` for Sponge or `2` for PML (any other value aborts).
-`nelmnts_abs` is how many of the following lines there are; each gives a global
-element index and, per side, a nonzero flag if that element abuts the absorbing
-layer on that side (an element can have several flags set, e.g. a corner
-element). Elements not listed are left non-absorbing.
+- `abc_type` is `1` for a sponge or `2` for a PML. Any other value stops the run.
+- `nelmnts_abs` is the number of lines that follow.
+- Each line gives a global element index and, for each side, a nonzero flag if that
+  element is part of the absorbing layer on that side. A corner element can have
+  several flags set. Elements not listed do not absorb.
 
-For PML, these assignments must satisfy the
-[coupling-surface compatibility requirement](#pml-compatibility-at-coupling-surfaces).
+With a PML, these flags must satisfy the
+[rule at coupling surfaces](#pml-at-coupling-surfaces).
 
-### `external_boundary_groups.dat` and the boundary surface files (optional)
+### `external_boundary_groups.dat` and the surface files (optional)
 
-Boundary surfaces are *not* auto-discovered: `xmesh3D` loads exactly the files
-you list in `external_boundary_groups.dat`, one file name per line. The names
-are bare (no directory) and are looked up in `MESH/`, like the group file
-itself. Blank lines
-and everything after a `#` are ignored, and a leading count line (as used by the
-other external files) is accepted but not required:
+Boundary surfaces are not found automatically. `xmesh3D` loads exactly the surface
+files listed in `external_boundary_groups.dat`, one file name per line. The names
+have no directory and are looked up in `MESH/`. Blank lines and anything after `#` are
+ignored. A leading count line is accepted but not required:
 
 ```text
 # every boundary surface of this mesh
@@ -413,24 +433,28 @@ external_dirichlet_top_surface.dat
 external_neumann_side_surface.dat
 ```
 
-Every listed file must be named `external_<kind>_surface.dat` or
-`external_<kind>_<tag>_surface.dat`, where `<kind>` is one of
-`IO::VALID_BC_NAMES` (currently `free`, `fixed`, `discontinuity`, `dirichlet`,
-`neumann`, `robin`). The part between `external_` and `_surface.dat` becomes the
-**surface name**, so `external_dirichlet_top_surface.dat` registers the surface
-`dirichlet_top`. The `<tag>` is free-form and is what lets one mesh carry several
-surfaces of the same kind: the solver's `BCManager` treats `<kind>` and every
-`<kind>_*` as separate boundary conditions of that kind, each with its own field
-file ([Boundary field files](#boundary-field-files-dirichlet-neumann-discontinuity)).
-A listed file that is missing, misnamed, of an unknown kind, or claiming a
-surface name already taken aborts the run.
+Without `external_boundary_groups.dat` the mesh has no boundary surfaces (a message is
+printed). A surface file that sits in `MESH/` but is not listed is ignored.
 
-Omitting `external_boundary_groups.dat` is legal and simply means the mesh has no
-boundary surface (a message is printed). Note that a file merely sitting in
-`MESH/` is never picked up on its own — if a surface is not listed in
-the group file, it does not exist as far as the mesher is concerned.
+**File names.** Each listed file must be named `external_<kind>_surface.dat` or
+`external_<kind>_<tag>_surface.dat`. The part between `external_` and `_surface.dat`
+is the **surface name**, so `external_dirichlet_top_surface.dat` defines the surface
+`dirichlet_top`. `<kind>` is the boundary condition:
 
-Each surface file itself holds the faces of that surface:
+| `<kind>` | Boundary condition | Needs a [boundary field file](#boundary-field-files) |
+|---|---|---|
+| `free` | Free surface (zero traction in a solid, zero pressure in a fluid) | no |
+| `fixed` | Clamped: the field is held at zero | no |
+| `dirichlet` | Prescribed field: displacement in a solid, the acoustic potential in a fluid (the pressure for `xwestervelt`) | yes |
+| `neumann` | Prescribed traction in a solid, or prescribed normal displacement in a fluid | yes |
+| `discontinuity` | Wavefield injection | yes |
+| `robin` | Accepted by `xmesh3D`, but no solver applies a condition on it | no |
+
+The optional `<tag>` lets one mesh carry several surfaces of the same kind, each with its
+own field file. A listed file that is missing, wrongly named, of an unknown kind, or
+reusing a surface name stops the run.
+
+**Surface file format.** Each surface file lists its faces:
 
 ```text
 nsurface
@@ -439,214 +463,191 @@ ielem_1 iside_1
 ...
 ```
 
-`ielem` is a global element index (`0 <= ielem < nelmnts`) and `iside` is the
-local face index of that element on the boundary (0..5, in the same
-xmin/xmax/ymin/ymax/zmin/zmax face-numbering convention used internally, see
-`find_face_side` / `detail::find_surface_index_ranges`). Both are range-checked
-while reading.
+`ielem` is a global element index (`0 <= ielem < nelmnts`), and `iside` is the local
+face of that element (0 to 5, in the order xmin, xmax, ymin, ymax, zmin, zmax). Both are
+range-checked.
 
 #### Keep the surfaces disjoint
 
-Nothing checks this for you, and the consequence differs by kind, so it is worth
-stating plainly: **a face `(ielem, iside)` should appear on at most one boundary
-surface**. Every surface is applied independently, in the order the solver sorts
-their names, so a face listed twice is applied twice:
+**A face `(ielem, iside)` should appear on at most one boundary surface.** Nothing
+checks this, and each surface is applied independently, in alphabetical order of the
+surface names. A face listed twice is therefore applied twice:
 
-- `neumann` and `discontinuity` *accumulate* into the force vector
-  (`apply_traction_bc`, `apply_discontinuity_bc`). A face carried by two such
-  surfaces contributes its surface integral twice, i.e. the load is silently
-  doubled — no error, just a wrong answer.
-- `dirichlet` *assigns* (`apply_dirichlet_bc`), so overlapping surfaces do not
-  double, but the one applied last wins. Since the solver walks the surfaces in
-  sorted name order, the winner is decided by the alphabetical order of the tags,
-  which is not a good thing to depend on.
-- `fixed` (and `free` in a fluid) clamps nodes to zero and runs *after*
-  `dirichlet`, so a node on both a `fixed` and a `dirichlet` surface ends up
-  zeroed and the prescribed value is lost.
+- `neumann` and `discontinuity` add to the forces. A face on two such surfaces gets its
+  load twice. There is no error, just a wrong answer.
+- `dirichlet` sets values, so the surface applied last wins. Which one that is depends
+  on the alphabetical order of the names.
+- `fixed` (and `free` in a fluid) sets values to zero after `dirichlet`, so a point on
+  both a `fixed` and a `dirichlet` surface ends up at zero.
 
-The rule is about duplicated *faces*, not shared nodes: two surfaces that merely
-meet along an edge are fine, because the GLL points on that edge belong to both
-faces and summing their surface-integral contributions there is ordinary
-assembly, not double counting. Overlapping `dirichlet` surfaces are the exception
-— they share the edge nodes too, and if they prescribe different values on them,
-one silently overwrites the other. Where two kinds must meet (a `dirichlet` strip
-next to a `fixed` one, say), split the faces between them rather than letting the
-surfaces overlap.
+Surfaces that only meet along an edge are fine for `neumann`, `discontinuity` and
+`fixed`. For two `dirichlet` surfaces, a shared edge means the edge points get the value
+of whichever surface is applied last. Where two kinds must meet (a `dirichlet` strip next
+to a `fixed` one, say), split the faces between them rather than letting the surfaces
+overlap.
 
-### Boundary field files (`dirichlet`, `neumann`, `discontinuity`)
+### Coupling surfaces
 
-`free` and `fixed` surfaces need nothing beyond the geometry above. The three
-*driven* kinds — `dirichlet`, `neumann` and `discontinuity` — also read a time
-series per face, which the solver expects in `BC_FIELD/` at run time
-(`IO::BCFIELD_DIR`), one file per surface *and* physics:
+As with the internal mesher, coupling surfaces need no file. They are found from the
+element neighbours and the material types in `external_material.dat`.
+
+## Boundary field files
+
+`free` and `fixed` surfaces need nothing beyond their faces. The three *driven* kinds,
+`dirichlet`, `neumann` and `discontinuity`, also need a time series of values on every
+face. The solver reads them from `BC_FIELD/` in the run directory, one file per surface,
+per material and per MPI rank:
 
 ```text
-BC_FIELD/<surface_name>_<physics>.bin.rank.<mpi_rank>
+BC_FIELD/<surface_name>_<physics>.bin.rank.<rank>
 ```
 
-`<surface_name>` is the name derived above (e.g. `dirichlet_top`) and
-`<physics>` is `ac`, `el`, `poro` or `heat`. Each rank reads its own file, so the
-files depend on the partition and must be regenerated whenever `NPROC` changes. A
-rank owning no face of a surface needs no file at all.
+- `<surface_name>` is the surface name, e.g. `dirichlet_top` or `neumann_traction`.
+- `<physics>` is `ac` (fluid), `el` (solid), `poro` (porous), `gr` (gravity) or `heat`
+  (the heat solver, which reads the faces of every material it runs over).
+- `<rank>` is the MPI rank, zero-padded to 5 digits: `00000`, `00001`, ...
 
-A file is a sequence of **records, back to back, in time order**, one per step
-under Newmark and one per stage under RK (`nstages` = 1 unless
-`simulation.time_scheme` is `RK`, see below). One record is everything the surface
-needs at one time,
+Each rank reads only its own file. A rank that owns no face of a surface needs no file.
+The files depend on the partition, so **regenerate them whenever the number of ranks
+changes**.
+
+### File layout
+
+A file is raw binary (no header) in the precision of the build: 4-byte floats, or 8-byte
+doubles in a `WSEM_USE_DOUBLE=ON` build. It is a sequence of **records in time order**,
+one per time step for Newmark and one per Runge-Kutta stage for `RK`. One record holds
+everything the surface needs at one time:
 
 ```text
-nfaces_local * NGLLSF * ncomp * nfield
+nfaces_local * NGLLSF * ncomp * nfield   values
 ```
 
-reals, the fields stored one after another: `[u][v][a]` for `dirichlet`
-(`nfield` = 3), `[traction]` for `neumann` (`nfield` = 1), `[u][a][traction]` for
-`discontinuity` (`nfield` = 3). A run of `nstep` steps reads `nstep * nstages`
-records, so a file written for it alone is
+| Symbol | Meaning |
+|---|---|
+| `nfaces_local` | Number of faces of this surface on this rank and material ([Which faces belong to a rank](#which-faces-belong-to-a-rank)). |
+| `NGLLSF` | GLL points per face: 25. |
+| `ncomp` | Components: 3 in a solid, 1 in a fluid or for heat. |
+| `nfield` | Fields stored one after another: `[u][v][a]` (value, first and second time derivative) for `dirichlet` (3), `[traction]` for `neumann` (1; the normal displacement in a fluid), `[u][a][traction]` for `discontinuity` (3). |
+
+Within one field block, the face index varies slowest and the component fastest:
+`[face][GLL point][component]`.
+
+A run of `nstep` steps reads `nstep * nstages` records, with `nstages` = 1 for Newmark
+and `simulation.RK.stages` for RK. A file written for that run alone is
 
 ```text
-nstep * nstages * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)
+nstep * nstages * nfaces_local * NGLLSF * ncomp * nfield * sizeof(Real)   bytes
 ```
 
-bytes. A file may also be longer than the run. A job of a split run (see
-[Long runs in several jobs](example.md#long-runs-in-several-jobs)) reads only its own
-records, `it_begin * nstages` up to `(it_begin + nstep) * nstages - 1`, so the files
-of a split run are written once for its total length. `BCManager` checks at start-up
-that the file holds a whole number of records and at least
-`(it_begin + nstep) * nstages` of them, and aborts with both counts if not. That
-catches a stale `nstep`, a file written for another time scheme, or a partition the
-files were not regenerated for. It cannot catch a file written for another `dt`,
-`gamma` or `t0`.
+A file may be longer than the run. Each job of a
+[split run](example.md#long-runs-in-several-jobs) reads only its own records, so write
+the files once for the total length. At start-up the solver checks that the file holds
+a whole number of records and enough of them, and stops with both counts if not. That
+catches a stale `nstep`, a file written for another time scheme, or files not
+regenerated after a change of the number of ranks. It cannot catch a file written for
+another `dt` or another set of RK coefficients.
 
-#### Time axis of the records
+### Time of each record
 
-`it` below is the **global** step, `it_begin` plus the job's local step, and `t0` is the
-start time of the run: the physical `header/t0` of the seismograms of a straight
-run or of the first job of a split one (job `k` writes `t0 + it_begin * dt`). It is the
-earliest start of the point sources (`-1.5/f0 + timeshift`, or `-1.2/f0 + timeshift`
-for a Ricker wavelet, minimised over the sources). It is 0 for a run without point
-sources, such as the typhoon examples, and for an external source time function
-(`source.use_external_stf`). Step `it` ends at `t0 + it * dt`, the time of
-seismogram sample `it`.
+Let `it` be the global time step (counted from 0 over the whole run, including earlier
+jobs of a split run), `dt` the time step, and `t0` the start time of the run:
 
-Record `it * nstages + istage` holds the fields at the *end* of stage `istage` of
-step `it`:
+- With built-in source wavelets, `t0` is the earliest source start,
+  `-1.5/f0 + timeshift` (or `-1.2/f0 + timeshift` for a Ricker wavelet), minimised over
+  the sources. It is the attribute `header/t0` of the seismogram files.
+- Without point sources (as in the typhoon examples), or with an external source time
+  function, `t0 = 0`.
+
+Step `it` ends at `t0 + it * dt`, the time of seismogram sample `it`. Record
+`it * nstages + istage` holds the fields at the end of stage `istage` of step `it`:
 
 ```text
-t = t0 + (it - 1) * dt + gamma[istage + 1] * dt,    gamma[nstages] = 1
+t = t0 + (it - 1) * dt + gamma[istage + 1] * dt,    with gamma[nstages] = 1
 ```
 
 - **Newmark** (`nstages` = 1): record `it` is at `t0 + it * dt`.
-- **RK**: the records of step `it` are at `gamma[1], …, gamma[nstages-1]` and 1 of
-  the way from `t0 + (it - 1) * dt` to `t0 + it * dt`, so the last stage lands on the
-  sample time. The first step's records (`it` = 0) are at
-  `t0 - dt + gamma[1] * dt, …, t0 - dt + gamma[nstages-1] * dt, t0`.
+- **RK**: the records of step `it` fall between `t0 + (it - 1) * dt` and
+  `t0 + it * dt`, at the fractions `gamma[1], ..., gamma[nstages-1], 1` of the step.
+  The last stage of each step lands on the sample time.
 
-The state before the first step is at `t0 - dt`, `gamma[0]` = 0, and it is the rest
-state, so the fields there have to be zero; they have no record, under either scheme.
-Records start just after `t0 - dt` and end at `t0 + (it_begin + nstep - 1) * dt`.
-
-The solver loads a record at the top of its stage. Each RK stage first advances the
-state with the right-hand side of the previous evaluation, which reaches the
-record's time, then imposes `u` and `v` and evaluates the forces there, using `a`,
-`traction` and the discontinuity fields. So after a step the displacement, velocity
-and acceleration (and the pressure) are all at the sample's time. A job starting at
-`it_begin > 0` does not need the record before its window: under RK, the loads the
-previous job evaluated last are part of the right-hand side the restart file
-restores.
-
-`nstages` and `gamma` are `simulation.RK.stages` and `simulation.RK.gamma` in
-`config.yaml`. `gamma[0]` has to be 0, or the solver aborts when it opens a boundary
-file. For reference, the standard choice is the optimized 6-stage, 4th-order low-storage
-LDDRK of `docs/theory/CPML.pdf` Table 1. Its `ci` column is what `config.yaml` calls
-`gamma`, the stage time nodes; the table's own `γi` column is not used here.
+`gamma` is `simulation.RK.gamma` in `config.yaml`, and `gamma[0]` must be 0. The state
+before the first step is at rest and has no record. The examples use the standard
+optimised 6-stage, 4th-order low-storage Runge-Kutta scheme of
+[CPML.pdf](theory/CPML.pdf) Table 1. In that table, the `ci` column is what
+`config.yaml` calls `gamma`:
 
 ```yaml
-RK:
-  stages: 6
-  alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
-  beta:  [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
-  gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
+simulation:
+  RK:
+    stages: 6
+    alpha: [0.0, -0.737101392796, -1.634740794341, -0.744739003780, -1.469897351522, -2.813971388035]
+    beta:  [0.032918605146, 0.823256998200, 0.381530948900, 0.200092213184, 1.718581042715, 0.27]
+    gamma: [0.0, 0.032918605146, 0.249351723343, 0.466911705055, 0.582030414044, 0.847252983783]
 ```
 
-With these, record `it * 6 + istage` is at `t0 + (it + s) * dt`, where `s` is:
+With these coefficients, record `it * 6 + istage` is at `t0 + (it + s) * dt`, where:
 
 | `istage` | 0 | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
 | `s` = `gamma[istage+1] - 1` | -0.967081394854 | -0.750648276657 | -0.533088294945 | -0.417969585956 | -0.152747016217 | 0 |
 
-So a generator writes, in this order (`nstep` the total length of a split run),
+A generator therefore writes, in this order (`nstep` = the total length of the run):
 
 ```text
-gamma_ext = gamma + [1]                                  # gamma[nstages] = 1
-for it in 0 .. nstep-1:                                  # global step
+gamma_ext = gamma + [1]                    # Newmark: nstages = 1, gamma_ext = [0, 1]
+for it in 0 .. nstep-1:
     for istage in 0 .. nstages-1:
         t = t0 + (it - 1) * dt + gamma_ext[istage + 1] * dt
-        write the record of the fields at t
+        write the record of the fields at time t
 ```
 
-with `nstages` = 1 and `gamma_ext` = `[0, 1]` for Newmark, which gives `t0 + it * dt`.
+[Examples with boundary fields](example.md#examples-with-boundary-fields) lists which
+example generators support which time scheme.
 
-[Examples with boundary fields](example.md#examples-with-boundary-fields) lists
-which example generators write which layout.
+`simulation.boundary_conditions.nt_dump` in `config.yaml` only sets how many steps of
+records the solver reads at a time. It does not change the file layout, so you can
+ignore it when you write the files. A larger value uses more memory and makes fewer,
+larger reads.
 
-`simulation.boundary_conditions.nt_dump` (`config.yaml`) does *not* enter that
-formula. It is purely an I/O device: the reader (`WavefieldIO`) fetches
-`nt_dump` steps (`nt_dump * nstages` records) at a time on a background thread so the transfer overlaps with
-compute, and the last batch is simply short when `nstep` is not a multiple of it.
-Nothing about the file on disk is blocked or padded, so whoever generates these
-files can ignore `nt_dump` entirely — and changing it later does not invalidate
-them. Raising it trades memory (one buffered batch per surface) for fewer, larger
-reads.
+### Which faces belong to a rank
 
-### Which faces belong to a rank and a physics
-
-To write those files you need, for each rank, the list of faces that rank owns on
-a given surface *and* in a given physics — in the order the solver will read
-them. All of it is in the mesher's output, `OUTPUT_FILES/mesh.h5`, under the
-surface's own group:
+To write the files you need, for each rank, the faces it owns on a surface in a given
+material, in the order the solver reads them. All of this is in `OUTPUT_FILES/mesh.h5`,
+under the surface's group:
 
 ```text
 boundary_surfaces/<surface_name>/
     nfaces      (nproc,)                  faces owned by each rank
-    face_ptr    (nproc*(NPHYS+1),)        per rank: CSR range of each physics
-    face_ielem  (sum(nfaces),)            element index of each face
-    gll_nodes   (sum(nfaces), NGLLSF)     element-local GLL index of each face point
-    jacoSFw     (sum(nfaces), NGLLSF)     surface Jacobian * quadrature weight
+    face_ptr    (nproc*5,)                per rank: where each material's faces start and end
+    face_ielem  (sum(nfaces),)            element index (on the rank) of each face
+    gll_nodes   (sum(nfaces), NGLLSF)     index of each face point within its element
+    jacoSFw     (sum(nfaces), NGLLSF)     surface Jacobian times quadrature weight
     norm        (sum(nfaces), NGLLSF, 3)  outward unit normal
 ```
 
-Every dataset is the per-rank arrays concatenated along the first axis, so rank
-*r*'s faces start at `sum(nfaces[:r])`. `NPHYS` is `MaterialType::SIZE` = 4 and
-the physics index is the position in `IO::PHYSICS_SUFFIX`: `0 = ac`, `1 = el`,
-`2 = poro`, `3 = heat`.
+- Every dataset is the per-rank arrays one after another, so rank `r`'s faces start at
+  `sum(nfaces[:r])`.
+- The faces are stored in the order the solver reads them: sorted by material, then by
+  element index. Two faces of the same element (a corner element of a closed box has
+  three) keep their order in the file.
+- Within rank `r`, the faces of material `p` are `[face_ptr[p], face_ptr[p+1])`, with
+  `p` = 0 fluid (`ac`), 1 solid (`el`), 2 porous (`poro`), 3 gravity (`gr`). The length
+  of that range is `nfaces_local`. An empty range means the rank needs no file for that
+  material.
 
-Two facts make this work. First, the faces of each surface are stored already
-sorted by (physics, element index) — the mesher calls `BoundaryFaces::sort`
-before writing, and the solver applies the same sort after reading — so the file
-order *is* the order in which `BCManager` walks the faces, i.e. the order of the
-records you write. Second, `face_ptr` is the CSR index of that sorted array:
-within rank *r*, the faces of physics *p* are `[face_ptr[p], face_ptr[p+1])`,
-exactly the `face_start`/`nfaces` pair `BCManager::initialize` takes. A physics
-with no face on that surface gets an empty range, and a surface that lies
-entirely in another physics simply yields `nfaces = 0` for this one — that rank
-then needs no file at all.
-
-The number of faces you get from this slice is precisely the `nfaces_local` of
-[Boundary field files](#boundary-field-files-dirichlet-neumann-discontinuity).
-Putting it together (the field values are usually evaluated at the GLL points, so
-the snippet also resolves their coordinates through `connectivity` and
-`globcoord`):
+This script finds the faces and the coordinates of their GLL points, where you usually
+evaluate the prescribed field:
 
 ```python
 import h5py, numpy as np
 
-NGLLSF, NPHYS = 25, 4          # NGLL^2 for NGLL=5, and MaterialType::SIZE
-PHYS = {"ac": 0, "el": 1, "poro": 2, "heat": 3}
+NGLLSF, NPHYS = 25, 4                      # points per face; number of material types
+PHYS = {"ac": 0, "el": 1, "poro": 2, "gr": 3}
 
 f     = h5py.File("OUTPUT_FILES/mesh.h5", "r")
 nproc = f.attrs["nprocs"][0]
 
-# per-rank sizes: every dataset is the ranks' arrays concatenated along axis 0
+# per-rank sizes: every dataset is the ranks' arrays one after another
 nelmnts = f["nelmnts"][:]                       # (nproc,)
 ndof    = f["ndof"][:]                          # (nproc,)
 elem_o, dof_o = np.cumsum([0, *nelmnts]), np.cumsum([0, *ndof])
@@ -657,139 +658,178 @@ def faces_of(surface, rank, physics):
     off = np.cumsum([0, *nf])[rank]             # start of this rank's faces
     fp  = g["face_ptr"][rank*(NPHYS+1):(rank+1)*(NPHYS+1)]
     p   = PHYS[physics]
-    sl  = slice(off + fp[p], off + fp[p+1])     # this rank + this physics
+    sl  = slice(off + fp[p], off + fp[p+1])     # this rank, this material
     return g["face_ielem"][sl], g["gll_nodes"][sl], fp[p+1] - fp[p]
 
 def coords(rank, ielem, gll_nodes):
-    conn = f["connectivity"][elem_o[rank]:elem_o[rank+1]]   # (nelmnts, NGLLEM)
-    xyz  = f["globcoord"][dof_o[rank]:dof_o[rank+1]]        # (ndof, 3), scaled
+    conn = f["connectivity"][elem_o[rank]:elem_o[rank+1]]   # (nelmnts, 125)
+    xyz  = f["globcoord"][dof_o[rank]:dof_o[rank+1]]        # (ndof, 3), physical units
     ig   = conn[ielem[:, None], gll_nodes]                  # (nfaces, NGLLSF)
     return xyz[ig]                                          # (nfaces, NGLLSF, 3)
 
 for rank in range(nproc):
     ielem, gll, nfaces_local = faces_of("dirichlet_top", rank, "el")
+    if nfaces_local == 0:
+        continue                                 # this rank needs no file
     xyz = coords(rank, ielem, gll)               # where to evaluate the field
-    # ... build u/v/a of shape (nstep, nfaces_local, NGLLSF, ncomp) here ...
-    # and write them to BC_FIELD/dirichlet_top_el.bin.rank.%05d % rank
+    # ... build u, v, a of shape (nstep, nfaces_local, NGLLSF, ncomp) here,
+    # and write them to "BC_FIELD/dirichlet_top_el.bin.rank.%05d" % rank
 ```
 
-Within one record the face axis is the slice order above and the point axis is
-the `gll_nodes` order (both C-contiguous, points varying fastest), which is the
-same indexing `bc_field(iface, igll2, icomp)` the kernels use. Note `globcoord`
-in `mesh.h5` is in physical units (already multiplied by `SCALE_LENGTH`), and
-that these slices depend on the partition — rerunning `xmesh3D` with a different
-`NPROC` reshuffles both which rank owns a face and the order within a rank, so
-the field files must be regenerated with it.
-
-One element may well carry several faces of the same surface — a corner element
-of a closed box carries three. The sort key is (physics, element index) only, so
-those faces are a tie; the sort is stable (`BoundaryFaces::sort`), which makes the
-tie resolve to the order they already have in `mesh.h5`. Reading the datasets in
-file order, as above, therefore gives the solver's order in every case.
-
-### Coupling surfaces
-
-Coupling faces between different physics domains (e.g. acoustic-elastic) do *not*
-need an external file: exactly as in internal mode, they are auto-detected during
-`partition()` from element face adjacency combined with the per-element material
-*type* read from `external_material.dat` — any face shared by two elements of
-different physics type becomes a coupling face.
+`globcoord` in `mesh.h5` is in physical units. Rerunning `xmesh3D` with a different
+number of ranks changes which rank owns each face and the order within a rank, so
+regenerate the field files with it.
 
 ## Building the material database
 
-Once a mesh exists, `xgen_database` turns it into a material database: it reads
-`DATA/config.yaml`, interpolates one tomography file per material tag onto the
-GLL points of the elements carrying that tag, non-dimensionalises the result,
-derives the attenuation arrays, and writes everything to
-`OUTPUT_FILES/database.h5`. Nothing here depends on which mesh mode was used.
+`xgen_database` reads the `materials` block of `config.yaml`, puts a material model on
+the GLL points of each material tag, and writes `OUTPUT_FILES/database.h5`. It works the
+same way for internal and imported meshes.
 
-### Assigning materials to material tags
+### Assigning models to material tags
 
 ```yaml
 materials:
   domain:
     - tag: 0
       fileorstr: "./tomo_files/tomo_1layer_water.xyz"
-      type: "tomo"                                   # a tomography file
+      type: "tomo"                       # a tomography file
     - tag: 1
       fileorstr: "1 0 2720 5800 3460"
-      type: "str"                                    # a constant material
+      type: "str"                        # a constant material
 ```
 
-`tag` is the material tag of
-[Materials and domain assignment](#materials-and-domain-assignment). Every tag
-present in the mesh must appear exactly once, or `MaterialDatabase::build`
-aborts. Both keys are required on every entry: `fileorstr` gives the model, and
-`type` says which of the two forms it is written in.
+- `tag` is a material tag from `mesh.yaml`. Every tag in the mesh must appear exactly
+  once.
+- `fileorstr` is the model: a file path (relative to `DATA/`) or a property string.
+- `type` is required. It says which form `fileorstr` is in. It is case-insensitive, and
+  several spellings are accepted:
 
-`fileorstr` takes either form:
+| Form | Accepted `type` values | `fileorstr` |
+|---|---|---|
+| Tomography file on a 3-D grid | `tomo`, `tomography`, `file`, `path` | path to a [tomography file](#tomography-file-format) |
+| Constant material | `str`, `string`, `const`, `constant`, `property`, `props` | a [property string](#property-strings) |
+| 1-D radial profile | `1d`, `radial`, `profile`, `r` | path to a [radial profile](#1-d-radial-profiles) |
+| Vacuum (gravity) region | `gravity`, `gr`, `vacuum` | none: leave `fileorstr` out |
+| Guess from the content | `auto` | a property string or a path |
 
-- a **path** to a tomography file ([Tomography file format](#tomography-file-format)),
-  resolved relative to `DATA/`; or
-- a **property string** that sets one constant material over every element
-  carrying this tag, so a uniform layer needs no file at all.
+With `auto`, three or more numbers whose first two are integers are read as a property
+string, and anything else as a path. Naming the form explicitly is clearer, which is why
+the key is required.
 
-The property string is the tomography file's tag line followed by the per-point
-property list, with the `x y z` columns dropped:
+A missing `type`, an unknown value, or a `type` that does not match the content stops
+`xgen_database` with a message naming the tag. A tag of material type 3 (gravity) must
+use `type: "gravity"`, and no other tag may.
+
+### Property strings
+
+A property string sets one constant material for every element of the tag, so a uniform
+region needs no file. It has the form
 
 ```text
 tag_mat tag_att p1 p2 ...
 ```
 
-with the same meaning as in [Tomography file format](#tomography-file-format), so
-the property order matches the corresponding file layout exactly:
+with the same meaning as the header and columns of a
+[tomography file](#tomography-file-format) (without the `x y z` columns):
 
-| `tag_mat` | material    | properties                    |
-|:---------:|:------------|:------------------------------|
-| 0         | acoustic    | `rho vp`                      |
-| 1         | isotropic   | `rho vp vs`                   |
-| 2         | anisotropic | `rho c11 … c66` (21 moduli)   |
+| `tag_mat` | Material | Properties | With `tag_att = 1`, append |
+|:---:|---|---|---|
+| 0 | acoustic | `rho vp` | `Qkappa` |
+| 1 | isotropic elastic | `rho vp vs` | `Qkappa Qmu` |
+| 2 | anisotropic elastic | `rho c11 c12 ... c66` (21 moduli) | `Qkappa Qmu` |
 
-and `tag_att = 1` appends `Qk` for the acoustic case, or `Qk Qmu` for the other
-two. So `"1 1 2720 5800 3460 60 40"` is an isotropic solid with $Q_\kappa = 60$,
-$Q_\mu = 40$. A wrong property count is reported with the layout it expected.
+For example, `"1 1 2720 5800 3460 60 40"` is an isotropic solid with Qkappa = 60 and
+Qmu = 40. A wrong number of values is reported together with the layout that was
+expected. A property string gives exactly the same database as a tomography file with
+the same constant values.
 
-The two forms are equivalent downstream: a property string is expanded internally
-into a 2×2×2 tomography grid whose eight corners carry the same values, which the
-trilinear interpolation then reproduces exactly at every point. A model given
-inline therefore produces a bit-identical database to the equivalent one-value
-file.
+`tag_mat = 3` (heat) is not accepted here; heat properties go in the `heat` key (see
+[Heat models](#heat-models)).
 
-Two notes on the inline form:
+### Tomography file format
 
-- `tag_mat = 3` is a heat model, not a mechanical one, and is rejected here
-  whichever form it is given in. Heat properties belong to the entry's `heat` key
-  below.
-- `tag_mat = 2` is verbose inline: 21 elastic moduli on one line. Anisotropic
-  regions are usually better given as a file.
+A tomography file is plain ASCII on a regular Cartesian grid. It has three header lines
+and then one line per grid point:
 
-#### The `type` key
+```text
+xmin xmax ymin ymax zmin zmax
+nx ny nz
+tag_mat tag_att
+x y z <properties...>
+...
+```
 
-`type` is required on every entry, and states which form `fileorstr` is written
-in rather than leaving it to be worked out. Its value is case-insensitive, and
-each form has several accepted spellings:
+- **Point order: x varies fastest, then y, then z.** The `x y z` columns are read but
+  not used; the positions come from the header.
+- `tag_mat` selects how the property columns are read, and `tag_att = 1` means the file
+  carries quality factors (Q):
 
-| form             | accepted values                                                  |
-|:-----------------|:-----------------------------------------------------------------|
-| tomography file  | `tomo`, `tomography`, `file`, `path`                             |
-| property string  | `str`, `string`, `const`, `constant`, `property`, `props`        |
-| infer from shape | `auto`                                                           |
+| `tag_mat` | Model | Columns after `x y z` | With `tag_att = 1` |
+|:---:|---|---|---|
+| 0 | acoustic | `rho vp` | + `Qkappa` |
+| 1 | isotropic elastic | `rho vp vs` | + `Qkappa Qmu` |
+| 2 | anisotropic elastic | `rho` + 21 `cij` | + `Qkappa Qmu` |
 
-`"auto"` recovers the shape-based rule: three or more whitespace-separated tokens
-whose first two are integers is read as a property string, anything else as a
-path — a filename such as `0.txt` is a single token, so it is never mistaken for
-one. The rule is reliable, but naming the form is clearer at the point of use,
-which is why the key is not optional.
+- `tag_mat` must match the material type of the tag in `mesh.yaml`: 0 for a fluid, 1 or
+  2 for a solid.
+- Values are interpolated trilinearly. A point outside the grid takes the nearest edge
+  value.
 
-A missing `type`, an unrecognised value, and an entry whose `type` contradicts
-its content are all rejected, naming the tag they came from: `type: "str"` on a
-path reports that the entry is not a property string, and `type: "tomo"` on a
-property string reports that no such file can be opened.
+**Two optional columns for fluids.** An acoustic model may carry two more columns at the
+end, `rho vp [Qkappa] alpha0 beta`. The column count of the first data row decides
+whether they are present:
 
-#### The `heat` key
+- `alpha0` is the attenuation alpha(omega_0) in 1/length at `freq_ref`, for a
+  [power-law fluid](#power-law-fluid). It is required there and ignored otherwise.
+  With the power law, `vp` is the phase speed at `freq_ref`, and `Qkappa` is not used
+  (give any value, e.g. 9999).
+- `beta` is the nonlinearity coefficient `beta = 1 + B/2A` of the Westervelt equation,
+  used by `xwestervelt`. Use 0 for a linear fluid.
 
-Every region the heat operator runs over states its own heat model, through a
-second pair of keys with exactly the same two forms:
+Without these columns, a fluid is linear and has no power-law attenuation.
+
+**Attenuation is on only if every model has Q.** If any model of the run has
+`tag_att = 0`, attenuation is off for the whole run. Elements of an attenuating material
+that fall outside their tomography grid get Q = 9999 (practically no attenuation).
+
+### 1-D radial profiles
+
+A radial profile describes an isotropic model as a function of the distance r from the
+origin, for example a global Earth model. The file is plain text with one row per
+radius, in increasing order:
+
+```text
+# r rho vp vs [Qkappa Qmu]
+0.000000000e+00 1.308850000e+04 1.124094000e+01 3.564540000e+00 1.0e+09 8.46e+01
+3.042500000e+01 1.308829844e+04 1.124084657e+01 3.564461265e+00 1.0e+09 8.46e+01
+...
+```
+
+- Each row has 4 values (`r rho vp vs`) or 6 (with `Qkappa Qmu`). All rows must have the
+  same count.
+- `#` starts a comment, and blank lines are skipped.
+- `r` is in the mesh's physical length unit.
+- A discontinuity is two rows at the same radius, the values below it first.
+- A radial profile cannot describe a power-law fluid.
+
+`EXAMPLES/global_point_force` and `EXAMPLES/global_infinite_gravity` use radial
+profiles, together with a `gravity` region:
+
+```yaml
+materials:
+  domain:
+    - {tag: 0, fileorstr: "iasp91.dat", type: "1d"}
+    - {tag: 1, fileorstr: "iasp91.dat", type: "1d"}
+    - {tag: 2, type: "gravity"}
+```
+
+### Heat models
+
+The heat equation (`xfwd_heat`, `xtasi`) runs over the materials you list in the
+top-level `heat` block of `config.yaml`. Every tag of those materials needs its own heat
+model, given with the `heat` and `heat_type` keys. These take the same forms as
+`fileorstr` and `type`:
 
 ```yaml
 materials:
@@ -797,7 +837,7 @@ materials:
     - tag: 0
       fileorstr: "1 0 2700 5800 3400"
       type: "str"
-      heat: "3 0 1.0 12500.0 3.0e-5"   # rhocv k alpha
+      heat: "3 0 1.0 12500.0 3.0e-5"     # rhocv k alpha
       heat_type: "str"
     - tag: 1
       fileorstr: "./tomo_files/crust.xyz"
@@ -805,448 +845,274 @@ materials:
       heat: "./tomo_files/crust_heat.xyz"
       heat_type: "tomo"
 heat:
-  materials: ["solid"]
+  materials: ["solid"]                   # any of fluid, solid, porous
 ```
 
-A heat model is `tag_mat = 3`, and its second header field is not attenuation but
-`aniso_k`, the conductivity anisotropy flag:
+A heat model has `tag_mat = 3`. Its second header field is not attenuation but
+`aniso_k`, which says whether the conductivity is anisotropic:
 
-| `aniso_k` | properties              |
-|:---------:|:------------------------|
-| 0         | `rhocv k alpha`         |
-| 1         | `rhocv kx ky kz alpha`  |
+| `aniso_k` | Properties |
+|:---:|---|
+| 0 | `rhocv k alpha` |
+| 1 | `rhocv kx ky kz alpha` |
 
-`rhocv` is the volumetric heat capacity $\rho c_v$ given directly, not as $\rho$
-and $c_v$ separately: when heat is used as a smoothing operator it is a
-fictitious weight, so inheriting the mechanical $\rho$ would be wrong
-(`rhocv` = 1, $k = \sigma^2/2$ gives a Gaussian of width $\sigma$).
+- `rhocv` is the volumetric heat capacity rho * c_v, given directly. It is not computed
+  from the mechanical density. When heat conduction is used as a smoothing operator,
+  `rhocv` = 1 and `k = sigma^2 / 2` give a Gaussian of width sigma.
+- `k` (or `kx ky kz`) is the thermal conductivity.
+- `alpha` is the linear thermal expansion coefficient (1/K). It sets the thermoelastic
+  coupling `gamma = 3 kappa alpha` of `xtasi`, with kappa the bulk modulus. A pure heat
+  run does not use it, but the column is still required, so give 0 when it does not
+  apply.
 
-`alpha` is the linear thermal expansion coefficient $\alpha$ (1/K), which sets
-the thermoelastic coupling $\gamma = 3\kappa\alpha$ of the TASI solver, with
-$\kappa$ the bulk modulus of the region's mechanical model. It comes last so its
-column does not move when `aniso_k` changes the conductivity's width. A pure heat
-or smoothing run never reads it, but the column is still required — one layout
-per `aniso_k` — so give 0 when it does not apply. A file one column short is
-rejected by name rather than read with every row shifted.
+Rules:
 
-The keys are required on exactly the regions `heat.materials` selects, and
-`heat_type` is required whenever `heat` is present. A selected region without
-them is an error naming the tag, as is a mechanical model given to `heat` or a
-heat model given to `fileorstr` — the two tag sets are disjoint, so neither can
-stand in for the other.
+- `heat` and `heat_type` are required on exactly the regions whose material is listed in
+  `heat.materials`, and `heat_type` is required whenever `heat` is given.
+- The selection is by material, not by tag. With `materials: ["solid"]`, every solid tag
+  needs its own `heat` key.
+- A mechanical model in `heat`, or a heat model in `fileorstr`, is rejected.
 
-Note that the selection is by *material*, not by tag: with
-`materials: ["solid"]`, every solid tag needs its own `heat` key. That is
-deliberate — regions of one material may well differ in $\rho c_v$ and $k$, so
-there is nothing global to fall back on.
+The thermoelastic examples (`EXAMPLES/thermoelastic`, `EXAMPLES/thermo_acoustic_solid`)
+have fully commented configurations, including the temperature scaling.
 
-### Tomography file format
+### Units and scaling
 
-The files are plain ASCII on a regular Cartesian grid. Three header lines are
-followed by one line per grid point, varying *z* fastest:
-
-```text
-xmin xmax ymin ymax zmin zmax
-nx ny nz
-tag_mat tag_att
-x y z  <parameters...>
-...
-```
-
-`tag_mat` selects how the remaining columns are read, and `tag_att` is 1 when the
-file carries quality factors:
-
-| `tag_mat` | model               | columns after `x y z`         | with `tag_att = 1`  |
-|:---------:|:--------------------|:------------------------------|:--------------------|
-| 0         | acoustic            | `rho vp`                      | + `Qkappa`          |
-| 1         | isotropic elastic   | `rho vp vs`                   | + `Qkappa Qmu`      |
-| 2         | anisotropic elastic | `rho` + 21 $c_{ij}$           | + `Qkappa Qmu`      |
-
-An acoustic model (`tag_mat = 0`) may carry two more columns at the end of
-either layout, `rho vp [Qkappa] alpha0 beta`, read whenever they are present
-(the column count of the first row decides, and any other count is an error):
-
-- `alpha0` — the attenuation $\alpha(\omega_0)$ in 1/length at `freq_ref`, of
-  the power-law fluid (`materials.attenuation.fluid.model: power_law`, see
-  [Power-law fluid](#power-law-fluid)). It is required there and ignored
-  otherwise. Under the power law `vp` is the phase speed $c_0 = c_p(\omega_0)$
-  and `Qkappa` is not used (give any value, e.g. 9999); the database then holds
-  the $Q^{-1}(\omega_0)$ the restored model implies in its place.
-- `beta` — the dimensionless nonlinearity coefficient $\beta = 1 + B/2A$ of the
-  Westervelt equation, 0 for a linear fluid. Stored as is; no solver uses it yet.
-
-Without the pair a fluid is linear and has $\alpha_0 = 0$, so every existing
-model reads exactly as before. A 1-D radial profile has no such columns and
-cannot describe a power-law fluid.
-
-`tag_mat = 3` is a heat model and reads the same way, with `aniso_k` in place of
-`tag_att` ([The `heat` key](#the-heat-key)); it is given to a domain entry's
-`heat` key rather than its `fileorstr`.
-
-`tag_mat` must be consistent with the physics type the tag was given in
-`mesh.yaml`: 0 for acoustic, 1 or 2 for elastic. Values are trilinearly
-interpolated and clamped to the range present in the file, so a point outside the
-tomography box takes the nearest edge value rather than extrapolating.
-
-Attenuation is enabled for the run only if *every* tomography file sets
-`tag_att = 1`; a single file without it disables attenuation globally. Elements
-of an attenuating material that fall outside their tomography box are given
-$Q = 9999$ (effectively elastic).
-
-### Non-dimensionalisation
+The solvers work in non-dimensional units. You give the model in your own units, and the
+code divides by these factors:
 
 ```yaml
+# mesh.yaml
+grid:
+  scaling_length: 1.0     # length unit L
+
+# config.yaml
 scaling:
-  density: 1.     # SCALE_RHO
-  modulus: 1.     # SCALE_MODULUS
-  force: 1.0      # SCALE_FORCE
+  density: 1.             # density unit
+  modulus: 1.             # modulus (stress) unit
+  force: 1.0              # force unit, for the source amplitudes
 ```
 
-Material properties are divided by these factors on the way in, so the solver
-works in non-dimensional units. Use unit values to keep the tomography units
-(typically g/cm³ and km/s) throughout.
+- Give every length (mesh, interfaces, tomography files, sources, receivers) in the same
+  physical unit, and times in seconds.
+- With all factors equal to 1, the solver works in your units directly. For a model in
+  g/cm^3, km/s and km, for example, unit factors keep those units throughout.
+- The time unit is `L * sqrt(density / modulus)`. **An attenuating model needs this to
+  be 1 s**, because the relaxation frequencies are in rad/s.
 
-### Attenuation
+`config.yaml` may also contain `scaling.cv`, `scaling.k`, `scaling.temperature` (heat
+problems) and `scaling.G` (Newton's constant, for gravity). The thermoelastic and
+gravity examples show their use.
 
-Anelasticity is represented by $N$ standard linear solids (SLS), following
-Section 6.5 of `docs/CPML.pdf`. The quantities the solver needs are the
-relaxation frequencies $\omega_p$ and the anelastic coefficients $\tau_p$;
-because $\tau_p \propto Q^{-1}$ to leading order, a single *reference* model
-$\{\tau'_p, \omega_p\}$ fitted at $Q = 1$ is stored once and rescaled per grid
-point, so no optimisation runs per point.
+## Attenuation
 
-Solid and fluid are configured independently and keep their own reference model —
-including a *different* number of mechanisms if wanted:
+*Attenuation* is the loss of wave energy to internal friction. It is described by the
+quality factor Q, which is roughly constant over the frequencies of a seismic
+simulation. The code represents it with N *standard linear solids* (SLS): N relaxation
+mechanisms, each with a relaxation frequency omega_p and a strength tau_p. Their sum
+approximates a constant Q over a frequency band (theory: section 6.5 of
+[CPML.pdf](theory/CPML.pdf)).
+
+To turn attenuation on, give every model Q values (`tag_att = 1`, or the Q columns of a
+radial profile). The SLS coefficients are then set in `config.yaml`. Solids and fluids
+are configured separately, and may use different numbers of mechanisms.
+
+### Automatic fit (the usual choice)
 
 ```yaml
 materials:
   attenuation:
-    freq_ref: 1.        # omega_0: frequency the tomography moduli refer to
-
-    user_att: false     # false -> fit automatically; true -> read the lists
+    freq_ref: 1.        # Hz: the frequency at which the model's velocities are given
+    user_att: false     # fit the mechanisms automatically
     solid:
-      nsls: 5
+      nsls: 5           # mechanisms for the solid (default 5)
     fluid:
-      nsls: 3
+      nsls: 3           # mechanisms for the fluid (default 5)
 ```
 
-**`freq_ref`** — the frequency, in Hz, at which the moduli in the tomography
-files are defined ($\omega_0$ in eq. (6.37) of `CPML.pdf`). It is used on both
-paths to convert $M(\omega_0)$ into the relaxed modulus $M_R$ the viscoelastic
-stress is written in terms of, and so accounts for physical dispersion. 1 Hz is
-the usual convention for seismic velocity models.
+- **`freq_ref`** is the frequency (Hz) at which the velocities in your model files are
+  defined. It is used to account for velocity dispersion. 1 Hz is the usual convention
+  for seismic models. Default 1.
+- With **`user_att: false`**, the absorption band is chosen from the mesh. It ends at the
+  shortest period the mesh resolves and extends downward by as many decades as `nsls`
+  mechanisms can cover:
 
-**`user_att: false`** — the reference model is fitted automatically. The
-absorption band is derived from the mesh: it ends at the shortest period the mesh
-resolves and extends downwards by as many decades as `nsls` mechanisms can cover
-(table below). `freq_range` is *not* read on this path.
+| `nsls` | 1 | 2 | 3 | 4 | 5 | each extra |
+|---|---|---|---|---|---|---|
+| band (decades) | 0 | 0.75 | 1.75 | 2.25 | 2.85 | + 0.7 |
 
-**`user_att: true`** — the coefficients are taken verbatim from the configuration
-and no fit is performed; see below.
+Spreading a given `nsls` over a wider band degrades the fit at the band edges first.
 
-| `nsls` | band covered (decades) |
-|:------:|:----------------------:|
-| 1      | 0.00                   |
-| 2      | 0.75                   |
-| 3      | 1.75                   |
-| 4      | 2.25                   |
-| 5      | 2.85                   |
+### Supplying the mechanisms yourself
 
-Bandwidth $N$ mechanisms reproduce constant $Q$ over at roughly percent accuracy.
-Beyond 5, a further 0.7 decades is assumed per mechanism. Stretching a given
-`nsls` over a wider band degrades the fit at the band edges first.
-
-#### The solid and the fluid fit different quantities
-
-This is the single most important thing to know before writing `w_sls` /
-`tau_sls` by hand: the two materials use the *same keys* for coefficients of
-*different* functional forms, and the lists are not interchangeable.
-
-**`solid`** fits the complex **modulus** $M(\omega)$, Section 6 of `CPML.pdf`.
-With $x_p = \omega/\omega_p$,
-
-$$
-\frac{M(\omega)}{M_R} = 1 + \sum_p \tau_p \frac{i x_p}{1 + i x_p},
-\qquad
-Q^{-1}(\omega) = \frac{\operatorname{Im} M}{\operatorname{Re} M}
-  = \frac{\sum_p \tau_p x_p/(1+x_p^2)}{1 + \sum_p \tau_p x_p^2/(1+x_p^2)} .
-$$
-
-$M$ *rises* across the absorption band, from the relaxed $M_R$ to
-$M_R(1 + \sum_p \tau_p)$.
-
-**`fluid`** fits the **compliance** $J = M^{-1}$, Section 7 of `CPML.pdf`
-(eqs. (7.5)–(7.8)). The viscoacoustic equation is divided by $M$ so that the
-material property multiplies a zeroth-order (mass) term and no derivative of it
-is ever taken — which is what lets $J$ be discontinuous across material
-interfaces without smoothing. With $y_p = \omega/\omega_p$ and the coefficients
-written $a_p$ in that section,
-
-$$
-\frac{J(\omega)}{J_R} = 1 - \sum_p a_p \frac{i y_p}{1 + i y_p},
-\qquad
-Q^{-1}(\omega) = \frac{-\operatorname{Im} J}{\operatorname{Re} J}
-  = \frac{\sum_p a_p y_p/(1+y_p^2)}{1 - \sum_p a_p y_p^2/(1+y_p^2)} .
-$$
-
-$J$ *falls* across the band, from the relaxed $J_R$ to the unrelaxed
-$J_U = J_R(1 - \sum_p a_p) = 1/\kappa_U$ of eq. (7.7). The sign in the
-denominator is the only difference, but it is not cosmetic: it adds the
-constraint
-
-$$\sum_p a_p < 1 ,$$
-
-without which $J$ crosses zero inside the band and $\kappa_U$ is non-positive.
-Eq. (7.7) notes it holds automatically for $\tau_\varepsilon > \tau_\sigma$; the
-fitting tool enforces it explicitly.
-
-#### Both lists are positive; the sign lives in the code
-
-The two forms share the *same* numerator, so the linearised problem the reference
-model is fitted on is *identical*: for a given band and `nsls`, the $\tau'_p$ and
-the $\omega_p$ come out the same numbers. What separates the conventions is a
-single sign, because substituting $\tau_p \to -a_p$ in the modulus form
-reproduces the compliance form exactly,
-
-$$
-1 + \sum_p (-a_p) \frac{i x_p}{1 + i x_p}
-= 1 - \sum_p a_p \frac{i x_p}{1 + i x_p}
-= \frac{J(\omega)}{J_R} .
-$$
-
-That sign is applied inside `set_sls_model`, which takes an `is_modulus` flag —
-`true` for the solid, `false` for the fluid — and negates the reference
-coefficients internally. A `tau_sls` list in `config.yaml` is therefore always
-the physical, *positive* coefficient ($\tau'_p$ or $a_p$); which convention it
-obeys follows from the material it sits under, not from how it is written.
-
-With the coefficients negated internally, every downstream expression becomes its
-compliance counterpart with no further branching:
-
-- the correction recursion (6.43) in `get_sls_model`,
-  $\delta_1 = 1/(1 - \tau_1/2)$,
-  $\delta_{p+1} = \delta_p (1 + \tau_p/2)/(1 - \tau_{p+1}/2)$, turns into its
-  compliance counterpart $1/(1 + a_1/2)$, $\delta_p (1 - a_p/2)/(1 + a_{p+1}/2)$;
-- `band` $= 1 + \sum_p \tau_p k_p$ becomes $\operatorname{Re} J(\omega_c)/J_R$;
-- `sum_sls` $= 1 + \sum_p \tau_p$ becomes $J_U/J_R$ of eq. (7.7), so the sum rule
-  is enforced by construction;
-- `scale_kappa` becomes $J_U/J(\omega_0)$ and `Dfactor_k` picks up the
-  $+ (J_R/J_0) a_p \omega_p$ sign the memory term of eq. (7.10) carries.
-
-It is also better conditioned: the denominator $1 - \tau_p/2$ becomes
-$1 + a_p/2 > 1$, so `DELTA_DEN_FLOOR` can never engage on the fluid path.
-
-#### The one expression the substitution does not cover
-
-The physical dispersion factor of eq. (6.37),
-
-$$\mathrm{disp} = 1 + x, \qquad x = \frac{2}{\pi} Q^{-1} \ln\frac{\omega_c}{\omega_0},$$
-
-relates the stored $M(\omega_0)$ to $M_R$. Since $J = 1/M$ *exactly*, the
-compliance takes the reciprocal $1/(1+x)$, and `set_sls_model` forms it that way
-under `is_modulus = false`. Note this is *not* the same as flipping the sign of
-the logarithm: $1/(1+x)$ and $1-x$ agree only to first order, and differ by
-$O(x^2)$ — 0.13 % at $Q = 20$, but 0.54 % at $Q = 10$ and 2.1 % at $Q = 5$, over
-a 0.01–10 Hz band with $f_\mathrm{ref} = 1$ Hz. Using the modulus factor
-unchanged for the fluid, rather than either form, would be wrong by
-$|\mathrm{disp}^2 - 1| \approx 7$ % at $Q = 20$.
-
-`tools/attenuation/fit_sls.py` produces either, selected with `--fit`:
-
-```bash
-# coefficients for materials.attenuation.solid
-python fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit modulus
-
-# coefficients for materials.attenuation.fluid
-python fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit compliance
-```
-
-`--fit modulus` is the default. Both print `w_sls` and `tau_sls` ready to paste,
-and the compliance run additionally reports $\sum_p a_p$ and $J_U/J_R$ so that
-the sum rule can be checked at a glance.
-
-#### Supplying a model by hand
-
-With `user_att: true`, each material reads its own $\{\omega_p, \tau'_p\}$ and
-the number of mechanisms follows the length of the lists (the two must agree):
+With `user_att: true`, each material takes its relaxation frequencies `w_sls` and
+strengths `tau_sls` from the configuration, and the number of mechanisms is the length
+of the lists. The two lists must have the same length:
 
 ```yaml
 materials:
   attenuation:
     freq_ref: 1.
-
     user_att: true
-    freq_range: [0.001, 1.]        # band centre -> omega_c in eq. (6.37)
-    solid:                         # MODULUS coefficients, eq. (6.1)
-      w_sls:   [1.,2.,3.,4.,5.]    # relaxation frequencies, rad/s, ascending
-      tau_sls: [0.1,0.05,0.02,0.01,0.005]   # tau_p at Q = 1
-    fluid:                         # COMPLIANCE coefficients, eq. (7.5)
-      freq_range: [0.05, 5.]       # optional per-material override
+    freq_range: [0.001, 1.]        # Hz, the absorption band
+    solid:                         # modulus coefficients
+      w_sls:   [1.,2.,3.,4.,5.]    # rad/s, ascending
+      tau_sls: [0.1,0.05,0.02,0.01,0.005]
+    fluid:                         # compliance coefficients
+      freq_range: [0.05, 5.]       # optional per-material band
       w_sls:   [0.2,1.5,7.]
-      tau_sls: [0.03,0.02,0.03]    # a_p at Q = 1, positive like the solid
+      tau_sls: [0.03,0.02,0.03]
 ```
 
-Both lists are positive and, for the same band and `nsls`, numerically the same;
-only the material they sit under decides which convention `set_sls_model` applies
-to them. Nothing validates the pairing, so a list generated for one material and
-pasted under the other is accepted silently — the resulting $Q$ is wrong by the
-size of the correction and of the dispersion term, not obviously broken. Generate
-each with the matching `--fit` and keep them labelled.
+- `w_sls` must be in ascending order.
+- `tau_sls` are the strengths at Q = 1; they are rescaled for each point's Q. Both lists
+  are positive.
+- `freq_range` sets the centre of the band (used for the dispersion correction). It can
+  be given per material. Without it, the band is the span of `w_sls`.
+- With `user_att: true`, both the `solid` and the `fluid` block are required.
 
-`w_sls` must be ascending in both cases: the closed-form correction (6.43) that
-turns the linearised coefficients into the ones the solver uses accumulates from
-low to high frequency, and its compliance counterpart does too. `freq_range` is
-only consulted here, where there is no fit to define a band; it supplies
-$\omega_c = 2\pi\sqrt{f_\mathrm{min} f_\mathrm{max}}$ for eq. (6.37). If it is
-omitted the band is taken to be the span of `w_sls` itself.
+**The solid and the fluid lists are not interchangeable.** The solid's coefficients fit
+the complex *modulus* M(omega) (section 6 of [CPML.pdf](theory/CPML.pdf)). The fluid's
+fit the *compliance* J = 1/M (section 7), which keeps material discontinuities in fluids
+free of artefacts. With x_p = omega / omega_p:
 
-#### Power-law fluid
+```text
+solid:  Q^-1 = sum_p tau_p x_p/(1+x_p^2)  /  (1 + sum_p tau_p x_p^2/(1+x_p^2))
+fluid:  Q^-1 = sum_p a_p   x_p/(1+x_p^2)  /  (1 - sum_p a_p   x_p^2/(1+x_p^2))
+```
 
-Instead of constant $Q$, the fluid can follow a power law in frequency with its
-causal (Szabo) dispersion, `docs/theory/Westervelt.pdf` eqs. (7)–(8):
+The fluid form also needs `sum_p a_p < 1`. Nothing checks which form a list was made
+for, so a solid list pasted under `fluid` gives a slightly wrong Q without any error.
+Generate each list with the matching option of the fitting script:
 
-$$
-\alpha(\omega) = \alpha_0 \left|\frac{\omega}{\omega_0}\right|^{y_0},
-\qquad
-\frac{1}{c_p(\omega)} = \frac{1}{c_0}
-  + \frac{\alpha_0}{\omega_0}\tan\frac{\pi y_0}{2}
-    \left[\left(\frac{\omega}{\omega_0}\right)^{y_0-1} - 1\right]
-$$
+```bash
+# coefficients for materials.attenuation.solid
+python3 tools/wsem/attenuation/fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit modulus
 
-(the logarithmic limit at $y_0 = 1$), with $\omega_0 = 2\pi\,$`freq_ref`,
-$c_0$ = `vp` and $\alpha_0$ = `alpha0` of the model (above). The SLS series is
-the same compliance series as for constant $Q$, eq. (11) of that note; only how
-its coefficients are obtained differs:
+# coefficients for materials.attenuation.fluid
+python3 tools/wsem/attenuation/fit_sls.py --fmin 0.01 --fmax 10 --Q 20 --N 5 --fit compliance
+```
+
+`--fit modulus` is the default. Both print `w_sls` and `tau_sls` ready to paste. The
+compliance run also prints `sum_p a_p`, so you can check the constraint. The script needs
+`numpy`, `scipy` and `matplotlib`.
+
+### Power-law fluid
+
+Instead of constant Q, a fluid can follow a power law in frequency, as in medical and
+underwater acoustics. The attenuation and phase speed are (theory:
+[Westervelt.pdf](theory/Westervelt.pdf) eqs. (7)-(8)):
+
+```text
+alpha(omega)   = alpha0 * |omega / omega0|^y0
+1 / c(omega)   = 1/c0 + (alpha0/omega0) tan(pi y0 / 2) [ (omega/omega0)^(y0-1) - 1 ]
+```
+
+with omega0 = 2 pi `freq_ref`, c0 = `vp` and alpha0 = the `alpha0` column of the fluid
+model (see [Tomography file format](#tomography-file-format)). The configuration is:
 
 ```yaml
 materials:
   attenuation:
-    freq_ref: 1.0e6            # omega_0, Hz: where vp = c0 and alpha0 are given
+    freq_ref: 1.0e6            # Hz: where vp = c0 and alpha0 are given
     user_att: true             # required
-    solid:                     # required by user_att even with no solid (unused then)
+    solid:                     # required by user_att even without a solid (then unused)
       w_sls: [1.]
       tau_sls: [0.]
     fluid:
-      model: power_law         # constant_q (default) | power_law
-      y0: 1.1                  # the exponent, (0, 2]; one value for the whole fluid
-      freq_range: [2.0e5, 5.0e6]   # here or shared; its centre is omega_c of (21)
-      w_sls:   [...]           # poles omega_l of (13), rad/s
-      tau_sls: [...]           # normalized strengths a_l^0(y0) of (18), >= 0
+      model: power_law         # constant_q (default) or power_law
+      y0: 1.1                  # the exponent, in (0, 2]; one value for the whole fluid
+      freq_range: [2.0e5, 5.0e6]
+      w_sls:   [...]           # printed by fit_powerlaw.py
+      tau_sls: [...]           # printed by fit_powerlaw.py
       fit_inputs: {freq_ref: 1.0e6, freq_range: [2.0e5, 5.0e6], y0: 1.1}
 ```
 
-The poles and strengths are computed outside the code, by
-`tools/wsem/attenuation/fit_powerlaw.py`, which prints the block above:
+The mechanisms are fitted outside the code by `fit_powerlaw.py`, which prints the
+`fluid` block above:
 
 ```bash
-python fit_powerlaw.py --fmin 2e5 --fmax 5e6 --fref 1e6 --y0 1.1 --N 8 \
+python3 tools/wsem/attenuation/fit_powerlaw.py --fmin 2e5 --fmax 5e6 --fref 1e6 --y0 1.1 --N 8 \
     [--pad-decades 0] [--pole-pad-decades 1] [--alpha0 5.76 --c0 1540]
 ```
 
-It fits $a_l^0 \ge 0$ by non-negative least squares of (18) — a problem that
-depends on the band, the poles, `freq_ref` and $y_0$ but not on $\alpha_0$ —
-over samples padded by `--pad-decades` and poles spread `--pole-pad-decades`
-beyond the band, eqs. (12)–(13). With `--alpha0` and `--c0` it also restores the
-model the way `xgen_database` does, rebuilds $\alpha(\omega)$ and $c_p(\omega)$
-from it via (6), reports their errors against (7)–(8) over the band and plots
-them. Check that report for your $\alpha_0$: the strengths are normalized to
-first order in the loss, so the error grows with $\epsilon_0 = \alpha_0 c_0/\omega_0$.
+- The fit does not depend on alpha0, so one fit serves every point of the fluid.
+- With `--alpha0` and `--c0`, the script also rebuilds alpha(omega) and c(omega) the way
+  `xgen_database` will, reports their error against the exact power law over the band,
+  and plots them. Check that report for your alpha0: the accuracy decreases as
+  `alpha0 * c0 / omega0` grows.
+- `powerlaw_table.py` runs the same fit for a list of exponents and writes a table to an
+  HDF5 file. The solver does not read this table; it uses the single `y0` from the
+  configuration.
 
-`tools/wsem/attenuation/powerlaw_table.py` runs the same fit for a list of
-exponents and writes the table $a_l^0(y)$ to an HDF5 file: `y` (n), `a`
-(n, n_mech), `w_sls` (n_mech) and the fit residual `rel_residual` (n), with the
-band, `fref` and the paddings as attributes.
+  ```bash
+  python3 tools/wsem/attenuation/powerlaw_table.py --fmin 2e5 --fmax 5e6 --fref 1e6 --N 8 \
+      [--ymin 1 --ymax 2 --ny 41 | --y 1.0 1.1 1.5] [-o powerlaw_a0_table.h5]
+  ```
 
-```bash
-python powerlaw_table.py --fmin 2e5 --fmax 5e6 --fref 1e6 --N 8 \
-    [--ymin 1 --ymax 2 --ny 41 | --y 1.0 1.1 1.5] [-o powerlaw_a0_table.h5]
-```
+`xgen_database` stops with an error for:
 
-The solver does not read this table (it takes one global `y0` from the config).
-
-`xgen_database` fits nothing. Per GLL point it forms
-$\epsilon_0 = \alpha_0 c_0/\omega_0$ with $c_0 = \sqrt{\kappa_0/\rho}$, restores
-$a_l = \epsilon_0 a_l^0$ (15) and $\kappa_R$ from the untruncated spectrum at the band
-centre (21), and stores `scale_kappa` $= \kappa_0/\kappa_U$ and `Dfactor_k`
-$= (\kappa_0/\kappa_R)\, a_l \omega_l$ (22) — the same quantities, in the same
-convention, as the constant-$Q$ compliance, so the solvers do not know which law
-produced them. A point with $\alpha_0 = 0$ is exactly lossless there. It refuses:
-
-- `power_law` without `user_att: true`, without `y0`, with $y_0 \notin (0, 2]$,
-  without both `w_sls` and `tau_sls`, without `freq_range`, or without
-  `fit_inputs`;
-- `fit_inputs` whose `freq_ref`, `freq_range` or `y0` differ from the config's own
-  by more than $10^{-6}$ relatively — the strengths were fitted for other inputs;
-- attenuation off (some model has `tag_att = 0`), or a fluid model without the
-  `alpha0` column, or a 1-D radial fluid;
-- $\sum_l a_l \ge 1$ at some point ($\kappa_U^{-1} \le 0$; the script prints the
-  largest $\epsilon_0$ its strengths allow);
-- a time unit `SCALE_LENGTH * sqrt(scaling.density / scaling.modulus)` other than
-  1 s: like the constant-$Q$ path, the attenuation path uses `w_sls` in rad/s with
-  the nondimensional time step;
+- `power_law` without `user_att: true`, without `y0`, with `y0` outside (0, 2], or
+  without `w_sls`, `tau_sls`, `freq_range` or `fit_inputs`;
+- `fit_inputs` that differ from the configuration's `freq_ref`, `freq_range` or `y0`,
+  meaning the coefficients were fitted for other inputs;
+- attenuation turned off (some model has `tag_att = 0`), a fluid model without the
+  `alpha0` column, or a fluid given as a radial profile;
+- an `alpha0` too large for the fitted coefficients (the script prints the largest value
+  they allow);
+- a time unit other than 1 s (see [Units and scaling](#units-and-scaling));
 - `y0` or `fit_inputs` under a `constant_q` fluid.
 
-It warns when $\alpha c_0/\omega$ exceeds 0.1 at a band edge. Kernels for a
-power-law fluid are not implemented: the adjoint stops with an error.
+It warns when `alpha * c0 / omega` exceeds 0.1 at a band edge. A point with alpha0 = 0 is
+lossless.
 
-`EXAMPLES/powerlaw_acoustic` checks the whole path through `xfwd_ac`: it measures
-$\alpha(f)$ and $c_p(f)$ between receivers on a line and compares them with the
-restored model and with (7)–(8).
+`EXAMPLES/powerlaw_acoustic` checks the whole path through `xfwd_ac`: it measures the
+attenuation and phase speed between receivers on a line and compares them with the
+power law.
 
-#### What ends up in the database
+### What is stored in the database
 
-For each attenuating material, `database.h5` stores `nsls_att`, `f_ref_att`,
-`fmin_att` / `fmax_att`, and the reference model `tau_ref_sls` / `w_sls` as
-attributes of its own group (`solid/` or `fluid/`), alongside the per-point
-arrays `Qkinv`, `Qminv`, `scale_kappa`, `scale_mu` and `Dfactor_k` /
-`Dfactor_m`. The `scale_*` and `Dfactor_*` arrays already carry the
-$M_R/M(\omega_0)$ factor of eq. (6.37), so the kernels obtain the unrelaxed
-modulus and the memory-variable terms by multiplying them with the stored modulus
-directly.
+For each attenuating material, `database.h5` has a group (`solid/` or `fluid/`) with the
+attributes `nsls_att`, `f_ref_att`, `fmin_att`, `fmax_att`, `tau_ref_sls` and `w_sls`,
+and the per-point datasets `Qkinv`, `Qminv`, `scale_kappa`, `scale_mu`, `Dfactor_k` and
+`Dfactor_m`. A power-law fluid also stores the dataset `alpha0` and the attributes
+`att_model`, `y0_att` and `SCALE_LENGTH` in `fluid/`. A fluid with a nonzero `beta`
+anywhere stores `beta`.
 
-A power-law fluid additionally stores `alpha0` (dataset) and the attributes
-`att_model` (1), `y0_att` and `SCALE_LENGTH` in `fluid/`; a fluid with a nonzero
-`beta` anywhere stores `beta`. Both datasets are optional on reading, so a
-constant-$Q$, linear database is unchanged.
-
-A database written by an older build will not read back: the reference model
-moved from file-level attributes into the per-material groups when solid and
-fluid gained independent mechanism counts. Re-run `xgen_database` after
-upgrading.
+A `database.h5` written by an older version of the code may not read back. Rerun
+`xgen_database` after updating the code.
 
 ## Curvilinear chunk on the sphere (`WSEM_USE_CURVSYS=ON`)
 
-A regional model on the curved Earth is built in two stages: the mesh and the
-material database are made on a **rectangular box**, exactly as for a Cartesian
-run, and `xcube2sph` then bends that box onto a chunk of the sphere. Internal
-and external meshes go through the same path.
+A regional model on the curved Earth is built in two stages. First, the mesh and the
+material database are made on a **rectangular box**, exactly as for a Cartesian run.
+Then `xcube2sph` bends the box onto a chunk of the sphere. Internal and imported meshes
+both work.
 
 ### Build
 
 ```bash
-cmake .. -DWSEM_USE_CURVSYS=ON
+cmake .. -DWSEM_USE_CURVSYS=ON -DEXECUTABLE_OUTPUT_PATH=$PWD/bin
 ```
 
-`WSEM_USE_CURVSYS=ON` forces `WSEM_USE_LINEAR_ELEMENT=OFF`: the geometry needs
-27-node (quadratic) elements, and `xcube2sph` refuses to run in any other build.
-It also switches the PML and the fluid-solid coupling kernels to their
-curvilinear form. The mesher is the same as for a Cartesian run.
+`WSEM_USE_CURVSYS=ON` forces quadratic (27-node) elements, which the curved geometry
+needs. `xcube2sph` refuses to run in any other build. Give the build its own output
+directory, so it does not replace your Cartesian binaries.
 
 ### The box
 
-The box is laid out in "cube" coordinates (xi, eta, gamma), in the same length
-unit as `cube2sph.radius` below:
+The box is laid out in "cube" coordinates (xi, eta, gamma), in the same length unit as
+`cube2sph.radius`:
 
-| axis | range | meaning |
+| Axis | Range | Meaning |
 |---|---|---|
 | x = xi | [-Lx/2, Lx/2] | arc length along the chunk, centred on 0 |
 | y = eta | [-Ly/2, Ly/2] | arc length across the chunk, centred on 0 |
-| z = gamma | [-depth, height] | height above the reference sphere; the free surface is at about 0 |
+| z = gamma | [-depth, height] | height above the reference sphere; the free surface is near 0 |
 
-with **Lx = R theta_x and Ly = R theta_y**, where R is the sphere radius and
-theta_x, theta_y are the angular widths of the chunk in radians. The two
-widths are independent, so the chunk may be rectangular. For the internal
-mesher this means
+Here **Lx = R theta_x and Ly = R theta_y**, where R is the sphere radius and theta_x,
+theta_y are the angular widths of the chunk in radians. The two widths are independent,
+so the chunk may be rectangular. For the internal mesher this means, for example:
 
 ```yaml
 grid:
@@ -1258,68 +1124,64 @@ grid:
     z_min: -400.0    # 400 below the surface; the top comes from the interfaces
 ```
 
-An external mesh must be written in the same coordinates, with 27-node
-elements ([External mesh](#external-mesh-external-true)).
+An imported mesh must use the same coordinates and 27-node elements (see
+[Imported mesh](#imported-mesh-external-true)).
 
-`xgen_database` runs on this box: interfaces, tomography files and the
-absorbing-layer profiles are all evaluated in (xi, eta, depth), so models are
-prepared against those coordinates, not geographic ones.
+`xgen_database` runs on the box, so interfaces, tomography files and absorbing layers are
+all given in (xi, eta, gamma), not in geographic coordinates.
 
 ### The transform: `xcube2sph`
 
 ```bash
-mpirun -np $NPROC ./bin/xmesh3D
-mpirun -np $NPROC ./bin/xgen_database
-mpirun -np $NPROC ./bin/xcube2sph      # after the database, before the solver
-mpirun -np $NPROC ./bin/xasi           # or the relevant solver binary
+mpirun -np 4 ./bin/xmesh3D
+mpirun -np 4 ./bin/xgen_database
+mpirun -np 4 ./bin/xcube2sph      # after the database, before the solver
+mpirun -np 4 ./bin/xasi           # or another solver
 ```
 
-`xcube2sph` (`app/cube2sph_trans.cpp`, `src/cube2sph/`) rewrites
-`OUTPUT_FILES/` in place. Each control node is mapped onto a gnomonic chunk
-centred on the north pole,
+`xcube2sph` rewrites the files in `OUTPUT_FILES/` in place. It maps each point onto a
+gnomonic chunk centred on the north pole,
 
-    r = sqrt(1 + tan^2(xi/R) + tan^2(eta/R))
-    z = (R + gamma) / r,   x = -z tan(eta/R),   y = z tan(xi/R)
+```text
+r = sqrt(1 + tan^2(xi/R) + tan^2(eta/R))
+z = (R + gamma) / r,   x = -z tan(eta/R),   y = z tan(xi/R)
+```
 
-so a node lands at radius R + gamma. The chunk is then rotated to
-(`central_lat`, `central_lon`) and turned by `rot_angle` about the local
-vertical, and, with `ellipsoidal_mesh`, stretched into an ellipsoid. After the
-mapping it recomputes the volume Jacobians, the Jacobians and normals of every
-coupling and boundary surface, the local rotation matrices of anisotropic
-solids, and the PML transforms (`Rsum`, `Rtrans`). The material values are not
-re-interpolated: each point keeps what it was given in the box. It writes
-`material_cube2sph.vtkhdf` and `boundaries.vtkhdf` for a visual check.
+so a point lands at radius R + gamma. The chunk is then rotated to
+(`central_lat`, `central_lon`), turned by `rot_angle` about the local vertical, and,
+with `ellipsoidal_mesh`, stretched into an ellipsoid. The geometric quantities of the
+mesh, the surfaces, anisotropic materials and the PML are recomputed for the new shape.
+The material values are not re-interpolated: each point keeps the value it had in the
+box. For a visual check, it writes `material_cube2sph.vtkhdf` and `boundaries.vtkhdf`.
 
-The parameters are read from the `cube2sph` block of `DATA/config.yaml`:
+The parameters are in the `cube2sph` block of `config.yaml`:
 
 ```yaml
 cube2sph:
-  central_lat: 22.0             # degrees, geodetic, centre of the chunk
+  central_lat: 22.0             # degrees (geodetic), centre of the chunk
   central_lon: 125.0            # degrees
   radius: 6371.0                # R, in the mesh's length unit
   rot_angle: 0.0                # degrees, rotation about the local vertical
-  surface_flattening: 0.0033528 # (a - c)/a of the reference body; default 1/298.257
-  ellipsoidal_mesh: false       # stretch the mesh into the ellipsoid
+  surface_flattening: 0.0033528 # optional: (a - c)/a of the reference body; default 1/298.257
+  ellipsoidal_mesh: false       # optional: stretch the mesh into the ellipsoid
 ```
 
-- **`surface_flattening`** is the flattening of the reference body at its
-  surface: the Earth's 1/298.257 by default, **0 for a sphere or any body that
-  is not the Earth**. It is always used to turn geodetic latitudes into
-  geocentric ones, theta = 90 - atan((1 - f)^2 tan(lat)), for `central_lat`
-  and for every source and receiver, whether or not the mesh is stretched.
-- **`ellipsoidal_mesh`** only stretches the geometry: the mesh nodes, and the
-  source and receiver depths in `xtrans_src_rec`, are moved to the ellipsoid
-  given by a flattening profile scaled to `surface_flattening`, and the local
-  frame of anisotropic solids follows that shape. Off, the mesh stays a sphere.
-
+- **`surface_flattening`** is the flattening of the reference body at its surface: the
+  Earth's 1/298.257 by default, **0 for a sphere or for a body other than the Earth**.
+  It is always used to convert geodetic latitudes to geocentric ones,
+  theta = 90 - atan((1 - f)^2 tan(lat)), for `central_lat` and for every source and
+  receiver, whether or not the mesh is stretched.
+- **`ellipsoidal_mesh`** only stretches the geometry. The mesh points, and the source and
+  receiver depths in `xtrans_src_rec`, are moved onto the ellipsoid. With `false`, the
+  mesh stays a sphere.
 
 ### Sources and receivers
 
-Sources and receivers are given in geographic coordinates, (longitude,
-latitude, depth) in degrees and positive-down depth, in place of (x, y, z) in
-`source.in` / `receivers.in`. `xtrans_src_rec` converts them, and the force and
-moment-tensor components, to the Earth-centred Cartesian frame of the bent mesh
-and writes the two files back in place, so keep the geographic originals:
+In a curvilinear run, `source.in` and `receivers.in` give (longitude, latitude, depth)
+in place of (x, y, z): degrees, and depth positive downward. `xtrans_src_rec` converts
+them, and the force and moment-tensor components, to the Earth-centred Cartesian frame
+of the bent mesh. **It overwrites both files**, so keep the geographic originals and
+copy them in before each conversion:
 
 ```bash
 cp DATA/source.in.geo DATA/source.in
@@ -1327,27 +1189,24 @@ cp DATA/receivers.in.geo DATA/receivers.in
 ./bin/xtrans_src_rec
 ```
 
-Anything else that needs the deformed geometry, such as prescribed boundary
-fields, has to be produced after `xcube2sph`.
+Anything else that depends on the bent geometry, such as
+[boundary field files](#boundary-field-files), must be produced after `xcube2sph`.
 
 [Curvilinear examples](example.md#curvilinear-examples) run this workflow end to end.
 
-## Common workflow
+## Limitations
 
-Regardless of mode, running the mesh + database + solver pipeline is the same:
-
-```bash
-mpirun -np $NPROC ./bin/xmesh3D
-mpirun -np $NPROC ./bin/xgen_database
-mpirun -np $NPROC ./bin/xasi        # or the relevant solver binary
-```
-
-A curvilinear (`WSEM_USE_CURVSYS=ON`) run adds `xcube2sph` between the database
-and the solver; see [Curvilinear chunk on the sphere](#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson).
-
-`xmesh3D` (`app/gen_mesh.cpp`) reads `DATA/mesh.yaml` (and, for external mode,
-the `external_*.dat` files in `MESH/`), builds the skeleton, partitions it with
-METIS, derives coupling / boundary / MPI-halo / absorbing-layer tables, and writes everything to `OUTPUT_FILES/DATABASES_MPI/`
-for the later stages to consume. Both modes converge on exactly the same
-in-memory `Mesh` representation, so nothing downstream (material database
-generation, solvers) needs to know which mesh mode was used.
+- The internal mesher does not support element doubling between layers
+  (`layers.enable_doubling` must be `false`).
+- Porous materials (type 2) are not implemented.
+- Nothing checks that boundary surfaces are disjoint (see
+  [Keep the surfaces disjoint](#keep-the-surfaces-disjoint)).
+- Nothing checks that the solid and fluid SLS coefficient lists were generated for the
+  right material.
+- Boundary field files are tied to the partition: changing the number of ranks means
+  regenerating them.
+- An adjoint run cannot use `adjoint.save_state.type: checkpointing` when the mesh has
+  surfaces driven by boundary field files (see [adjoint.md](adjoint.md#saving-the-forward-run)).
+- A `robin` surface is accepted by the mesher, but no solver applies a condition on it.
+- A power-law fluid cannot be given as a radial profile, and `xwestervelt` is the only
+  solver with kernels for it (see [adjoint.md](adjoint.md#power-law-fluid)).
