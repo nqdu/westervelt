@@ -32,7 +32,9 @@ cmake -S . -B build_gpu_quad -DWSEM_USE_LINEAR_ELEMENT=OFF -DWSEM_ENABLE_GPU=ON 
       -DCMAKE_CUDA_COMPILER=$CUDA_HOME/bin/nvcc -DEXECUTABLE_OUTPUT_PATH=$PWD/build_gpu_quad/bin
 ```
 
-1. Mesh. Build SPECFEM3D_GLOBE's `xmeshfem3D`, run it on the unmodified
+1. Mesh. The exported `MESH/` is tracked, so this step is only needed to
+   rebuild it (the model files and the `REF_SEIS` link below are still needed).
+   Build SPECFEM3D_GLOBE's `xmeshfem3D`, run it on the unmodified
    `EXAMPLES/point_force/DATA` (6 ranks), then from this directory:
 
    ```bash

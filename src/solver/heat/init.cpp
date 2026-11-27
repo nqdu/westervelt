@@ -1,6 +1,7 @@
 #include "solver/heat/HeatSolver.hpp"
 #include "share/gpu/gpu.hpp"
 #include "share/io/IO.hpp"
+#include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
 #include <filesystem>
@@ -57,6 +58,10 @@ void HeatSolver::build(const Mesh *mesh_in, const MaterialDatabase *matdb_in,
 
 void HeatSolver::initialize()
 {
+    if(gpu::GPU_MODE && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("HeatSolver: not supported on the Metal GPU backend (implicit, "
+                   "double-precision Krylov step); run without --gpu_mode\n");
+    }
     if(mesh_ == nullptr || mat_db_ == nullptr) {
         throw std::runtime_error("HeatSolver::initialize: build() must be called first");
     }

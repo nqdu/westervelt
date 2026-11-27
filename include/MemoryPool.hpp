@@ -24,11 +24,11 @@ namespace detail
 {
 
 // Where a field's bytes live. The concrete allocator is picked from
-// this flag at runtime, in the source file, so no CUDA headers leak in.
+// this flag at runtime, in the source file, so no vendor GPU headers leak in.
 enum class MemorySpace {
     Host,    // plain host memory (malloc/free)
-    Device,  // GPU device memory (cudaMalloc)
-    Pinned,  // page-locked host memory (cudaMallocHost)
+    Device,  // GPU device memory (gpu::malloc_device)
+    Pinned,  // page-locked host memory (gpu::malloc_pinned)
 };
 
 // Abstract *byte* allocator. Every allocator deals only in raw bytes;

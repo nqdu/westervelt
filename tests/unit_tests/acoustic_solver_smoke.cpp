@@ -163,7 +163,7 @@ TEST(AcousticSolverSmoke, RestartFileRoundTrip)
 #ifdef WSEM_USE_GPU
 TEST(AcousticSolverSmokeDevice, BuildPointsToTheConfigAndRescalesItsOwnStep)
 {
-    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
 
     // gpu::initialize() sets the process-global GPU_MODE; put it back afterwards
     struct GpuModeGuard {
@@ -180,7 +180,7 @@ TEST(AcousticSolverSmokeDevice, BuildPointsToTheConfigAndRescalesItsOwnStep)
 
 TEST(AcousticSolverSmokeDevice, RestartFileRoundTrip)
 {
-    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
     struct GpuModeGuard {
         bool saved;
         GpuModeGuard() : saved(gpu::GPU_MODE) {}

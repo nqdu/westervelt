@@ -3,6 +3,7 @@
 
 #include "tensor.hpp"
 #include "share/gpu/gpu.hpp"
+#include "share/gpu/utils.cuh"
 
 // NOTE: this extends WaveSem3D::gpu (declared in include/gpu.hpp) rather than
 // introducing a separate WaveSem3D::kernels::gpu namespace, so that

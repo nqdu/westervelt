@@ -9,7 +9,6 @@ namespace kernels
 using constants::NDIM;
 using constants::NGLLEM;
 using constants::NGLL;
-constexpr int NGLL2 = NGLL * NGLL;
 
 // Device counterparts of the routines below; the real kernels live in gpu/acoustic_pml.cu.
 // Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
@@ -153,7 +152,7 @@ void update_M_rhs_and_force(
  * @param offset offset for the element index in the global mesh
  * @param offset_pml offset for the element index in the PML region
  * @param is_rk select the rk (derivative) path rather than the Newmark recurrence
- * @param gpu_mode dispatch to the CUDA implementation
+ * @param gpu_mode dispatch to the GPU implementation
  */
 void compute_pml_force_ac(
     View<const Real,4> pml_time_coef,

@@ -290,6 +290,11 @@ void TASISolver::initialize()
 {
     using namespace constants;
 
+    if(gpu::GPU_MODE && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("TASISolver: not supported on the Metal GPU backend (implicit, "
+                   "double-precision Krylov step); run without --gpu_mode\n");
+    }
+
     // the implicit step and conduction cannot be run backward in time, so a
     // reconstruction either reads the saved fields or replays from a checkpoint
     if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::BACKWARD) {
@@ -352,13 +357,6 @@ void TASISolver::initialize()
         }
     }
 
-    // a segment replay jumps backward in time, and the heat solver's boundary
-    // files only read forward (the sub-solvers check their own)
-    if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::CKPOINTING &&
-       htsol->bc() != nullptr && htsol->bc()->has_external_fields()) {
-        mpi::abort("TASISolver: SIMU_TYPE = C with adjoint.save_state.type = checkpointing "
-                   "does not support temperature boundary fields from a file yet!\n");
-    }
     this->open_state_();
 }
 

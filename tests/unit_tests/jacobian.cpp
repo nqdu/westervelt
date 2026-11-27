@@ -142,12 +142,7 @@ TEST(Jacobian, GenericMatchesExactAffineMap)
 
 TEST(Jacobian, SpecializedMatchesGeneric)
 {
-    const auto skelcoord = [] {
-        if constexpr (NCTRL == 3) {
-            return make_quadratic_skeleton();
-        }
-        return make_affine_skeleton();
-    }();
+    const auto skelcoord = (NCTRL == 3) ? make_quadratic_skeleton() : make_affine_skeleton();
 
     double gll_loc[NDIM]{};
     gll_loc[0] = -0.4;

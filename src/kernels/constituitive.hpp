@@ -5,10 +5,16 @@
 #include "share/gpu/gpu.hpp"
 #include "numerical.hpp"
 
+#include <tuple>
+
 // 1. Setup the dual-targeting macro
-#ifdef __CUDACC__
+#if defined(__CUDACC__)
     // If compiled by NVCC, mark functions for both CPU and GPU execution
     #define WAVESEM_INLINE __host__ __device__ __forceinline__
+#elif defined(__HIPCC__)
+    // hip-clang: the same, spelled out -- __forceinline__ comes from the HIP
+    // runtime headers, which this host-visible header does not include
+    #define WAVESEM_INLINE __host__ __device__ inline __attribute__((always_inline))
 #else
     // If compiled by G++, erase the keywords entirely
     #define WAVESEM_INLINE inline
@@ -38,10 +44,17 @@ namespace kernels
  * device. All views must live in the memory space the kernel will run in.
  */
 struct LinearElastic {
+    static constexpr const char* name = "LinearElastic"; //!< tag of the kernels templated on it (Metal kernel names)
+
     View<const Real,2> mu;      //!< shear modulus, shape(nelmnts,N); empty if anisotropy
     View<const Real,2> kappa;   //!< bulk modulus K = lambda + (2/3)mu, same shape as mu
     View<const Real,3> c21;     //!< Voigt moduli, shape(nelmnts,21,N); empty unless anisotropy
     bool anisotropy = false;    //!< selects which of the two above is read
+
+    /// the members in declaration order, for gpu::metal::launch: the MSL kernel
+    /// rebuilds the model from buffers mu, kappa, c21 (in that order) and, in the
+    /// params, their extents (2, 2, 3 words) then anisotropy (1 word)
+    auto args() const { return std::tie(mu, kappa, c21, anisotropy); }
 
     LinearElastic();
 
@@ -273,6 +286,8 @@ void LinearElastic::compute_stress_aniso(
  * gpu::NGLL3PAD under gpu_mode.
  */
 struct ViscoElastic {
+    static constexpr const char* name = "ViscoElastic"; //!< tag of the kernels templated on it (Metal kernel names)
+
     View<const Real,2> scale_k, scale_m; //!< unrelaxed-modulus scaling, shape(nelmnts,N)
     View<const Real,2> xkappa;           //!< bulk modulus at f_ref, shape(nelmnts,N)
     View<const Real,2> xmu;              //!< shear modulus at f_ref, shape(nelmnts,N)
@@ -287,6 +302,16 @@ struct ViscoElastic {
 
     View<const Real,3> c21;      //!< Voigt moduli, shape(nelmnts,21,N); empty unless anisotropy
     bool anisotropy = false;     //!< selects the elastic backbone, exactly like LinearElastic
+
+    /// the members in declaration order, for gpu::metal::launch: the MSL kernel
+    /// rebuilds the model from buffers scale_k, scale_m, xkappa, xmu, Dfac_k,
+    /// Dfac_m, att_eps, att_eps_rhs, mem_coef, c21 (in that order) and, in the
+    /// params, the extents of the first nine (2,2,2,2,3,3,4,4,2 words), is_rk,
+    /// the extents of c21 (3 words), anisotropy -- one word each
+    auto args() const {
+        return std::tie(scale_k, scale_m, xkappa, xmu, Dfac_k, Dfac_m, att_eps,
+                        att_eps_rhs, mem_coef, is_rk, c21, anisotropy);
+    }
 
     ViscoElastic();
 

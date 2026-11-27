@@ -820,7 +820,8 @@ struct DiagOpGpu : SpMatOpBase {
 
 TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
 {
-    ASSERT_GT(gpu::device_count(), 0) << "no CUDA-capable device available";
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
     libgll::initialize();
 
     const int64_t n = (int64_t)NGLLEM * NDIM + NGLLEM + NGLLEM;

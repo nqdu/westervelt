@@ -1,6 +1,7 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/constituitive.hpp"
 #include "kernels/gpu/mxm.cuh"
+#include "kernels/gpu/common.cuh"
 #include "kernels/constituitive.hpp"
 
 namespace WaveSem3D
@@ -168,7 +169,7 @@ __device__ __forceinline__ void compute_pml_grad_dev(
 
 /**
  * @brief Compute symmetric strain tensor (Voigt form) at every GLL point.
- * One CUDA block handles one element; blockDim.x == gpu::NGLL3PAD threads,
+ * One GPU block handles one element; blockDim.x == gpu::NGLL3PAD threads,
  * of which only the first NGLLEM participate (the rest are padding).
  */
 __global__ void compute_strain_el_kernel(
@@ -266,7 +267,7 @@ __global__ void compute_strain_el_kernel(
 
 /**
  * @brief Compute symmetric strain tensor (Voigt form) at every GLL point.
- * One CUDA block handles one element; blockDim.x == gpu::NGLL3PAD threads,
+ * One GPU block handles one element; blockDim.x == gpu::NGLL3PAD threads,
  * of which only the first NGLLEM participate (the rest are padding).
  */
 __global__ void compute_pml_strain_el_kernel(
@@ -510,7 +511,7 @@ void compute_strain_el_gpu(View<const Real,2> displ,
 
     if (nspec_used <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
 
     // compute bytes of shared memory needed for sh_u[3][NGLL3PAD] + sh_hp[NGLL][NGLL]
@@ -563,7 +564,7 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
 {
     if (nspec_used <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // compute bytes of shared memory needed for sh_u[3][NGLL3PAD] + sh_hp[NGLL][NGLL]
     size_t shmem_bytes = NDIM * NGLL3PAD * sizeof(Real);
@@ -605,7 +606,7 @@ void compute_internal_force_el_gpu(
 
     if (nspec_used <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     size_t shmem_bytes = 3 * NGLL3PAD * sizeof(Real);
     shmem_bytes += NGLL * NGLL * sizeof(Real);

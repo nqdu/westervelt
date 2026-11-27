@@ -15,13 +15,6 @@
 using namespace WaveSem3D;
 using namespace constants;
 
-namespace {
-
-// skelcoord data for one unit-cube element
-const int N = 1 * NCTRLEM * NDIM; // one element
-
-} // namespace
-
 class LocatePointInMeshFixture : public ::testing::Test {
 public:
     Mesh mesh;

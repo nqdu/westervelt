@@ -1,9 +1,31 @@
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
 #include "share/gpu/gpu.hpp"   // gpu::GPU_MODE
+#include "share/gpu/utils.cuh" // the vendor runtime header
+
+#include <cstddef>
 
 namespace WaveSem3D
 {
+
+namespace {
+
+/// copy `bytes` of host `src` into the __constant__ array `sym`; return its device address
+template <typename T, std::size_t N>
+T* to_symbol(T (&sym)[N], const T* src, std::size_t bytes)
+{
+    void* p = nullptr;
+#ifdef WSEM_GPU_HIP
+    (void)hipMemcpyToSymbol(HIP_SYMBOL(sym), src, bytes);
+    (void)hipGetSymbolAddress(&p, HIP_SYMBOL(sym));
+#else
+    (void)cudaMemcpyToSymbol(sym, src, bytes);
+    (void)cudaGetSymbolAddress(&p, sym);
+#endif
+    return static_cast<T*>(p);
+}
+
+} // namespace
 namespace libgll
 {
 
@@ -23,25 +45,13 @@ void to_device()
     // only copy to the device when running in GPU mode
     if(!gpu::GPU_MODE) return;
 
-    // copy the host GLL tables into device constant memory
-    cudaMemcpyToSymbol(hprime_const_, hprime.data(), NGLL * NGLL * sizeof(Real));
-    cudaMemcpyToSymbol(hprimeT_const_, hprimeT.data(), NGLL * NGLL * sizeof(Real));
-    //cudaMemcpyToSymbol(hprime_wgllT_const_, hprime_wgllT.data(), NGLL * NGLL * sizeof(Real));
-    cudaMemcpyToSymbol(wgll_elem_const_, wgll_elem.data(), NGLLEM * sizeof(Real));
-    cudaMemcpyToSymbol(wgll_const_, wgll_real.data(), NGLL * sizeof(Real));
-
-    // point the d_* views at the constant-memory symbols
-    Real *ptr_symbol;
-    cudaGetSymbolAddress((void**)&ptr_symbol, hprime_const_);
-    d_hprime       = ViewFixed<Real, NGLL, NGLL>(ptr_symbol);
-    cudaGetSymbolAddress((void**)&ptr_symbol, hprimeT_const_);
-    d_hprimeT      = ViewFixed<Real, NGLL, NGLL>(ptr_symbol);
-    //cudaGetSymbolAddress((void**)&ptr_symbol, hprime_wgllT_const_);
-    //d_hprime_wgllT = ViewFixed<Real, NGLL, NGLL>(ptr_symbol);
-    cudaGetSymbolAddress((void**)&ptr_symbol, wgll_elem_const_);
-    d_wgll_elem    = ViewFixed<Real, NGLLEM>(ptr_symbol);
-    cudaGetSymbolAddress((void**)&ptr_symbol, wgll_const_);
-    d_wgll         = ViewFixed<Real, NGLL>(ptr_symbol);
+    // copy the host GLL tables into device constant memory and point the
+    // d_* views at the constant-memory symbols
+    d_hprime    = ViewFixed<Real, NGLL, NGLL>(to_symbol(hprime_const_, hprime.data(), NGLL * NGLL * sizeof(Real)));
+    d_hprimeT   = ViewFixed<Real, NGLL, NGLL>(to_symbol(hprimeT_const_, hprimeT.data(), NGLL * NGLL * sizeof(Real)));
+    //d_hprime_wgllT = ViewFixed<Real, NGLL, NGLL>(to_symbol(hprime_wgllT_const_, hprime_wgllT.data(), NGLL * NGLL * sizeof(Real)));
+    d_wgll_elem = ViewFixed<Real, NGLLEM>(to_symbol(wgll_elem_const_, wgll_elem.data(), NGLLEM * sizeof(Real)));
+    d_wgll      = ViewFixed<Real, NGLL>(to_symbol(wgll_const_, wgll_real.data(), NGLL * sizeof(Real)));
 }
 
 } // namespace libgll
@@ -65,22 +75,12 @@ void to_device()
     // only copy to the device when running in GPU mode
     if(!gpu::GPU_MODE) return;
 
-    // copy the host GRL tables into device constant memory
-    cudaMemcpyToSymbol(hprime_const_, hprime.data(), NGLLSF * sizeof(Real));
-    cudaMemcpyToSymbol(hprimeT_const_, hprimeT.data(), NGLLSF * sizeof(Real));
-    cudaMemcpyToSymbol(wgrl_elem_const_, wgrl_elem.data(), NGLLEM * sizeof(Real));
-    cudaMemcpyToSymbol(wgrl_const_, wgrl_real.data(), NGLL * sizeof(Real));
-
-    // point the d_* views at the constant-memory symbols
-    Real *ptr_symbol;
-    cudaGetSymbolAddress((void**)&ptr_symbol, hprime_const_);
-    d_hprime    = ViewFixed<Real, NGLLSF>(ptr_symbol);
-    cudaGetSymbolAddress((void**)&ptr_symbol, hprimeT_const_);
-    d_hprimeT   = ViewFixed<Real, NGLLSF>(ptr_symbol);
-    cudaGetSymbolAddress((void**)&ptr_symbol, wgrl_elem_const_);
-    d_wgrl_elem = ViewFixed<Real, NGLLEM>(ptr_symbol);
-    cudaGetSymbolAddress((void**)&ptr_symbol, wgrl_const_);
-    d_wgrl      = ViewFixed<Real, NGLL>(ptr_symbol);
+    // copy the host GRL tables into device constant memory and point the
+    // d_* views at the constant-memory symbols
+    d_hprime    = ViewFixed<Real, NGLLSF>(to_symbol(hprime_const_, hprime.data(), NGLLSF * sizeof(Real)));
+    d_hprimeT   = ViewFixed<Real, NGLLSF>(to_symbol(hprimeT_const_, hprimeT.data(), NGLLSF * sizeof(Real)));
+    d_wgrl_elem = ViewFixed<Real, NGLLEM>(to_symbol(wgrl_elem_const_, wgrl_elem.data(), NGLLEM * sizeof(Real)));
+    d_wgrl      = ViewFixed<Real, NGLL>(to_symbol(wgrl_const_, wgrl_real.data(), NGLL * sizeof(Real)));
 }
 
 } // namespace libgrl

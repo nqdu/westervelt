@@ -141,9 +141,9 @@
     },
     "C_Cpp.default.compilerArgs": [
         "-Wall",
-        "-DWAVESEM_DIM=3",
-        "-DUSE_GPU",
-        "-DUSE_CURVSYS"
+        "-DWSEM_DIM=3",
+        "-DWSEM_USE_GPU",
+        "-DWSEM_USE_CURVSYS"
     ],
     "C_Cpp.doxygen.generateOnType":true,
     "C_Cpp.doxygen.generatedStyle": "/**",

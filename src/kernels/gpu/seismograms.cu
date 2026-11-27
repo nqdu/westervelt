@@ -69,7 +69,7 @@ void compute_seismogram_dof_gpu(int it, View<Real,2> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nrecvs <= 0 || ncomp <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     size_t shmem_bytes = TPD * sizeof(Real);
 
@@ -131,7 +131,7 @@ void compute_seismogram_elemwise_gpu(int it, View<Real,3> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nrecvs <= 0 || ncomp <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     size_t shmem_bytes = TPD * sizeof(Real);
 

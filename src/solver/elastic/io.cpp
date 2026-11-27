@@ -146,7 +146,6 @@ void ElasticSolver::
 write_snapshot(int it)
 {
     using constants::NGLLEM;
-    using constants::NDIM;
 
     std::string filename;
 

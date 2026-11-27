@@ -391,8 +391,8 @@ __global__ void interface_normal_gather_kernel(
 // ---------------------------------------------------------------------------
 // Every one guards its own grid. A rank can legitimately hold no element of a
 // material and no face of the interface; gridDim.x == 0 is an invalid launch
-// whose error is STICKY, surfacing in the next unrelated CUDA call -- where
-// thrust reports it as cudaErrorInvalidDevice, which it is not.
+// whose error is STICKY, surfacing in the next unrelated runtime call -- where
+// thrust reports it as an invalid-device error, which it is not.
 
 /** @brief launch thermal_stress_force_kernel; see the host wrapper for shapes */
 void add_thermal_stress_force_gpu(
@@ -408,7 +408,7 @@ void add_thermal_stress_force_gpu(
     View<Real,2> force)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const size_t shmem = (NDIM * NGLL3PAD + NGLL2) * sizeof(Real);
     thermal_stress_force_kernel<<<nspec_used, NGLL3PAD, shmem, stream>>>(
         theta, conn_theta, conn_u, jacodet, jacomat, kappa, alpha_T,
@@ -430,7 +430,7 @@ void add_strain_rate_heat_solid_gpu(
     View<Real,1> load)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const size_t shmem = (NGLL3PAD + NGLL2) * sizeof(Real);
     strain_rate_heat_solid_kernel<<<nspec_used, NGLL3PAD, shmem, stream>>>(
         veloc, conn_u, conn_theta, jacodet, jacomat, kappa, alpha_T,
@@ -450,7 +450,7 @@ void add_thermo_acoustic_coupling_gpu(
     View<Real,1> out)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     thermo_acoustic_coupling_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
         theta, conn_theta, conn_chi, jacodet, alpha_T,
         libgll::d_wgll_elem.data_handle(),
@@ -469,7 +469,7 @@ void add_thermo_acoustic_coupling_transpose_gpu(
     View<Real,1> out)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     thermo_acoustic_coupling_transpose_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
         chi, conn_chi, conn_theta, jacodet, alpha_T,
         libgll::d_wgll_elem.data_handle(),
@@ -494,7 +494,7 @@ void add_interface_normal_scatter_gpu(
 {
     const int ntotal = static_cast<int>(face_ielem1.extent(0)) * NGLLSF;
     if(ntotal <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     interface_normal_scatter_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK,
                                       0, stream>>>(
         in, face_ielem1, gll_nodes1, face_ielem2, gll_nodes2, norm, jacoSFw,
@@ -520,7 +520,7 @@ void add_interface_normal_gather_gpu(
 {
     const int ntotal = static_cast<int>(face_ielem1.extent(0)) * NGLLSF;
     if(ntotal <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     interface_normal_gather_kernel<<<gpu::grid_size(ntotal), gpu::WAVESEM_BLOCK,
                                      0, stream>>>(
         displ, face_ielem1, gll_nodes1, face_ielem2, gll_nodes2, norm, jacoSFw,

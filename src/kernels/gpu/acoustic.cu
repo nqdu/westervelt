@@ -663,7 +663,7 @@ void compute_att_ddchi_rhs_ac_gpu(
     const int nsls  = static_cast<int>(att_ddchi.extent(1));
     if(nsls <= 0 || nspec <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const int has_wd = (elem_look_up_wd.size() > 0 && ddchi_wd.size() > 0) ? 1 : 0;
 
     compute_att_ddchi_rhs_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
@@ -691,7 +691,7 @@ void update_att_ddchi_ac_gpu(
     const int nsls  = static_cast<int>(att_ddchi.extent(1));
     if(nsls <= 0 || nspec <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const int has_wd = (elem_look_up_wd.size() > 0 && ddchi_wd.size() > 0) ? 1 : 0;
 
     update_att_ddchi_ac_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
@@ -720,7 +720,7 @@ void compute_att_force_ac_gpu(
 {
     if(nspec_used <= 0) return;
 
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const int nsls = static_cast<int>(att_ddchi.extent(1));
     const int has_wd = (elem_look_up_wd.size() > 0 && ddchi_wd_prev.size() > 0) ? 1 : 0;
 
@@ -755,7 +755,7 @@ void compute_displ_ac_gpu(
     }
 
     // get current stream for kernel launch
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // get shared memory size
     size_t shmem_bytes = NGLL3PAD * sizeof(Real);
@@ -764,7 +764,7 @@ void compute_displ_ac_gpu(
     // launch kernel
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (nspec_used <= 0) return;
 
     compute_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
@@ -806,7 +806,7 @@ void compute_pml_displ_ac_gpu(
     }
 
     // get current stream for kernel launch
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // get shared memory size
     size_t shmem_bytes = NGLL3PAD * sizeof(Real);
@@ -815,7 +815,7 @@ void compute_pml_displ_ac_gpu(
     // launch kernel
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (nspec_used <= 0) return;
 
     compute_pml_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
@@ -853,7 +853,7 @@ void compute_internal_force_ac_gpu(
     }
 
     // get current stream for kernel launch
-    auto stream = (cudaStream_t)(gpu::stream_compute);
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     // get shared memory size
     size_t shmem_bytes = NDIM * NGLL3PAD * sizeof(Real);
@@ -862,7 +862,7 @@ void compute_internal_force_ac_gpu(
     // launch kernel
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (nspec_used <= 0) return;
 
     compute_internal_force_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(

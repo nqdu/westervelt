@@ -33,14 +33,31 @@ jobs:
               -DCMAKE_BUILD_TYPE=Release
               -DCMAKE_CUDA_ARCHITECTURES="75"
               -DWSEM_CUDA_ARCH=75
+          # AMD: compiled for gfx90a and gfx942 with ROCm 6.4.1 from AMD's apt
+          # repository. Like the CUDA job it builds the device code and runs
+          # only the host tests.
+          - backend: hip
+            needs_cuda: false
+            needs_rocm: true
+            run_tests: true
+            cmake_args: >-
+              -DWSEM_ENABLE_GPU=ON
+              -DWSEM_GPU_BACKEND=HIP
+              -DWSEM_HIP_ARCH="gfx90a;gfx942"
+              -DWSEM_BUILD_TESTING=ON
+              -DCMAKE_BUILD_TYPE=Release
+              -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++
+              -DCMAKE_PREFIX_PATH=/opt/rocm
     name: ${{ matrix.backend }}
 
     steps:
       # The CUDA job links ~14 GB of toolkit plus fat device-code archives and used
-      # to die with "No space left on device" on the very last links. The hosted
-      # image ships ~25 GB of runtimes this build never touches; drop them first.
+      # to die with "No space left on device" on the very last links; ROCm's
+      # compiler and device libraries are of the same size (the rocm/dev
+      # "complete" image did not even fit). The hosted image ships ~25 GB of
+      # runtimes this build never touches; drop them first.
       - name: Free disk space
-        if: ${{ matrix.needs_cuda }}
+        if: ${{ matrix.needs_cuda || matrix.needs_rocm }}
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
                       /usr/local/share/boost /usr/share/swift \
@@ -61,6 +78,32 @@ jobs:
             libopenmpi-dev \
             ninja-build \
             openmpi-bin
+
+      # Not the rocm-dev / rocm-hip-sdk meta-packages (rocBLAS, profilers, ...):
+      # hip-dev brings hipcc, amdclang (rocm-llvm), the HIP runtime and comgr;
+      # rocm-device-libs the amdgcn bitcode; rocthrust-dev/rocprim-dev the
+      # thrust::fill of MemoryPool.cpp.
+      - name: Install ROCm (HIP + rocThrust)
+        if: ${{ matrix.needs_rocm }}
+        env:
+          ROCM_VERSION: 6.4.1
+        run: |
+          sudo mkdir -p --mode=0755 /etc/apt/keyrings
+          wget -qO - https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | \
+            sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/${ROCM_VERSION} noble main" | \
+            sudo tee /etc/apt/sources.list.d/rocm.list
+          printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' | \
+            sudo tee /etc/apt/preferences.d/rocm-pin-600
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            hip-dev \
+            rocm-device-libs \
+            rocm-cmake \
+            rocprim-dev \
+            rocthrust-dev
+          /opt/rocm/llvm/bin/clang++ --version
+          df -h /
 
       - name: Install CUDA toolkit
         if: ${{ matrix.needs_cuda }}
@@ -97,11 +140,14 @@ jobs:
             -DCXX=mpic++ \
             ${{ matrix.cmake_args }}
 
+      # the log is kept for the warning check at the end of the job
       - name: Build project
-        run: cmake --build build -j$(nproc)
+        run: |
+          set -o pipefail
+          cmake --build build -j$(nproc) 2>&1 | tee build.log
 
       - name: Report disk usage
-        if: ${{ always() && matrix.needs_cuda }}
+        if: ${{ always() && (matrix.needs_cuda || matrix.needs_rocm) }}
         run: df -h /
 
       # hosted runners have no GPU: the CUDA job builds the device code but, like
@@ -109,3 +155,96 @@ jobs:
       - name: Run tests
         if: ${{ matrix.run_tests }}
         run: ctest --test-dir build -L host --output-on-failure -j$(nproc)
+
+      # A warning from our own sources (src/ include/ tests/ benchmarks/: GCC,
+      # Clang, nvcc, hipcc, the Metal compiler) or from the linker fails the job.
+      # Third-party code under external/ is not checked; its one-time builds are
+      # kept quiet by build_dep_once in CMakeLists.txt. Last, so the tests run first.
+      - name: Check build warnings
+        if: ${{ !cancelled() && hashFiles('build.log') != '' }}
+        run: |
+          pat="^${GITHUB_WORKSPACE}/(src|include|tests|benchmarks)/[^:(]+(:[0-9]+:[0-9]+|\([0-9]+\)): warning|(^|/)ld: warning"
+          grep -E "${pat}" build.log | sort -u > warnings.txt || true
+          if [ -s warnings.txt ]; then
+            sed "s|^${GITHUB_WORKSPACE}/||; s|^|::warning::|" warnings.txt
+            echo "$(wc -l < warnings.txt) build warning(s); see the annotations above"
+            exit 1
+          fi
+          echo "no build warnings"
+
+  # Apple silicon, Metal backend (gpu-portability plan, section 4). Needs Xcode 26:
+  # the kernels are compiled with -std=metal4.0 and metal-cpp is the macOS 26
+  # release. Builds the launchers (C++), the MSL kernels into wsem.metallib, and
+  # runs the host tests, which hold every CPU suite as well.
+  macos:
+    runs-on: macos-26
+    name: metal
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      OMP_NUM_THREADS: 1
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+
+      - name: Install system packages
+        run: |
+          brew install cmake ninja open-mpi hdf5-mpi
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix)" >> ${GITHUB_ENV}
+
+      # Since Xcode 26 the Metal compiler is a separately downloaded component;
+      # the runner image may or may not carry it.
+      - name: Metal toolchain
+        run: |
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Configure project
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCXX=mpic++ \
+            -DWSEM_ENABLE_GPU=ON \
+            -DWSEM_GPU_BACKEND=METAL \
+            -DWSEM_BUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DEXECUTABLE_OUTPUT_PATH=${{ github.workspace }}/build/bin
+
+      # -k 0: keep going after a failed file, so one run reports the errors of
+      # every .metal file (the MSL kernels are only compiled here)
+      - name: Build project
+        run: |
+          set -o pipefail
+          cmake --build build -j$(sysctl -n hw.ncpu) -- -k 0 2>&1 | tee build.log
+          ls -l build/bin/wsem.metallib
+
+      - name: Run tests
+        run: ctest --test-dir build -L host --output-on-failure -j$(sysctl -n hw.ncpu)
+
+      # Hosted macOS runners are VMs: a paravirtual Metal device may be missing or
+      # lack features, so the device suites that exist on Metal (benchmarks/
+      # build_metal.sh) are informational and do not fail the job.
+      - name: Run Metal device tests (informational)
+        continue-on-error: true
+        run: |
+          ctest --test-dir build --output-on-failure \
+            -R '^unit_(gpu_api|acoustic_force|elastic_force)_device$'
+
+      # A warning from our own sources (src/ include/ tests/ benchmarks/: GCC,
+      # Clang, nvcc, hipcc, the Metal compiler) or from the linker fails the job.
+      # Third-party code under external/ is not checked; its one-time builds are
+      # kept quiet by build_dep_once in CMakeLists.txt. Last, so the tests run first.
+      - name: Check build warnings
+        if: ${{ !cancelled() && hashFiles('build.log') != '' }}
+        run: |
+          pat="^${GITHUB_WORKSPACE}/(src|include|tests|benchmarks)/[^:(]+(:[0-9]+:[0-9]+|\([0-9]+\)): warning|(^|/)ld: warning"
+          grep -E "${pat}" build.log | sort -u > warnings.txt || true
+          if [ -s warnings.txt ]; then
+            sed "s|^${GITHUB_WORKSPACE}/||; s|^|::warning::|" warnings.txt
+            echo "$(wc -l < warnings.txt) build warning(s); see the annotations above"
+            exit 1
+          fi
+          echo "no build warnings"

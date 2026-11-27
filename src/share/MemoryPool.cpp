@@ -10,11 +10,19 @@
 #include <unordered_map>
 
 #ifdef WSEM_USE_GPU
-#include "share/gpu/gpu.hpp"     // gpu::GPU_MODE / gpu::gpuStream_t
-#include "share/gpu/utils.cuh"   // gpu::allocate / allocateHost / deallocate / gpuErrchk
+#include "share/gpu/gpu.hpp"     // gpu::allocate / free_device / memcpy / pointer_kind / gpuErrchk
+#ifndef WSEM_GPU_METAL
+#include "share/gpu/utils.cuh"   // gpu::gpuStream_t, for Thrust
 #include <thrust/fill.h>
 #include <thrust/device_ptr.h>
+#ifdef WSEM_GPU_HIP
+#include <thrust/system/hip/execution_policy.h>     // rocThrust
+namespace thrust_device = thrust::hip;
+#else
 #include <thrust/system/cuda/execution_policy.h>
+namespace thrust_device = thrust::cuda;
+#endif
+#endif
 #endif
 
 namespace WaveSem3D
@@ -24,7 +32,7 @@ namespace detail
 
 // ============================================================
 //  Concrete allocators (byte-granular). These stay in the source
-//  file so CUDA headers never reach the public header.
+//  file so vendor (CUDA/HIP) headers never reach the public header.
 // ============================================================
 namespace {
 
@@ -47,27 +55,27 @@ struct HostAllocator final : Allocator {
 
 #ifdef WSEM_USE_GPU
 // Allocate in byte-sized units so the arithmetic-type constraint in
-// gpu::allocate/allocateHost is satisfied. gpu::deallocate inspects the
-// pointer at runtime and frees device vs. pinned memory accordingly.
+// gpu::allocate/allocateHost is satisfied. Each allocator knows what it handed
+// out, so it frees with the matching call -- no guessing from the pointer.
 struct DeviceAllocator final : Allocator {
     void* allocate(std::size_t nbytes) override {
         unsigned char* p = nullptr;
-        if (gpu::allocate(p, nbytes) != gpu::gpuSuccess_t) throw std::bad_alloc();
+        if (gpu::allocate(p, nbytes) != gpu::success) throw std::bad_alloc();
         return p;
     }
     void deallocate(void* ptr, std::size_t) noexcept override {
-        if (ptr) gpu::deallocate(static_cast<unsigned char*>(ptr));
+        if (ptr) gpuErrchk(gpu::free_device(ptr));
     }
 };
 
 struct PinnedAllocator final : Allocator {
     void* allocate(std::size_t nbytes) override {
         unsigned char* p = nullptr;
-        if (gpu::allocateHost(p, nbytes) != gpu::gpuSuccess_t) throw std::bad_alloc();
+        if (gpu::allocateHost(p, nbytes) != gpu::success) throw std::bad_alloc();
         return p;
     }
     void deallocate(void* ptr, std::size_t) noexcept override {
-        if (ptr) gpu::deallocate(static_cast<unsigned char*>(ptr));
+        if (ptr) gpuErrchk(gpu::free_pinned(ptr));
     }
 };
 #endif
@@ -95,25 +103,18 @@ std::unique_ptr<Allocator> make_allocator(MemorySpace space)
 }
 
 #ifdef WSEM_USE_GPU
-// True if `p` points at device memory. Pageable (unregistered) host memory makes
-// cudaPointerGetAttributes report cudaMemoryTypeUnregistered, or return an error
-// on older CUDA; either way it is not device memory, so we clear the error and
-// report host. This keeps plain std::vector host buffers usable as copy endpoints.
+// True if `p` points at device memory. Anything else -- pinned, managed, or
+// pageable host memory the runtime does not know (see gpu::pointer_kind) -- is
+// treated as host, which keeps plain std::vector buffers usable as copy endpoints.
 static bool is_device_ptr_(const void* p) {
-    cudaPointerAttributes attr{};
-    cudaError_t err = cudaPointerGetAttributes(&attr, p);
-    if (err != cudaSuccess) {
-        cudaGetLastError(); // clear the sticky error
-        return false;
-    }
-    return attr.type == cudaMemoryTypeDevice;
+    return gpu::pointer_kind(p) == gpu::PointerKind::Device;
 }
 #endif
 
 // ============================================================
 //  deep_copy_impl_ — byte-wise copy between two 1-D views, used by the
 //  detail::deep_copy<> template in tensor.hpp. Lives here (in shared) alongside
-//  the allocators so the host/device memory machinery is in one place; the CUDA
+//  the allocators so the host/device memory machinery is in one place; the GPU
 //  path is guarded by WSEM_USE_GPU and only taken when gpu::GPU_MODE is set.
 // ============================================================
 void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id) {
@@ -129,28 +130,24 @@ void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id
     bool is_allocated_on_device = false;
 #ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE) {
-        // GPU implementation. Classify each pointer as device or host. Pageable
-        // (unregistered) host memory — e.g. a plain std::vector — makes
-        // cudaPointerGetAttributes report cudaMemoryTypeUnregistered (or return an
-        // error on older CUDA), so treat anything that is not device memory as
-        // host. That lets ordinary host buffers act as copy endpoints.
+        // GPU implementation. Classify each pointer as device or host; anything
+        // that is not device memory (e.g. a plain std::vector) counts as host.
         const bool dst_dev = is_device_ptr_(dst.data_handle());
         const bool src_dev = is_device_ptr_(src.data_handle());
 
-        cudaMemcpyKind kind;
-        if (dst_dev && src_dev)       kind = cudaMemcpyDeviceToDevice;
-        else if (dst_dev && !src_dev) kind = cudaMemcpyHostToDevice;
-        else if (!dst_dev && src_dev) kind = cudaMemcpyDeviceToHost;
-        else                          kind = cudaMemcpyHostToHost;
+        gpu::MemcpyKind kind;
+        if (dst_dev && src_dev)       kind = gpu::MemcpyKind::DeviceToDevice;
+        else if (dst_dev && !src_dev) kind = gpu::MemcpyKind::HostToDevice;
+        else if (!dst_dev && src_dev) kind = gpu::MemcpyKind::DeviceToHost;
+        else                          kind = gpu::MemcpyKind::HostToHost;
 
         if(stream_id == -1) {
-            // no stream: cudaMemcpy on the default stream. It blocks the host unless both
-            // sides are device memory: device-to-device only queues, in stream order.
-            gpuErrchk(cudaMemcpy(dst.data_handle(), src.data_handle(), dst.extent(0)*sizeof(char), kind));
+            // no stream: a blocking copy on the default stream. It blocks the host unless
+            // both sides are device memory: device-to-device only queues, in stream order.
+            gpuErrchk(gpu::memcpy(dst.data_handle(), src.data_handle(), dst.extent(0)*sizeof(char), kind));
         } else {
-            // call non-blocking cudaMemcpyAsync if a stream is provided
-            auto stream = (gpu::gpuStream_t)stream_id;
-            gpuErrchk(cudaMemcpyAsync(dst.data_handle(), src.data_handle(), dst.extent(0)*sizeof(char), kind, stream));
+            // a non-blocking copy if a stream is provided
+            gpuErrchk(gpu::memcpy_async(dst.data_handle(), src.data_handle(), dst.extent(0)*sizeof(char), kind, stream_id));
         }
         is_allocated_on_device = true;
     }
@@ -164,9 +161,9 @@ void deep_copy_impl_(View<char,1> dst, View<const char,1> src, int64_t stream_id
 
 // ============================================================
 //  deep_copy2D_impl_ — 2-D copy honouring a padded device row pitch. Host<->
-//  device transfers go through gpu::copy2D(Async) (cudaMemcpy2D), which maps the
-//  packed host rows onto the padded device rows; device<->device and host<->host
-//  keep the same layout, so they reuse the contiguous deep_copy_impl_.
+//  device transfers go through gpu::copy2D(Async), which maps the packed host
+//  rows onto the padded device rows; device<->device and host<->host keep the
+//  same layout, so they reuse the contiguous deep_copy_impl_.
 // ============================================================
 void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_id) {
     const std::size_t height        = dst.extent(0);
@@ -182,17 +179,20 @@ void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_
         const bool src_dev = is_device_ptr_(src.data_handle());
 
         // only host<->device crosses the packed/padded boundary and needs a 2-D copy;
-        // min() bytes per row are transferred (the device pitch is alignUp(row_bytes)).
+        // min() bytes per row are transferred. The pitches are each side's own row
+        // stride, i.e. the views' second extent: the padded device row and the
+        // packed host row.
         if (dst_dev != src_dev) {
             const std::size_t row_bytes = std::min(dst_row_bytes, src_row_bytes);
+            const std::size_t dpitch = dst_row_bytes;
+            const std::size_t spitch = src_row_bytes;
             const int dev2host = (src_dev && !dst_dev) ? 1 : 0;
             if (stream_id == -1) {
-                gpuErrchk(gpu::copy2D(dst.data_handle(), src.data_handle(),
+                gpuErrchk(gpu::copy2D(dst.data_handle(), dpitch, src.data_handle(), spitch,
                                       row_bytes, height, dev2host));
             } else {
-                auto stream = (gpu::gpuStream_t)stream_id;
-                gpuErrchk(gpu::copy2DAsync(dst.data_handle(), src.data_handle(),
-                                           row_bytes, height, dev2host, stream));
+                gpuErrchk(gpu::copy2DAsync(dst.data_handle(), dpitch, src.data_handle(), spitch,
+                                           row_bytes, height, dev2host, stream_id));
             }
             return;
         }
@@ -215,8 +215,9 @@ void deep_copy2D_impl_(View<char,2> dst, View<const char,2> src, int64_t stream_
 // ============================================================
 //  fill_impl_ — set every element of a contiguous 1-D view to `value`, backing
 //  the detail::fill<> wrapper in tensor.hpp. Host uses std::fill; device memory
-//  uses thrust::fill (this TU is compiled as CUDA under GPU builds, see the
-//  share CMakeLists). Explicitly instantiated below for the element types in use.
+//  uses thrust::fill (this TU is compiled as device code under CUDA/HIP builds, see
+//  the share CMakeLists), or std::fill after a sync under METAL. Explicitly
+//  instantiated below for the element types in use.
 // ============================================================
 template<typename T>
 void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
@@ -224,15 +225,23 @@ void fill_impl_(View<T,1> dst, T value, int64_t stream_id) {
     if (n == 0) return;
     T* d = dst.data_handle();
 
-#ifdef WSEM_USE_GPU
+#if defined(WSEM_USE_GPU) && defined(WSEM_GPU_METAL)
+    // device memory is shared with the host: wait for the queued work on it,
+    // then fill from the host (a queued fill becomes a blocking one)
+    if (gpu::GPU_MODE && is_device_ptr_(d)) {
+        gpuErrchk(gpu::stream_synchronize(stream_id == -1 ? gpu::stream_compute : stream_id));
+        std::fill(d, d + n, value);
+        return;
+    }
+#elif defined(WSEM_USE_GPU)
     if (gpu::GPU_MODE && is_device_ptr_(d)) {
         thrust::device_ptr<T> p(d);
         if (stream_id == -1) {
             // blocking, on the default stream: par waits for the stream to finish
-            thrust::fill(thrust::cuda::par.on((gpu::gpuStream_t)0), p, p + n, value);
+            thrust::fill(thrust_device::par.on((gpu::gpuStream_t)0), p, p + n, value);
         } else {
             // queued: par_nosync returns without waiting for the stream
-            thrust::fill(thrust::cuda::par_nosync.on((gpu::gpuStream_t)stream_id), p, p + n, value);
+            thrust::fill(thrust_device::par_nosync.on((gpu::gpuStream_t)stream_id), p, p + n, value);
         }
         return;
     }

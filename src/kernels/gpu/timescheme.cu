@@ -176,10 +176,10 @@ void newmark_update_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
 
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     Real dtover2 = dt * (Real)0.5;
     if(istage == 0) {
@@ -204,9 +204,9 @@ void newmark_implicit_predict_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     const Real cu = dt * dt * ((Real)0.5 - beta);
     const Real cv = dt * ((Real)1.0 - gamma);
@@ -227,9 +227,9 @@ void newmark_implicit_correct_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     const Real cu = beta * dt * dt;
     const Real cv = gamma * dt;
@@ -251,9 +251,9 @@ void newmark_implicit_history_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     newmark_implicit_history_kernel<<<numBlocks, blockSize, 0, stream>>>(
         a0, a1, a2, a3, a4, a5, u.data_handle(), v.data_handle(), a.data_handle(),
@@ -273,9 +273,9 @@ void newmark_implicit_advance_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     newmark_implicit_advance_kernel<<<numBlocks, blockSize, 0, stream>>>(
         a0, a1, a2, a3, a4, a5, u_new.data_handle(),
@@ -294,9 +294,9 @@ void crank_nicolson_advance_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     crank_nicolson_advance_kernel<<<numBlocks, blockSize, 0, stream>>>(
         b0, y_new.data_handle(), y.data_handle(), ydot.data_handle(), n);
@@ -336,10 +336,10 @@ void RK_update_gpu(
 
     // a rank can legitimately hold no work of this kind (no fluid elements, no
     // shared dofs, no receivers). Launching with gridDim.x == 0 is invalid and
-    // leaves a sticky CUDA error that surfaces in the NEXT unrelated CUDA call.
+    // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (numBlocks <= 0) return;
 
-    auto stream = (gpu::gpuStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     if(iphase == 1) {
         RK_update_kernel_1<<<numBlocks, blockSize, 0, stream>>>(

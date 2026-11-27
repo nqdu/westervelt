@@ -12,7 +12,7 @@ namespace kernels
 {
 
 // BLAS-1 helpers used by the Krylov solvers on SpMatOpBase. Each dispatches to a
-// CUDA kernel (in gpu/spmat_blas.cu) when gpu_mode is true, otherwise runs a
+// GPU kernel (in gpu/spmat_blas.cu) when gpu_mode is true, otherwise runs a
 // plain host loop.
 //
 /**

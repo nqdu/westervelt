@@ -714,8 +714,8 @@ static Real compute_boundary_kernels_impl(
     };
 
     // init T^b_ij and T^a_ij
-    Real T_b[NDIM][NDIM] = {0};
-    Real T_a[NDIM][NDIM] = {0};
+    Real T_b[NDIM][NDIM] = {};
+    Real T_a[NDIM][NDIM] = {};
 
     // get local variables
     if(!ENABLE_ANISO) {
@@ -968,7 +968,7 @@ void compute_boundary_kernels_coupling_gpu(
  * @param ENABLE_ANISO           use xcij_el instead of xkappa_el/xmu_el on the solid side
  * @param bdry_kl                IN/OUT kernel accumulator, shape(nfaces,NGLLSF);
  *                               ACCUMULATED over time steps, so zero it once up front
- * @param gpu_mode               dispatch to the CUDA kernel; all Views must be device
+ * @param gpu_mode               dispatch to the GPU kernel; all Views must be device
  *                               memory. Returns immediately when nfaces <= 0
  */
 void compute_boundary_kernels_coupling(

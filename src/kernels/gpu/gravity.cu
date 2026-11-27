@@ -462,24 +462,32 @@ __global__ void hydrostatic_residual_kernel(
         d2sum *= w;
     }
 
-    // block reduction of both sums
-    __shared__ double warp_n[32], warp_d[32];
-    for(int off = 16; off > 0; off >>= 1) {
-        n2    += __shfl_down_sync(0xffffffff, n2, off);
-        d2sum += __shfl_down_sync(0xffffffff, d2sum, off);
-    }
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
+    // warp sum over gpu::warp_size lanes; lane 0 of each warp ends with the sum
+    auto warp_sum = [](double v) {
+        for (int off = gpu::warp_size / 2; off > 0; off >>= 1)
+#ifndef WSEM_GPU_HIP
+            v += __shfl_down_sync(0xffffffffu, v, off);
+#else
+            v += __shfl_down(v, off, gpu::warp_size);
+#endif
+        return v;
+    };
+
+    // block reduction of both sums: one slot per warp, so
+    // blockDim.x <= gpu::max_block_threads (asserted by the launcher)
+    __shared__ double warp_n[gpu::max_block_warps], warp_d[gpu::max_block_warps];
+    n2    = warp_sum(n2);
+    d2sum = warp_sum(d2sum);
+    const int lane = threadIdx.x % gpu::warp_size;
+    const int warp = threadIdx.x / gpu::warp_size;
     if(lane == 0) { warp_n[warp] = n2; warp_d[warp] = d2sum; }
     __syncthreads();
     if(warp == 0) {
-        const int nwarps = (blockDim.x + 31) >> 5;
+        const int nwarps = (blockDim.x + gpu::warp_size - 1) / gpu::warp_size;
         n2    = (lane < nwarps) ? warp_n[lane] : 0.0;
         d2sum = (lane < nwarps) ? warp_d[lane] : 0.0;
-        for(int off = 16; off > 0; off >>= 1) {
-            n2    += __shfl_down_sync(0xffffffff, n2, off);
-            d2sum += __shfl_down_sync(0xffffffff, d2sum, off);
-        }
+        n2    = warp_sum(n2);
+        d2sum = warp_sum(d2sum);
         if(lane == 0) {
             atomicAddDouble(&result[0], n2);
             atomicAddDouble(&result[1], d2sum);
@@ -503,7 +511,7 @@ void add_poisson_stiffness_gpu(
     int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     add_poisson_stiffness_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         x, conn, jacodet, jacomat, is_inf_elem,
         libgll::d_hprime.data_handle(), libgll::d_hprimeT.data_handle(),
@@ -518,7 +526,7 @@ void assemble_poisson_mass_source_gpu(
     View<Real,1> y, int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     poisson_mass_source_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
         rho, four_pi_G, conn, jacodet, is_inf_elem,
         libgll::d_wgll_elem.data_handle(), libgrl::d_wgrl_elem.data_handle(),
@@ -532,7 +540,7 @@ void assemble_poisson_grad_source_gpu(
     int ispec_start, int nspec_used, int v_offset)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     grad_source_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         v, View<const Real,2>(), View<const Real,2>(),
         View<const Real,2>(), View<const int,2>(),
@@ -551,7 +559,7 @@ void assemble_poisson_solid_source_gpu(
     int ispec_start, int nspec_used, int solid_offset)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     grad_source_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         View<const Real,3>(), rho, View<const Real,2>(), displ, conn_el,
         GradSource::RHO_S, solid_offset, -four_pi_G,
@@ -568,7 +576,7 @@ void assemble_pressure_source_gpu(
     int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     grad_source_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         View<const Real,3>(), rho, g_node, View<const Real,2>(), View<const int,2>(),
         GradSource::RHO_G, 0, Real(1),
@@ -584,7 +592,7 @@ void compute_scalar_gradient_gpu(
     int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     scalar_gradient_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         x, conn, jacomat, is_inf_elem,
         libgll::d_hprime.data_handle(), libgrl::d_hprime.data_handle(),
@@ -599,7 +607,7 @@ void project_reference_gravity_gpu(
     int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     project_reference_gravity_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         phi0, conn, jacodet, jacomat, globcoord,
         omega_x, omega_y, omega_z, is_inf_elem,
@@ -614,7 +622,7 @@ void compute_gravity_gradient_gpu(
     int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     gravity_gradient_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         g_node, conn, jacomat, is_inf_elem,
         libgll::d_hprime.data_handle(), libgrl::d_hprime.data_handle(),
@@ -628,13 +636,14 @@ void hydrostatic_residual_gpu(
     int ispec_start, int nspec_used)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    static_assert(NGLL3PAD <= gpu::max_block_threads, "hydrostatic_residual_kernel keeps one slot per warp, max_block_warps slots");
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     double host[2] = {0.0, 0.0};
     double *d_res = nullptr;
-    gpuErrchk(cudaMalloc(&d_res, 2 * sizeof(double)));
-    gpuErrchk(cudaMemcpyAsync(d_res, host, 2 * sizeof(double),
-                              cudaMemcpyHostToDevice, stream));
+    gpuErrchk(gpu::allocate(d_res, 2));
+    gpuErrchk(gpu::memcpy_async(d_res, host, 2 * sizeof(double),
+                                gpu::MemcpyKind::HostToDevice, gpu::stream_compute));
 
     hydrostatic_residual_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         p0, rho, g_node, conn, jacodet, jacomat, is_inf_elem,
@@ -642,10 +651,10 @@ void hydrostatic_residual_gpu(
         libgll::d_wgll_elem.data_handle(), libgrl::d_wgrl_elem.data_handle(),
         d_res, ispec_start);
 
-    gpuErrchk(cudaMemcpyAsync(host, d_res, 2 * sizeof(double),
-                              cudaMemcpyDeviceToHost, stream));
-    gpuErrchk(cudaStreamSynchronize(stream));
-    gpuErrchk(cudaFree(d_res));
+    gpuErrchk(gpu::memcpy_async(host, d_res, 2 * sizeof(double),
+                                gpu::MemcpyKind::DeviceToHost, gpu::stream_compute));
+    gpuErrchk(gpu::stream_synchronize(gpu::stream_compute));
+    gpuErrchk(gpu::free_device(d_res));
 
     // the host signature ACCUMULATES, so add rather than assign
     num += host[0];
@@ -822,7 +831,7 @@ void add_gravity_force_el_gpu(
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     gravity_load_el_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
         displ, rho, H, grad_phi, conn, jacodet,
         libgll::d_wgll_elem.data_handle(),
@@ -837,7 +846,7 @@ void add_prestress_force_el_gpu(
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     prestress_force_el_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
         displ, rho, g, grad_p0,
         conn, mesh_conn, jacodet, jacomat,
@@ -850,7 +859,7 @@ void apply_coriolis_block_inverse_gpu(
 {
     const int ndof = static_cast<int>(a.extent(0));
     if(ndof <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     coriolis_block_inverse_kernel
         <<<gpu::grid_size(ndof), gpu::WAVESEM_BLOCK, 0, stream>>>(
         a, ox, oy, oz, dt, denom, ndof);
@@ -903,7 +912,7 @@ void add_coriolis_force_el_gpu(
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     coriolis_force_el_kernel<<<nspec_used, NGLL3PAD, 0, stream>>>(
         v, weight, ox, oy, oz, conn, jacodet,
         libgll::d_wgll_elem.data_handle(), force, ispec_start, offset);
@@ -1099,7 +1108,7 @@ void gasi_fluid_source_gpu(
     View<Real,3> fluid_q, int fluid_offset, int nspec_ac)
 {
     if(nspec_ac <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     gasi_fluid_source_kernel<<<nspec_ac, NGLL3PAD, 0, stream>>>(
         rho, ac_displ, w, fluid_q, fluid_offset);
 }
@@ -1111,7 +1120,7 @@ void add_fluid_scalar_gravity_force_gpu(
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     fluid_scalar_gravity_kernel<<<nspec_used, NGLL3PAD, shmem_elem(), stream>>>(
         chi, w, rho, kg, conn_ac, jacodet, jacomat,
         libgll::d_hprime.data_handle(), libgll::d_hprimeT.data_handle(),
@@ -1127,7 +1136,7 @@ void gasi_aux_acceleration_gpu(
     View<Real,3> w_ddot, int fluid_offset, int nspec_ac)
 {
     if(nspec_ac <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const Real denom = Real(1) + dt*dt*(ox*ox + oy*oy + oz*oz);
     gasi_aux_acceleration_kernel<<<nspec_ac, NGLL3PAD, shmem_elem(), stream>>>(
         dchi, ddchi, half_dt, w_dot, fluid_q, kg, A, rho, g, grad_phi,
@@ -1142,7 +1151,7 @@ void add_interface_gravity_force_ac2el_gpu(
     View<Real,2> force_el, int nfaces)
 {
     if(nfaces <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const int total = nfaces * constants::NGLLSF;
     interface_gravity_ac2el_kernel
         <<<gpu::grid_size(total), gpu::WAVESEM_BLOCK, 0, stream>>>(
@@ -1156,7 +1165,7 @@ void gasi_fluid_observables_gpu(
     View<Real,3> u_over_rho, int fluid_offset, int nspec_ac)
 {
     if(nspec_ac <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     gasi_fluid_observables_kernel<<<nspec_ac, NGLL3PAD, 0, stream>>>(
         fluid_q, w, rho, g, mesh_conn, qg, u_over_rho, fluid_offset,
         u_over_rho.size() > 0);

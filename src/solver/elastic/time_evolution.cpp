@@ -165,6 +165,8 @@ reconstruct_step_(int it)
         this -> read_checkpoint();
         // segment 0 starts at window 0, which later segments have replaced
         if(f < param_->NT_SAMP) this -> stf_window(0);
+        // the boundary files restart at the segment's first step
+        bc_ptr->seek(f / param_->NT_SAMP * param_->NT_SAMP);
         for(int s = f / param_->NT_SAMP * param_->NT_SAMP; s <= f; ++s) {
             this -> advance_step(s);
             this -> store_ckpt_row(s % param_->NT_SAMP);

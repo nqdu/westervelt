@@ -116,7 +116,7 @@ TEST(CouplingInjection, HostPreservesFaceSidesAndSharedNodeWeights) {
 }
 #ifdef WSEM_USE_GPU
 TEST(CouplingInjectionDevice, MatchesHostForForwardAndAdjointSigns) {
-    ASSERT_GT(gpu::device_count(),0)<<"No CUDA device";
+    ASSERT_GT(gpu::device_count(),0)<<"No GPU device";
     gpu::initialize(true);
     Fixture f; check_delta(f,true);
     for(char type:{'F','A'}) for(bool lifted:{false,true}) {

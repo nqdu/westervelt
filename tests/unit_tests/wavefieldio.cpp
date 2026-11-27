@@ -3,6 +3,7 @@
 #include "share/io/WavefieldIO.hpp"
 #include "share/mpi/mpi.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -246,6 +247,56 @@ TEST(WavefieldIO, CollatedWindowAtRowOffset)
         }
         wf.close();
     }
+
+    remove_rank_file(fname);
+}
+
+// a checkpoint replay reads a forward window segment by segment, last segment
+// first, each from its own first step: seek() lands inside and at the edge of a
+// block, in the short last block, and right after the previous segment was read
+TEST(WavefieldIO, CollatedForwardSeekReplaysSegments)
+{
+    constexpr int n = 8;
+    constexpr int nt_file = 40;
+    constexpr int nt_dump = 4;
+    constexpr int row_offset = 5;
+    constexpr int nt_win = 29;     // 7 full blocks and a last one of 1 row
+    constexpr int seg = 6;         // segment starts 0, 6, 12, ... cut across blocks
+
+    std::string fname = unique_path("seek");
+    remove_rank_file(fname);
+
+    {
+        WavefieldIO wf;
+        wf.open(n, fname, nt_file, nt_dump, 'w', 0);
+        for(int it = 0; it < nt_file; it++) {
+            fill_buf_collated(wf, static_cast<Real>(it));
+            wf.write();
+        }
+        wf.close();
+    }
+
+    const double row_dot = n * (n - 1) / 2.0;
+    WavefieldIO wf;
+    wf.open(n, fname, nt_win, nt_dump, 'r', 0, 'F', row_offset);
+    // the prefetch open() started for block 0 is still in flight at the first seek
+    for(int s0 = (nt_win - 1) / seg * seg; s0 >= 0; s0 -= seg) {
+        wf.seek(s0);
+        for(int s = s0; s < std::min(s0 + seg, nt_win); s++) {
+            wf.read();
+            EXPECT_DOUBLE_EQ(dot_buf_collated(wf), (row_offset + s) * row_dot)
+                << "segment " << s0 << ", step " << s;
+        }
+    }
+    // seek back after only part of a segment was read
+    wf.seek(10);
+    wf.read();
+    wf.seek(3);
+    for(int s = 3; s < 9; s++) {
+        wf.read();
+        EXPECT_DOUBLE_EQ(dot_buf_collated(wf), (row_offset + s) * row_dot) << "step " << s;
+    }
+    wf.close();
 
     remove_rank_file(fname);
 }

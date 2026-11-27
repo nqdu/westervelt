@@ -43,6 +43,11 @@ GASISolver::GASISolver(
 
 void GASISolver::initialize()
 {
+    if(gpu::GPU_MODE && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("GASISolver: not supported on the Metal GPU backend (gravity "
+                   "kernels and Krylov solves); run without --gpu_mode\n");
+    }
+
     // mechanical sub-solvers (unchanged): fluid chi and solid s
     // the sub-solvers read their own copy
     acsol->SIMU_TYPE = SIMU_TYPE;

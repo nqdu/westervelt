@@ -125,7 +125,7 @@ void unshift_att_memory_el_gpu(
 {
     const int nspec = static_cast<int>(att.extent(0));
     if(nspec <= 0) return;
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     unshift_att_memory_el_kernel<<<nspec, NGLL3PAD, 0, stream>>>(att_b, strain, mem_coef, att);
 }
 
@@ -138,7 +138,7 @@ void compute_displ_grad_el_gpu(
 {
     const int nspec = static_cast<int>(ds.extent(0));
     if(nspec <= 0) return;
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const size_t shmem = (NDIM * NGLL3PAD + NGLL * NGLL) * sizeof(Real);
     compute_displ_grad_el_kernel<<<nspec, NGLL3PAD, shmem, stream>>>(
         displ, jacomat, conn, offset, ds, libgll::d_hprime.data_handle());
@@ -152,7 +152,7 @@ void compute_displ_grad_elem_gpu(
 {
     const int nspec = static_cast<int>(ds.extent(0));
     if(nspec <= 0) return;
-    const auto stream = (cudaStream_t) gpu::stream_compute;
+    const auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const size_t shmem = (NDIM * NGLL3PAD + NGLL * NGLL) * sizeof(Real);
     compute_displ_grad_elem_kernel<<<nspec, NGLL3PAD, shmem, stream>>>(
         u, jacomat, offset, ds, libgll::d_hprime.data_handle());

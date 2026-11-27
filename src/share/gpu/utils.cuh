@@ -1,154 +1,70 @@
 #ifndef _WSEM_GPU_UTILS_H
 #define _WSEM_GPU_UTILS_H
 
+// Device-side header: included by the .cu files and by share/gpu/resource.cpp
+// (and MemoryPool.cpp, for Thrust), never by any other host file -- those see
+// only the vendor-free share/gpu/gpu.hpp.
+//
+// It holds the vendor include, the stream type, the launch-bounds macro and the
+// warp size. Runtime calls go through gpu.hpp (implemented in resource.cpp);
+// the few vendor calls elsewhere (quadrature.cu's symbol copies) #ifdef locally.
 
-#include <iostream>
+#include <cstdint>
+#include "share/gpu/gpu.hpp"
+
+#ifdef WSEM_GPU_HIP
+// the full runtime (kernel launch, device intrinsics) only for device code; a
+// host compiler gets the runtime API alone
+#if defined(__HIPCC__)
+#include <hip/hip_runtime.h>
+#else
+#include <hip/hip_runtime_api.h>
+#endif
+#else
 #include <cuda_runtime.h>
+#endif
 
+// __launch_bounds__(max threads per block, min blocks per SM). HIP reads the
+// second argument as min WAVES per EU, a different quantity, so there only the
+// thread bound is kept (no AMD occupancy tuning before it has been run there).
+#ifdef WSEM_GPU_HIP
+#define WSEM_LAUNCH_BOUNDS(max_threads, min_blocks) __launch_bounds__(max_threads)
+#else
+#define WSEM_LAUNCH_BOUNDS(max_threads, min_blocks) __launch_bounds__(max_threads, min_blocks)
+#endif
 
 namespace WaveSem3D
 {
 
-namespace gpu 
+namespace gpu
 {
 
-using gpuError_t = cudaError_t;
-inline constexpr auto gpuSuccess_t = cudaSuccess;
+// the runtime stream type; a stream id of gpu.hpp becomes one by a cast:
+//   auto stream = (gpu::gpuStream_t)gpu::stream_compute;
+#ifdef WSEM_GPU_HIP
+using gpuStream_t = hipStream_t;
+#else
 using gpuStream_t = cudaStream_t;
-inline constexpr auto gpuGetErrorString = cudaGetErrorString;
+#endif
 
-
-// #elif __hipcc__
-// using gpuError_t = hipError_t;
-// #endif
-
-namespace detail {
-/**
- * compute nextpow2 for 
- */
-// Aligns any size up to the nearest multiple of 'alignment' (e.g., 128 bytes)
-inline size_t alignUp(size_t size, size_t alignment = 128) {
-    return (size + alignment - 1) & ~(alignment - 1);
-}
-} // namespace detail
-
-
-// user defined macro function
-#define gpuErrchk(ans) { ::WaveSem3D::gpu::__gpufailed((ans), __FILE__, __LINE__); }
-inline void
-__gpufailed(gpuError_t code,const char *file, int line)
-{
-    if (code != gpuSuccess_t) {
-        printf("GPU Failed: %s, file %s line %d\n", 
-                gpuGetErrorString(code),file,line);
-        exit(1);
-    }
-}
-
-
-
-template <typename T>
-gpuError_t allocate(T *&ptr, size_t size)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::allocate only supports arithmetic types");
-    return cudaMalloc((void**)&ptr, size * sizeof(T));
-}
-
-template <typename T>
-gpuError_t allocate2D(T *&ptr, size_t height, size_t width)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::allocate2D only supports arithmetic types");
-
-    size_t bytes = sizeof(T);
-    width *= bytes;
-    height *= bytes;
-    size_t spitch = width;
-    size_t dpitch = detail::alignUp(spitch); // Align to 128 bytes
-
-    // 1. Allocate pitched 2D memory
-    return cudaMallocPitch((void**)&ptr, &dpitch, width, height);
-
-}
-
-template <typename T>
-gpuError_t allocateHost(T *&ptr, size_t size)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::allocateHost only supports arithmetic types");
-    return cudaMallocHost((void**)&ptr, size * sizeof(T));
-}
-
-template <typename T>
-gpuError_t copy(T *dst, const T *src, size_t size,int dev2host)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::copy only supports arithmetic types");
-    cudaMemcpyKind kind = dev2host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
-    return cudaMemcpy((void*)dst, (const void*)src, size * sizeof(T), kind);
-}
-
-template <typename T>
-gpuError_t copy2D(T *dst, const T *src, size_t width, size_t height, int dev2host)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::copy2D only supports arithmetic types");
-    width *= sizeof(T);                          // bytes copied per row
-    size_t pitch = detail::alignUp(width);       // padded (device) row pitch, 128-byte aligned
-
-    cudaMemcpyKind kind = dev2host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
-    // the device side is padded to `pitch`; the host side is packed to `width`
-    size_t dpitch = dev2host ? width : pitch;
-    size_t spitch = dev2host ? pitch : width;
-    return cudaMemcpy2D((void*)dst, dpitch, (const void*)src, spitch, width, height, kind);
-}
-
-// asynchrounous version of gpu::copy
-template <typename T>
-gpuError_t copyAsync(T *dst, const T *src, size_t size,int dev2host, gpuStream_t stream)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::copyAsync only supports arithmetic types");
-    cudaMemcpyKind kind = dev2host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
-    return cudaMemcpyAsync((void*)dst, (const void*)src, size * sizeof(T), kind, stream);
-}
-
-template <typename T>
-gpuError_t copy2DAsync(T *dst, const T *src, size_t width, size_t height, int dev2host, gpuStream_t stream)
-{
-    static_assert(std::is_arithmetic_v<T>, "gpu::copy2DAsync only supports arithmetic types");
-    width *= sizeof(T);                          // bytes copied per row
-    size_t pitch = detail::alignUp(width);       // padded (device) row pitch, 128-byte aligned
-    cudaMemcpyKind kind = dev2host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
-    // the device side is padded to `pitch`; the host side is packed to `width`
-    size_t dpitch = dev2host ? width : pitch;
-    size_t spitch = dev2host ? pitch : width;
-    return cudaMemcpy2DAsync((void*)dst, dpitch, (const void*)src, spitch, width, height, kind, stream);
-}
-
-// block the host until all previously enqueued work on `stream` has completed
-inline gpuError_t synchronize(gpuStream_t stream)
-{
-    return cudaStreamSynchronize(stream);
-}
-
-
-template <typename T, typename... Args>
-void deallocate(T* x_gpu, Args* ...args)
-{
-    static_assert(std::is_arithmetic<T>::value,"input type is not arithmetic!");
-    cudaPointerAttributes attr;
-    gpuErrchk(cudaPointerGetAttributes(&attr,x_gpu));
-    if(attr.type == cudaMemoryTypeDevice) {
-        gpuErrchk(cudaFree(x_gpu));
-    }
-    else if(attr.type == cudaMemoryTypeHost) {
-        gpuErrchk(cudaFreeHost(x_gpu));
-    }
-    else {
-        delete[] x_gpu;
-    }
-
-    if constexpr(sizeof...(args) > 0){
-        deallocate(args...);
-    }
-}
-
+// ---------------------------------------------------------------------------
+//  Warp size of the target hardware: WSEM_WARP_SIZE, set by CMake from the
+//  target archs. CUDA: 32. HIP: 64 for gfx8/gfx9 (GCN, CDNA), 32 for RDNA
+//  (gfx10/11/12; HIP refuses wave64 there). One build has one warp size, so
+//  CMake refuses a list mixing the two families, and resource.cpp refuses at
+//  start-up a device whose arch was not built.
+//
+//  The block reductions (reduceAbsMax in utils.cu, the dot kernels in
+//  spmat_blas.cu, hydrostatic_residual_kernel in gravity.cu) shuffle over
+//  warp_size lanes, use lane = tid % warp_size, warp = tid / warp_size, and keep
+//  one shared slot per warp, at most max_block_warps of them.
+// ---------------------------------------------------------------------------
+#ifndef WSEM_WARP_SIZE
+#error "WSEM_WARP_SIZE is undefined: it is set by CMake (32 for CUDA, from WSEM_HIP_ARCH for HIP)"
+#endif
+constexpr int warp_size = WSEM_WARP_SIZE;
+constexpr int max_block_threads = 1024;
+constexpr int max_block_warps   = max_block_threads / warp_size;
 
 } // namespace gpu
 } // namespace WaveSem3D

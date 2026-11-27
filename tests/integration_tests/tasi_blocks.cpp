@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
 //  the same blocks, on the device
 // ---------------------------------------------------------------------------
 // Everything above runs with GPU_MODE false, so the device mirrors alias the
-// host arrays and not one line of the CUDA path is exercised. That is the gap
+// host arrays and not one line of the GPU path is exercised. That is the gap
 // these cases close, and it is the gap that let a run of xtasi --gpu_mode get
 // all the way to the time loop before dying: the blocks are what
 // BlockJacobiPrec applies CG to, so a device-only defect here is invisible
@@ -400,7 +400,8 @@ constexpr Real kGpuTol = 1e-4;   // float build, atomics, a different summation 
 
 TEST(TASIBlocksDevice, ElasticBlockAdotxAndCgMatchHost)
 {
-    ASSERT_TRUE(gpu_available()) << "no CUDA-capable device available";
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
+    ASSERT_TRUE(gpu_available()) << "no GPU device available";
 
     libgll::initialize();
     const int64_t n = (int64_t)NGLLEM * NDIM;

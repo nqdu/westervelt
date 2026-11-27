@@ -35,6 +35,8 @@ __pycache__/
 # Build directories
 /build/
 /build_gpu/
+/build_quad/
+/build_gpu_quad/
 # -DWSEM_USE_CURVSYS=ON tree, needed by EXAMPLES/typhoon_sphere
 /build_curv/
 /bin/
@@ -49,6 +51,10 @@ tools/**/build/
 /EXAMPLES/*/BC_FIELD
 /EXAMPLES/*/external_*.dat
 /EXAMPLES/*/MESH/
+# the two global examples ship their mesh: point_force's is SPECFEM3D_GLOBE's own
+# and cannot be regenerated here
+!/EXAMPLES/global_point_force/MESH/
+!/EXAMPLES/global_infinite_gravity/MESH/
 /EXAMPLES/adjoint/*/OUTPUT_FILES/
 /EXAMPLES/adjoint/*/OBS/
 /EXAMPLES/adjoint/*/KL/

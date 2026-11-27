@@ -145,7 +145,7 @@ void compute_heat_kl_gpu(
     int ielem_start, int nelem, View<Real,2> h_kl, View<Real,3> k_kl)
 {
     if(nelem <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     const size_t shmem = (2 * NGLL3PAD + NGLL2) * sizeof(Real);
     heat_kl_kernel<<<nelem, NGLL3PAD, shmem, stream>>>(
         w, b_theta, a_theta, a_rate, conn, jacomat, cvxrho, kappa_T,
@@ -159,7 +159,7 @@ void compute_thermo_solid_kl_gpu(
     int nspec, int offset, View<Real,2> alpha_kl, View<Real,2> kappa_kl)
 {
     if(nspec <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     thermo_solid_kl_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
         w, b_strain, a_strain, b_theta, a_rate, conn_theta, kappa, alpha_T,
         T0, offset, alpha_kl, kappa_kl);
@@ -172,7 +172,7 @@ void compute_thermo_fluid_kl_gpu(
     int nspec, int offset, View<Real,2> alpha_kl, View<Real,2> kappa_kl)
 {
     if(nspec <= 0) return;
-    auto stream = (cudaStream_t) gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     thermo_fluid_kl_kernel<<<nspec, NGLL3PAD, 0, stream>>>(
         w, b_ddchi, a_chi, conn_chi, b_theta, a_rate, conn_theta, kappa, alpha_T,
         T0, offset, alpha_kl, kappa_kl);

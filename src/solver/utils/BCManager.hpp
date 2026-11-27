@@ -94,6 +94,8 @@ struct BCManager {
 
     // Load the fields of the next stage. See read() in BCManager.cpp for the times
     void read();
+    // checkpoint replay: the next read() loads the first stage of step `it`
+    void seek(int it);
 
     // true if any boundary condition of this run reads its fields from a file
     bool has_external_fields() const {
@@ -115,6 +117,10 @@ private:
     int it_begin_ = 0; // global step of this job's first step, its rows start at it_begin_*nstages_
     int nstages_ = 1; // read() calls per time step, each with its own row on disk
     int nread_ = 0; // read() calls so far
+    // rows are read in time order: a forward run, and a checkpointing reconstruction,
+    // which replays each segment forward (seek() to its first step). Only a backward
+    // reconstruction reads the files back to front.
+    bool rows_forward_ = true;
     char simu_type_; // simulation type, 'F' for forward, 'C' for reconstruction and 'A' for adjoint
     int physics_id_; // physics id for this boundary condition
     int ncomp_; // number of components for this boundary condition, e.g., 3

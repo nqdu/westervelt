@@ -4,6 +4,7 @@
 #include "numerical.hpp"
 #include "tensor.hpp"
 #include "MemoryPool.hpp"
+#include "share/gpu/gpu.hpp"
 
 #include <string>
 #include <cstdint>
@@ -103,6 +104,12 @@ public:
     void write();
     void read();
 
+    // collated forward read only: the next read() returns step `it` of the window
+    // (0 <= it < nstep), so a caller can restart from an earlier step, e.g. a
+    // checkpoint replay jumping back to the start of the previous segment. Waits for
+    // the I/O in flight, then prefetches the block holding `it`.
+    void seek(int it);
+
     // block until any in-flight async read/write completes.
     void wait();
 
@@ -134,8 +141,8 @@ private:
     View<Real,1> buf0_;              // row 0
     View<Real,1> buf1_;              // row 1, collated write on GPU only
     uint8_t swap_id_ = 0;            // the row buffer() returns; the other may be copying to buf_cpu
-    void* ev_compute_;               // cudaEvent_t: compute stream, fences a copy after kernels
-    void* ev_copy_;                  // cudaEvent_t: end of the last copy_async_
+    gpu::Event ev_compute_;          // compute stream, fences a copy after kernels
+    gpu::Event ev_copy_;             // end of the last copy_async_
 
     void copy_async_(View<Real,1> dst, View<Real,1> src);
     void sync_copy_();

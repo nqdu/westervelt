@@ -519,12 +519,6 @@ prepare_boundary_conditions()
     );
     bc_ptr->prepare_arrays(h_conn);
 
-    // a segment replay jumps backward in time, and the files only read one way
-    if(SIMU_TYPE == 'C' && param_->SAVE_STATE == CheckpointOption::CKPOINTING &&
-       bc_ptr->has_external_fields()) {
-        mpi::abort("SIMU_TYPE = C with adjoint.save_state.type = checkpointing does not "
-                   "support boundary fields from a file yet!\n");
-    }
     if(nstage > 1 && bc_ptr->has_external_fields() && rk_ptr->gamma[0] != 0) {
         mpi::abort("boundary fields from a file need simulation.RK.gamma[0] = 0!\n");
     }

@@ -2,9 +2,6 @@
 #include "share/mpi/mpi.hpp"
 
 #include "share/gpu/gpu.hpp"
-#ifdef WSEM_USE_GPU
-#include "share/gpu/utils.cuh"
-#endif
 
 #include <fmt/base.h>
 #include <type_traits>
@@ -60,8 +57,8 @@ WavefieldIO::WavefieldIO()
     , mode_('r')
     , is_open_(false)
     , prev_idx_(-1)
-    , ev_compute_(nullptr)
-    , ev_copy_(nullptr)
+    , ev_compute_()
+    , ev_copy_()
     , fd_(-1)
 {
     static_assert(std::is_same_v<Real, float> || std::is_same_v<Real, double>,
@@ -137,11 +134,8 @@ void WavefieldIO::open(int64_t row_size, const std::string& filename,
     }
 #ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE) {
-        cudaEvent_t ev_compute, ev_copy;
-        gpuErrchk(cudaEventCreate(&ev_compute));
-        gpuErrchk(cudaEventCreate(&ev_copy));
-        ev_compute_ = ev_compute;
-        ev_copy_ = ev_copy;
+        gpuErrchk(gpu::event_create(ev_compute_));
+        gpuErrchk(gpu::event_create(ev_copy_));
     }
 #endif
 
@@ -246,13 +240,10 @@ void WavefieldIO::wait() {
 void WavefieldIO::copy_async_(View<Real,1> dst, View<Real,1> src) {
 #ifdef WSEM_USE_GPU
     if (gpu::GPU_MODE) {
-        auto compute = reinterpret_cast<cudaStream_t>(gpu::stream_compute);
-        auto copy    = reinterpret_cast<cudaStream_t>(gpu::stream_copy);
-        auto ev_compute = static_cast<cudaEvent_t>(ev_compute_);
-        gpuErrchk(cudaEventRecord(ev_compute, compute));
-        gpuErrchk(cudaStreamWaitEvent(copy, ev_compute, 0));
+        gpuErrchk(gpu::event_record(ev_compute_, gpu::stream_compute));
+        gpuErrchk(gpu::stream_wait_event(gpu::stream_copy, ev_compute_));
         detail::deep_copy(dst, src, gpu::stream_copy);
-        gpuErrchk(cudaEventRecord(static_cast<cudaEvent_t>(ev_copy_), copy));
+        gpuErrchk(gpu::event_record(ev_copy_, gpu::stream_copy));
         return;
     }
 #endif
@@ -262,8 +253,8 @@ void WavefieldIO::copy_async_(View<Real,1> dst, View<Real,1> src) {
 // block the host until the last copy_async_ has finished
 void WavefieldIO::sync_copy_() {
 #ifdef WSEM_USE_GPU
-    if (ev_copy_ != nullptr) {
-        gpuErrchk(cudaEventSynchronize(static_cast<cudaEvent_t>(ev_copy_)));
+    if (ev_copy_) {
+        gpuErrchk(gpu::event_synchronize(ev_copy_));
     }
 #endif
 }
@@ -271,9 +262,8 @@ void WavefieldIO::sync_copy_() {
 // make kernels queued on the compute stream from now on wait for the last copy_async_
 void WavefieldIO::fence_compute_on_copy_() {
 #ifdef WSEM_USE_GPU
-    if (ev_copy_ != nullptr) {
-        auto compute = reinterpret_cast<cudaStream_t>(gpu::stream_compute);
-        gpuErrchk(cudaStreamWaitEvent(compute, static_cast<cudaEvent_t>(ev_copy_), 0));
+    if (ev_copy_) {
+        gpuErrchk(gpu::stream_wait_event(gpu::stream_compute, ev_copy_));
     }
 #endif
 }
@@ -284,10 +274,9 @@ void WavefieldIO::close()
 
     wait();
 #ifdef WSEM_USE_GPU
-    if (ev_copy_ != nullptr) {
-        cudaEventDestroy(static_cast<cudaEvent_t>(ev_compute_));
-        cudaEventDestroy(static_cast<cudaEvent_t>(ev_copy_));
-        ev_compute_ = ev_copy_ = nullptr;
+    if (ev_copy_) {
+        gpu::event_destroy(ev_compute_);
+        gpu::event_destroy(ev_copy_);
     }
 #endif
 
@@ -339,6 +328,17 @@ void WavefieldIO::write() {
         detail::deep_copy(buf_cpu, buf0_);
         start_block_io_(isnap, /*is_write=*/true);
     }
+}
+
+void WavefieldIO::seek(int it) {
+    if (mode_ != 'r' || layout_ != 0 || order_ != 'F')
+        fail_("seek() requires a collated file opened for forward ('F') reading");
+    if (it < 0 || it >= nt_) fail_("seek(): step outside the wavefield");
+
+    // the block read and the row copy in flight both use buf_cpu
+    wait();
+    prev_idx_ = it - 1;   // read() moves on to `it`
+    start_block_io_(it / ndump_, /*is_write=*/false);
 }
 
 void WavefieldIO::read() {

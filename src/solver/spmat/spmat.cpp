@@ -2,7 +2,7 @@
 #include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 
-#include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / CUDA dispatch)
+#include "kernels/spmat_blas.hpp"   // BLAS-1 helpers (host loop / GPU dispatch)
 #include "share/gpu/gpu.hpp"          // gpu::GPU_MODE
 
 #include <fmt/base.h>
@@ -21,7 +21,14 @@ namespace WaveSem3D
 
 SpMatOpBase::SpMatOpBase()
     : gpu_mode_(gpu::GPU_MODE)
-{}
+{
+    // every Krylov operator is built at solver init; the Metal backend has no
+    // double-precision BLAS-1 kernels for it
+    if(gpu_mode_ && gpu::backend() == gpu::Backend::Metal) {
+        mpi::abort("SpMatOpBase: implicit (Krylov) solves are not supported on the "
+                   "Metal GPU backend; run without --gpu_mode\n");
+    }
+}
 
 
 void SpMatOpBase::init_workspace_()
@@ -51,7 +58,7 @@ double SpMatOpBase::parallel_dot(View<const Tx,1> x, View<const Ty,1> y) const
     const int64_t n = x.extent(0);
     View<const Real,1> w = this->weights();
 
-    // weighted local dot (host loop or CUDA kernel per gpu_mode_); an extent
+    // weighted local dot (host loop or GPU kernel per gpu_mode_); an extent
     // other than n means unit weights.
     if(w.extent(0) != (size_t)n) {
         w = View<const Real,1>(static_cast<const Real*>(nullptr), 0);

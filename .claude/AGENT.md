@@ -837,3 +837,145 @@ Tests: `tests/unit_tests/westervelt_kernel.cpp`, `AttenuationPowerLaw` in
 `tests/unit_tests/attenuation.cpp`, `tests/adjoint_fd/westervelt*`,
 `EXAMPLES/westervelt` (Fubini, Mendousse, 1-D reference, MPI, rescaled units,
 beta = 0 bitwise equal to `xfwd_ac`), `EXAMPLES/powerlaw_acoustic`.
+
+## 16. GPU portability: CUDA and HIP from one source, Metal beside it (2026-11-20, rev. 2026-11-21)
+
+Plan and decisions: `.claude/plans/gpu-portability.md` (S0-S3, S3b done; S4 AMD
+hardware deferred; Metal MT0/MT1/MT2 sources, R1 restructure and K1 ports done on
+the cluster, syntax-, signature- and link-checked only: the Metal backend is built,
+run and validated on the user's Mac, plan 4.5 checklist, results 4.11).
+
+Status: **HIP is compiled, never run.** Every GPU here is NVIDIA. The HIP build
+compiles and links for `gfx90a;gfx942` (also checked: `gfx1030;gfx1100;gfx1201`)
+and passes `test-host`; nothing has run on an AMD device. Do not claim AMD
+results until S4 (device tests + examples on AMD, compared with CPU).
+
+Layout (keep it this small; the user rejected extra layers and shared macro
+tables):
+
+| File | Role |
+|---|---|
+| `src/share/gpu/gpu.hpp` | vendor-free host API (`malloc_device`, `memcpy_async`, `stream_synchronize`, `Event`, `pointer_kind`, typed `allocate`/`copy*`, `backend()`). Host `.cpp` files include only this. Its only Metal part: the `gpu::metal::bind_buffer/bind_params/dispatch` declarations under `WSEM_GPU_METAL` |
+| `src/share/gpu/resource.cpp` | the CUDA/HIP backend file; local `GPU(name)` = `cuda##name` / `hip##name`, `#ifdef WSEM_GPU_HIP` where names differ; start-up check that the device arch is in `WSEM_HIP_ARCH_LIST`. Globals, `initialize()`, `backend()` shared with METAL |
+| `src/share/gpu/utils.cuh` | CUDA/HIP device side only: vendor include, `gpu::gpuStream_t`, `WSEM_LAUNCH_BOUNDS`, `gpu::warp_size = WSEM_WARP_SIZE`, `max_block_threads/warps`. Not included by any METAL file |
+| `src/kernels/gpu/<family>.cu` (20) | CUDA/HIP kernels + launchers, plain `k<<<grid, block, shmem, stream>>>(...)`; streams as `auto stream = (gpu::gpuStream_t)gpu::stream_compute;`, runtime calls only through `gpu.hpp`. No Metal code. Not compiled under METAL |
+| `src/share/quadrature/quadrature.cu` | `__constant__` tables; file-local `to_symbol` with its own `#ifdef`. Not compiled under METAL |
+| `src/share/MemoryPool.cpp` | Thrust fill, `thrust::hip` / `thrust::cuda` by `#ifdef`; METAL: sync + `std::fill` |
+| `src/share/gpu/resource_metal.cpp` | the Metal backend (metal-cpp): shared buffers + pointer registry, one queue, one open command buffer committed at sync points, metallib + pipeline cache, `gpu::metal::bind_buffer/bind_params/dispatch` |
+| `src/kernels/metal/<family>.metal` (20, one per `.cu`) | two halves: under `#if defined(__METAL_VERSION__)` the MSL kernels (xcrun metal -> `wsem.metallib`); after `#else // the launchers` the Metal launchers, i.e. the `xxx_gpu` definitions that `kernels/<family>.cpp` declares, compiled as C++ (`-x c++`) into `libkernels`. Unported launchers are one-line `mpi::abort("<name>: not available on the Metal backend")` |
+| `src/kernels/metal/common.h` | two halves too: MSL helpers (`DView`, `Fixed2/3/4`, the `mxm.cuh` derivative helpers, atomics, the constitutive models) / host: `gpu::metal::launch`, `kernel_name`, and the launcher helpers of `common.cuh`/`utils.cuh` (`grid_size`, `WAVESEM_BLOCK`, `warp_size`) |
+| `src/share/quadrature/quadrature.metal` | launcher half only (C++): the GLL/GRL tables in ordinary device buffers |
+
+Rules for GPU code:
+- No new vendor names outside `resource.cpp`, `quadrature.cu`, `MemoryPool.cpp`
+  and `utils.cuh`; a kernel file that needs the runtime calls `gpu.hpp`.
+- A helper used by one or two kernels lives in that kernel (local lambda), not
+  in `utils.cuh`.
+- Warp reductions use `gpu::warp_size` lanes (`lane = tid % warp_size`,
+  `[max_block_warps]` shared slots), never a literal 32/31/5, no `warpSize`, no
+  `__AMDGCN_WAVEFRONT_SIZE`. Shuffles: `__shfl_down_sync(0xffffffffu, ...)` on
+  CUDA, `__shfl_down(v, off, gpu::warp_size)` on HIP, `simd_shuffle_down` in
+  MSL (`WARP_SIZE` = 32). The 4 reduction kernels:
+  `reduceAbsMax` (utils), `wdot_kernel`/`wdot_sum_kernel` (spmat_blas),
+  `hydrostatic_residual_kernel` (gravity).
+- Block-level sharing goes through `__syncthreads()` (MSL:
+  `threadgroup_barrier(mem_flags::mem_threadgroup)`); nothing may rely on
+  warp-synchronous execution (wave64 on AMD).
+- `__launch_bounds__` only via `WSEM_LAUNCH_BOUNDS` (HIP reads the second
+  argument differently, so it is dropped there; MSL:
+  `[[max_total_threads_per_threadgroup(N)]]`).
+- CUDA/HIP launch with plain `<<<>>>`, 1-D `int` (or 1-D `dim3`) grid/block.
+- **A launcher change in `gpu/<family>.cu` is mirrored in `metal/<family>.metal`**
+  (same argument expressions, same grid/block/shmem), and a kernel parameter
+  change in its MSL kernel. `msl_signature_check.py` enforces it (below).
+- Metal launch: `gpu::metal::launch("k", grid, block, shmem)(args...)` with the
+  CUDA argument list verbatim (`kernel_name<T...>("k")` for `k<T...>`, also when
+  `T` is deduced in CUDA: MSL host name `k_<tag>`, `f`/`d`/the model's `name`).
+  Arguments are `View`s, pointers, or 4-byte scalars (`int`, `unsigned`, `float`;
+  `bool`/`char` widened): a View/pointer takes the next `[[buffer(i)]]` (View
+  extents go to the params), the params struct takes the slot after the last
+  buffer, one 4-byte field per word in argument order. Anything else (struct by
+  value, `double`, `int64_t`) does not compile. A constitutive model is expanded
+  through `args()` (`std::tie` of the members in declaration order); a new model
+  used as a kernel template argument needs `args()`, `name`, its MSL struct in
+  `common.h` and one thin `[[kernel]]` per instance.
+- MSL ports: line for line with the CUDA kernel, same accumulation order (the
+  metallib is compiled with `-fmetal-math-mode=safe`), `f` literals, no stdlib,
+  small read-only tables `constant`, the rest `device`; `half` is a type in MSL.
+- `gpu::backend()` (`Cuda`, `Hip`, `Metal`, `None`): on Metal the solvers refuse
+  `--adjoint`, TASI, GASI, heat and every Krylov operator (`SpMatOpBase`) at
+  init; Westervelt aborts at its first step (`westervelt_solve_accel_gpu`).
+
+CMake: `WSEM_GPU_BACKEND=CUDA|HIP|METAL` (METAL: macOS only, fp32 only, no `.cu`
+compiled; `kernels/*.cpp` + the launcher halves of `metal/*.metal` (C++, `-x c++`)
+form `libkernels`, the kernel halves go to `wsem.metallib` next to the
+executables (`$WSEM_METALLIB` overrides), `quadrature.metal` replaces
+`quadrature.cu`; metal-cpp from `WSEM_METALCPP_DIR` or cloned at
+`WSEM_METALCPP_TAG` into `external/metal-cpp`; build with
+`benchmarks/build_metal.sh`), `WSEM_HIP_ARCH` (list, or empty/`native` =
+`amdgpu-arch`), `WSEM_HIP_WAVEFRONT=AUTO|32|64`. The warp size is derived from
+the archs: gfx8/9 -> 64, RDNA gfx10-12 -> 32; a mixed list is a FATAL_ERROR
+(HIP 6.4's `hip_runtime.h` refuses wave64 on RDNA). CUDA is always 32.
+`CUDA_SEPARABLE_COMPILATION` is off; there are no cross-file device symbols.
+
+Build on this cluster: `sbatch benchmarks/build_hip.sh [build_dir [bin_dir]]`
+(GPU node; keeps `fwi/work`, points CMake at the CVMFS HIP 6.4.1 / rocm-llvm 19,
+does not load the `hip` module, which would drop OpenMPI/HDF5). CI has a
+`backend: hip` entry that installs ROCm 6.4.1 (hip-dev, rocm-device-libs,
+rocthrust-dev) from AMD's apt repository on ubuntu-24.04 (the rocm/dev container
+did not fit the runner's disk) and compiles HIP objects with `-fPIC`.
+
+CI Metal: the `macos` job (`name: metal`) on `macos-26` (Xcode 26 is needed for
+`-std=metal4.0` and the macOS 26 metal-cpp): Homebrew cmake/ninja/open-mpi/hdf5-mpi,
+`xcodebuild -downloadComponent MetalToolchain` if `xcrun metal` is missing, then
+configure/build with `-DCXX=mpic++ -DWSEM_GPU_BACKEND=METAL`, check
+`build/bin/wsem.metallib`, `ctest -L host`, and the three Metal device tests
+(`unit_{gpu_api,acoustic_force,elastic_force}_device`) with `continue-on-error`,
+since the hosted VM's paravirtual Metal device may be missing or limited.
+
+CI warnings: every job tees its build into `build.log`, and the last step
+("Check build warnings") fails the job on any `<file>:<line>:<col>: warning` /
+nvcc `<file>(<line>): warning` from `${GITHUB_WORKSPACE}/{src,include,tests,benchmarks}`,
+or any `ld: warning`, and turns each one into an annotation. It runs after the
+tests, so a warning never hides a test result. Third-party output stays out of
+the log: `build_dep_once` (CMakeLists.txt) prints a dependency's configure/build
+output only when that step fails. AppleClang warns about more than GCC
+(`-Wunused-const-variable`, `-Wunused-function`, `-Wmissing-braces`,
+`-Wunneeded-internal-declaration`), and Apple ld warns about a static library
+linked twice. Don't list `fmt` (or any other `ExternalLibraries` member)
+again after `shared`. On the cluster, check with clang++ (rocm-llvm 19,
+`--gcc-install-dir` gcc 12) `-Wall -fsyntax-only` over compile_commands.json
+(`wsem_gpu_port/scripts/warn_cpu.sh`).
+
+Metal checks on Linux (no Metal compiler here): `bash
+/lustre10/scratch/nqdu/wsem_gpu_port/scripts/metal_checks.sh <src> <cpu_build>`
+(the CPU build configured with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`) runs:
+- `metal_syntax.sh`: launcher halves of `metal/*.metal`, `quadrature.metal`,
+  `MemoryPool.cpp` as C++ with the METAL defines (gcc, clang, and with
+  `WSEM_USE_CURVSYS`), `resource_metal.cpp` against metal-cpp + stub macOS headers;
+- `msl_syntax.sh`: kernel halves (`-D__METAL_VERSION__`) through two shims, C++17
+  and C++ for OpenCL with real address spaces (`wsem_gpu_port/metal/mslshim{,_cl}`);
+- `metal_link_check.sh`: every `*_gpu` undefined in `kernels/*.cpp` defined once
+  in the metal launcher halves, and no `WaveSem3D::` symbol left undefined;
+- `msl_signature_check.py` (drift check; `--table` prints the coverage table):
+  CUDA launch vs Metal launch per kernel, and the MSL `[[buffer(i)]]` list and
+  params struct vs the CUDA kernel parameters;
+- a guard that no `DView`/`Fixed2/3/4` is back in `metal/`: the MSL halves use
+  raw pointers only (user, 2026-11-21): a View is `device T *x` plus
+  `const uint x_e1 = p.x_e1, ...`, indexed row-major by hand. xcrun metal also
+  rejects `T*`/`T&` of a template parameter, so no generic wrapper works there.
+
+Not part of `metal_checks.sh` because it needs a reference version:
+`r2_exec_diff.py <old_metal_dir> <new_metal_dir> <work_dir>` runs every MSL
+kernel of both versions as C++ on Linux (`wsem_gpu_port/metal/mslshim_exec`:
+threads of a threadgroup run one at a time between barriers, deterministic)
+on the same random data and compares all buffers bit for bit, plain and
+`WSEM_USE_CURVSYS`. Use it for any mechanical rewrite of the MSL halves.
+
+Validation: GPU seismograms are not run-to-run reproducible (float atomics in
+the force scatter, 1e-7 to 4e-4 of peak), so "unchanged" means SASS identical
+function by function (`cuobjdump -sass`, compared with
+`/lustre10/scratch/nqdu/wsem_gpu_port/scripts/sass_compare.py`) plus test-device
+and ctest on CUDA (10/10 and 42/42 after K1). HIP builds are checked with
+`scripts/wavefront_check.py` (every kernel's `.wavefront_size` equals
+`WSEM_WARP_SIZE`).

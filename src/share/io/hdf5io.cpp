@@ -20,6 +20,9 @@ namespace WaveSem3D
 
 namespace {
 
+// send_large()/recv_large() serve only the serial-HDF5 fallbacks below
+#ifndef H5_HAVE_PARALLEL
+
 #if MPI_VERSION < 4
 // largest piece send_large()/recv_large() put in one MPI call without MPI-4
 constexpr int64_t kMaxChunkBytes = int64_t(1) << 30;   // 1 GiB, well inside INT_MAX
@@ -91,6 +94,8 @@ int recv_large(void *buf, int64_t count, MPI_Datatype type,
     return MPI_SUCCESS;
 #endif
 }
+
+#endif // !H5_HAVE_PARALLEL
 
 } // namespace
 
@@ -520,6 +525,27 @@ inquire_grp(const std::string &groupname,
 }
 
 /**
+ * @brief select the hyperslab [start, start + count) of fspace (mspace already
+ * spans count). An empty slab, e.g. the non-writer ranks of a put_var with a
+ * writer rank, selects nothing in both dataspaces instead: HDF5 2.x rejects a
+ * zero-count hyperslab starting at the dataset extent ("selection + offset not
+ * within extent").
+ */
+static void
+select_slab(hid_t fspace, hid_t mspace, int ndims,
+            const hsize_t *start, const hsize_t *count)
+{
+    hsize_t n = 1;
+    for(int i = 0; i < ndims; i++) n *= count[i];
+    if(n == 0) {
+        CHECK_HDF5_STATUS(H5Sselect_none(fspace));
+        CHECK_HDF5_STATUS(H5Sselect_none(mspace));
+        return;
+    }
+    CHECK_HDF5_STATUS(H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL));
+}
+
+/**
  * @brief get the start and count for each dimension of a distributed array, only the shape[0] can be different
  * 
  * @param ndims number of dimensions
@@ -575,7 +601,7 @@ get_slab_loc(
         for(int idim = 1; idim < ndims; idim ++) {
             printf("shape [%d] :\n",idim);
             for(int i = 0; i< nprocs;i++) {
-                printf("%lu ",shape_all[i*ndims + idim]);
+                printf("%llu ",(unsigned long long)shape_all[i*ndims + idim]);
             }
             printf("\n");
         }
@@ -593,9 +619,11 @@ get_slab_loc(
         offset += shape_all[i*ndims];
     }
 
-    for (int i = 0; i < ndims; ++i) { 
+    // count[0] from shape_all, i.e. 0 on the ranks out_rank excludes (their
+    // local_shape[0] would select past the dataset extent)
+    for (int i = 0; i < ndims; ++i) {
         start[i] = (i == 0 ? offset : 0);
-        count[i] = (i == 0 ? local_shape[0] : dim_all[i]);
+        count[i] = (i == 0 ? shape_all[myrank*ndims] : dim_all[i]);
     }
 
     return dim_all;
@@ -638,8 +666,8 @@ put_var_impl(const std::string &dataname,const void *data,
 
     // select hyperslabs 
     hid_t fspace = H5Dget_space(dset);
-    H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL);
     hid_t mspace = H5Screate_simple(ndims, count, NULL);
+    select_slab(fspace, mspace, ndims, start, count);
 
     hid_t dxpl = H5Pcreate(H5P_DATASET_XFER);
     H5Pset_dxpl_mpio(dxpl, H5FD_MPIO_COLLECTIVE);
@@ -711,8 +739,8 @@ put_var_impl(const std::string &dataname,const void *data,
 
             // select this rank's hyperslab and write it directly
             hid_t fspace = H5Dget_space(dset);
-            H5Sselect_hyperslab(fspace, H5S_SELECT_SET, rank_start, NULL, rank_count, NULL);
             hid_t mspace = H5Screate_simple(ndims, rank_count, NULL);
+            select_slab(fspace, mspace, ndims, rank_start, rank_count);
 
             herr_t st = H5Dwrite(dset, hdtype, mspace, fspace, H5P_DEFAULT, src);
             CHECK_HDF5_STATUS(st);
@@ -779,8 +807,8 @@ get_var_impl(const std::string &dataname,void *data,
 
     // select hyperslabs 
     hid_t fspace = H5Dget_space(dset);
-    H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL);
     hid_t mspace = H5Screate_simple(ndims, count, NULL);
+    select_slab(fspace, mspace, ndims, start, count);
 
     hid_t dxpl = H5Pcreate(H5P_DATASET_XFER);
     H5Pset_dxpl_mpio(dxpl, H5FD_MPIO_COLLECTIVE);
@@ -870,8 +898,8 @@ get_var_impl(const std::string &dataname,void *data,
             
             // Select hyperslab and read
             hid_t fspace = H5Dget_space(dset);
-            H5Sselect_hyperslab(fspace, H5S_SELECT_SET, rank_start, NULL, rank_count, NULL);
             hid_t mspace = H5Screate_simple(ndims, rank_count, NULL);
+            select_slab(fspace, mspace, ndims, rank_start, rank_count);
             
             herr_t st = H5Dread(dset, hdtype, mspace, fspace, H5P_DEFAULT, send_buffer.data());
             CHECK_HDF5_STATUS(st);

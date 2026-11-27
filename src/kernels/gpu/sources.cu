@@ -180,13 +180,13 @@ void add_forward_source_gpu(View<Real,2> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nevts <= 0 || ncomp <= 0) return;
 
-    auto stream = (cudaStream_t)gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     const int total = nevts * ncomp * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (grid <= 0) return;
 
     add_forward_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
@@ -211,13 +211,13 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
     if (nevts <= 0) return;
 
     const int nsls = static_cast<int>(Dfactor_k.extent(1));
-    auto stream = (cudaStream_t)gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     const int total = nevts * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (grid <= 0) return;
 
     add_forward_source_visco_ac_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
@@ -238,13 +238,13 @@ void add_adjoint_source_gpu(View<Real,2> field,
     const int ncomp = static_cast<int>(field.extent(1));
     if (nrecvs <= 0 || ncomp <= 0) return;
 
-    auto stream = (cudaStream_t)gpu::stream_compute;
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
 
     const int total = nrecvs * ncomp * NGLLEM;
     const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
     // a rank can legitimately hold no work of this kind (no source, no receivers,
     // no shared dofs, no elements of this material). gridDim.x == 0 is an invalid
-    // launch whose sticky error surfaces in the NEXT unrelated CUDA call.
+    // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (grid <= 0) return;
 
     add_adjoint_source_kernel<<<grid, SRC_BLOCK, 0, stream>>>(
