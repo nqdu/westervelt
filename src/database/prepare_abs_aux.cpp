@@ -51,9 +51,11 @@ compute_abs_aux_profiles(const Mesh &mesh)
     Real main_freq = sponge_node["f0"].as<Real>();
     Real order = sponge_node["order"].as<Real>(); 
 
-    // scale main frequency
+    // f0 is given in Hz; the solver's time unit is t_s = L sqrt(rho/M)
+    // (see acoustic/initialize.cpp: dt_ = dt / scale_t), so a physical
+    // frequency f becomes f * t_s in solver units.
     Real scale_velo = std::sqrt(SCALE_MODULUS / SCALE_RHO);
-    Real freq_scale = scale_velo / mesh.SCALE_LENGTH ;
+    Real freq_scale = mesh.SCALE_LENGTH / scale_velo;  // = t_s, f0 [Hz] -> solver units
     main_freq *= freq_scale;
 
     // compute alpha_max 
