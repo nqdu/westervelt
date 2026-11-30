@@ -332,11 +332,6 @@ set_abs_parameters(Mesh &mesh)
         }
     }
 
-    // set max thickness
-    mesh.abs_thickness_x = std::max(dist[0],dist[1]);
-    mesh.abs_thickness_y = std::max(dist[2],dist[3]);
-    mesh.abs_thickness_z = std::max(dist[4],dist[5]);
-
     // if(mesh.ENABLE_PML) {
     //     // prepare pml physical boundary
     //     mesh.prepare_pml_physical_bdry();

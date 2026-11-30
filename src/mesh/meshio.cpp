@@ -153,9 +153,6 @@ write() const
         fs.put_var("abs_damping_y", abs_damping_y.data_handle(), {nelmnts_abs, NGLLEM});
         fs.put_var("abs_damping_z", abs_damping_z.data_handle(), {nelmnts_abs, NGLLEM});
         fs.put_var("abs_thick", abs_thick.data_handle(), {nelmnts_abs, NDIM});
-        fs.put_attr("abs_thickness_x",&abs_thickness_x,1);
-        fs.put_attr("abs_thickness_y",&abs_thickness_y,1);
-        fs.put_attr("abs_thickness_z",&abs_thickness_z,1);
     }
 
     // save all boundary surfaces, including pml boundary if pml is enabled
@@ -457,34 +454,10 @@ read()
     this->initialize_abs(nelmnts_abs,ENABLE_PML,ENABLE_SPONGE);
     if(ENABLE_PML || ENABLE_SPONGE) {
         if(myrank == 0) fmt::print("\nreading abs profiles ...\n");
-        fs.get_attr("abs_thickness_x",&abs_thickness_x,1);
-        fs.get_attr("abs_thickness_y",&abs_thickness_y,1);
-        fs.get_attr("abs_thickness_z",&abs_thickness_z,1);
         fs.get_var("abs_damping_x", abs_damping_x.data_handle(), {nelmnts_abs, NGLLEM});
         fs.get_var("abs_damping_y", abs_damping_y.data_handle(), {nelmnts_abs, NGLLEM});
         fs.get_var("abs_damping_z", abs_damping_z.data_handle(), {nelmnts_abs, NGLLEM});
-
-        // per-side thickness: optional, so meshes written before it still load. has_var
-        // broadcasts `dims`, so every rank takes the same branch.
-        std::vector<hsize_t> dims;
-        if(fs.has_var("abs_thick", dims)) {
-            fs.get_var("abs_thick", abs_thick.data_handle(), {nelmnts_abs, NDIM});
-        }
-        else {
-            // an old mesh: only the larger side's thickness is known, per direction.
-            // Using it for every element reproduces the old normalization of d0.
-            if(myrank == 0) {
-                fmt::print("WARNING: mesh file has no \"abs_thick\" dataset (written by an "
-                           "older xmesh3D); using the max layer thickness per direction "
-                           "for both sides. Re-mesh if the absorbing layers are asymmetric.\n");
-            }
-            const Real thick[NDIM] = {abs_thickness_x, abs_thickness_y, abs_thickness_z};
-            for(int ielem = 0; ielem < nelmnts_abs; ielem ++) {
-                for(int d = 0; d < NDIM; d ++) {
-                    abs_thick(ielem,d) = thick[d];
-                }
-            }
-        }
+        fs.get_var("abs_thick", abs_thick.data_handle(), {nelmnts_abs, NDIM});
     }
 
     if(ENABLE_SPONGE) {
