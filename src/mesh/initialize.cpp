@@ -295,6 +295,7 @@ initialize_abs(int nelmnts_abs_in,bool enable_pml,bool enable_taper)
         abs_damping_x = this->add<Real>("abs_damping_x", nelmnts_abs, NGLLEM);
         abs_damping_y = this->add<Real>("abs_damping_y", nelmnts_abs, NGLLEM);
         abs_damping_z = this->add<Real>("abs_damping_z", nelmnts_abs, NGLLEM);
+        abs_thick = this->add<Real>("abs_thick", nelmnts_abs, constants::NDIM);
     }
     
     if(ENABLE_SPONGE) {

@@ -112,6 +112,7 @@ public:
     compute_pml_profiles(const Mesh &mesh, View<Real,2> prof_x1, View<Real,2> prof_x2,
                         View<Real,2> prof_y1, View<Real,2> prof_y2, 
                         View<Real,2> prof_z1, View<Real,2> prof_z2,
+                        View<Real,2> abs_thick,
                     std::vector<std::tuple<int,int>> &abs_outer_nodes);
     void get_MPI_boundaries(Mesh &mesh);
 

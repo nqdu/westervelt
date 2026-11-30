@@ -171,6 +171,10 @@ public:
     bool ENABLE_PML;
     View<Real,2> abs_damping_x,abs_damping_y,abs_damping_z; // damping profile (d/dmax) shape(nelmnts_abs,NGLLEM)
     Real abs_thickness_x,abs_thickness_y,abs_thickness_z; // PML thickness in each direction
+    // thickness of the layer each absorbing element sits in, per direction: component d
+    // is the thickness of the min or max side the element belongs to, 0 if neither.
+    // Normalizes the PML d0 per side. shape(nelmnts_abs,NDIM)
+    View<Real,2> abs_thick;
 
     // sponge variables
     bool ENABLE_SPONGE;
