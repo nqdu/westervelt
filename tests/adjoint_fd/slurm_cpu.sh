@@ -24,20 +24,19 @@ for run in $RUNS; do
     IFS=: read -r c st sc bd <<< "$run"
     st=${st:-checkpointing}; sc=${sc:-Newmark}
     b=0; [ "$bd" = "boundary" ] && b=1
-    # backward rebuilds the forward field with an error that the singular adjoint
-    # field multiplies at the receivers; subsample aliases the near-Nyquist part of
-    # the adjoint acceleration. Both are approximations, checked more loosely.
-    tol=0.05; [ "$st" = backward ] && tol=0.15; [ "$st" = subsample ] && tol=0.3
+    # subsample aliases the near-Nyquist part of the adjoint acceleration, so it is
+    # checked more loosely; backward matches checkpointing (diffkl below)
+    tol=0.05; [ "$st" = subsample ] && tol=0.3
     TOL=$tol SAVE_STATE=$st SCHEME=$sc BOUNDARY=$b NP=4 BIN=$ROOT/bin \
         bash $ROOT/tests/adjoint_fd/run.sh $c $WORKROOT/cpu_${c}_${st}_${sc} || status=1
 done
 
 # backward rebuilds the same forward field as checkpointing: same kernels outside the
-# PML, up to its reconstruction error (volume-weighted L1, see fd_tools.py diffkl)
+# PML, to about 1e-5 (volume-weighted L1, see fd_tools.py diffkl)
 K=$WORKROOT
 if [ -f $K/cpu_elastic_backward_Newmark/KL/frechet_l2.h5 ] && [ -f $K/cpu_elastic_checkpointing_Newmark/KL/frechet_l2.h5 ]; then
     echo "== backward vs checkpointing"
-    python3 $ROOT/tests/adjoint_fd/fd_tools.py diffkl --tol 0.05 --mesh $K/cpu_elastic_checkpointing_Newmark/OUTPUT_FILES/mesh.h5 \
+    python3 $ROOT/tests/adjoint_fd/fd_tools.py diffkl --tol 1e-2 --mesh $K/cpu_elastic_checkpointing_Newmark/OUTPUT_FILES/mesh.h5 \
         $K/cpu_elastic_checkpointing_Newmark/KL/frechet_l2.h5 $K/cpu_elastic_backward_Newmark/KL/frechet_l2.h5 || status=1
 fi
 [ $status = 0 ] && echo "ALL CPU RUNS OK" || echo "SOME CPU RUNS FAILED"
