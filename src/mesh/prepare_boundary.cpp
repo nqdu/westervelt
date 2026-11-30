@@ -19,31 +19,46 @@ find_abs_inner_nodes()
     // load modules
     using namespace constants; 
 
-    // tag regular nodes
-    std::vector<uint8_t> reg_tag(this->ndof, 0);
+    // tag nodes of local regular elements, then halo-sum so that a rank
+    // holding only the PML element at a shared node sees the regular side
+    std::vector<Real> reg_tag(this->ndof, 0);
     for(int ielem = 0; ielem < this->nelmnts; ielem ++){
-    for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
-        if(!this->is_abs[ielem]){
-            int inode = conn(ielem,igll3);
-            reg_tag[inode] = 1;
+        if(this->is_abs[ielem]) continue;
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+            reg_tag[conn(ielem,igll3)] = 1;
         }
-    }}
+    }
+    this->synchronize(reg_tag.data(), 1);
 
-    // loop pml elements to find if it's at the inner side of PML. A fluid-solid
-    // interface node is one node of conn but a dof of both solvers, so each
-    // physics has to find it: found_phys holds which ones already did
-    std::vector<uint8_t> found_phys(this->ndof, 0);
+    // PML-inner: a node of a PML element that also belongs to a regular one.
+    // Halo-sum again so that a rank holding only regular elements there knows
+    std::vector<Real> cnt(this->ndof, 0);
+    for(int ielem = 0; ielem < this->nelmnts; ielem ++){
+        if(!this->is_abs[ielem]) continue;
+        for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
+            int inode = conn(ielem,igll3);
+            if(reg_tag[inode] > 0) cnt[inode] = 1;
+        }
+    }
+    this->synchronize(cnt.data(), 1);
+
+    // list each PML-inner node once per physics, from any local element of
+    // that physics (PML or regular). A fluid-solid interface node is one node
+    // of conn but a dof of both solvers, so each physics lists it
+    std::vector<uint8_t> flag(this->ndof, 0);
+    for(int inode = 0; inode < this->ndof; inode ++){
+        flag[inode] = cnt[inode] > 0;
+    }
     std::vector<std::tuple<int,int>> temp;
     temp.reserve(nelmnts_abs*NGLLEM);
     for(int iphy = 0; iphy < (int)MaterialType::SIZE; iphy ++){
-        const uint8_t phys_bit = static_cast<uint8_t>(1u << iphy);
+        std::vector<uint8_t> todo = flag;
         for(int ielem = elem_offset[iphy]; ielem < elem_offset[iphy] + elem_counts[iphy]; ielem ++){
-            if(!this->is_abs[ielem]) continue;
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
                 int inode = conn(ielem,igll3);
-                if(reg_tag[inode] && !(found_phys[inode] & phys_bit)) {
+                if(todo[inode]) {
                     temp.push_back({ielem,igll3});
-                    found_phys[inode] |= phys_bit;
+                    todo[inode] = 0;
                 }
             }
         }
