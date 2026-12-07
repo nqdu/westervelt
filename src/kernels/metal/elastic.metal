@@ -2,11 +2,11 @@
 // MSL kernels (xcrun metal, __METAL_VERSION__ defined) and the Metal launchers
 // (C++ compiler, -x c++), line for line with the CUDA ones.
 //
-// compute_internal_force_el_kernel<Model> takes the constitutive model by value
+// compute_internal_force_from_strain_el_kernel<Model> takes the constitutive model by value
 // in CUDA. Here gpu::metal::launch expands the model through args() (its Views
 // as buffers, their extents and its bools as params, in args() order, ahead of
 // the other arguments), so each instance has its own buffer list: one thin
-// [[kernel]] per model (host name compute_internal_force_el_kernel_<Model>,
+// [[kernel]] per model (host name compute_internal_force_from_strain_el_kernel_<Model>,
 // gpu::metal::kernel_name), which rebuilds the model and calls the shared body.
 
 #if defined(__METAL_VERSION__)
@@ -15,122 +15,7 @@
 
 using namespace wsem;
 
-/// update pml memory variable N using grad and grad_prev, then save grad to
-/// grad_prev for the next time step. Touches only index (ie, *, *, q)
-static inline void update_pml_N_dev(
-    int ie, int q,
-    device float *grad_prev, uint grad_prev_e1, uint grad_prev_e2, uint grad_prev_e3,
-    thread const float (&grad)[NDIM][NDIM],
-    device const float *coef0, uint coef0_e1, uint coef0_e2, uint coef0_e3,
-    device float *N, uint N_e1, uint N_e2, uint N_e3
-)
-{
-    device const float *coef = &coef0[((ie * coef0_e1) * coef0_e2) * coef0_e3];
-    device float *gview = &grad_prev[((ie * grad_prev_e1) * grad_prev_e2) * grad_prev_e3];
-
-#ifndef WSEM_USE_CURVSYS
-    device float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
-    for(int i=0;i<NDIM;++i) {
-    for(int j=0;j<NDIM;++j) {
-        Nview[(i * NDIM + j) * NGLL3PAD + q] = coef[j * NGLL3PAD + q] * Nview[(i * NDIM + j) * NGLL3PAD + q] +
-                      coef[(1 * NDIM + j) * NGLL3PAD + q] * gview[(i * NDIM + j) * NGLL3PAD + q] +
-                      coef[(2 * NDIM + j) * NGLL3PAD + q] * grad[i][j];
-        gview[(i * NDIM + j) * NGLL3PAD + q] = grad[i][j];
-    }}
-#else
-    device float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        int idx = i*NDIM + j;
-        Nview[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] =  coef[l * NGLL3PAD + q] * Nview[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] +
-                         coef[(1 * NDIM + l) * NGLL3PAD + q] * gview[(i * NDIM + j) * NGLL3PAD + q] +
-                         coef[(2 * NDIM + l) * NGLL3PAD + q] * grad[i][j];
-    }}}
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        gview[(i * NDIM + j) * NGLL3PAD + q] = grad[i][j];
-    }}
-#endif
-}
-
-/// RK counterpart of update_pml_N_dev: only evaluate dN/dt = -beta*N + du/dx
-static inline void compute_N_rhs(
-    int ie, int q,
-    thread const float (&grad)[NDIM][NDIM],
-    device const float *coef0, uint coef0_e1, uint coef0_e2, uint coef0_e3,
-    device float *N, uint N_e1, uint N_e2, uint N_e3,
-    device float *N_rhs, uint N_rhs_e1, uint N_rhs_e2, uint N_rhs_e3
-)
-{
-    device const float *coef = &coef0[((ie * coef0_e1) * coef0_e2) * coef0_e3];
-
-#ifndef WSEM_USE_CURVSYS
-    // dN{ij} = -beta_j N{ij} + u_{i,j}, beta_j = coef(ie,0,j,q)
-    device const float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
-    device float *N_rhs_view = &N_rhs[((ie * N_rhs_e1) * N_rhs_e2) * N_rhs_e3];
-    for(int i=0;i<NDIM;++i) {
-    for(int j=0;j<NDIM;++j) {
-        N_rhs_view[(i * NDIM + j) * NGLL3PAD + q] = -coef[j * NGLL3PAD + q] * Nview[(i * NDIM + j) * NGLL3PAD + q] + grad[i][j];
-    }}
-#else
-    // dN(l,i,j.:) = -beta(l,i,j) * N(l,i,j) + u_{i,j}
-    device const float *Nview = &N[((ie * N_e1) * N_e2) * N_e3];
-    device float *N_rhs_view = &N_rhs[((ie * N_rhs_e1) * N_rhs_e2) * N_rhs_e3];
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            int idx = i*NDIM + j;
-            N_rhs_view[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] = -coef[l * NGLL3PAD + q] * Nview[(l * (NDIM*NDIM) + idx) * NGLL3PAD + q] + grad[i][j];
-        }
-    }}
-#endif
-}
-
-/// stretched-coordinate transform of the gradient: grad0 = Rsum*du/dx + Rtrans*N
-/// (grad0: current du/dx in, stretched gradient out)
-static inline void compute_pml_grad_dev(
-    int ie, int q,
-    device float *Ne, uint Ne_e1, uint Ne_e2, uint Ne_e3,
-    device const float *Rs,   // row-major [comp][q], NGLL3PAD stride
-    device const float *Rt,   // row-major [comp][q], NGLL3PAD stride
-    thread float (&grad0)[NDIM][NDIM]
-)
-{
-    // snapshot the input tensor before the first write to grad0
-    float G[NDIM][NDIM];
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        G[i][j] = grad0[i][j];
-    }}
-
-#ifndef WSEM_USE_CURVSYS
-    grad0[0][0] = G[0][0] * Rs[0*NGLL3PAD+q] + Ne[((ie * Ne_e1) * Ne_e2) * Ne_e3 + q] * Rt[0*NGLL3PAD+q];
-    grad0[0][1] = G[0][1] * Rs[1*NGLL3PAD+q] + Ne[((ie * Ne_e1) * Ne_e2 + 1) * Ne_e3 + q] * Rt[1*NGLL3PAD+q];
-    grad0[0][2] = G[0][2] * Rs[2*NGLL3PAD+q] + Ne[((ie * Ne_e1) * Ne_e2 + 2) * Ne_e3 + q] * Rt[2*NGLL3PAD+q];
-
-    grad0[1][0] = G[1][0] * Rs[0*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 1) * Ne_e2) * Ne_e3 + q] * Rt[0*NGLL3PAD+q];
-    grad0[1][1] = G[1][1] * Rs[1*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 1) * Ne_e2 + 1) * Ne_e3 + q] * Rt[1*NGLL3PAD+q];
-    grad0[1][2] = G[1][2] * Rs[2*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 1) * Ne_e2 + 2) * Ne_e3 + q] * Rt[2*NGLL3PAD+q];
-
-    grad0[2][0] = G[2][0] * Rs[0*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 2) * Ne_e2) * Ne_e3 + q] * Rt[0*NGLL3PAD+q];
-    grad0[2][1] = G[2][1] * Rs[1*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 2) * Ne_e2 + 1) * Ne_e3 + q] * Rt[1*NGLL3PAD+q];
-    grad0[2][2] = G[2][2] * Rs[2*NGLL3PAD+q] + Ne[((ie * Ne_e1 + 2) * Ne_e2 + 2) * Ne_e3 + q] * Rt[2*NGLL3PAD+q];
-#else
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        grad0[i][j] = 0.0f;
-
-        for(int l = 0; l < NDIM; l ++) {
-            grad0[i][j] += Rs[(i*NDIM + l) * NGLL3PAD + q] * G[j][l];
-            for(int p = 0; p < NDIM; p ++) {
-                int l0 = (l*NDIM + i) * NDIM + p;
-                grad0[i][j] += Rt[l0*NGLL3PAD+q] * Ne[((ie * Ne_e1 + l) * Ne_e2 + (j*NDIM+p)) * Ne_e3 + q];
-            }
-        }
-    }}
-#endif
-}
+#include "elastic_pml_n.h"   // the N-side PML helpers
 
 // ---------------------------------------------------------------------------
 //  compute_strain_el_kernel
@@ -409,18 +294,18 @@ struct pml_strain_el_params {
 }
 
 // ---------------------------------------------------------------------------
-//  compute_internal_force_el_kernel<Model>
+//  compute_internal_force_from_strain_el_kernel<Model>
 // ---------------------------------------------------------------------------
 
 /**
  * @brief elastic internal force at the GLL points, scattered to the nodes: the
- *        body of compute_internal_force_el_kernel<Model>, line for line. One
+ *        body of compute_internal_force_from_strain_el_kernel<Model>, line for line. One
  *        threadgroup per element; thread q owns GLL point q and accumulates
  *        tempx/tempy/tempz across the three NDIM stages.
  * shmem: sh_u[3][NGLL3PAD] then sh_hpT[NGLL][NGLL].
  */
 template <typename ConstitutiveModel>
-static inline void internal_force_el(
+static inline void internal_force_from_strain_el(
     ConstitutiveModel model,
     device const float *strain, uint strain_e1, uint strain_e2,
     device const float *jacodet, uint jacodet_e1,
@@ -514,10 +399,10 @@ static inline void internal_force_el(
     }
 }
 
-/// params of compute_internal_force_el_kernel<LinearElastic>, in launcher order:
+/// params of compute_internal_force_from_strain_el_kernel<LinearElastic>, in launcher order:
 /// the model (mu(2), kappa(2), c21(3) extents, anisotropy), strain(3), jacodet(2),
 /// jacomat(4), conn(2), force(2) extents, ispec_start, offset
-struct internal_force_el_LinearElastic_params {
+struct internal_force_from_strain_el_LinearElastic_params {
     uint mu_e0, mu_e1;
     uint kappa_e0, kappa_e1;
     uint c21_e0, c21_e1, c21_e2;
@@ -530,9 +415,9 @@ struct internal_force_el_LinearElastic_params {
     int ispec_start, offset;
 };
 
-/// compute_internal_force_el_kernel<LinearElastic>
-[[host_name("compute_internal_force_el_kernel_LinearElastic")]] [[kernel]]
-void compute_internal_force_el_kernel_LinearElastic(
+/// compute_internal_force_from_strain_el_kernel<LinearElastic>
+[[host_name("compute_internal_force_from_strain_el_kernel_LinearElastic")]] [[kernel]]
+void compute_internal_force_from_strain_el_kernel_LinearElastic(
     device const float *mu_p      [[buffer(0)]],
     device const float *kappa_p   [[buffer(1)]],
     device const float *c21_p     [[buffer(2)]],
@@ -543,7 +428,7 @@ void compute_internal_force_el_kernel_LinearElastic(
     device float       *force_p   [[buffer(7)]],
     constant float     *hprimeT   [[buffer(8)]],
     constant float     *wgll3d    [[buffer(9)]],
-    constant internal_force_el_LinearElastic_params &p [[buffer(10)]],
+    constant internal_force_from_strain_el_LinearElastic_params &p [[buffer(10)]],
     threadgroup float  *shmem     [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
@@ -553,7 +438,7 @@ void compute_internal_force_el_kernel_LinearElastic(
         kappa_p, p.kappa_e1,
         c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
-    internal_force_el(model,
+    internal_force_from_strain_el(model,
         strain_p, p.strain_e1, p.strain_e2,
         jacodet_p, p.jacodet_e1,
         jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
@@ -562,12 +447,12 @@ void compute_internal_force_el_kernel_LinearElastic(
         p.ispec_start, p.offset, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x);
 }
 
-/// params of compute_internal_force_el_kernel<ViscoElastic>, in launcher order:
+/// params of compute_internal_force_from_strain_el_kernel<ViscoElastic>, in launcher order:
 /// the model (scale_k(2), scale_m(2), xkappa(2), xmu(2), Dfac_k(3), Dfac_m(3),
 /// att_eps(4), att_eps_rhs(4), mem_coef(2) extents, is_rk, c21(3) extents,
 /// anisotropy), strain(3), jacodet(2), jacomat(4), conn(2), force(2) extents,
 /// ispec_start, offset
-struct internal_force_el_ViscoElastic_params {
+struct internal_force_from_strain_el_ViscoElastic_params {
     uint scale_k_e0, scale_k_e1;
     uint scale_m_e0, scale_m_e1;
     uint xkappa_e0, xkappa_e1;
@@ -588,9 +473,9 @@ struct internal_force_el_ViscoElastic_params {
     int ispec_start, offset;
 };
 
-/// compute_internal_force_el_kernel<ViscoElastic>
-[[host_name("compute_internal_force_el_kernel_ViscoElastic")]] [[kernel]]
-void compute_internal_force_el_kernel_ViscoElastic(
+/// compute_internal_force_from_strain_el_kernel<ViscoElastic>
+[[host_name("compute_internal_force_from_strain_el_kernel_ViscoElastic")]] [[kernel]]
+void compute_internal_force_from_strain_el_kernel_ViscoElastic(
     device const float *scale_k_p     [[buffer(0)]],
     device const float *scale_m_p     [[buffer(1)]],
     device const float *xkappa_p      [[buffer(2)]],
@@ -608,7 +493,7 @@ void compute_internal_force_el_kernel_ViscoElastic(
     device float       *force_p       [[buffer(14)]],
     constant float     *hprimeT       [[buffer(15)]],
     constant float     *wgll3d        [[buffer(16)]],
-    constant internal_force_el_ViscoElastic_params &p [[buffer(17)]],
+    constant internal_force_from_strain_el_ViscoElastic_params &p [[buffer(17)]],
     threadgroup float  *shmem         [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
@@ -626,7 +511,7 @@ void compute_internal_force_el_kernel_ViscoElastic(
         p.is_rk != 0,
         c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
-    internal_force_el(model,
+    internal_force_from_strain_el(model,
         strain_p, p.strain_e1, p.strain_e2,
         jacodet_p, p.jacodet_e1,
         jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
@@ -634,6 +519,299 @@ void compute_internal_force_el_kernel_ViscoElastic(
         force_p, p.force_e1,
         p.ispec_start, p.offset, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x);
 }
+
+// ---------------------------------------------------------------------------
+//  compute_internal_force_el_kernel<Model>
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief merged compute_strain_el_kernel + compute_internal_force_from_strain_el_kernel<Model>:
+ *        the body of gpu/elastic.cu's compute_internal_force_el_kernel, line for line.
+ *        The strain is written, and the stress is formed from it in registers.
+ *        jacomat and the weight are loaded once, before the first barrier.
+ * shmem: sh_u[3][NGLL3PAD], sh_hp[NGLL][NGLL], sh_hpT[NGLL][NGLL].
+ */
+template <typename ConstitutiveModel>
+static inline void internal_force_el(
+    ConstitutiveModel model,
+    device const float *displ, uint displ_e1,
+    device const float *jacodet, uint jacodet_e1,
+    device const float *jacomat, uint jacomat_e1, uint jacomat_e2, uint jacomat_e3,
+    device const int *conn, uint conn_e1,
+    device const int *elem_look_up_wd, uint elem_look_up_wd_e0,
+    device const int *conn_wd, uint conn_wd_e1,
+    device const float *displ_wd, uint displ_wd_e1, uint displ_wd_e2,
+    device float *strain, uint strain_e1, uint strain_e2,
+    device float *force, uint force_e1,
+    int ispec_start, int offset,
+    constant float *hprime,
+    constant float *hprimeT,
+    constant float *wgll3d,
+    threadgroup float *shmem, uint threadIdx_x, uint blockIdx_x)
+{
+    threadgroup float *sh_u = shmem;
+    threadgroup float *sh_hp = shmem + 3 * NGLL3PAD;
+    threadgroup float *sh_hpT = sh_hp + NGLL2;
+
+    const int ispec = blockIdx_x + ispec_start;
+    const int ielem = ispec + offset;
+    const int q = threadIdx_x;
+    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+    // elem_lookup is sized nspec and keyed on ispec = ielem - offset, not on ielem
+    const bool has_wd = (elem_look_up_wd_e0) > 0 && elem_look_up_wd[ispec] >= 0;
+    const int inode = conn[ispec * conn_e1 + igll3];
+
+    // per-point geometry, loaded before the barrier and kept in registers
+    float J[NDIM][NDIM];
+    for(int a = 0; a < NDIM; ++a)
+    for(int n = 0; n < NDIM; ++n) J[a][n] = jacomat[((ielem * jacomat_e1 + a) * jacomat_e2 + n) * jacomat_e3 + igll3];
+    const float weight = jacodet[ielem * jacodet_e1 + igll3] * wgll3d[igll3];
+
+    // ---- strain stage (compute_strain_el_kernel)
+    if (q < NGLLEM) {
+        for (int d = 0; d < NDIM; ++d) {
+            sh_u[d * NGLL3PAD + q] = displ[inode * displ_e1 + d];
+        }
+        if(has_wd) {
+            const int ispec_wd = elem_look_up_wd[ispec];
+            const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
+            if(idx >= 0) {
+                // displ_wd is keyed on the face encoded in conn_wd, not on ispec_wd
+                int iface0 = idx / NGLL2;
+                int igll2 = idx - iface0 * NGLL2;
+                for(int d = 0; d < NDIM; ++d) {
+                    sh_u[d * NGLL3PAD + q] += displ_wd[(iface0 * displ_wd_e1 + igll2) * displ_wd_e2 + d];
+                }
+            }
+        }
+    }
+    else {
+        for (int d = 0; d < NDIM; ++d) {
+            sh_u[d * NGLL3PAD + q] = 0;
+        }
+    }
+    if (q < NGLL2) {
+        const int r = q / NGLL;
+        const int c = q - r * NGLL;
+        sh_hp[r * NGLL + c] = hprime[r * NGLL + c];
+        sh_hpT[r * NGLL + c] = hprimeT[r * NGLL + c];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const int k  = igll3 / NGLL2;
+    const int ij = igll3 - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+
+    float dudxi[3][3];
+    compute_dudxi(
+        &sh_u[0], &sh_u[1 * NGLL3PAD], &sh_u[2 * NGLL3PAD],
+        sh_hp,
+        i, j, k, dudxi
+    );
+
+    float grad0[NDIM][NDIM];
+    for(int a = 0; a < NDIM; ++a)
+    for(int n = 0; n < NDIM; ++n)
+        grad0[a][n] = dudxi[a][0] * J[0][n] + dudxi[a][1] * J[1][n] + dudxi[a][2] * J[2][n];
+
+    const float onehalf = 0.5f;   // `half` is a type in MSL
+    const float exx = grad0[0][0];
+    const float eyy = grad0[1][1];
+    const float ezz = grad0[2][2];
+    const float eyz = onehalf * (grad0[1][2] + grad0[2][1]);
+    const float exz = onehalf * (grad0[0][2] + grad0[2][0]);
+    const float exy = onehalf * (grad0[0][1] + grad0[1][0]);
+
+    if (q < NGLLEM) {
+        device float *st = &strain[(ispec * strain_e1) * strain_e2];
+        st[q] = exx;
+        st[1 * NGLL3PAD + q] = eyy;
+        st[2 * NGLL3PAD + q] = ezz;
+        st[3 * NGLL3PAD + q] = eyz;
+        st[4 * NGLL3PAD + q] = exz;
+        st[5 * NGLL3PAD + q] = exy;
+    }
+
+    // ---- force stage (compute_internal_force_from_strain_el_kernel), stress from the registers;
+    // padding threads clamp onto igll3 = NGLLEM-1: a stateful law must not run there
+    float sxx = 0, syy = 0, szz = 0, syz = 0, sxz = 0, sxy = 0;
+    if (q < NGLLEM) {
+        model.compute_stress(
+            ispec, igll3,
+            exx, eyy, ezz, eyz, exz, exy,
+            sxx, syy, szz, syz, sxz, sxy
+        );
+    }
+
+    // every thread must be done reading sh_u before it is overwritten
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float tempx = 0, tempy = 0, tempz = 0;
+    for (int ic = 0; ic < NDIM; ++ic) {
+        if (q < NGLLEM) {
+            sh_u[q] = (sxx * J[ic][0] + sxy * J[ic][1] + sxz * J[ic][2]) * weight;
+            sh_u[1 * NGLL3PAD + q] = (sxy * J[ic][0] + syy * J[ic][1] + syz * J[ic][2]) * weight;
+            sh_u[2 * NGLL3PAD + q] = (sxz * J[ic][0] + syz * J[ic][1] + szz * J[ic][2]) * weight;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float dx, dy, dz;
+        compute_dudxi_single(
+            &sh_u[0], &sh_u[1 * NGLL3PAD], &sh_u[2 * NGLL3PAD], sh_hpT, i, j, k, ic, dx, dy, dz
+        );
+        tempx += dx;
+        tempy += dy;
+        tempz += dz;
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (q < NGLLEM) {
+        bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
+        if(is_on_edge) {
+            atomic_add(&force[inode * force_e1], -tempx);
+            atomic_add(&force[inode * force_e1 + 1], -tempy);
+            atomic_add(&force[inode * force_e1 + 2], -tempz);
+        }
+        else {
+            force[inode * force_e1] -= tempx;
+            force[inode * force_e1 + 1] -= tempy;
+            force[inode * force_e1 + 2] -= tempz;
+        }
+    }
+}
+
+/// params of compute_internal_force_el_kernel<Model> after the model's own, in
+/// launcher order: displ(2), jacodet(2), jacomat(4), conn(2), elem_look_up_wd(1),
+/// conn_wd(2), displ_wd(3), strain(3), force(2) extents, ispec_start, offset
+#define WSEM_INTERNAL_FORCE_EL_PARAMS \
+    uint displ_e0, displ_e1; \
+    uint jacodet_e0, jacodet_e1; \
+    uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3; \
+    uint conn_e0, conn_e1; \
+    uint elem_look_up_wd_e0; \
+    uint conn_wd_e0, conn_wd_e1; \
+    uint displ_wd_e0, displ_wd_e1, displ_wd_e2; \
+    uint strain_e0, strain_e1, strain_e2; \
+    uint force_e0, force_e1; \
+    int ispec_start, offset;
+
+/// the buffers of compute_internal_force_el_kernel<Model> after the model's own,
+/// from slot B on: 12 slots, then the params at B + 12
+#define WSEM_INTERNAL_FORCE_EL_BUFFERS(B) \
+    device const float *displ_p           [[buffer(B)]], \
+    device const float *jacodet_p         [[buffer(B + 1)]], \
+    device const float *jacomat_p         [[buffer(B + 2)]], \
+    device const int   *conn_p            [[buffer(B + 3)]], \
+    device const int   *elem_look_up_wd_p [[buffer(B + 4)]], \
+    device const int   *conn_wd_p         [[buffer(B + 5)]], \
+    device const float *displ_wd_p        [[buffer(B + 6)]], \
+    device float       *strain_p          [[buffer(B + 7)]], \
+    device float       *force_p           [[buffer(B + 8)]], \
+    constant float     *hprime            [[buffer(B + 9)]], \
+    constant float     *hprimeT           [[buffer(B + 10)]], \
+    constant float     *wgll3d            [[buffer(B + 11)]]
+
+#define WSEM_INTERNAL_FORCE_EL_CALL(model) \
+    internal_force_el(model, \
+        displ_p, p.displ_e1, \
+        jacodet_p, p.jacodet_e1, \
+        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3, \
+        conn_p, p.conn_e1, \
+        elem_look_up_wd_p, p.elem_look_up_wd_e0, \
+        conn_wd_p, p.conn_wd_e1, \
+        displ_wd_p, p.displ_wd_e1, p.displ_wd_e2, \
+        strain_p, p.strain_e1, p.strain_e2, \
+        force_p, p.force_e1, \
+        p.ispec_start, p.offset, hprime, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x)
+
+/// params of compute_internal_force_el_kernel<LinearElastic>: the model (mu(2),
+/// kappa(2), c21(3) extents, anisotropy), then WSEM_INTERNAL_FORCE_EL_PARAMS
+struct internal_force_el_LinearElastic_params {
+    uint mu_e0, mu_e1;
+    uint kappa_e0, kappa_e1;
+    uint c21_e0, c21_e1, c21_e2;
+    int anisotropy;
+    WSEM_INTERNAL_FORCE_EL_PARAMS
+};
+
+/// compute_internal_force_el_kernel<LinearElastic>
+[[host_name("compute_internal_force_el_kernel_LinearElastic")]] [[kernel]]
+void compute_internal_force_el_kernel_LinearElastic(
+    device const float *mu_p      [[buffer(0)]],
+    device const float *kappa_p   [[buffer(1)]],
+    device const float *c21_p     [[buffer(2)]],
+    WSEM_INTERNAL_FORCE_EL_BUFFERS(3),
+    constant internal_force_el_LinearElastic_params &p [[buffer(15)]],
+    threadgroup float  *shmem     [[threadgroup(0)]],
+    uint threadIdx_x [[thread_position_in_threadgroup]],
+    uint blockIdx_x  [[threadgroup_position_in_grid]])
+{
+    const LinearElastic model{
+        mu_p, p.mu_e1,
+        kappa_p, p.kappa_e1,
+        c21_p, p.c21_e1, p.c21_e2,
+        p.anisotropy != 0};
+    WSEM_INTERNAL_FORCE_EL_CALL(model);
+}
+
+/// params of compute_internal_force_el_kernel<ViscoElastic>: the model, as in
+/// internal_force_from_strain_el_ViscoElastic_params, then WSEM_INTERNAL_FORCE_EL_PARAMS
+struct internal_force_el_ViscoElastic_params {
+    uint scale_k_e0, scale_k_e1;
+    uint scale_m_e0, scale_m_e1;
+    uint xkappa_e0, xkappa_e1;
+    uint xmu_e0, xmu_e1;
+    uint Dfac_k_e0, Dfac_k_e1, Dfac_k_e2;
+    uint Dfac_m_e0, Dfac_m_e1, Dfac_m_e2;
+    uint att_eps_e0, att_eps_e1, att_eps_e2, att_eps_e3;
+    uint att_eps_rhs_e0, att_eps_rhs_e1, att_eps_rhs_e2, att_eps_rhs_e3;
+    uint mem_coef_e0, mem_coef_e1;
+    int is_rk;
+    uint c21_e0, c21_e1, c21_e2;
+    int anisotropy;
+    WSEM_INTERNAL_FORCE_EL_PARAMS
+};
+
+/// compute_internal_force_el_kernel<ViscoElastic>
+[[host_name("compute_internal_force_el_kernel_ViscoElastic")]] [[kernel]]
+void compute_internal_force_el_kernel_ViscoElastic(
+    device const float *scale_k_p     [[buffer(0)]],
+    device const float *scale_m_p     [[buffer(1)]],
+    device const float *xkappa_p      [[buffer(2)]],
+    device const float *xmu_p         [[buffer(3)]],
+    device const float *Dfac_k_p      [[buffer(4)]],
+    device const float *Dfac_m_p      [[buffer(5)]],
+    device float       *att_eps_p     [[buffer(6)]],
+    device float       *att_eps_rhs_p [[buffer(7)]],
+    device const float *mem_coef_p    [[buffer(8)]],
+    device const float *c21_p         [[buffer(9)]],
+    WSEM_INTERNAL_FORCE_EL_BUFFERS(10),
+    constant internal_force_el_ViscoElastic_params &p [[buffer(22)]],
+    threadgroup float  *shmem         [[threadgroup(0)]],
+    uint threadIdx_x [[thread_position_in_threadgroup]],
+    uint blockIdx_x  [[threadgroup_position_in_grid]])
+{
+    const ViscoElastic model{
+        scale_k_p, p.scale_k_e1,
+        scale_m_p, p.scale_m_e1,
+        xkappa_p, p.xkappa_e1,
+        xmu_p, p.xmu_e1,
+        Dfac_k_p, p.Dfac_k_e1, p.Dfac_k_e2,
+        Dfac_m_p, p.Dfac_m_e1, p.Dfac_m_e2,
+        att_eps_p, p.att_eps_e1, p.att_eps_e2, p.att_eps_e3,
+        att_eps_rhs_p, p.att_eps_rhs_e1, p.att_eps_rhs_e2, p.att_eps_rhs_e3,
+        mem_coef_p, p.mem_coef_e1,
+        p.is_rk != 0,
+        c21_p, p.c21_e1, p.c21_e2,
+        p.anisotropy != 0};
+    WSEM_INTERNAL_FORCE_EL_CALL(model);
+}
+
+#undef WSEM_INTERNAL_FORCE_EL_PARAMS
+#undef WSEM_INTERNAL_FORCE_EL_BUFFERS
+#undef WSEM_INTERNAL_FORCE_EL_CALL
 
 #else // the launchers
 
@@ -710,7 +888,7 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
 
 /** @brief elastic internal force at each dof (see gpu/elastic.cu) */
 template<typename ConstitutiveModel>
-void compute_internal_force_el_gpu(
+void compute_internal_force_from_strain_el_gpu(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
     View<const Real,2> jacodet,
@@ -719,14 +897,14 @@ void compute_internal_force_el_gpu(
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset)
 {
-    static_assert(NDIM == 3, "compute_internal_force_el is hardcoded for NDIM == 3");
+    static_assert(NDIM == 3, "compute_internal_force_from_strain_el is hardcoded for NDIM == 3");
 
     if (nspec_used <= 0) return;
 
     size_t shmem_bytes = 3 * NGLL3PAD * sizeof(Real);
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
-    gpu::metal::launch(gpu::metal::kernel_name<ConstitutiveModel>("compute_internal_force_el_kernel"), nspec_used, NGLL3PAD,shmem_bytes)(
+    gpu::metal::launch(gpu::metal::kernel_name<ConstitutiveModel>("compute_internal_force_from_strain_el_kernel"), nspec_used, NGLL3PAD,shmem_bytes)(
         model, strain, jacodet, jacomat, conn, force,
         ispec_start, offset,
         libgll::d_hprimeT.data_handle(),
@@ -735,7 +913,7 @@ void compute_internal_force_el_gpu(
 }
 
 // the constitutive models in use, as in gpu/elastic.cu
-template void compute_internal_force_el_gpu<LinearElastic>(
+template void compute_internal_force_from_strain_el_gpu<LinearElastic>(
     const LinearElastic& model,
     View<const Real,3> strain,
     View<const Real,2> jacodet,
@@ -743,12 +921,69 @@ template void compute_internal_force_el_gpu<LinearElastic>(
     View<const int,2>  conn,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset);
-template void compute_internal_force_el_gpu<ViscoElastic>(
+template void compute_internal_force_from_strain_el_gpu<ViscoElastic>(
     const ViscoElastic& model,
     View<const Real,3> strain,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const int,2>  conn,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset);
+
+/** @brief strain and internal force of the regular elements in one kernel (see gpu/elastic.cu) */
+template<typename ConstitutiveModel>
+void compute_internal_force_el_gpu(
+    const ConstitutiveModel& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> displ_wd,
+    View<Real,3>       strain,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset)
+{
+    static_assert(NDIM == 3, "compute_internal_force_el is hardcoded for NDIM == 3");
+
+    if (nspec_used <= 0) return;
+
+    // sh_u[3][NGLL3PAD] + sh_hp + sh_hpT
+    const size_t shmem_bytes = (3 * NGLL3PAD + 2 * NGLL * NGLL) * sizeof(Real);
+
+    gpu::metal::launch(gpu::metal::kernel_name<ConstitutiveModel>("compute_internal_force_el_kernel"), nspec_used, NGLL3PAD, shmem_bytes)(
+        model, displ, jacodet, jacomat, conn,
+        elem_look_up_wd, conn_wd, displ_wd,
+        strain, force, ispec_start, offset,
+        libgll::d_hprime.data_handle(),
+        libgll::d_hprimeT.data_handle(),
+        libgll::d_wgll_elem.data_handle()
+    );
+}
+
+template void compute_internal_force_el_gpu<LinearElastic>(
+    const LinearElastic& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> displ_wd,
+    View<Real,3>       strain,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset);
+template void compute_internal_force_el_gpu<ViscoElastic>(
+    const ViscoElastic& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> displ_wd,
+    View<Real,3>       strain,
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset);
 

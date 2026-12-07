@@ -59,11 +59,30 @@ void compute_pml_displ_ac_gpu(
 ;
 #endif
 
-void compute_internal_force_ac_gpu(
+void compute_internal_force_from_displ_ac_gpu(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const int,2>  conn,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+// merged displacement + force (gpu/acoustic.cu)
+void compute_internal_force_ac_gpu(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<Real,3>       displ,
     View<Real,1>       force,
     int ispec_start, int nspec_used, int offset)
 #ifndef WSEM_USE_GPU
@@ -244,6 +263,75 @@ void compute_pml_displ(
 } // namespace
 
 /**
+ * @brief one element of compute_displ_ac: gather chi (plus the weak-discontinuity
+ *        jump), differentiate, write u = grad(chi)/rho.
+ *        Shared by compute_displ_ac and compute_internal_force_ac.
+ */
+static inline void
+displ_elem_ac(int ispec, int offset,
+              View<const Real,1> chi,
+              View<const Real,2> xrho,
+              View<const Real,4> jacomat,
+              View<const int,2>  conn,
+              View<const int,1> elem_look_up_wd,
+              View<const int,2> conn_wd,
+              View<const Real,2> chi_wd,
+              View<Real,3>       displ)
+{
+    const Real* __restrict hp = libgll::hprime.data();
+
+    // per-element gather buffer for chi at every GLL point
+    alignas(32) Real chi_local[NGLLEM];
+    alignas(32) Real dchidxi[NDIM][NGLLEM];
+
+    const int ielem = ispec + offset;
+    // elem_lookup is built per physics batch, sized nspec and keyed on
+    // ispec = ielem - offset (BCManager::prepare_discontinuity_bc_)
+    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
+
+    // gather this element's chi values once
+    for(int q = 0; q < NGLLEM; ++q) {
+        chi_local[q] = chi(conn(ispec, q));
+
+        // add contribution from weak discontinuity if this element is on a weak discontinuity
+        if(has_wd) {
+            const int ispec_wd = elem_look_up_wd(ispec);
+            int idx = conn_wd(ispec_wd, q);
+            if(idx >= 0) {
+                // conn_wd stores iface0*NGLLSF + igll2, and chi_wd is
+                // shape(nfaces,NGLLSF) -- keyed on the FACE, not on ispec_wd
+                int iface0 = idx / NGLL2;
+                int igll2 = idx - iface0 * NGLL2;
+                chi_local[q] += chi_wd(iface0, igll2);
+            }
+        }
+    }
+
+    // compute gradient of chi at every GLL point in this element
+    detail::compute_du_3comps(
+        chi_local,hp, dchidxi[0], dchidxi[1], dchidxi[2]
+    );
+
+    // fill u
+    for(int q = 0; q < NGLLEM; ++q) {
+        Real rhoinv = 1. / xrho(ispec, q);
+        Real dchi_dx = dchidxi[0][q];
+        Real dchi_dy = dchidxi[1][q];
+        Real dchi_dz = dchidxi[2][q];
+
+        displ(ispec, 0, q) = rhoinv * (dchi_dx * jacomat(ielem,0,0,q) +
+                                       dchi_dy * jacomat(ielem,1,0,q) +
+                                       dchi_dz * jacomat(ielem,2,0,q));
+        displ(ispec, 1, q) = rhoinv * (dchi_dx * jacomat(ielem,0,1,q) +
+                                       dchi_dy * jacomat(ielem,1,1,q) +
+                                       dchi_dz * jacomat(ielem,2,1,q));
+        displ(ispec, 2, q) = rhoinv * (dchi_dx * jacomat(ielem,0,2,q) +
+                                       dchi_dy * jacomat(ielem,1,2,q) +
+                                       dchi_dz * jacomat(ielem,2,2,q));
+    }
+}
+
+/**
  * @brief fluid displacement u = grad(chi)/rho at the regular (non-PML) elements.
  *
  * @param chi input acoustic potential, shape (ndof)
@@ -286,58 +374,9 @@ void compute_displ_ac(
         return;
     }
 
-    const Real* __restrict hp = libgll::hprime.data();
-
-    // per-element gather buffer for chi at every GLL point
-    alignas(32) Real chi_local[NGLLEM];
-    alignas(32) Real dchidxi[NDIM][NGLLEM];
-
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
-        const int ielem = ispec + offset;
-        // elem_lookup is built per physics batch, sized nspec and keyed on
-        // ispec = ielem - offset (BCManager::prepare_discontinuity_bc_)
-        const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
-
-        // gather this element's chi values once
-        for(int q = 0; q < NGLLEM; ++q) {
-            chi_local[q] = chi(conn(ispec, q));
-
-            // add contribution from weak discontinuity if this element is on a weak discontinuity
-            if(has_wd) {
-                const int ispec_wd = elem_look_up_wd(ispec);
-                int idx = conn_wd(ispec_wd, q);
-                if(idx >= 0) {
-                    // conn_wd stores iface0*NGLLSF + igll2, and chi_wd is
-                    // shape(nfaces,NGLLSF) -- keyed on the FACE, not on ispec_wd
-                    int iface0 = idx / NGLL2;
-                    int igll2 = idx - iface0 * NGLL2;
-                    chi_local[q] += chi_wd(iface0, igll2);
-                }
-            }
-        }
-
-        // compute gradient of chi at every GLL point in this element
-        detail::compute_du_3comps(
-            chi_local,hp, dchidxi[0], dchidxi[1], dchidxi[2]
-        );
-
-        // fill u
-        for(int q = 0; q < NGLLEM; ++q) {
-            Real rhoinv = 1. / xrho(ispec, q);
-            Real dchi_dx = dchidxi[0][q];
-            Real dchi_dy = dchidxi[1][q];
-            Real dchi_dz = dchidxi[2][q];
-
-            displ(ispec, 0, q) = rhoinv * (dchi_dx * jacomat(ielem,0,0,q) +
-                                           dchi_dy * jacomat(ielem,1,0,q) +
-                                           dchi_dz * jacomat(ielem,2,0,q));
-            displ(ispec, 1, q) = rhoinv * (dchi_dx * jacomat(ielem,0,1,q) +
-                                           dchi_dy * jacomat(ielem,1,1,q) +
-                                           dchi_dz * jacomat(ielem,2,1,q));
-            displ(ispec, 2, q) = rhoinv * (dchi_dx * jacomat(ielem,0,2,q) +
-                                           dchi_dy * jacomat(ielem,1,2,q) +
-                                           dchi_dz * jacomat(ielem,2,2,q));
-        }
+        displ_elem_ac(ispec, offset, chi, xrho, jacomat, conn,
+                      elem_look_up_wd, conn_wd, chi_wd, displ);
     }
 }
 
@@ -490,6 +529,51 @@ void compute_pml_displ_ac(
 }
 
 /**
+ * @brief one element of compute_internal_force_from_displ_ac: weak-form divergence of u,
+ *        scattered into force. Shared by compute_internal_force_from_displ_ac and
+ *        compute_internal_force_ac.
+ */
+static inline void
+force_elem_ac(int ispec, int offset,
+              View<const Real,3> displ,
+              View<const Real,2> jacodet,
+              View<const Real,4> jacomat,
+              View<const int,2>  conn,
+              View<Real,1>       force)
+{
+    const Real* __restrict wgll3d = libgll::wgll_elem.data();
+    const Real* __restrict hpT = libgll::hprimeT.data();
+    alignas(32) Real u[NDIM][NGLLEM];
+    alignas(32) Real temp[NDIM][NGLLEM];
+
+    const int ielem = ispec + offset;
+
+    // fill u with displ values for this element
+    for(int q = 0; q < NGLLEM; ++q) {
+        Real J = wgll3d[q] * jacodet(ielem, q);
+        Real u0[NDIM] = { displ(ispec, 0, q), displ(ispec, 1, q), displ(ispec, 2, q) };
+
+        for(int a = 0; a < NDIM; ++a) {
+            u[a][q] = J * (u0[0] * jacomat(ielem, a, 0, q) +
+                           u0[1] * jacomat(ielem, a, 1, q) +
+                           u0[2] * jacomat(ielem, a, 2, q));
+        }
+    }
+
+    // compute divergence of u
+    detail::compute_dchidxi_single(u[0],hpT, 0, temp[0]);
+    detail::compute_dchidxi_single(u[1],hpT, 1, temp[1]);
+    detail::compute_dchidxi_single(u[2],hpT, 2, temp[2]);
+
+    // compute internal force at every GLL point in this element
+    for(int q = 0; q < NGLLEM; ++q) {
+        int inode = conn(ispec, q);
+        Real contrib = temp[0][q] + temp[1][q] + temp[2][q];
+        force(inode) += -contrib;
+    }
+}
+
+/**
  * @brief compute internal force at each dof
  * @param displ displacement at every GLL point, shape (nspec, NDIM, NGLLEM)
  * @param jacodet determinant of jacobian matrix, shape (nspec, NGLLEM)
@@ -500,7 +584,7 @@ void compute_pml_displ_ac(
  * @param nspec_used number of elements used
  * @param offset element offset
  */
-void compute_internal_force_ac(
+void compute_internal_force_from_displ_ac(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -509,7 +593,7 @@ void compute_internal_force_ac(
     int ispec_start, int nspec_used, int offset,bool gpu_mode)
 {
     if(gpu_mode) {
-        compute_internal_force_ac_gpu(displ, jacodet, jacomat, conn, force,
+        compute_internal_force_from_displ_ac_gpu(displ, jacodet, jacomat, conn, force,
                                       ispec_start, nspec_used, offset);
         return;
     }
@@ -518,37 +602,47 @@ void compute_internal_force_ac(
         return;
     }
 
-    const Real* __restrict wgll3d = libgll::wgll_elem.data();
-    const Real* __restrict hpT = libgll::hprimeT.data();
-    alignas(32) Real u[NDIM][NGLLEM];
-    alignas(32) Real temp[NDIM][NGLLEM];
+    for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
+        force_elem_ac(ispec, offset, displ, jacodet, jacomat, conn, force);
+    }
+}
+
+/**
+ * @brief fluid displacement and internal force of the regular elements in one pass:
+ *        the same result as compute_displ_ac followed by compute_internal_force_from_displ_ac,
+ *        with displ still written (the force part reads it back while it is in cache;
+ *        on the GPU u comes straight from the registers).
+ *
+ * Arguments as in compute_displ_ac and compute_internal_force_from_displ_ac; force is
+ * accumulated into. compute_displ_ac stays for the callers that need u alone
+ * (checkpoint subsampling, snapshots, TASI).
+ */
+void compute_internal_force_ac(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<Real,3>       displ,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset, bool gpu_mode)
+{
+    if(nspec_used <= 0) return;
+
+    if(gpu_mode) {
+        compute_internal_force_ac_gpu(chi, xrho, jacodet, jacomat, conn,
+                                   elem_look_up_wd, conn_wd, chi_wd, displ, force,
+                                   ispec_start, nspec_used, offset);
+        return;
+    }
 
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
-        const int ielem = ispec + offset;
-
-        // fill u with displ values for this element
-        for(int q = 0; q < NGLLEM; ++q) {
-            Real J = wgll3d[q] * jacodet(ielem, q);
-            Real u0[NDIM] = { displ(ispec, 0, q), displ(ispec, 1, q), displ(ispec, 2, q) };
-
-            for(int a = 0; a < NDIM; ++a) {
-                u[a][q] = J * (u0[0] * jacomat(ielem, a, 0, q) +
-                               u0[1] * jacomat(ielem, a, 1, q) +
-                               u0[2] * jacomat(ielem, a, 2, q));
-            }
-        }
-
-        // compute divergence of u
-        detail::compute_dchidxi_single(u[0],hpT, 0, temp[0]);
-        detail::compute_dchidxi_single(u[1],hpT, 1, temp[1]);
-        detail::compute_dchidxi_single(u[2],hpT, 2, temp[2]);
-
-        // compute internal force at every GLL point in this element
-        for(int q = 0; q < NGLLEM; ++q) {
-            int inode = conn(ispec, q);
-            Real contrib = temp[0][q] + temp[1][q] + temp[2][q];
-            force(inode) += -contrib;
-        }
+        displ_elem_ac(ispec, offset, chi, xrho, jacomat, conn,
+                      elem_look_up_wd, conn_wd, chi_wd, displ);
+        force_elem_ac(ispec, offset, displ, jacodet, jacomat, conn, force);
     }
 }
 
@@ -610,7 +704,7 @@ static inline void wd_jump2_(int ispec_wd, int q,
  * from the assembled force before the mass inverse. That is what this does.
  *
  * M_R is never formed. Its action is applied element by element exactly the way
- * compute_internal_force_ac() applies K -- gather the nodal fields, weight by
+ * compute_internal_force_from_displ_ac() applies K -- gather the nodal fields, weight by
  * w_q * jacodet at each GLL point, scatter back -- so the J_R that jumps across
  * element boundaries stays inside the element that owns it, which is precisely the
  * averaging the assembled (row-summed) matrix would produce. Per point,

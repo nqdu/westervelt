@@ -96,7 +96,7 @@ addresses from runtime extents (`imul` chains) plus stack traffic from passing
 That has a direct consequence: **the overhead amortises over however many
 q-loops you run per element.** Measured with a realistic kernel body (three
 q-loops writing components 0,1,2, the shape of the `sh_u` loops in
-`compute_internal_force_el`):
+`compute_internal_force_from_strain_el`):
 
 | | 1 q-loop / call | 3 q-loops / call |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ instead of hand-computed offsets like `J[(ic*NDIM+b)*NGLLEM+q]`.
 Guidance:
 
 - Kernels already rewritten with hoisted raw pointers (`compute_strain_el`,
-  `compute_internal_force_el`, `compute_pml_force_el`, `compute_pml_strain`) are
+  `compute_internal_force_from_strain_el`, `compute_pml_internal_force_from_strain_el`, `compute_pml_strain`) are
   at 1.00x — do **not** convert them to G, it would give time back.
 - For kernels still indexing dynamic Views inside their loops, G is the
   low-effort option: most of the benefit, far more readable than raw offsets,

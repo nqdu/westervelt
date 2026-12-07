@@ -328,7 +328,7 @@ setup_sources_receivers(const SeisOBS &system)
             // be a DISPLACEMENT field sampled at the GLL points. For the point source
             // F = f delta(x - x_s) the collocated field is f l_q(x_s)/(w_q J_q): the
             // weight and jacobian then cancel against the w_q J_q that
-            // compute_internal_force_ac applies, leaving exactly f . grad(phi_i)(x_s)
+            // compute_internal_force_from_displ_ac applies, leaving exactly f . grad(phi_i)(x_s)
             // by polynomial exactness -- the same value add_single_force_ac scatters
             // straight into the load vector.
             const int ielem = ispec + elem_offset_;

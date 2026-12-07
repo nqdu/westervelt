@@ -12,92 +12,7 @@ using namespace wsem;
 //  device helpers (acoustic.cu, anonymous namespace)
 // ---------------------------------------------------------------------------
 
-/// update_pml_N: N_i = c0 N_i + c1 grad_prev_i + c2 grad_i, then grad_prev = grad
-static inline void update_pml_N(
-    int ie, int q,
-    thread const float *grad,
-    device float *grad_prev, uint grad_prev_e1, uint grad_prev_e2,
-    device const float *coef, uint coef_e1, uint coef_e2, uint coef_e3,
-    device float *N, uint N_e1, uint N_e2)
-{
-#ifndef WSEM_USE_CURVSYS
-    for(int i=0;i<NDIM;++i) {
-        N[(ie * N_e1 + i) * N_e2 + q] = coef[((ie * coef_e1) * coef_e2 + i) * coef_e3 + q] * N[(ie * N_e1 + i) * N_e2 + q] +
-                    coef[((ie * coef_e1 + 1) * coef_e2 + i) * coef_e3 + q] * grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] +
-                    coef[((ie * coef_e1 + 2) * coef_e2 + i) * coef_e3 + q] * grad[i];
-        grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] = grad[i];
-    }
-#else
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N[(ie * N_e1 + idx) * N_e2 + q] = coef[((ie * coef_e1) * coef_e2 + l) * coef_e3 + q] * N[(ie * N_e1 + idx) * N_e2 + q] +
-                    coef[((ie * coef_e1 + 1) * coef_e2 + l) * coef_e3 + q] * grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] +
-                    coef[((ie * coef_e1 + 2) * coef_e2 + l) * coef_e3 + q] * grad[i];
-    }}
-    for(int i = 0; i < NDIM; i ++) {
-        grad_prev[(ie * grad_prev_e1 + i) * grad_prev_e2 + q] = grad[i];
-    }
-#endif
-}
-
-/// compute_N_rhs: dN_i/dt = -beta_i N_i + grad_i (RK)
-static inline void compute_N_rhs(
-    int ie, int q,
-    thread const float *grad,
-    device const float *coef, uint coef_e1, uint coef_e2, uint coef_e3,
-    device float *N, uint N_e1, uint N_e2,
-    device float *N_rhs, uint N_rhs_e1, uint N_rhs_e2)
-{
-#ifndef WSEM_USE_CURVSYS
-    for(int i = 0; i < NDIM; ++i) {
-        N_rhs[(ie * N_rhs_e1 + i) * N_rhs_e2 + q] = -coef[((ie * coef_e1) * coef_e2 + i) * coef_e3 + q] * N[(ie * N_e1 + i) * N_e2 + q] + grad[i];
-    }
-#else
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N_rhs[(ie * N_rhs_e1 + idx) * N_rhs_e2 + q] = -coef[((ie * coef_e1) * coef_e2 + l) * coef_e3 + q] * N[(ie * N_e1 + idx) * N_e2 + q] + grad[i];
-    }}
-#endif
-}
-
-/// compute_pml_displ: u_i = (Rsum_i grad_i + Rtrans_i N_i) / rho
-static inline void compute_pml_displ(
-    int ie, int q,
-    const float rhoinv,
-    thread const float *grad,
-    device const float *Rsum, uint Rsum_e1, uint Rsum_e2,
-    device const float *Rtrans, uint Rtrans_e1, uint Rtrans_e2,
-    device float *N, uint N_e1, uint N_e2,
-    thread float &ux, thread float &uy, thread float &uz)
-{
-#ifndef WSEM_USE_CURVSYS
-    ux = Rsum[(ie * Rsum_e1) * Rsum_e2 + q] * grad[0] + Rtrans[(ie * Rtrans_e1) * Rtrans_e2 + q] * N[(ie * N_e1) * N_e2 + q];
-    uy = Rsum[(ie * Rsum_e1 + 1) * Rsum_e2 + q] * grad[1] + Rtrans[(ie * Rtrans_e1 + 1) * Rtrans_e2 + q] * N[(ie * N_e1 + 1) * N_e2 + q];
-    uz = Rsum[(ie * Rsum_e1 + 2) * Rsum_e2 + q] * grad[2] + Rtrans[(ie * Rtrans_e1 + 2) * Rtrans_e2 + q] * N[(ie * N_e1 + 2) * N_e2 + q];
-#else
-    ux = 0; uy = 0; uz = 0;
-    for(int j = 0; j < NDIM; j ++) {
-        ux += Rsum[(ie * Rsum_e1 + (0*NDIM+j)) * Rsum_e2 + q] * grad[j];
-        uy += Rsum[(ie * Rsum_e1 + (1*NDIM+j)) * Rsum_e2 + q] * grad[j];
-        uz += Rsum[(ie * Rsum_e1 + (2*NDIM+j)) * Rsum_e2 + q] * grad[j];
-    }
-    // the device Rtrans is padded to NGLL3PAD on its last axis
-    device const float *Rt = &Rtrans[(ie * Rtrans_e1) * Rtrans_e2];
-    for(int l = 0; l < NDIM; l ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            ux += Rt[((l * NDIM) * NDIM + j) * NGLL3PAD + q] * N[(ie * N_e1 + (l*NDIM+j)) * N_e2 + q];
-            uy += Rt[((l * NDIM + 1) * NDIM + j) * NGLL3PAD + q] * N[(ie * N_e1 + (l*NDIM+j)) * N_e2 + q];
-            uz += Rt[((l * NDIM + 2) * NDIM + j) * NGLL3PAD + q] * N[(ie * N_e1 + (l*NDIM+j)) * N_e2 + q];
-        }
-    }
-#endif
-
-    ux *= rhoinv;
-    uy *= rhoinv;
-    uz *= rhoinv;
-}
+#include "acoustic_pml_n.h"   // the N-side PML helpers
 
 /// wd_jump_dev: interface jump at element-local node q, or 0
 static inline float wd_jump_dev(
@@ -399,13 +314,13 @@ struct pml_displ_ac_params {
 }
 
 // ---------------------------------------------------------------------------
-//  compute_internal_force_ac_kernel
+//  compute_internal_force_from_displ_ac_kernel
 // ---------------------------------------------------------------------------
 
-/// params of compute_internal_force_ac_kernel, in launcher order (acoustic.cu,
-/// compute_internal_force_ac_gpu): displ(3), jacodet(2), jacomat(4), conn(2)
+/// params of compute_internal_force_from_displ_ac_kernel, in launcher order (acoustic.cu,
+/// compute_internal_force_from_displ_ac_gpu): displ(3), jacodet(2), jacomat(4), conn(2)
 /// extents, hprimeT and wgll3d are buffers only, force(1), ispec_start, offset
-struct internal_force_ac_params {
+struct internal_force_from_displ_ac_params {
     uint displ_e0, displ_e1, displ_e2;
     uint jacodet_e0, jacodet_e1;
     uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3;
@@ -422,7 +337,7 @@ struct internal_force_ac_params {
  * is formed at the quadrature point, then the transposed derivative sums over q.
  * shmem: sh_u[NDIM][NGLL3PAD] then sh_hpT[NGLL][NGLL].
  */
-[[kernel]] void compute_internal_force_ac_kernel(
+[[kernel]] void compute_internal_force_from_displ_ac_kernel(
     device const float *displ_p   [[buffer(0)]],
     device const float *jacodet_p [[buffer(1)]],
     device const float *jacomat_p [[buffer(2)]],
@@ -430,7 +345,7 @@ struct internal_force_ac_params {
     constant float     *hprimeT   [[buffer(4)]],
     constant float     *wgll3d    [[buffer(5)]],
     device float       *force_p   [[buffer(6)]],
-    constant internal_force_ac_params &p [[buffer(7)]],
+    constant internal_force_from_displ_ac_params &p [[buffer(7)]],
     threadgroup float  *shmem     [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
@@ -731,6 +646,164 @@ struct att_ddchi_rhs_ac_params {
     }
 }
 
+// ---------------------------------------------------------------------------
+//  compute_internal_force_ac_kernel
+// ---------------------------------------------------------------------------
+
+/// params in launcher order (compute_internal_force_ac_gpu): chi(1), xrho(2),
+/// jacodet(2), jacomat(4), conn(2), elem_look_up_wd(1), conn_wd(2), chi_wd(2),
+/// displ(3), force(1) extents, ispec_start, offset
+struct internal_force_ac_params {
+    uint chi_e0;
+    uint xrho_e0, xrho_e1;
+    uint jacodet_e0, jacodet_e1;
+    uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3;
+    uint conn_e0, conn_e1;
+    uint elem_look_up_wd_e0;
+    uint conn_wd_e0, conn_wd_e1;
+    uint chi_wd_e0, chi_wd_e1;
+    uint displ_e0, displ_e1, displ_e2;
+    uint force_e0;
+    int ispec_start, offset;
+};
+
+/**
+ * @brief merged compute_displ_ac_kernel + compute_internal_force_from_displ_ac_kernel, line
+ *        for line with gpu/acoustic.cu's compute_internal_force_ac_kernel: displ is
+ *        written, and the force stage takes u from the registers. jacomat and the
+ *        weight are loaded once, before the first barrier.
+ * shmem: sh_chi[NGLL3PAD], sh_u[NDIM][NGLL3PAD], sh_hp, sh_hpT.
+ */
+[[kernel]] void compute_internal_force_ac_kernel(
+    device const float *chi_p             [[buffer(0)]],
+    device const float *xrho_p            [[buffer(1)]],
+    device const float *jacodet_p         [[buffer(2)]],
+    device const float *jacomat_p         [[buffer(3)]],
+    device const int   *conn_p            [[buffer(4)]],
+    device const int   *elem_look_up_wd_p [[buffer(5)]],
+    device const int   *conn_wd_p         [[buffer(6)]],
+    device const float *chi_wd_p          [[buffer(7)]],
+    device float       *displ_p           [[buffer(8)]],
+    device float       *force_p           [[buffer(9)]],
+    constant float     *hprime            [[buffer(10)]],
+    constant float     *hprimeT           [[buffer(11)]],
+    constant float     *wgll3d            [[buffer(12)]],
+    constant internal_force_ac_params &p     [[buffer(13)]],
+    threadgroup float  *shmem             [[threadgroup(0)]],
+    uint threadIdx_x [[thread_position_in_threadgroup]],
+    uint blockIdx_x  [[threadgroup_position_in_grid]])
+{
+    device const float *chi = chi_p;
+    device const float *xrho = xrho_p;
+    const uint xrho_e1 = p.xrho_e1;
+    device const float *jacodet = jacodet_p;
+    const uint jacodet_e1 = p.jacodet_e1;
+    device const float *jacomat = jacomat_p;
+    const uint jacomat_e1 = p.jacomat_e1, jacomat_e2 = p.jacomat_e2, jacomat_e3 = p.jacomat_e3;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *elem_look_up_wd = elem_look_up_wd_p;
+    const uint elem_look_up_wd_e0 = p.elem_look_up_wd_e0;
+    device const int *conn_wd = conn_wd_p;
+    const uint conn_wd_e1 = p.conn_wd_e1;
+    device const float *chi_wd = chi_wd_p;
+    const uint chi_wd_e1 = p.chi_wd_e1;
+    device float *displ = displ_p;
+    const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;
+    device float *force = force_p;
+
+    threadgroup float *sh_chi = shmem;                        // [NGLL3PAD]
+    threadgroup float *sh_u   = shmem + NGLL3PAD;             // [NDIM][NGLL3PAD]
+    threadgroup float *sh_hp  = shmem + (1 + NDIM) * NGLL3PAD;
+    threadgroup float *sh_hpT = sh_hp + NGLL2;
+
+    const int ispec = blockIdx_x + p.ispec_start;
+    const int ielem = ispec + p.offset;
+    const int q = threadIdx_x;
+    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+    // elem_lookup is sized nspec and keyed on ispec = ielem - offset, not on ielem
+    const bool has_wd = (elem_look_up_wd_e0) > 0 && elem_look_up_wd[ispec] >= 0;
+    const int inode = conn[ispec * conn_e1 + igll3];
+
+    // per-point data, loaded before the barrier and kept in registers
+    const float rhoinv = 1.0f / xrho[ispec * xrho_e1 + igll3];
+    float J[NDIM][NDIM];
+    for(int a = 0; a < NDIM; ++a)
+    for(int n = 0; n < NDIM; ++n) J[a][n] = jacomat[((ielem * jacomat_e1 + a) * jacomat_e2 + n) * jacomat_e3 + igll3];
+    const float weight = jacodet[ielem * jacodet_e1 + igll3] * wgll3d[igll3];
+
+    // ---- displacement stage (compute_displ_ac_kernel)
+    if (q < NGLLEM) {
+        sh_chi[q] = chi[inode];
+        if(has_wd) {
+            const int ispec_wd = elem_look_up_wd[ispec];
+            const int idx = conn_wd[ispec_wd * conn_wd_e1 + q];
+            if(idx >= 0) {
+                // chi_wd is keyed on the face encoded in conn_wd
+                int iface0 = idx / NGLL2;
+                int igll2 = idx - iface0 * NGLL2;
+                sh_chi[q] += chi_wd[iface0 * chi_wd_e1 + igll2];
+            }
+        }
+    }
+    else {
+        sh_chi[q] = 0.0f;
+    }
+    if (q < NGLL2) {
+        const int r = q / NGLL;
+        const int c = q - r * NGLL;
+        sh_hp[r * NGLL + c] = hprime[r * NGLL + c];
+        sh_hpT[r * NGLL + c] = hprimeT[r * NGLL + c];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const int k  = igll3 / NGLL2;
+    const int ij = igll3 - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+
+    threadgroup const float *chi_ptr = sh_chi;
+    threadgroup const float *hp = sh_hp;
+    float dchidxi[NDIM];
+    for(int a = 0; a < NDIM; ++a) {
+        compute_dchidxi_single(chi_ptr, hp, i, j, k, a, dchidxi[a]);
+    }
+
+    float u[NDIM];
+    for(int n = 0; n < NDIM; ++n)
+        u[n] = (dchidxi[0] * J[0][n] + dchidxi[1] * J[1][n] + dchidxi[2] * J[2][n]) * rhoinv;
+
+    // ---- force stage (compute_internal_force_from_displ_ac_kernel), u from the registers
+    if (q < NGLLEM) {
+        displ[(ispec * displ_e1) * displ_e2 + q] = u[0];
+        displ[(ispec * displ_e1 + 1) * displ_e2 + q] = u[1];
+        displ[(ispec * displ_e1 + 2) * displ_e2 + q] = u[2];
+        for(int a = 0; a < NDIM; ++a)
+            sh_u[a * NGLL3PAD + q] = weight * (u[0] * J[a][0] + u[1] * J[a][1] + u[2] * J[a][2]);
+    }
+    else {
+        sh_u[q] = sh_u[1 * NGLL3PAD + q] = sh_u[2 * NGLL3PAD + q] = 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float f0 = 0.0f;
+    for(int a = 0; a < NDIM; ++a) {
+        float part;
+        compute_dchidxi_single(&sh_u[a * NGLL3PAD], sh_hpT, i, j, k, a, part);
+        f0 -= part;
+    }
+
+    if (q < NGLLEM) {
+        const bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 || i == 0 || i == NGLL-1);
+        if(is_on_edge) {
+            atomic_add(&force[inode], f0);
+        }
+        else {
+            force[inode] += f0;
+        }
+    }
+}
+
 #else // the launchers
 
 #include "kernels/metal/common.h"
@@ -894,7 +967,7 @@ void compute_pml_displ_ac_gpu(
 }
 
 /** @brief internal force at each dof (see gpu/acoustic.cu) */
-void compute_internal_force_ac_gpu(
+void compute_internal_force_from_displ_ac_gpu(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -910,12 +983,41 @@ void compute_internal_force_ac_gpu(
     size_t shmem_bytes = NDIM * NGLL3PAD * sizeof(Real);
     shmem_bytes += NGLL * NGLL * sizeof(Real);
 
-    gpu::metal::launch("compute_internal_force_ac_kernel", nspec_used, NGLL3PAD, shmem_bytes)(
+    gpu::metal::launch("compute_internal_force_from_displ_ac_kernel", nspec_used, NGLL3PAD, shmem_bytes)(
         displ, jacodet, jacomat, conn,
         libgll::d_hprimeT.data_handle(), 
         libgll::d_wgll_elem.data_handle(),
         force,
         ispec_start, offset
+    );
+}
+
+/** @brief fluid displacement and internal force of the regular elements in one kernel (see gpu/acoustic.cu) */
+void compute_internal_force_ac_gpu(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<Real,3>       displ,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset)
+{
+    if (nspec_used <= 0) return;
+
+    // sh_chi[NGLL3PAD] + sh_u[NDIM][NGLL3PAD] + sh_hp + sh_hpT
+    const size_t shmem_bytes = ((1 + NDIM) * NGLL3PAD + 2 * NGLL * NGLL) * sizeof(Real);
+
+    gpu::metal::launch("compute_internal_force_ac_kernel", nspec_used, NGLL3PAD, shmem_bytes)(
+        chi, xrho, jacodet, jacomat, conn,
+        elem_look_up_wd, conn_wd, chi_wd,
+        displ, force, ispec_start, offset,
+        libgll::d_hprime.data_handle(),
+        libgll::d_hprimeT.data_handle(),
+        libgll::d_wgll_elem.data_handle()
     );
 }
 

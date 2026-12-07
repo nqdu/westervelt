@@ -51,7 +51,7 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
 #endif
           
 template<typename ConstitutiveModel>
-void compute_internal_force_el_gpu(
+void compute_internal_force_from_strain_el_gpu(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
     View<const Real,2> jacodet,
@@ -60,6 +60,26 @@ void compute_internal_force_el_gpu(
     View<Real,2>       force,
     int ispec_start, int nspec_used, int offset)
 #ifndef WSEM_USE_GPU // leave stub implementation for GPU functions, so that we can compile the code without GPU support. The actual implementations are in elastic_gpu.cu
+{}
+#else
+;
+#endif
+
+// merged strain + force (gpu/elastic.cu, metal/elastic.metal)
+template<typename ConstitutiveModel>
+void compute_internal_force_el_gpu(
+    const ConstitutiveModel& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> displ_wd,
+    View<Real,3>       strain,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset)
+#ifndef WSEM_USE_GPU
 {}
 #else
 ;
@@ -300,6 +320,74 @@ compute_dudx(
 
 
 /**
+ * @brief one element of compute_strain_el: gather the displacement (plus the
+ *        weak-discontinuity jump), differentiate, write the Voigt strain.
+ *        Shared by compute_strain_el and compute_internal_force_el.
+ */
+static inline void
+strain_elem_el(int ispec, int offset,
+               View<const Real,2> displ,
+               View<const Real,4> jacomat,
+               View<const int,2>  conn,
+               View<const int,1> elem_look_up_wd,
+               View<const int,2> conn_wd,
+               View<const Real,3> displ_wd,
+               View<Real,3> strain)
+{
+    constexpr int NGLL2 = libgll::NGLL * libgll::NGLL;
+    const Real* __restrict hp = libgll::hprime.data();
+
+    // temporary buffer for strain at every GLL point of this element
+    alignas(32) Real u[NDIM][NGLLEM], G[NDIM][NDIM][NGLLEM];
+    alignas(32) Real dudx[NDIM][NDIM][NGLLEM];
+
+    const int ielem = ispec + offset;
+    // elem_lookup is built per physics batch, sized nspec and keyed on
+    // ispec = ielem - offset (BCManager::prepare_discontinuity_bc_)
+    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
+
+    Real* __restrict S = &strain(ispec, 0, 0);            // [c*NGLLEM + q]
+
+    // copy displacements at every GLL point of this element
+    for(int q = 0; q < NGLLEM; ++q) {
+        const int ig = conn(ispec, q);
+        for(int ic = 0; ic < NDIM; ++ic) {
+            u[ic][q] = displ(ig, ic);
+        }
+
+        // add contribution from weak discontinuity if this element is on a weak discontinuity
+        if(has_wd) {
+            const int ispec_wd = elem_look_up_wd(ispec);
+            int idx = conn_wd(ispec_wd, q);
+            if(idx >= 0) {
+                // conn_wd stores iface0*NGLLSF + igll2, and displ_wd is
+                // shape(nfaces,NGLLSF,ncomp) -- so it is keyed on the FACE, not
+                // on ispec_wd. One element may own several faces of the surface.
+                int iface0 = idx / NGLL2;
+                int igll2 = idx - iface0 * NGLL2;
+                for(int ic = 0; ic < NDIM; ++ic) {
+                    u[ic][q] += displ_wd(iface0, igll2, ic);
+                }
+            }
+        }
+    }
+
+    // compute dudx = du/dx at every GLL point of this element
+    compute_dudx(ielem, u, hp, jacomat, dudx, G);
+    
+    // compute the symmetric strain tensor in Voigt form at every GLL point of this element
+    constexpr Real half = static_cast<Real>(0.5);
+    for(int q = 0; q < NGLLEM; ++q) {
+        S[0*NGLLEM + q] = G[0][0][q]; // xx
+        S[1*NGLLEM + q] = G[1][1][q]; // yy
+        S[2*NGLLEM + q] = G[2][2][q]; // zz
+        S[3*NGLLEM + q] = half * (G[1][2][q] + G[2][1][q]); // yz
+        S[4*NGLLEM + q] = half * (G[0][2][q] + G[2][0][q]); // xz
+        S[5*NGLLEM + q] = half * (G[0][1][q] + G[1][0][q]); // xy
+    }
+}
+
+/**
  * @brief Compute symmetric strain tensor (Voigt form) at every GLL point.
  *
  * Voigt order: [xx, yy, zz, yz, xz, xy].
@@ -342,61 +430,9 @@ void compute_strain_el(View<const Real,2> displ,
         return;
     }
 
-    constexpr int NDIM = constants::NDIM;
-    constexpr int NGLL = libgll::NGLL;
-    constexpr int NGLLEM = constants::NGLLEM;
-    const Real* __restrict hp = libgll::hprime.data();
-    constexpr int NGLL2 = NGLL * NGLL;
-
-    // temporary buffer for strain at every GLL point of this element
-    alignas(32) Real u[NDIM][NGLLEM], G[NDIM][NDIM][NGLLEM];
-    alignas(32) Real dudx[NDIM][NDIM][NGLLEM];
-
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
-        const int ielem = ispec + offset;
-        // elem_lookup is built per physics batch, sized nspec and keyed on
-        // ispec = ielem - offset (BCManager::prepare_discontinuity_bc_)
-        const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
-
-        Real* __restrict S = &strain(ispec, 0, 0);            // [c*NGLLEM + q]
-
-        // copy displacements at every GLL point of this element
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int ig = conn(ispec, q);
-            for(int ic = 0; ic < NDIM; ++ic) {
-                u[ic][q] = displ(ig, ic);
-            }
-
-            // add contribution from weak discontinuity if this element is on a weak discontinuity
-            if(has_wd) {
-                const int ispec_wd = elem_look_up_wd(ispec);
-                int idx = conn_wd(ispec_wd, q);
-                if(idx >= 0) {
-                    // conn_wd stores iface0*NGLLSF + igll2, and displ_wd is
-                    // shape(nfaces,NGLLSF,ncomp) -- so it is keyed on the FACE, not
-                    // on ispec_wd. One element may own several faces of the surface.
-                    int iface0 = idx / NGLL2;
-                    int igll2 = idx - iface0 * NGLL2;
-                    for(int ic = 0; ic < NDIM; ++ic) {
-                        u[ic][q] += displ_wd(iface0, igll2, ic);
-                    }
-                }
-            }
-        }
-
-        // compute dudx = du/dx at every GLL point of this element
-        compute_dudx(ielem, u, hp, jacomat, dudx, G);
-        
-        // compute the symmetric strain tensor in Voigt form at every GLL point of this element
-        constexpr Real half = static_cast<Real>(0.5);
-        for(int q = 0; q < NGLLEM; ++q) {
-            S[0*NGLLEM + q] = G[0][0][q]; // xx
-            S[1*NGLLEM + q] = G[1][1][q]; // yy
-            S[2*NGLLEM + q] = G[2][2][q]; // zz
-            S[3*NGLLEM + q] = half * (G[1][2][q] + G[2][1][q]); // yz
-            S[4*NGLLEM + q] = half * (G[0][2][q] + G[2][0][q]); // xz
-            S[5*NGLLEM + q] = half * (G[0][1][q] + G[1][0][q]); // xy
-        }
+        strain_elem_el(ispec, offset, displ, jacomat, conn,
+                       elem_look_up_wd, conn_wd, displ_wd, strain);
     }
 }
 
@@ -504,6 +540,96 @@ void compute_pml_strain_el(View<const Real,2> displ,
 // paying for a second pass over it.
 
 /**
+ * @brief one element of compute_internal_force_from_strain_el: stress from the strain, contract
+ *        with the shape-function gradients, scatter into force.
+ *        Shared by compute_internal_force_from_strain_el and compute_internal_force_el.
+ */
+template<typename ConstitutiveModel>
+static inline void
+force_elem_el(const ConstitutiveModel& model, int ispec, int offset,
+              View<const Real,3> strain,
+              View<const Real,2> jacodet,
+              View<const Real,4> jacomat,
+              View<const int,2>  conn,
+              View<Real,2>       force)
+{
+    // get pointers. Carry the full 3-D quadrature weight wgll_elem(q) on sh_u and
+    // contract with the plain hprimeT: hprime_wgllT(j,i) = hprimeT(j,i)*wgll(i) bakes
+    // the summed-index weight into the operator, so weighting sh_u by all three
+    // weights and using hprimeT is equivalent — and wgll_elem has no ic dependence,
+    // which lifts the whole weight out of the ic loop (cf. compute_pml_internal_force_from_strain_el).
+    const Real* __restrict hpT    = libgll::hprimeT.data();
+    const Real* __restrict wgll3d = libgll::wgll_elem.data();
+
+    // temporary buffer for stress at every GLL point of this element
+    using namespace constants;
+    alignas(32) Real sigma[6][NGLLEM];
+    alignas(32) Real sh_force[NDIM][NGLLEM];
+    alignas(32) Real sh_u[NDIM][NGLLEM];
+    alignas(32) Real temp[NDIM][NGLLEM];
+    alignas(32) Real wtmp[NGLLEM];
+
+    const int ielem = ispec + offset;
+
+    // compute stress at every GLL point of this element
+    for(int q = 0; q < NGLLEM; ++q) {
+        model.compute_stress(
+            ispec,q,strain(ispec, 0, q), strain(ispec, 1, q), strain(ispec, 2, q),
+            strain(ispec, 3, q), strain(ispec, 4, q), strain(ispec, 5, q),
+            sigma[0][q], sigma[1][q], sigma[2][q],
+            sigma[3][q], sigma[4][q], sigma[5][q]
+        );
+
+        // set force to 0
+        sh_force[0][q] = 0;
+        sh_force[1][q] = 0;
+        sh_force[2][q] = 0;
+    }
+
+    // q-contiguous per-element blocks for the jacobian, via raw restrict pointers
+    const Real* __restrict Jd = &jacodet(ielem, 0);        // [q]
+    const Real* __restrict J  = &jacomat(ielem, 0, 0, 0);  // [(ic*NDIM+d)*NGLLEM + q]
+
+    // integration weight: independent of ic, so compute it once per element
+    for(int q = 0; q < NGLLEM; ++q) wtmp[q] = Jd[q] * wgll3d[q];
+
+    // loop over spatial dimensions to compute force at every GLL point of this element
+    for(int ic = 0; ic < NDIM; ++ic) {
+        const Real* __restrict jx = J + (ic*NDIM+0)*NGLLEM;
+        const Real* __restrict jy = J + (ic*NDIM+1)*NGLLEM;
+        const Real* __restrict jz = J + (ic*NDIM+2)*NGLLEM;
+
+        // sh_u[i] = (sigma . jac_column_ic) * weight, split into small few-stream
+        // loops over q so each one vectorises.
+        for(int q = 0; q < NGLLEM; ++q)
+            sh_u[0][q] = (sigma[0][q]*jx[q] + sigma[5][q]*jy[q] + sigma[4][q]*jz[q]) * wtmp[q];
+        for(int q = 0; q < NGLLEM; ++q)
+            sh_u[1][q] = (sigma[5][q]*jx[q] + sigma[1][q]*jy[q] + sigma[3][q]*jz[q]) * wtmp[q];
+        for(int q = 0; q < NGLLEM; ++q)
+            sh_u[2][q] = (sigma[4][q]*jx[q] + sigma[3][q]*jy[q] + sigma[2][q]*jz[q]) * wtmp[q];
+
+        // compute force at every GLL point of this element
+        detail::compute_dudxi_single(sh_u[0], sh_u[1], sh_u[2], hpT, ic, temp[0], temp[1], temp[2]);
+
+        // accumulate force at every GLL point of this element
+        for(int q = 0; q < NGLLEM; ++q) {
+            sh_force[0][q] += temp[0][q];
+            sh_force[1][q] += temp[1][q];
+            sh_force[2][q] += temp[2][q];
+        }
+    }
+
+    // scatter force at every GLL point of this element to nodes
+    for(int q = 0; q < NGLLEM; ++q) {
+        const int ig = conn(ispec, q);
+
+        force(ig,0) -= sh_force[0][q];
+        force(ig,1) -= sh_force[1][q];
+        force(ig,2) -= sh_force[2][q];
+    }
+}
+
+/**
  * @brief compute elastic internal force at GLL points, then scatter to nodes.
  * @tparam ConstitutiveModel Constitutive model type, e.g. LinearElastic
  * @param model constitutive model instance, provides compute_stress() method
@@ -517,7 +643,7 @@ void compute_pml_strain_el(View<const Real,2> displ,
  * @param offset element index offset
  */
 template<typename ConstitutiveModel>
-void compute_internal_force_el(
+void compute_internal_force_from_strain_el(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
     View<const Real,2> jacodet,
@@ -530,94 +656,61 @@ void compute_internal_force_el(
     if(nspec_used <= 0) return;
 
     if(gpu_mode) {
-        compute_internal_force_el_gpu(model, strain, jacodet, jacomat, conn, force,
+        compute_internal_force_from_strain_el_gpu(model, strain, jacodet, jacomat, conn, force,
                                       ispec_start, nspec_used, offset);
         return;
     }
 
-    // get pointers. Carry the full 3-D quadrature weight wgll_elem(q) on sh_u and
-    // contract with the plain hprimeT: hprime_wgllT(j,i) = hprimeT(j,i)*wgll(i) bakes
-    // the summed-index weight into the operator, so weighting sh_u by all three
-    // weights and using hprimeT is equivalent — and wgll_elem has no ic dependence,
-    // which lifts the whole weight out of the ic loop (cf. compute_pml_force_el).
-    const Real* __restrict hpT    = libgll::hprimeT.data();
-    const Real* __restrict wgll3d = libgll::wgll_elem.data();
-
-    // temporary buffer for stress at every GLL point of this element
-    using namespace constants;
-    alignas(32) Real sigma[6][NGLLEM];
-    alignas(32) Real sh_force[NDIM][NGLLEM];
-    alignas(32) Real sh_u[NDIM][NGLLEM];
-    alignas(32) Real temp[NDIM][NGLLEM];
-    alignas(32) Real wtmp[NGLLEM];
-
-    // loop over elements
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
-        const int ielem = ispec + offset;
-
-        // compute stress at every GLL point of this element
-        for(int q = 0; q < NGLLEM; ++q) {
-            model.compute_stress(
-                ispec,q,strain(ispec, 0, q), strain(ispec, 1, q), strain(ispec, 2, q),
-                strain(ispec, 3, q), strain(ispec, 4, q), strain(ispec, 5, q),
-                sigma[0][q], sigma[1][q], sigma[2][q],
-                sigma[3][q], sigma[4][q], sigma[5][q]
-            );
-
-            // set force to 0
-            sh_force[0][q] = 0;
-            sh_force[1][q] = 0;
-            sh_force[2][q] = 0;
-        }
-
-        // q-contiguous per-element blocks for the jacobian, via raw restrict pointers
-        const Real* __restrict Jd = &jacodet(ielem, 0);        // [q]
-        const Real* __restrict J  = &jacomat(ielem, 0, 0, 0);  // [(ic*NDIM+d)*NGLLEM + q]
-
-        // integration weight: independent of ic, so compute it once per element
-        for(int q = 0; q < NGLLEM; ++q) wtmp[q] = Jd[q] * wgll3d[q];
-
-        // loop over spatial dimensions to compute force at every GLL point of this element
-        for(int ic = 0; ic < NDIM; ++ic) {
-            const Real* __restrict jx = J + (ic*NDIM+0)*NGLLEM;
-            const Real* __restrict jy = J + (ic*NDIM+1)*NGLLEM;
-            const Real* __restrict jz = J + (ic*NDIM+2)*NGLLEM;
-
-            // sh_u[i] = (sigma . jac_column_ic) * weight, split into small few-stream
-            // loops over q so each one vectorises.
-            for(int q = 0; q < NGLLEM; ++q)
-                sh_u[0][q] = (sigma[0][q]*jx[q] + sigma[5][q]*jy[q] + sigma[4][q]*jz[q]) * wtmp[q];
-            for(int q = 0; q < NGLLEM; ++q)
-                sh_u[1][q] = (sigma[5][q]*jx[q] + sigma[1][q]*jy[q] + sigma[3][q]*jz[q]) * wtmp[q];
-            for(int q = 0; q < NGLLEM; ++q)
-                sh_u[2][q] = (sigma[4][q]*jx[q] + sigma[3][q]*jy[q] + sigma[2][q]*jz[q]) * wtmp[q];
-
-            // compute force at every GLL point of this element
-            detail::compute_dudxi_single(sh_u[0], sh_u[1], sh_u[2], hpT, ic, temp[0], temp[1], temp[2]);
-
-            // accumulate force at every GLL point of this element
-            for(int q = 0; q < NGLLEM; ++q) {
-                sh_force[0][q] += temp[0][q];
-                sh_force[1][q] += temp[1][q];
-                sh_force[2][q] += temp[2][q];
-            }
-        }
-
-        // scatter force at every GLL point of this element to nodes
-        for(int q = 0; q < NGLLEM; ++q) {
-            const int ig = conn(ispec, q);
-
-            force(ig,0) -= sh_force[0][q];
-            force(ig,1) -= sh_force[1][q];
-            force(ig,2) -= sh_force[2][q];
-        }
+        force_elem_el(model, ispec, offset, strain, jacodet, jacomat, conn, force);
     }
 }
 
 
+
+/**
+ * @brief strain and internal force of the regular elements in one pass: the same
+ *        result as compute_strain_el followed by compute_internal_force_from_strain_el, with
+ *        strain still written (the force part reads it back while it is in cache;
+ *        on the GPU the stress comes straight from the registers).
+ *
+ * Arguments as in compute_strain_el and compute_internal_force_from_strain_el; force is
+ * accumulated into (-=). compute_strain_el stays for the callers that need the
+ * strain alone (checkpoint subsampling, TASI).
+ */
+template<typename ConstitutiveModel>
+void compute_internal_force_el(
+    const ConstitutiveModel& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,3> displ_wd,
+    View<Real,3>       strain,
+    View<Real,2>       force,
+    int ispec_start, int nspec_used, int offset, bool gpu_mode)
+{
+    if(nspec_used <= 0) return;
+
+    if(gpu_mode) {
+        compute_internal_force_el_gpu(model, displ, jacodet, jacomat, conn,
+                                    elem_look_up_wd, conn_wd, displ_wd, strain, force,
+                                    ispec_start, nspec_used, offset);
+        return;
+    }
+
+    for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
+        strain_elem_el(ispec, offset, displ, jacomat, conn,
+                       elem_look_up_wd, conn_wd, displ_wd, strain);
+        force_elem_el(model, ispec, offset, strain, jacodet, jacomat, conn, force);
+    }
+}
+
 // Instantiations for all constitutive models we use in the code. Add more as needed.
 #define INSTANTIATE_MODEL(M) \
-    template void compute_internal_force_el<M>( \
+    template void compute_internal_force_from_strain_el<M>( \
         const M& model, \
         View<const Real,3> strain, \
         View<const Real,2> jacodet, \
@@ -628,6 +721,25 @@ void compute_internal_force_el(
 
 INSTANTIATE_MODEL(LinearElastic)
 INSTANTIATE_MODEL(ViscoElastic)
+
+#undef INSTANTIATE_MODEL
+#define INSTANTIATE_MODEL(M) \
+    template void compute_internal_force_el<M>( \
+        const M& model, \
+        View<const Real,2> displ, \
+        View<const Real,2> jacodet, \
+        View<const Real,4> jacomat, \
+        View<const int,2>  conn, \
+        View<const int,1>  elem_look_up_wd, \
+        View<const int,2>  conn_wd, \
+        View<const Real,3> displ_wd, \
+        View<Real,3>       strain, \
+        View<Real,2>       force, \
+        int ispec_start, int nspec_used, int offset, bool gpu_mode);
+
+INSTANTIATE_MODEL(LinearElastic)
+INSTANTIATE_MODEL(ViscoElastic)
+#undef INSTANTIATE_MODEL
 
 } // namespace kernels
 } // namespace WaveSem3D

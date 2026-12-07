@@ -3,6 +3,7 @@
 #include "kernels/gpu/mxm.cuh"
 #include "share/gpu/gpu.hpp"
 #include "kernels/gpu/common.cuh"
+#include "kernels/gpu/elastic_pml_n.cuh"
 
 namespace WaveSem3D
 {
@@ -168,7 +169,7 @@ __device__ __forceinline__ void  update_M_rhs_and_force(
  */
 template<typename ConstitutiveModel>
 __global__ void WSEM_LAUNCH_BOUNDS(gpu::NGLL3PAD,4)
-compute_pml_force_el_kernel(
+compute_pml_internal_force_from_strain_el_kernel(
     ConstitutiveModel model, // by value: a __global__ reference param would pass a host address
     View<const Real,3> strain,
     View<Real,4> pml_M,
@@ -381,6 +382,257 @@ compute_pml_force_el_kernel(
     }
 }
 
+// strain-side PML helpers, shared with compute_pml_strain_el_kernel (elastic.cu)
+using pml_el::update_pml_N_dev;
+using pml_el::compute_N_rhs;
+using pml_el::compute_pml_grad_dev;
+
+// Minimum resident blocks per SM of the merged PML kernel below, i.e. a register cap of
+// 65536/(128*MINB): 80 in float, 128 in double. The register file is 64K on every
+// NVIDIA architecture from sm_70 to sm_90, so this depends on the precision only.
+// float: (128,6) is spill-free on sm_70..sm_90 (curvilinear: 4 B on sm_70) and ~1.25x
+// over the separate kernels on H100; at (128,4) the merge gains nothing in float.
+// double: (128,5)/(128,6) spill on most architectures (100-400 B curvilinear).
+constexpr int PML_EL_FUSED_MINB = (sizeof(Real) == 4) ? 6 : 4;
+
+/**
+ * @brief Merged compute_pml_strain_el_kernel + compute_pml_internal_force_from_strain_el_kernel.
+ *
+ * The strain stage advances (Newmark) or differentiates (RK) the strain-side memory
+ * tensor N, stretches du/dx and writes the strain, exactly as the separate kernel.
+ * The force stage then takes the stress from that strain in registers instead of
+ * reading it back, and continues as compute_pml_internal_force_from_strain_el_kernel (same Cartesian and
+ * curvilinear contractions, same M update). jacomat and the integration weight are
+ * loaded once, before the first barrier, and reused by both stages.
+ * Shared memory: the NSLAB operand slabs of the force stage (whose first NDIM slabs
+ * hold the displacement during the strain stage), then hprime and hprimeT.
+ */
+template<typename ConstitutiveModel>
+__global__ void WSEM_LAUNCH_BOUNDS(gpu::NGLL3PAD, PML_EL_FUSED_MINB)
+compute_pml_internal_force_el_kernel(
+    ConstitutiveModel model, // by value: a __global__ reference param would pass a host address
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> strain,
+    View<Real,4> pml_grad,
+    View<Real,4> pml_N,
+    View<Real,4> pml_N_rhs,
+    View<Real,4> pml_M,
+    View<Real,4> pml_M_rhs,
+    View<Real,2> force,
+    int ispec_start, int offset, int offset_pml,
+    const bool is_rk,
+    const Real* __restrict hprime,
+    const Real* __restrict hprimeT,
+    const Real* __restrict wgll_elem
+)
+{
+    extern __shared__ Real shmem[];
+#ifdef WSEM_USE_CURVSYS
+    constexpr int NSLAB = 6*NDIM;
+#else
+    constexpr int NSLAB = NDIM*NDIM;
+#endif
+    Real* __restrict sh_hp  = shmem + NSLAB*NGLL3PAD;
+    Real* __restrict sh_hpT = sh_hp + NGLL2;
+    auto sh_d = ViewFixed<Real, NDIM, NGLL3PAD>(shmem);     // strain stage: displacement
+
+    const int ispec = blockIdx.x + ispec_start;
+    const int ispec_abs = ispec - offset_pml;
+    const int ielem = ispec + offset;
+    const int q = threadIdx.x;
+    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+    const int inode = conn(ispec, igll3);
+
+    // per-point geometry, issued before the barrier and kept in registers (J indexed
+    // with compile-time constants only, so it stays out of local memory)
+    Real J[NDIM][NDIM];
+    #pragma unroll
+    for (int a = 0; a < NDIM; ++a)
+    #pragma unroll
+    for (int n = 0; n < NDIM; ++n) J[a][n] = jacomat(ielem, a, n, igll3);
+    const Real weight = wgll_elem[igll3] * jacodet(ielem, q);
+
+    // ---- strain stage (compute_pml_strain_el_kernel; no weak-discontinuity gather in the PML)
+    if (q < NGLLEM) { for (int d = 0; d < NDIM; ++d) sh_d(d,q) = displ(inode, d); }
+    else            { for (int d = 0; d < NDIM; ++d) sh_d(d,q) = 0; }
+    if (q < NGLL2) { sh_hp[q] = hprime[q]; sh_hpT[q] = hprimeT[q]; }
+    __syncthreads();
+
+    const int k  = igll3 / NGLL2;
+    const int ij = igll3 - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+
+    Real dudxi[3][3];
+    detail::compute_dudxi<Real>(&sh_d(0,0), &sh_d(1,0), &sh_d(2,0), sh_hp, i, j, k, dudxi);
+
+    Real grad0[NDIM][NDIM];
+    #pragma unroll
+    for (int a = 0; a < NDIM; ++a)
+    #pragma unroll
+    for (int n = 0; n < NDIM; ++n)
+        grad0[a][n] = dudxi[a][0] * J[0][n] + dudxi[a][1] * J[1][n] + dudxi[a][2] * J[2][n];
+
+    // padding threads clamp onto igll3 = NGLLEM-1: they must not touch the memory variables
+    if (q < NGLLEM) {
+        if (!is_rk) update_pml_N_dev(ispec_abs, q, pml_grad, grad0, pml_time_coef, pml_N);
+        else        compute_N_rhs(ispec_abs, q, grad0, pml_time_coef, pml_N, pml_N_rhs);
+        compute_pml_grad_dev(ispec_abs, q, pml_N, &Rsum(ispec_abs,0,0), &Rtrans(ispec_abs,0,0), grad0);
+    }
+
+    constexpr Real half = 0.5;
+    const Real exx = grad0[0][0];
+    const Real eyy = grad0[1][1];
+    const Real ezz = grad0[2][2];
+    const Real eyz = half * (grad0[1][2] + grad0[2][1]);
+    const Real exz = half * (grad0[0][2] + grad0[2][0]);
+    const Real exy = half * (grad0[0][1] + grad0[1][0]);
+    if (q < NGLLEM) {
+        auto st = ViewFixed<Real,6,NGLL3PAD>(&strain(ispec, 0, 0));
+        st(0,q) = exx; st(1,q) = eyy; st(2,q) = ezz;
+        st(3,q) = eyz; st(4,q) = exz; st(5,q) = exy;
+    }
+
+    // ---- force stage (compute_pml_internal_force_from_strain_el_kernel), stress from the strain in registers
+    Real sigma[6] = {0, 0, 0, 0, 0, 0};
+    if (q < NGLLEM) {
+        model.compute_stress(ispec, igll3, exx, eyy, ezz, eyz, exz, exy,
+                             sigma[0], sigma[1], sigma[2], sigma[3], sigma[4], sigma[5]);
+    }
+
+    // every thread must be done reading sh_d before the slabs are overwritten
+    __syncthreads();
+
+    Real Mrhs[NDIM][NDIM];
+    Real fpml[NDIM];
+#ifndef WSEM_USE_CURVSYS
+    auto sh_u = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(shmem);
+    auto Rt = ViewFixed<const Real, NDIM, NGLL3PAD>(&Rtrans(ispec_abs, 0, 0));
+    auto Rs = ViewFixed<const Real, NDIM, NGLL3PAD>(&Rsum(ispec_abs, 0, 0));
+    for (int a = 0; a < NDIM; a ++)
+    for (int b = 0; b < NDIM; b ++) Mrhs[a][b] = Real(0);
+
+    #pragma unroll
+    for (int ic = 0; ic < NDIM; ic ++) {
+        if (q < NGLLEM) {
+            #pragma unroll
+            for (int a = 0; a < NDIM; a ++)
+            #pragma unroll
+            for (int b = 0; b < NDIM; b ++) sh_u(a,b,q) = sigma[voigt(a,b)] * weight * J[ic][b];
+        }
+        __syncthreads();
+
+        for (int a = 0; a < NDIM; a ++) {
+            detail::compute_dudxi_single<Real>(&sh_u(a,0,0), &sh_u(a,1,0), &sh_u(a,2,0),
+                                               sh_hpT, i, j, k, ic, fpml[0], fpml[1], fpml[2]);
+            Mrhs[a][0] += fpml[0];
+            Mrhs[a][1] += fpml[1];
+            Mrhs[a][2] += fpml[2];
+        }
+        __syncthreads();
+    }
+
+    fpml[0] = fpml[1] = fpml[2] = Real(0);
+    for (int a = 0; a < NDIM; a ++) {
+        const Real rs = Rs(a, igll3);
+        fpml[0] -= Mrhs[0][a] * rs;
+        fpml[1] -= Mrhs[1][a] * rs;
+        fpml[2] -= Mrhs[2][a] * rs;
+    }
+    if (q < NGLLEM) {
+        for (int a = 0; a < NDIM; a ++)
+        for (int b = 0; b < NDIM; b ++)
+            Mrhs[a][b] = -Mrhs[a][b] * Rt(b, igll3);
+    }
+#else
+    // curvilinear: the 6 unique Voigt stresses differentiated once, see compute_pml_internal_force_from_strain_el_kernel
+    auto sh_op = ViewFixed<Real, 6*NDIM, NGLL3PAD>(shmem);
+    Real d[6][NDIM];
+    #pragma unroll
+    for (int I = 0; I < 6; I ++)
+    #pragma unroll
+    for (int c = 0; c < NDIM; c ++) d[I][c] = Real(0);
+
+    #pragma unroll
+    for (int ic = 0; ic < NDIM; ic ++) {
+        if (q < NGLLEM) {
+            #pragma unroll
+            for (int I = 0; I < 6; I ++)
+            #pragma unroll
+            for (int c = 0; c < NDIM; c ++) sh_op(I*NDIM+c, q) = sigma[I] * weight * J[ic][c];
+        }
+        __syncthreads();
+
+        #pragma unroll
+        for (int I = 0; I < 6; I ++)
+        #pragma unroll
+        for (int c = 0; c < NDIM; c ++) {
+            Real dv;
+            detail::compute_dchidxi_single<Real>(&sh_op(I*NDIM+c, 0), sh_hpT, i, j, k, ic, dv);
+            d[I][c] += dv;
+        }
+        __syncthreads();
+    }
+
+    #pragma unroll
+    for (int a = 0; a < NDIM; a ++) {
+        Mrhs[0][a] = Mrhs[1][a] = Mrhs[2][a] = Real(0);
+        fpml[a] = Real(0);
+    }
+    auto Rt = ViewFixed<const Real, NDIM, NDIM, NDIM, NGLL3PAD>(&Rtrans(ispec_abs, 0, 0));
+    auto Rs = ViewFixed<const Real, NDIM, NDIM, NGLL3PAD>(&Rsum(ispec_abs, 0, 0));
+    #pragma unroll
+    for (int b = 0; b < NDIM; b ++)
+    #pragma unroll
+    for (int c = 0; c < NDIM; c ++) {
+        const Real R0 = Rt(0, b, c, igll3);
+        const Real R1 = Rt(1, b, c, igll3);
+        const Real R2 = Rt(2, b, c, igll3);
+        const Real rs = Rs(b, c, igll3);
+        #pragma unroll
+        for (int a = 0; a < NDIM; a ++) {
+            const Real dv = d[voigt(a, b)][c];
+            Mrhs[0][a] -= dv * R0;
+            Mrhs[1][a] -= dv * R1;
+            Mrhs[2][a] -= dv * R2;
+            fpml[a]    -= dv * rs;
+        }
+    }
+#endif
+
+    // advance the stress-side memory tensor and scatter the volume force
+    if (q < NGLLEM) {
+        if (!is_rk) {
+            update_pml_M_and_force_dev(ispec_abs, q, Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                                       fpml[0], fpml[1], fpml[2]);
+        }
+        else {
+            update_M_rhs_and_force(ispec_abs, q, Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                                   fpml[0], fpml[1], fpml[2]);
+        }
+
+        const bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 ||
+                                 i == 0 || i == NGLL-1);
+        if (is_on_edge) {
+            atomicAdd(&force(inode, 0), fpml[0]);
+            atomicAdd(&force(inode, 1), fpml[1]);
+            atomicAdd(&force(inode, 2), fpml[2]);
+        }
+        else {
+            force(inode, 0) += fpml[0];
+            force(inode, 1) += fpml[1];
+            force(inode, 2) += fpml[2];
+        }
+    }
+}
+
+
 /**
  * @brief assemble the elastic PML internal force, gpu version
  * @tparam ConstitutiveModel constitutive law providing compute_stress(...)
@@ -402,7 +654,7 @@ compute_pml_force_el_kernel(
  * @param is_rk true under the RK integrator (only the M right-hand side is computed)
  */
 template<typename ConstitutiveModel>
-void compute_pml_force_el_gpu(
+void compute_pml_internal_force_from_strain_el_gpu(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
     View<Real,4> pml_M,
@@ -419,7 +671,7 @@ void compute_pml_force_el_gpu(
     const bool is_rk
 )
 {
-    static_assert(NDIM == 3, "compute_pml_force_el is hardcoded for NDIM == 3");
+    static_assert(NDIM == 3, "compute_pml_internal_force_from_strain_el is hardcoded for NDIM == 3");
 
     if (nspec_used <= 0) return;
 
@@ -433,7 +685,7 @@ void compute_pml_force_el_gpu(
 #else
     size_t shmem_bytes = sizeof(Real) * (6*NDIM*NGLL3PAD + NGLL*NGLL);
 #endif
-    compute_pml_force_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+    compute_pml_internal_force_from_strain_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         model, strain, pml_M, pml_time_coef,
         Rsum, Rtrans, pml_M_rhs, jacodet, jacomat,
         conn, force, ispec_start, offset, offset_pml, is_rk,
@@ -445,7 +697,7 @@ void compute_pml_force_el_gpu(
 
 // Instantiations for all constitutive models we use in the code. Add more as needed.
 #define INSTANTIATE_MODEL(M) \
-    template void compute_pml_force_el_gpu<M>( \
+    template void compute_pml_internal_force_from_strain_el_gpu<M>( \
         const M& model, \
         View<const Real,3> strain, \
         View<Real,4> pml_M, \
@@ -464,6 +716,79 @@ void compute_pml_force_el_gpu(
 // solver/elastic/compute_forces.cpp for why), so ViscoElastic is never instantiated
 // here and the hot PML kernel stays free of the SLS loop and the att_eps traffic.
 INSTANTIATE_MODEL(LinearElastic)
+
+
+/**
+ * @brief strain and internal force of the PML elements in one kernel, gpu version.
+ *        Same result as compute_pml_strain_el_gpu followed by compute_pml_internal_force_from_strain_el_gpu
+ *        (strain, pml_grad, pml_N / pml_N_rhs are still written); arguments as there.
+ */
+template<typename ConstitutiveModel>
+void compute_pml_internal_force_el_gpu(
+    const ConstitutiveModel& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> strain,
+    View<Real,4> pml_grad,
+    View<Real,4> pml_N,
+    View<Real,4> pml_N_rhs,
+    View<Real,4> pml_M,
+    View<Real,4> pml_M_rhs,
+    View<Real,2> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk
+)
+{
+    static_assert(NDIM == 3, "compute_pml_internal_force_el is hardcoded for NDIM == 3");
+
+    if (nspec_used <= 0) return;
+
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
+
+    // operand slabs + sh_hp + sh_hpT, under the default 48 KiB in both layouts
+#ifndef WSEM_USE_CURVSYS
+    const size_t shmem_bytes = sizeof(Real) * (NDIM*NDIM*NGLL3PAD + 2*NGLL*NGLL);
+#else
+    const size_t shmem_bytes = sizeof(Real) * (6*NDIM*NGLL3PAD + 2*NGLL*NGLL);
+#endif
+    compute_pml_internal_force_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+        model, displ, jacodet, jacomat, conn,
+        pml_time_coef, Rsum, Rtrans,
+        strain, pml_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
+        ispec_start, offset, offset_pml, is_rk,
+        libgll::d_hprime.data_handle(),
+        libgll::d_hprimeT.data_handle(),
+        libgll::d_wgll_elem.data_handle()
+    );
+}
+
+// LinearElastic only, as compute_pml_internal_force_from_strain_el_gpu
+template void compute_pml_internal_force_el_gpu<LinearElastic>(
+    const LinearElastic& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> strain,
+    View<Real,4> pml_grad,
+    View<Real,4> pml_N,
+    View<Real,4> pml_N_rhs,
+    View<Real,4> pml_M,
+    View<Real,4> pml_M_rhs,
+    View<Real,2> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk);
+
 
 } // namespace kernels
 } // namespace WaveSem3D
