@@ -531,3 +531,8 @@ project's own sources.
 - **Build type:** the code is always built in Release mode with `-march=native`, so
   binaries may not run on a CPU older than the one that compiled them.
 - **Receivers** can only be read from an ASCII file (`receivers.format: ascii`).
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE). The
+third-party libraries in `external/` keep their own licenses.
