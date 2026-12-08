@@ -682,58 +682,25 @@ static inline void internal_force_el(
     }
 }
 
-/// params of compute_internal_force_el_kernel<Model> after the model's own, in
-/// launcher order: displ(2), jacodet(2), jacomat(4), conn(2), elem_look_up_wd(1),
-/// conn_wd(2), displ_wd(3), strain(3), force(2) extents, ispec_start, offset
-#define WSEM_INTERNAL_FORCE_EL_PARAMS \
-    uint displ_e0, displ_e1; \
-    uint jacodet_e0, jacodet_e1; \
-    uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3; \
-    uint conn_e0, conn_e1; \
-    uint elem_look_up_wd_e0; \
-    uint conn_wd_e0, conn_wd_e1; \
-    uint displ_wd_e0, displ_wd_e1, displ_wd_e2; \
-    uint strain_e0, strain_e1, strain_e2; \
-    uint force_e0, force_e1; \
-    int ispec_start, offset;
-
-/// the buffers of compute_internal_force_el_kernel<Model> after the model's own,
-/// from slot B on: 12 slots, then the params at B + 12
-#define WSEM_INTERNAL_FORCE_EL_BUFFERS(B) \
-    device const float *displ_p           [[buffer(B)]], \
-    device const float *jacodet_p         [[buffer(B + 1)]], \
-    device const float *jacomat_p         [[buffer(B + 2)]], \
-    device const int   *conn_p            [[buffer(B + 3)]], \
-    device const int   *elem_look_up_wd_p [[buffer(B + 4)]], \
-    device const int   *conn_wd_p         [[buffer(B + 5)]], \
-    device const float *displ_wd_p        [[buffer(B + 6)]], \
-    device float       *strain_p          [[buffer(B + 7)]], \
-    device float       *force_p           [[buffer(B + 8)]], \
-    constant float     *hprime            [[buffer(B + 9)]], \
-    constant float     *hprimeT           [[buffer(B + 10)]], \
-    constant float     *wgll3d            [[buffer(B + 11)]]
-
-#define WSEM_INTERNAL_FORCE_EL_CALL(model) \
-    internal_force_el(model, \
-        displ_p, p.displ_e1, \
-        jacodet_p, p.jacodet_e1, \
-        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3, \
-        conn_p, p.conn_e1, \
-        elem_look_up_wd_p, p.elem_look_up_wd_e0, \
-        conn_wd_p, p.conn_wd_e1, \
-        displ_wd_p, p.displ_wd_e1, p.displ_wd_e2, \
-        strain_p, p.strain_e1, p.strain_e2, \
-        force_p, p.force_e1, \
-        p.ispec_start, p.offset, hprime, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x)
-
 /// params of compute_internal_force_el_kernel<LinearElastic>: the model (mu(2),
-/// kappa(2), c21(3) extents, anisotropy), then WSEM_INTERNAL_FORCE_EL_PARAMS
+/// kappa(2), c21(3) extents, anisotropy), then displ(2), jacodet(2), jacomat(4),
+/// conn(2), elem_look_up_wd(1), conn_wd(2), displ_wd(3), strain(3), force(2)
+/// extents, ispec_start, offset
 struct internal_force_el_LinearElastic_params {
     uint mu_e0, mu_e1;
     uint kappa_e0, kappa_e1;
     uint c21_e0, c21_e1, c21_e2;
     int anisotropy;
-    WSEM_INTERNAL_FORCE_EL_PARAMS
+    uint displ_e0, displ_e1;
+    uint jacodet_e0, jacodet_e1;
+    uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3;
+    uint conn_e0, conn_e1;
+    uint elem_look_up_wd_e0;
+    uint conn_wd_e0, conn_wd_e1;
+    uint displ_wd_e0, displ_wd_e1, displ_wd_e2;
+    uint strain_e0, strain_e1, strain_e2;
+    uint force_e0, force_e1;
+    int ispec_start, offset;
 };
 
 /// compute_internal_force_el_kernel<LinearElastic>
@@ -742,7 +709,18 @@ void compute_internal_force_el_kernel_LinearElastic(
     device const float *mu_p      [[buffer(0)]],
     device const float *kappa_p   [[buffer(1)]],
     device const float *c21_p     [[buffer(2)]],
-    WSEM_INTERNAL_FORCE_EL_BUFFERS(3),
+    device const float *displ_p           [[buffer(3)]],
+    device const float *jacodet_p         [[buffer(4)]],
+    device const float *jacomat_p         [[buffer(5)]],
+    device const int   *conn_p            [[buffer(6)]],
+    device const int   *elem_look_up_wd_p [[buffer(7)]],
+    device const int   *conn_wd_p         [[buffer(8)]],
+    device const float *displ_wd_p        [[buffer(9)]],
+    device float       *strain_p          [[buffer(10)]],
+    device float       *force_p           [[buffer(11)]],
+    constant float     *hprime            [[buffer(12)]],
+    constant float     *hprimeT           [[buffer(13)]],
+    constant float     *wgll3d            [[buffer(14)]],
     constant internal_force_el_LinearElastic_params &p [[buffer(15)]],
     threadgroup float  *shmem     [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
@@ -753,11 +731,22 @@ void compute_internal_force_el_kernel_LinearElastic(
         kappa_p, p.kappa_e1,
         c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
-    WSEM_INTERNAL_FORCE_EL_CALL(model);
+    internal_force_el(model,
+        displ_p, p.displ_e1,
+        jacodet_p, p.jacodet_e1,
+        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
+        conn_p, p.conn_e1,
+        elem_look_up_wd_p, p.elem_look_up_wd_e0,
+        conn_wd_p, p.conn_wd_e1,
+        displ_wd_p, p.displ_wd_e1, p.displ_wd_e2,
+        strain_p, p.strain_e1, p.strain_e2,
+        force_p, p.force_e1,
+        p.ispec_start, p.offset, hprime, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x);
 }
 
 /// params of compute_internal_force_el_kernel<ViscoElastic>: the model, as in
-/// internal_force_from_strain_el_ViscoElastic_params, then WSEM_INTERNAL_FORCE_EL_PARAMS
+/// internal_force_from_strain_el_ViscoElastic_params, then the same fields as
+/// internal_force_el_LinearElastic_params after the model's
 struct internal_force_el_ViscoElastic_params {
     uint scale_k_e0, scale_k_e1;
     uint scale_m_e0, scale_m_e1;
@@ -771,7 +760,16 @@ struct internal_force_el_ViscoElastic_params {
     int is_rk;
     uint c21_e0, c21_e1, c21_e2;
     int anisotropy;
-    WSEM_INTERNAL_FORCE_EL_PARAMS
+    uint displ_e0, displ_e1;
+    uint jacodet_e0, jacodet_e1;
+    uint jacomat_e0, jacomat_e1, jacomat_e2, jacomat_e3;
+    uint conn_e0, conn_e1;
+    uint elem_look_up_wd_e0;
+    uint conn_wd_e0, conn_wd_e1;
+    uint displ_wd_e0, displ_wd_e1, displ_wd_e2;
+    uint strain_e0, strain_e1, strain_e2;
+    uint force_e0, force_e1;
+    int ispec_start, offset;
 };
 
 /// compute_internal_force_el_kernel<ViscoElastic>
@@ -787,7 +785,18 @@ void compute_internal_force_el_kernel_ViscoElastic(
     device float       *att_eps_rhs_p [[buffer(7)]],
     device const float *mem_coef_p    [[buffer(8)]],
     device const float *c21_p         [[buffer(9)]],
-    WSEM_INTERNAL_FORCE_EL_BUFFERS(10),
+    device const float *displ_p           [[buffer(10)]],
+    device const float *jacodet_p         [[buffer(11)]],
+    device const float *jacomat_p         [[buffer(12)]],
+    device const int   *conn_p            [[buffer(13)]],
+    device const int   *elem_look_up_wd_p [[buffer(14)]],
+    device const int   *conn_wd_p         [[buffer(15)]],
+    device const float *displ_wd_p        [[buffer(16)]],
+    device float       *strain_p          [[buffer(17)]],
+    device float       *force_p           [[buffer(18)]],
+    constant float     *hprime            [[buffer(19)]],
+    constant float     *hprimeT           [[buffer(20)]],
+    constant float     *wgll3d            [[buffer(21)]],
     constant internal_force_el_ViscoElastic_params &p [[buffer(22)]],
     threadgroup float  *shmem         [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
@@ -806,12 +815,19 @@ void compute_internal_force_el_kernel_ViscoElastic(
         p.is_rk != 0,
         c21_p, p.c21_e1, p.c21_e2,
         p.anisotropy != 0};
-    WSEM_INTERNAL_FORCE_EL_CALL(model);
+    internal_force_el(model,
+        displ_p, p.displ_e1,
+        jacodet_p, p.jacodet_e1,
+        jacomat_p, p.jacomat_e1, p.jacomat_e2, p.jacomat_e3,
+        conn_p, p.conn_e1,
+        elem_look_up_wd_p, p.elem_look_up_wd_e0,
+        conn_wd_p, p.conn_wd_e1,
+        displ_wd_p, p.displ_wd_e1, p.displ_wd_e2,
+        strain_p, p.strain_e1, p.strain_e2,
+        force_p, p.force_e1,
+        p.ispec_start, p.offset, hprime, hprimeT, wgll3d, shmem, threadIdx_x, blockIdx_x);
 }
 
-#undef WSEM_INTERNAL_FORCE_EL_PARAMS
-#undef WSEM_INTERNAL_FORCE_EL_BUFFERS
-#undef WSEM_INTERNAL_FORCE_EL_CALL
 
 #else // the launchers
 
