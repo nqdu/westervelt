@@ -593,7 +593,7 @@ const char* type_tag()
 }
 
 /// the MSL name of k<T...>: k plus "_" and the tag of each type, as in its
-/// [[host_name("...")]], e.g. reduceAbsMax_f, compute_internal_force_el_kernel_ViscoElastic
+/// [[host_name("...")]], e.g. reduceAbsMax_f, compute_internal_force_from_strain_el_kernel_ViscoElastic
 template <typename... T>
 std::string kernel_name(const char *k)
 {

@@ -73,33 +73,21 @@ compute_forces(Real t,bool send_stage)
 
     const auto &wd_bc = bc_ptr->discontinuity_bc;
 
-    // compute strains at regular and pml elements
-    kernels::compute_strain_el(
-        displ, mesh_->d_jacomat, conn, 
-        wd_bc.elem_lookup, wd_bc.conn, wd_bc.u,
-        strain,
-        ispec_start, nspec_used, elem_offset_, 
-        gpu::GPU_MODE
-    );
-    if(keep_pml) kernels::compute_pml_strain_el(
-        displ, mesh_->d_jacomat, conn,
-        pml_time_coef, Rsum, Rtrans,
-        strain, pml_grad,pml_N,pml_N_rhs,
-        ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml, 
-        is_rk, gpu::GPU_MODE
-    );
-
+    // strain and internal force of the regular and the PML elements, one merged pass
+    // each (the strain is still written). The strain-only routines stay for
+    // compute_strain(), which a reconstruction needs without the force.
     #define RUN_REGULAR(model) \
         kernels::compute_internal_force_el( \
-            model, strain, mesh_->d_jacodet,  \
-            mesh_->d_jacomat, conn, accel, \
-        ispec_start, nspec_used, elem_offset_, gpu::GPU_MODE);
+            model, displ, mesh_->d_jacodet, mesh_->d_jacomat, conn, \
+            wd_bc.elem_lookup, wd_bc.conn, wd_bc.u, \
+            strain, accel, \
+            ispec_start, nspec_used, elem_offset_, gpu::GPU_MODE);
     #define RUN_PML(model) \
-        if(keep_pml) kernels::compute_pml_force_el( \
-            model, strain, \
-            pml_M, pml_time_coef, Rsum, Rtrans,  \
-            pml_M_rhs, \
-            mesh_->d_jacodet, mesh_->d_jacomat, conn, accel, \
+        if(keep_pml) kernels::compute_pml_internal_force_el( \
+            model, displ, mesh_->d_jacodet, mesh_->d_jacomat, conn, \
+            pml_time_coef, Rsum, Rtrans, \
+            strain, pml_grad, pml_N, pml_N_rhs, \
+            pml_M, pml_M_rhs, accel, \
             ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,  \
             is_rk, gpu::GPU_MODE);
     
@@ -135,7 +123,7 @@ compute_forces(Real t,bool send_stage)
         RUN_REGULAR(model);
 
         // The PML runs the ELASTIC law even when attenuation is on. The C-PML here is
-        // derived for an elastic medium -- compute_pml_strain_el hands the force routine
+        // derived for an elastic medium -- the PML strain stage hands the force stage
         // the coordinate-STRETCHED strain, so driving memory variables off it would not
         // be the viscoelastic C-PML (Martin & Komatitsch 2009) but an underived mixture.
         // This is exact provided the model tapers Q up to 9999 -- the value interp_model

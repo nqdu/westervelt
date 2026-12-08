@@ -7,7 +7,8 @@
 //   state_replay --solver ... --simu C --trace        also prints where each step differs
 //
 // adjoint.save_state in config.yaml picks the mode. Only dofs of elements outside the
-// PML are compared, since a backward replay does not run the PML at all. gasi also
+// PML are compared, since a backward replay does not run the PML at all: neither the
+// bulk PML elements nor (asi) the fluid-solid coupling memory on PML faces. gasi also
 // compares the auxiliary fluid field w (gravity enabled), tasi the temperature theta.
 
 #include "solver/ASI/ASI.hpp"

@@ -120,7 +120,7 @@ void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
                 x2, mesh_->d_jacomat, conn_,
                 no_elem_lookup, no_conn_wd, no_displ_wd,
                 strain_, start, count, elem_offset_, gpu::GPU_MODE);
-            kernels::compute_internal_force_el(
+            kernels::compute_internal_force_from_strain_el(
                 model, strain_, mesh_->d_jacodet, mesh_->d_jacomat, conn_,
                 y2, start, count, elem_offset_, gpu::GPU_MODE);
         }
@@ -194,7 +194,7 @@ void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
                 x, mat_->d_xrho, mesh_->d_jacomat, conn_,
                 no_elem_lookup, no_conn_wd, no_chi_wd,
                 displ_, start, count, elem_offset_, gpu::GPU_MODE);
-            kernels::compute_internal_force_ac(
+            kernels::compute_internal_force_from_displ_ac(
                 displ_, mesh_->d_jacodet, mesh_->d_jacomat, conn_,
                 y, start, count, elem_offset_, gpu::GPU_MODE);
         }

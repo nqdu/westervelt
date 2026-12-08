@@ -1,4 +1,4 @@
-// compute_internal_force_el<LinearElastic> on the device against the host, fp32
+// compute_internal_force_from_strain_el<LinearElastic> on the device against the host, fp32
 // (gpu-portability plan 4.10, K1.3): the first elastic kernel of the Metal port,
 // with the constitutive model passed by value (CUDA/HIP) or expanded through
 // args() (Metal). Runs on every GPU backend.
@@ -123,7 +123,7 @@ struct DeviceChain {
     {
         const size_t P = gpu::NGLL3PAD, n = c.nspec;
         const kernels::LinearElastic model(View<const Real,2>(kappa, n, P), View<const Real,2>(mu, n, P));
-        kernels::compute_internal_force_el(model,
+        kernels::compute_internal_force_from_strain_el(model,
             View<const Real,3>(strain, n, (size_t)6, P), View<const Real,2>(jacodet, n, P),
             View<const Real,4>(jacomat, n, (size_t)NDIM, (size_t)NDIM, P), View<const int,2>(conn, n, P),
             View<Real,2>(force, (size_t)c.ndof, (size_t)NDIM), ispec_start, nspec_used, 0, true);
@@ -136,7 +136,7 @@ void host_force(const Chain &c, std::vector<Real> &f)
     f.assign((size_t)c.ndof * NDIM, 0);
     const kernels::LinearElastic model(View<const Real,2>(c.kappa.data(), n, E),
                                        View<const Real,2>(c.mu.data(), n, E));
-    kernels::compute_internal_force_el(model,
+    kernels::compute_internal_force_from_strain_el(model,
         View<const Real,3>(c.strain.data(), n, (size_t)6, E), View<const Real,2>(c.jacodet.data(), n, E),
         View<const Real,4>(c.jacomat.data(), n, (size_t)NDIM, (size_t)NDIM, E),
         View<const int,2>(c.conn.data(), n, E), View<Real,2>(f.data(), (size_t)c.ndof, (size_t)NDIM),
@@ -176,7 +176,7 @@ TEST(ElasticForceDevice, LinearElasticMatchesHostFp32)
         fmax = std::max(fmax, (double)std::fabs(h[i]));
     }
     ASSERT_GT(fmax, 0.0);
-    fmt::print("compute_internal_force_el<LinearElastic>: max |device - host| / max |host| = {:.3e}\n",
+    fmt::print("compute_internal_force_from_strain_el<LinearElastic>: max |device - host| / max |host| = {:.3e}\n",
                emax / fmax);
     EXPECT_LT(emax / fmax, 1e-5);
 }

@@ -4,6 +4,7 @@
 #include "kernels/constituitive.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "kernels/mxm.hpp"
+#include "kernels/elastic.hpp"
 
 namespace WaveSem3D
 {
@@ -19,7 +20,7 @@ using constants::NGLL;
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
 template<typename ConstitutiveModel>
-void compute_pml_force_el_gpu(
+void compute_pml_internal_force_from_strain_el_gpu(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
     View<Real,4> pml_M,
@@ -33,6 +34,33 @@ void compute_pml_force_el_gpu(
     View<Real,2>       force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,const bool is_rk)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+// merged strain + force inside the PML (gpu/elastic_pml.cu)
+template<typename ConstitutiveModel>
+void compute_pml_internal_force_el_gpu(
+    const ConstitutiveModel& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> strain,
+    View<Real,4> pml_grad,
+    View<Real,4> pml_N,
+    View<Real,4> pml_N_rhs,
+    View<Real,4> pml_M,
+    View<Real,4> pml_M_rhs,
+    View<Real,2> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk)
 #ifndef WSEM_USE_GPU
 {}
 #else
@@ -258,7 +286,7 @@ static void update_M_rhs_and_force(
  *                    and the trailing extent must be NGLL3PAD
  */
 template<typename ConstitutiveModel>
-void compute_pml_force_el(
+void compute_pml_internal_force_from_strain_el(
     const ConstitutiveModel& model,
     View<const Real,3> strain,
     View<Real,4> pml_M,
@@ -278,7 +306,7 @@ void compute_pml_force_el(
     if (nspec_used <= 0) return;
 
     if(gpu_mode) {
-        compute_pml_force_el_gpu(
+        compute_pml_internal_force_from_strain_el_gpu(
             model,
             strain, pml_M,
             pml_time_coef, Rsum, Rtrans,
@@ -505,7 +533,7 @@ void compute_pml_force_el(
 
 // Instantiations for all constitutive models we use in the code. Add more as needed.
 #define INSTANTIATE_MODEL(model) \
-    template void compute_pml_force_el<model>( \
+    template void compute_pml_internal_force_from_strain_el<model>( \
         const model& model, \
         View<const Real,3> strain, \
         View<Real,4> pml_M, \
@@ -526,6 +554,82 @@ void compute_pml_force_el(
 // here and the hot PML kernel stays free of the SLS loop and the att_eps traffic.
 INSTANTIATE_MODEL(LinearElastic)
 
+
+
+/**
+ * @brief strain and internal force inside the PML in one call: the same result as
+ *        compute_pml_strain_el followed by compute_pml_internal_force_from_strain_el (strain, pml_grad and
+ *        pml_N / pml_N_rhs are still written). On the GPU this is one merged kernel;
+ *        on the host the two routines run one after the other.
+ *
+ * Arguments as in compute_pml_strain_el and compute_pml_internal_force_from_strain_el.
+ */
+template<typename ConstitutiveModel>
+void compute_pml_internal_force_el(
+    const ConstitutiveModel& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> strain,
+    View<Real,4> pml_grad,
+    View<Real,4> pml_N,
+    View<Real,4> pml_N_rhs,
+    View<Real,4> pml_M,
+    View<Real,4> pml_M_rhs,
+    View<Real,2> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk,
+    bool gpu_mode)
+{
+    if (nspec_used <= 0) return;
+
+    if(gpu_mode) {
+        compute_pml_internal_force_el_gpu(
+            model, displ, jacodet, jacomat, conn,
+            pml_time_coef, Rsum, Rtrans,
+            strain, pml_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
+            ispec_start, nspec_used, offset, offset_pml, is_rk
+        );
+        return;
+    }
+
+    compute_pml_strain_el(
+        displ, jacomat, conn, pml_time_coef, Rsum, Rtrans,
+        strain, pml_grad, pml_N, pml_N_rhs,
+        ispec_start, nspec_used, offset, offset_pml, is_rk, false
+    );
+    compute_pml_internal_force_from_strain_el(
+        model, strain, pml_M, pml_time_coef, Rsum, Rtrans, pml_M_rhs,
+        jacodet, jacomat, conn, force,
+        ispec_start, nspec_used, offset, offset_pml, is_rk, false
+    );
+}
+
+template void compute_pml_internal_force_el<LinearElastic>(
+    const LinearElastic& model,
+    View<const Real,2> displ,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> strain,
+    View<Real,4> pml_grad,
+    View<Real,4> pml_N,
+    View<Real,4> pml_N_rhs,
+    View<Real,4> pml_M,
+    View<Real,4> pml_M_rhs,
+    View<Real,2> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk,
+    bool gpu_mode);
 
 } // namespace kernels
 } // namespace WaveSem3D

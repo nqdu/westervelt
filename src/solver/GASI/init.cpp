@@ -47,6 +47,12 @@ void GASISolver::initialize()
         mpi::abort("GASISolver: not supported on the Metal GPU backend (gravity "
                    "kernels and Krylov solves); run without --gpu_mode\n");
     }
+    // the fluid-solid coupling carries no PML memory variables here (time_evolution
+    // passes empty face2pml/Rsum/Rtrans to the coupling kernels)
+    if(mesh_->ENABLE_PML) {
+        mpi::abort("GASISolver: the mesh has a PML, but GASI has no PML coupling at the "
+                   "fluid-solid interface. Re-mesh with abc_type \"None\" or \"Sponge\"\n");
+    }
 
     // mechanical sub-solvers (unchanged): fluid chi and solid s
     // the sub-solvers read their own copy

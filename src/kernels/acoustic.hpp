@@ -63,10 +63,11 @@ void compute_pml_displ_ac(
 );
 
 /**
- * @brief weak-form divergence of the fluid displacement, accumulated into `force`.
- *        See acoustic.cpp for the full parameter list.
+ * @brief weak-form divergence of a given fluid displacement, accumulated into `force`.
+ *        The solvers call compute_internal_force_ac, which forms the displacement from
+ *        chi as well. See acoustic.cpp for the full parameter list.
  */
-void compute_internal_force_ac(
+void compute_internal_force_from_displ_ac(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -125,10 +126,12 @@ void update_att_ddchi_ac(
     bool gpu_mode = false);
 
 /**
- * @brief fluid internal force inside the PML; also advances (Newmark) or differentiates
- *        (RK) the stress-side memory vector M. See acoustic_pml.cpp for the details.
+ * @brief fluid internal force inside the PML from a given (stretched) displacement; also
+ *        advances (Newmark) or differentiates (RK) the stress-side memory vector M. The
+ *        solvers call compute_pml_internal_force_ac, which forms the displacement as well.
+ *        See acoustic_pml.cpp for the details.
  */
-void compute_pml_force_ac(
+void compute_pml_internal_force_from_displ_ac(
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -141,6 +144,54 @@ void compute_pml_force_ac(
     View<Real,1>       force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,const bool is_rk,bool gpu_mode = false);
+
+
+/**
+ * @brief fluid displacement and internal force of the regular elements in one pass.
+ *        Same result as compute_displ_ac followed by compute_internal_force_from_displ_ac; displ
+ *        is still written. See acoustic.cpp.
+ */
+void compute_internal_force_ac(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<Real,3>       displ,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
+
+/**
+ * @brief fluid displacement and internal force inside the PML in one call. Same result
+ *        as compute_pml_displ_ac followed by compute_pml_internal_force_from_displ_ac; displ and the N-side
+ *        memory are still written. See acoustic_pml.cpp.
+ */
+void compute_pml_internal_force_ac(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> displ,
+    View<Real,3> pml_chi_grad,
+    View<Real,3> pml_N,
+    View<Real,3> pml_N_rhs,
+    View<Real,3> pml_M,
+    View<Real,3> pml_M_rhs,
+    View<Real,1> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk,
+    bool gpu_mode = false);
 
 } // namespace kernels
 } // namespace WaveSem3D

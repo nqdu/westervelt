@@ -206,6 +206,11 @@ void ASISolver::couple_el2ac_(View<const Real,2> u, bool adjoint)
     const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
     // the adjoint has no injected discontinuity (BCManager skips it in 'A')
     const auto &jump = elsol->bc_ptr->discontinuity_bc;
+    // the PML only runs when its state matters, as keep_pml in the bulk solvers
+    // (acoustic/elastic compute_forces): a 'C' walk other than a checkpoint replay
+    // uses the plain coupling on PML faces and leaves the memory variables alone
+    const bool pml_coupl = mesh_->ENABLE_PML &&
+        !(SIMU_TYPE == 'C' && param_->SAVE_STATE != CheckpointOption::CKPOINTING);
     kernels::add_coupling_forces_el2ac(
         SIMU_TYPE,
         adjoint ? coupl.d_face_ielem1 : coupl.d_face_ielem2,
@@ -214,7 +219,7 @@ void ASISolver::couple_el2ac_(View<const Real,2> u, bool adjoint)
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         jump.elem_lookup, jump.conn, jump.u,
         mesh_->elem_offset[static_cast<int>(MaterialType::SOLID)],
-        mesh_->ENABLE_PML,
+        pml_coupl,
         d_g2abs_map,
         mat_db_->d_Rsum, mat_db_->d_Rtrans,
         u, face2pml, adjoint ? coefs_coupl_ac : coefs_coupl_el,
@@ -238,6 +243,11 @@ void ASISolver::couple_ac2el_(View<const Real,1> p, bool adjoint)
     const auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
     const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
     const auto &jump = acsol->bc_ptr->discontinuity_bc;
+    // the PML only runs when its state matters, as keep_pml in the bulk solvers
+    // (acoustic/elastic compute_forces): a 'C' walk other than a checkpoint replay
+    // uses the plain coupling on PML faces and leaves the memory variables alone
+    const bool pml_coupl = mesh_->ENABLE_PML &&
+        !(SIMU_TYPE == 'C' && param_->SAVE_STATE != CheckpointOption::CKPOINTING);
     kernels::add_coupling_forces_ac2el(
         SIMU_TYPE,
         adjoint ? coupl.d_face_ielem2 : coupl.d_face_ielem1,
@@ -246,7 +256,7 @@ void ASISolver::couple_ac2el_(View<const Real,1> p, bool adjoint)
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         jump.elem_lookup, jump.conn, jump.a,
         mesh_->elem_offset[static_cast<int>(MaterialType::FLUID)],
-        mesh_->ENABLE_PML,
+        pml_coupl,
         d_g2abs_map,
         mat_db_->d_Rsum, mat_db_->d_Rtrans,
         p, face2pml, adjoint ? coefs_coupl_el : coefs_coupl_ac,

@@ -6,6 +6,8 @@ if(WSEM_ENABLE_GPU AND WSEM_GPU_BACKEND STREQUAL "METAL")
     # kernels, compiled into wsem.metallib below; __METAL_VERSION__ (defined by
     # the Metal compiler only) selects the half.
     file(GLOB METAL_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/metal/*.metal")
+    # the MSL headers the kernel halves include (common.h, the shared PML helpers)
+    file(GLOB METAL_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/metal/*.h")
     list(APPEND SOURCE ${METAL_SOURCE})
     # the compiler does not know the .metal extension: name the language
     set_source_files_properties(${METAL_SOURCE} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;c++")
@@ -55,7 +57,7 @@ if(WSEM_ENABLE_GPU AND WSEM_GPU_BACKEND STREQUAL "METAL")
                     -fmetal-math-mode=safe -fmetal-math-fp32-functions=precise ${_metal_defs}
                     -I ${CMAKE_CURRENT_SOURCE_DIR}/metal
                     -c ${_src} -o ${_air}
-            DEPENDS ${_src} ${CMAKE_CURRENT_SOURCE_DIR}/metal/common.h
+            DEPENDS ${_src} ${METAL_HEADERS}
                     ${PROJECT_SOURCE_DIR}/include/constants.hpp
             COMMENT "MSL ${_name}.metal"
             VERBATIM)

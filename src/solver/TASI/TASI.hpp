@@ -32,7 +32,7 @@ namespace WaveSem3D
  *
  * SCOPE, and it is a real restriction rather than an oversight: this covers the
  * REGULAR elements with the LINEAR ELASTIC law only. The PML and viscoelastic
- * force kernels are STATEFUL -- compute_pml_force_el advances the memory tensor
+ * force kernels are STATEFUL -- compute_pml_internal_force_from_strain_el advances the memory tensor
  * M, and ViscoElastic advances the anelastic strain, as they form the stress.
  * A Krylov solver applies its operator many times per step with arbitrary
  * vectors, so calling either from Adotx would march those memory variables once

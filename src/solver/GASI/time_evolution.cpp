@@ -211,8 +211,8 @@ void GASISolver::advance_step(int it)
 
     auto &coupl = mesh_->coupling_surfaces.at(IO::FLUID_SOLID);
 
-    // empty PML placeholders: the globe meshes carry no absorbing layer, so the
-    // coupling kernels run their ENABLE_PML == false branch
+    // empty PML placeholders: GASI has no PML coupling (initialize() aborts on a
+    // PML mesh), so the coupling kernels always run their pml == false branch
     const View<const int,1>  empty_i;
     const View<const Real,3> empty_cr3;
     const View<Real,4>       empty_w4;
@@ -237,7 +237,7 @@ void GASISolver::advance_step(int it)
         coupl.d_face_ielem2, coupl.d_gll_nodes2, coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         {}, {}, {}, 0,
-        mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
+        false, empty_i, empty_cr3, empty_cr3,
         elsol->displ, empty_i, empty_w4,
         empty_w4, empty_w4, empty_w3, acsol->ddchi,
         false, gpu::GPU_MODE);
@@ -290,7 +290,7 @@ void GASISolver::advance_step(int it)
         coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         {}, {}, {}, 0,
-        mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
+        false, empty_i, empty_cr3, empty_cr3,
         acsol->ddchi, empty_i, empty_w4,
         empty_w3, empty_w3, empty_w2, elsol->accel,
         false, gpu::GPU_MODE);
@@ -439,7 +439,7 @@ void GASISolver::advance_adjoint_step_(int it)
         coupl.d_face_ielem2, coupl.d_gll_nodes2, coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         {}, {}, {}, 0,
-        mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
+        false, empty_i, empty_cr3, empty_cr3,
         acsol->chi, empty_i, empty_w4,
         empty_w3, empty_w3, empty_w2, elsol->accel,
         false, gpu::GPU_MODE);
@@ -502,7 +502,7 @@ void GASISolver::advance_adjoint_step_(int it)
         coupl.d_face_ielem1, coupl.d_gll_nodes1, coupl.d_norm, coupl.d_jacoSFw,
         mesh_->d_conn, elsol->dof_lookup, acsol->dof_lookup,
         {}, {}, {}, 0,
-        mesh_->ENABLE_PML, empty_i, empty_cr3, empty_cr3,
+        false, empty_i, empty_cr3, empty_cr3,
         elsol->accel, empty_i, empty_w4,
         empty_w4, empty_w4, empty_w3, acsol->ddchi,
         false, gpu::GPU_MODE);

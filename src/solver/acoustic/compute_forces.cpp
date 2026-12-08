@@ -101,39 +101,26 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
 
     const auto &wd_bc = bc_ptr->discontinuity_bc;
 
-    // compute displacement (gradient of chi) at regular and PML elements
-    kernels::compute_displ_ac(
-        chi,mat_fluid_->d_xrho,
-        mesh_->d_jacomat,conn,
-        wd_bc.elem_lookup,wd_bc.conn,
+    // displacement (gradient of chi) and internal force at the regular and the PML
+    // elements, one merged pass each (displ is still written). The displacement-only
+    // routines stay for compute_displ(), which a reconstruction needs without the force.
+    kernels::compute_internal_force_ac(
+        chi, mat_fluid_->d_xrho,
+        mesh_->d_jacodet, mesh_->d_jacomat, conn,
+        wd_bc.elem_lookup, wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
-        displ, ispec_start, nspec_used, elem_offset_,
+        displ, ddchi, ispec_start, nspec_used, elem_offset_,
         gpu::GPU_MODE
     );
-    if(keep_pml) kernels::compute_pml_displ_ac(
-        chi,mat_fluid_->d_xrho,
-        mesh_->d_jacomat,conn,
-        wd_bc.elem_lookup,wd_bc.conn,
+    if(keep_pml) kernels::compute_pml_internal_force_ac(
+        chi, mat_fluid_->d_xrho,
+        mesh_->d_jacodet, mesh_->d_jacomat, conn,
+        wd_bc.elem_lookup, wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
         pml_time_coef, Rsum, Rtrans,
-        displ, pml_grad, pml_N, pml_N_rhs,ispec_start_pml, nspec_used_pml, elem_offset_,
-        offset_pml,is_rk,gpu::GPU_MODE
-    );
-
-    // compute internal forces
-    kernels::compute_internal_force_ac(
-        displ,mesh_->d_jacodet,mesh_->d_jacomat,conn,
-        ddchi,ispec_start,nspec_used,elem_offset_,
-        gpu::GPU_MODE
-    );
-    if(keep_pml) kernels::compute_pml_force_ac(
-        pml_time_coef,
-        Rsum, Rtrans, mesh_->d_jacodet, mesh_->d_jacomat, conn,
-        displ,
-        pml_M,
-        pml_M_rhs,
+        displ, pml_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs,
         ddchi, ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,
-        is_rk,gpu::GPU_MODE
+        is_rk, gpu::GPU_MODE
     );
 
     // Attenuation memory force: the M_R sum_p a_p w_p g^p of (7.14) under rk, and its

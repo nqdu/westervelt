@@ -1,6 +1,6 @@
 # Plan: GPU portability (HIP backend, Metal backend)
 
-Status (2026-11-21): rev. 7. HIP S0-S3, S3b, S5 done and pushed (9e4ed10; CI fixes d265d00, a9de714); S4/S6 wait for AMD hardware. Metal: MT0, MT1, MT2 sources, R1 (Metal launchers in metal/<family>.metal, .cu back to plain <<<>>>, metal-cpp fetched by CMake; U16-U19) and K1 (31 launches / 32 MSL kernels ported, U15) done on the cluster and committed, checked on Linux only (4.11); a macOS 26 CI job (build + host tests, Metal device suites informational) added. macOS CI: the full Metal build (metallib + launchers under AppleClang) passed from d339517; R2 (U20) replaced DView/Fixed by raw pointers. Next: the macOS CI run of R2, then the Mac session (4.5 checklist); W1 not taken.
+Status (2026-11-21): rev. 7. HIP S0-S3, S3b, S5 done and pushed (9e4ed10; CI fixes d265d00, a9de714); S4/S6 wait for AMD hardware. Metal: MT0, MT1, MT2 sources, R1 (Metal launchers in metal/<family>.metal, .cu back to plain <<<>>>, metal-cpp fetched by CMake; U16-U19) and K1 (31 launches / 32 MSL kernels ported, U15) done on the cluster and committed, checked on Linux only (4.11); a macOS 26 CI job (build + host tests, Metal device suites informational) added. macOS CI: the full Metal build (metallib + launchers under AppleClang) passed from d339517; R2 (U20) replaced DView/Fixed by raw pointers. Next: the macOS CI run of R2, then the Mac session (4.5 checklist). 2026-12-08: K2, the Metal adjoint (and W1, the Westervelt solver) ported, checked on Linux (4.12).
 - Planner: this session. Implementer: an Opus subagent, per `.claude/AGENT.md`
   "Which model does what". The implementer does not change the decisions
   below. It reports, stage by stage, what it found and what it could not check.
@@ -1188,6 +1188,30 @@ How the ports read:
   reproducible; deck tolerances come from the first run.
 - `ElasticForceDevice` covers `LinearElastic` only; the `ViscoElastic` instance
   (17 buffers, 44 words) is first exercised by the attenuating elastic deck.
+
+### 4.12 K2: adjoint on Metal (2026-12-08)
+
+Ported, line for line with the CUDA kernels (20 MSL kernels): `frechet_ac` (4),
+`frechet_el` (8: rho, hess, noatt iso/aniso, att iso/aniso, boundary el and
+fluid-solid coupling), `adjoint_ops` (3), `add_adjoint_source_kernel`, and
+`westervelt` (2: `westervelt_solve_accel_kernel`, `compute_nl_kl_ac_kernel`; W1
+taken, so `xwestervelt` runs too). `AdjointOpt::initialize` no longer refuses
+Metal. `AcousticKernel::observe_step` integrates psi with `spmat_axpy<float,float>`
+(interface kernels): `spmat_blas.metal` runs it through the Metal-only
+`axpy_f32_kernel` (MSL has no double: `a = a_hi + a_lo`, `y = fma(a_hi, x,
+fma(a_lo, x, y))`; at most 1.5 float ulps of max(|y|,|a x|) against the exact
+value, CUDA's double form 1.0; the explicit fmas leave nothing to contract), the
+other `spmat_*` launchers still abort (Krylov, fp64). The drift check got a
+`METAL_ONLY` exception table for it. The `WSEM_INTERNAL_FORCE_EL_*` macros of
+`elastic.metal` were expanded inline, which the drift check cannot see through.
+
+Checks (Linux): drift, MSL syntax (both shims), host syntax (gcc, clang,
+CURVSYS), link check; CPU build + host ctest 33/33; a CUDA-vs-MSL execution
+test (`fuse_bench/metal_adj/adjexec.py`): each MSL kernel and its CUDA body run as
+C++ under the same deterministic block scheduler on identical random inputs, 6
+seeds per kernel (40 for the sources), all buffers bit for bit identical; two
+planted index bugs were caught. Remaining Metal aborts are reachable only from
+TASI, GASI, heat and the Krylov solves, all refused at init. Not yet run on a Mac.
 
 ## 5. User decisions (2026-11-20)
 

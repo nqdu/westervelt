@@ -13,7 +13,9 @@ namespace WaveSem3D {
  * 
  * @param mesh Mesh class
  * @param prof_x/y/z  distance from one point to PML inner boundary
- * @return dmax: max thickness of PML element
+ * @param abs_thick  per absorbing element, the thickness of the side it belongs to
+ *                   in each direction (0 if none), shape(nelmnts_abs,NDIM)
+ * @return the six side thicknesses {xmin,xmax,ymin,ymax,zmin,zmax}
  */
 std::array<Real,6> MeshParams::
 compute_pml_profiles(
@@ -21,6 +23,7 @@ compute_pml_profiles(
     View<Real,2> prof_x2,
     View<Real,2> prof_y1,View<Real,2> prof_y2,
     View<Real,2> prof_z1,View<Real,2> prof_z2,
+    View<Real,2> abs_thick,
     std::vector<std::tuple<int,int>> &abs_outer_nodes)
 {
     // init distance array
@@ -99,7 +102,16 @@ compute_pml_profiles(
         if(!mesh.is_abs[ielem]) continue;
         int ielemg = ielem_index_global[ielem]; // global element index
         int ielem_pml = mesh.g2abs_map[ielem];
-        
+
+        // each side's profile is normalized by that side's thickness, so the
+        // database must normalize d0 by the same one
+        abs_thick(ielem_pml,0) = is_abs_xmin[ielemg] ? (Real)Lx[0] :
+                                 is_abs_xmax[ielemg] ? (Real)Lx[1] : (Real)0.;
+        abs_thick(ielem_pml,1) = is_abs_ymin[ielemg] ? (Real)Ly[0] :
+                                 is_abs_ymax[ielemg] ? (Real)Ly[1] : (Real)0.;
+        abs_thick(ielem_pml,2) = is_abs_zmin[ielemg] ? (Real)Lz[0] :
+                                 is_abs_zmax[ielemg] ? (Real)Lz[1] : (Real)0.;
+
         if(is_abs_xmin[ielemg])
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++){
             int inode = h_conn(ielem,igll3);
@@ -228,7 +240,8 @@ set_abs_parameters(Mesh &mesh)
     auto prof_z2 = View(prof_z2_vec.data(), mesh.nelmnts_abs, NGLLEM);
     std::array<Real,6> 
     dist = this->compute_pml_profiles(mesh,prof_x1,prof_x2,prof_y1,
-                                prof_y2,prof_z1,prof_z2,abs_outer_nodes);
+                                prof_y2,prof_z1,prof_z2,mesh.abs_thick,
+                                abs_outer_nodes);
 
     // print some useful debug information
     if(myrank == 0){
@@ -250,6 +263,8 @@ set_abs_parameters(Mesh &mesh)
             fmt::print("{} layer max thickness in x = {}\n",name,std::max(dist[0],dist[1]));
             fmt::print("{} layer max thickness in y = {}\n",name,std::max(dist[2],dist[3]));
             fmt::print("{} layer max thickness in z = {}\n",name,std::max(dist[4],dist[5]));
+            fmt::print("{} layer thickness per side: x [{}, {}], y [{}, {}], z [{}, {}]\n",
+                       name,dist[0],dist[1],dist[2],dist[3],dist[4],dist[5]);
 
             // scale back
             for(int i = 0; i < 6; i ++){
@@ -316,11 +331,6 @@ set_abs_parameters(Mesh &mesh)
             mesh.abs_damping_z(ielem,igll3) = prof_z1(ielem, igll3) + prof_z2(ielem, igll3);
         }
     }
-
-    // set max thickness
-    mesh.abs_thickness_x = std::max(dist[0],dist[1]);
-    mesh.abs_thickness_y = std::max(dist[2],dist[3]);
-    mesh.abs_thickness_z = std::max(dist[4],dist[5]);
 
     // if(mesh.ENABLE_PML) {
     //     // prepare pml physical boundary

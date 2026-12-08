@@ -126,7 +126,7 @@ void compute_forces_heat(
 
         // Scatter with a MINUS: what is accumulated is -K_theta*theta, not +K_theta,
         // so the caller can add its heat loads straight on top -- the same convention
-        // compute_internal_force_ac and the elastic force kernels use. heat.pdf (23)
+        // compute_internal_force_from_displ_ac and the elastic force kernels use. heat.pdf (23)
         // defines K_theta = int (grad N)^T k (grad N) POSITIVE, so this routine
         // returns its negative.
         for(int q = 0; q < NGLLEM; ++q) {

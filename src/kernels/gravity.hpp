@@ -449,7 +449,7 @@ void add_gravity_force_el(
  *
  * whose weak divergence `-int Gamma_p,S_ji d_j psi_i dV` is added to the solid
  * force. It reuses the stress-divergence contraction of
- * compute_internal_force_el with sigma = Gamma^T, and is the only solid
+ * compute_internal_force_from_strain_el with sigma = Gamma^T, and is the only solid
  * Gamma term: where grad(p0S) = rhoS g it is the hydrostatic
  * rho[(s.g)I - s(x)g]. The rho s.H load is add_gravity_force_el's.
  *

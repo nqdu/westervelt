@@ -1,5 +1,5 @@
 // Realistic kernel body: three q-loops writing components 0,1,2 of the element
-// block (exactly the shape of the sh_u loops in compute_internal_force_el).
+// block (exactly the shape of the sh_u loops in compute_internal_force_from_strain_el).
 #include "tensor.hpp"
 #include "constants.hpp"
 #include <chrono>

@@ -152,9 +152,7 @@ write() const
         fs.put_var("abs_damping_x", abs_damping_x.data_handle(), {nelmnts_abs, NGLLEM});
         fs.put_var("abs_damping_y", abs_damping_y.data_handle(), {nelmnts_abs, NGLLEM});
         fs.put_var("abs_damping_z", abs_damping_z.data_handle(), {nelmnts_abs, NGLLEM});
-        fs.put_attr("abs_thickness_x",&abs_thickness_x,1);
-        fs.put_attr("abs_thickness_y",&abs_thickness_y,1);
-        fs.put_attr("abs_thickness_z",&abs_thickness_z,1);
+        fs.put_var("abs_thick", abs_thick.data_handle(), {nelmnts_abs, NDIM});
     }
 
     // save all boundary surfaces, including pml boundary if pml is enabled
@@ -456,12 +454,10 @@ read()
     this->initialize_abs(nelmnts_abs,ENABLE_PML,ENABLE_SPONGE);
     if(ENABLE_PML || ENABLE_SPONGE) {
         if(myrank == 0) fmt::print("\nreading abs profiles ...\n");
-        fs.get_attr("abs_thickness_x",&abs_thickness_x,1);
-        fs.get_attr("abs_thickness_y",&abs_thickness_y,1);
-        fs.get_attr("abs_thickness_z",&abs_thickness_z,1);
         fs.get_var("abs_damping_x", abs_damping_x.data_handle(), {nelmnts_abs, NGLLEM});
         fs.get_var("abs_damping_y", abs_damping_y.data_handle(), {nelmnts_abs, NGLLEM});
         fs.get_var("abs_damping_z", abs_damping_z.data_handle(), {nelmnts_abs, NGLLEM});
+        fs.get_var("abs_thick", abs_thick.data_handle(), {nelmnts_abs, NDIM});
     }
 
     if(ENABLE_SPONGE) {

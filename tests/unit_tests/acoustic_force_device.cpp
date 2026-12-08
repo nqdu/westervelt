@@ -1,4 +1,4 @@
-// compute_internal_force_ac on the device against the host, and the numbers of
+// compute_internal_force_from_displ_ac on the device against the host, and the numbers of
 // the Metal go/no-go (gpu-portability plan 4.5, MT2): max relative error vs the
 // host fp32 result, elements/s of device and host, and the cost of a launch
 // followed by a sync (on Metal: a command-buffer commit + wait) against a launch
@@ -117,7 +117,7 @@ struct DeviceChain {
     void launch(int ispec_start, int nspec_used)
     {
         const size_t P = gpu::NGLL3PAD, n = c.nspec;
-        kernels::compute_internal_force_ac(
+        kernels::compute_internal_force_from_displ_ac(
             View<const Real,3>(displ, n, (size_t)NDIM, P), View<const Real,2>(jacodet, n, P),
             View<const Real,4>(jacomat, n, (size_t)NDIM, (size_t)NDIM, P), View<const int,2>(conn, n, P),
             View<Real,1>(force, (size_t)c.ndof), ispec_start, nspec_used, 0, true);
@@ -128,7 +128,7 @@ void host_force(const Chain &c, std::vector<Real> &f)
 {
     const size_t n = c.nspec, E = NGLLEM;
     f.assign(c.ndof, 0);
-    kernels::compute_internal_force_ac(
+    kernels::compute_internal_force_from_displ_ac(
         View<const Real,3>(c.displ.data(), n, (size_t)NDIM, E), View<const Real,2>(c.jacodet.data(), n, E),
         View<const Real,4>(c.jacomat.data(), n, (size_t)NDIM, (size_t)NDIM, E),
         View<const int,2>(c.conn.data(), n, E), View<Real,1>(f.data(), f.size()), 0, c.nspec, 0, false);
@@ -172,7 +172,7 @@ TEST(AcousticForceDevice, MatchesHostFp32)
         fmax = std::max(fmax, (double)std::fabs(h[i]));
     }
     ASSERT_GT(fmax, 0.0);
-    fmt::print("compute_internal_force_ac: max |device - host| / max |host| = {:.3e}\n", emax / fmax);
+    fmt::print("compute_internal_force_from_displ_ac: max |device - host| / max |host| = {:.3e}\n", emax / fmax);
     EXPECT_LT(emax / fmax, 1e-5);
 }
 
@@ -211,7 +211,7 @@ TEST(AcousticForceDevice, ThroughputAndSyncCost)
     gpuErrchk(gpu::stream_synchronize(gpu::stream_compute));
     const double t_batch = seconds_since(t0) / nsmall;
 
-    fmt::print("compute_internal_force_ac, {} elements (single precision):\n", nspec);
+    fmt::print("compute_internal_force_from_displ_ac, {} elements (single precision):\n", nspec);
     fmt::print("  host:                     {:.3e} elements/s\n", nspec / t_host);
     fmt::print("  device:                   {:.3e} elements/s\n", nspec / t_dev);
     fmt::print("  launch + sync:            {:.1f} us\n", 1e6 * t_sync);

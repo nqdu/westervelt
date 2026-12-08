@@ -26,12 +26,6 @@ compute_abs_aux_profiles(const Mesh &mesh)
 
     using namespace constants;
 
-    // get PML thickness
-    const Real scale = 1.;
-    Real abs_thick_x = mesh.abs_thickness_x * scale;
-    Real abs_thick_y = mesh.abs_thickness_y * scale;
-    Real abs_thick_z = mesh.abs_thickness_z * scale;
-
     // check ABS type
     if(mesh.ENABLE_PML) {
         ABS_TYPE = 2;
@@ -51,9 +45,11 @@ compute_abs_aux_profiles(const Mesh &mesh)
     Real main_freq = sponge_node["f0"].as<Real>();
     Real order = sponge_node["order"].as<Real>(); 
 
-    // scale main frequency
+    // f0 is given in Hz; the solver's time unit is t_s = L sqrt(rho/M)
+    // (see acoustic/initialize.cpp: dt_ = dt / scale_t), so a physical
+    // frequency f becomes f * t_s in solver units.
     Real scale_velo = std::sqrt(SCALE_MODULUS / SCALE_RHO);
-    Real freq_scale = scale_velo / mesh.SCALE_LENGTH ;
+    Real freq_scale = mesh.SCALE_LENGTH / scale_velo;  // = t_s, f0 [Hz] -> solver units
     main_freq *= freq_scale;
 
     // compute alpha_max 
@@ -161,15 +157,21 @@ compute_abs_aux_profiles(const Mesh &mesh)
             }
         }
 
-        // compute beta (per-element d0 from the element's own material vp)
+        // compute beta (per-element d0 from the element's own material vp). The
+        // profile p = abs_damping is normalized by the thickness L of the side the
+        // element sits in, so d = d0 / L * p^n integrates to the same R on every side
+        // (mesh.abs_thick holds that L per direction, 0 where there is no layer).
         const double R_PML = 1e-3;
         for(int ielem = 0; ielem < mesh.nelmnts_abs; ielem ++) {
             double d0 = -(order + 1) * vpmax_elem[mesh.abs_map[ielem]] * std::log(R_PML) / (2.0);
             //double d0 = -(order + 1) * vpmax * std::log(R_PML) / (2.0);
+            const double Lx = mesh.abs_thick(ielem,0);
+            const double Ly = mesh.abs_thick(ielem,1);
+            const double Lz = mesh.abs_thick(ielem,2);
             for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
-                double dx = d0 / abs_thick_x * std::pow(mesh.abs_damping_x(ielem,igll3), order);
-                double dy = d0 / abs_thick_y * std::pow(mesh.abs_damping_y(ielem,igll3), order);
-                double dz = d0 / abs_thick_z * std::pow(mesh.abs_damping_z(ielem,igll3), order);
+                double dx = Lx > 0 ? d0 / Lx * std::pow(mesh.abs_damping_x(ielem,igll3), order) : 0.;
+                double dy = Ly > 0 ? d0 / Ly * std::pow(mesh.abs_damping_y(ielem,igll3), order) : 0.;
+                double dz = Lz > 0 ? d0 / Lz * std::pow(mesh.abs_damping_z(ielem,igll3), order) : 0.;
                 pml_beta(ielem,0,igll3) = pml_alpha(ielem,0,igll3) + dx / pml_kappa(ielem,0,igll3);
                 pml_beta(ielem,1,igll3) = pml_alpha(ielem,1,igll3) + dy / pml_kappa(ielem,1,igll3);
                 pml_beta(ielem,2,igll3) = pml_alpha(ielem,2,igll3) + dz / pml_kappa(ielem,2,igll3);

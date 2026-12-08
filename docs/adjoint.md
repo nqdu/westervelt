@@ -100,7 +100,7 @@ adjoint:
 | `type` | How the forward field is rebuilt | Use it when |
 |---|---|---|
 | `checkpointing` | The state is saved every `nt_dump` steps, and each segment is re-simulated during the adjoint run. Exact at every step. | Recommended. Works with any time scheme, with attenuation. |
-| `backward` | The forward run is stepped backward in time from its final state, using a record of the field at the inner edge of the absorbing layer. | Newmark only, no attenuation. Its small error is amplified near the receivers: about 1-2 % difference from `checkpointing` there. |
+| `backward` | The forward run is stepped backward in time from its final state, using a record of the field at the inner edge of the absorbing layer. | Newmark only, no attenuation. Kernels match `checkpointing` to about 1e-5 (1e-3 in the fluid of a coupled model). A PML mesh made by an `xmesh3D` from before 2026-11-30 gives errors of a few percent with several MPI ranks: re-mesh it. |
 | `subsample` | The whole wavefield is saved every `NT_SAMP` steps, and each sample stands for `NT_SAMP` steps. `NT_SAMP` is chosen so that a period of `kernel_f0` has `points_per_period` samples. | Cheapest: no re-simulation. Kernels are approximate. |
 | `none` | Nothing is saved. | Forward runs that need no kernels. |
 
@@ -372,8 +372,8 @@ Environment variables:
 
 A comparison passes within `TOL` of the central difference, or within 1 % of the largest
 central difference of the same misfit; the second rule covers sensitivities hundreds of
-times smaller than the largest one. The other save modes are less exact, so loosen the
-tolerance for them: `SAVE_STATE=backward TOL=0.15` and `SAVE_STATE=subsample TOL=0.30`.
+times smaller than the largest one. `SAVE_STATE=backward` passes at the default tolerance;
+`subsample` is less exact, so loosen it there: `SAVE_STATE=subsample TOL=0.30`.
 The script exits with a nonzero status if any comparison fails.
 
 `tests/adjoint_fd/westervelt_vs_acoustic.sh <work_dir>` compares, at beta = 0, the kernels
@@ -394,5 +394,7 @@ solvers.
   differences.
 - The `backward` save mode works only with Newmark and without attenuation, and not at all
   for `xtasi`, `xgasi` and `xwestervelt`.
-- Adjoint runs are not available on the Metal (Apple silicon) backend.
+- On the Metal (Apple silicon) backend, `--adjoint` works for `xfwd_ac`, `xfwd_el`, `xasi`
+  and `xwestervelt` in single precision, but has not yet been run on Mac hardware. `xtasi`
+  and `xgasi` stop at start-up there.
 - A split run (`simulation.it_begin > 0`) cannot save its state for an adjoint run.

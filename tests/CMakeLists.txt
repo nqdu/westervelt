@@ -74,17 +74,23 @@ add_executable(unit_gpu_api unit_tests/gpu_api.cpp)
 target_link_libraries(unit_gpu_api shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_gpu_api unit_gpu_api DEVICE)
 
-# unit_acoustic_force : compute_internal_force_ac, device vs host, and the timings
+# unit_acoustic_force : compute_internal_force_from_displ_ac, device vs host, and the timings
 # of the Metal go/no-go (plan 4.5, MT2). Own main + MPI.
 add_executable(unit_acoustic_force unit_tests/acoustic_force_device.cpp)
 target_link_libraries(unit_acoustic_force kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_acoustic_force unit_acoustic_force DEVICE)
 
-# unit_elastic_force : compute_internal_force_el<LinearElastic>, device vs host
+# unit_elastic_force : compute_internal_force_from_strain_el<LinearElastic>, device vs host
 # (the first kernel with a constitutive model; plan 4.10, K1.3). Own main + MPI.
 add_executable(unit_elastic_force unit_tests/elastic_force_device.cpp)
 target_link_libraries(unit_elastic_force kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_elastic_force unit_elastic_force DEVICE)
+
+# unit_fused_force : the merged strain+force / displ+force routines (regular and PML)
+# against the separate ones: bit-identical on the host, device kernels vs device kernels
+add_executable(unit_fused_force unit_tests/fused_force.cpp)
+target_link_libraries(unit_fused_force kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
+wsem_add_test(unit_fused_force unit_fused_force DEVICE)
 
 # unit_stf_window : source time functions kept on the device one window at a time
 add_executable(unit_stf_window unit_tests/stf_window.cpp)

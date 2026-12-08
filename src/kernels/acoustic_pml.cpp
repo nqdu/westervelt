@@ -1,5 +1,6 @@
 #include "share/quadrature/libgll.hpp"
 #include "kernels/mxm.hpp"
+#include "kernels/acoustic.hpp"
 
 namespace WaveSem3D
 {
@@ -14,7 +15,7 @@ using constants::NGLL;
 // Without WSEM_USE_GPU these are no-op host stubs, so the gpu_mode dispatch can call them
 // unconditionally. Each one mirrors its host wrapper argument for argument -- see the
 // wrapper's doc comment for shapes, physical meaning and option dependence.
-void compute_pml_force_ac_gpu(
+void compute_pml_internal_force_from_displ_ac_gpu(
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -27,6 +28,35 @@ void compute_pml_force_ac_gpu(
     View<Real,1>       force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,const bool is_rk)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+// merged displacement + force inside the PML (gpu/acoustic_pml.cu)
+void compute_pml_internal_force_ac_gpu(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> displ,
+    View<Real,3> pml_chi_grad,
+    View<Real,3> pml_N,
+    View<Real,3> pml_N_rhs,
+    View<Real,3> pml_M,
+    View<Real,3> pml_M_rhs,
+    View<Real,1> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk)
 #ifndef WSEM_USE_GPU
 {}
 #else
@@ -154,7 +184,7 @@ void update_M_rhs_and_force(
  * @param is_rk select the rk (derivative) path rather than the Newmark recurrence
  * @param gpu_mode dispatch to the GPU implementation
  */
-void compute_pml_force_ac(
+void compute_pml_internal_force_from_displ_ac(
     View<const Real,4> pml_time_coef,
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
@@ -169,7 +199,7 @@ void compute_pml_force_ac(
     int offset, int offset_pml,const bool is_rk,bool gpu_mode)
 {
     if(gpu_mode) {
-        compute_pml_force_ac_gpu(
+        compute_pml_internal_force_from_displ_ac_gpu(
             pml_time_coef, Rsum, Rtrans, jacodet, jacomat,
             conn, displ, pml_M,
             pml_M_rhs, force,
@@ -361,6 +391,62 @@ void compute_pml_force_ac(
     }
 
 
+}
+
+
+/**
+ * @brief fluid displacement and internal force inside the PML in one call: the same
+ *        result as compute_pml_displ_ac followed by compute_pml_internal_force_from_displ_ac (displ,
+ *        pml_chi_grad and pml_N / pml_N_rhs are still written). On the GPU this is one
+ *        merged kernel; on the host the two routines run one after the other.
+ *
+ * Arguments as in compute_pml_displ_ac and compute_pml_internal_force_from_displ_ac.
+ */
+void compute_pml_internal_force_ac(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<const Real,4> pml_time_coef,
+    View<const Real,3> Rsum,
+    View<const Real,3> Rtrans,
+    View<Real,3> displ,
+    View<Real,3> pml_chi_grad,
+    View<Real,3> pml_N,
+    View<Real,3> pml_N_rhs,
+    View<Real,3> pml_M,
+    View<Real,3> pml_M_rhs,
+    View<Real,1> force,
+    int ispec_start, int nspec_used,
+    int offset, int offset_pml,
+    const bool is_rk,
+    bool gpu_mode)
+{
+    if(nspec_used <= 0) return;
+
+    if(gpu_mode) {
+        compute_pml_internal_force_ac_gpu(
+            chi, xrho, jacodet, jacomat, conn, elem_look_up_wd, conn_wd, chi_wd,
+            pml_time_coef, Rsum, Rtrans,
+            displ, pml_chi_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
+            ispec_start, nspec_used, offset, offset_pml, is_rk
+        );
+        return;
+    }
+
+    compute_pml_displ_ac(
+        chi, xrho, jacomat, conn, elem_look_up_wd, conn_wd, chi_wd,
+        pml_time_coef, Rsum, Rtrans, displ, pml_chi_grad, pml_N, pml_N_rhs,
+        ispec_start, nspec_used, offset, offset_pml, is_rk, false
+    );
+    compute_pml_internal_force_from_displ_ac(
+        pml_time_coef, Rsum, Rtrans, jacodet, jacomat, conn, displ, pml_M, pml_M_rhs, force,
+        ispec_start, nspec_used, offset, offset_pml, is_rk, false
+    );
 }
 
 } // namespace kernels

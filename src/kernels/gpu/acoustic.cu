@@ -2,6 +2,7 @@
 #include "share/gpu/gpu.hpp"
 #include "kernels/gpu/mxm.cuh"
 #include "kernels/gpu/common.cuh"
+#include "kernels/gpu/acoustic_pml_n.cuh"
 
 namespace WaveSem3D
 {
@@ -17,123 +18,10 @@ constexpr int NGLL2 = NGLL * NGLL;
 
 namespace {
 
-/**
- * @brief update PML N. dN_i /dt = -beta_i N_i + grad_i, or d N_{li} / dt = -b_l N_{li} + grad_{i} for curvilinear system.
- * @param ie current element index
- * @param q current quadrature point index
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
- * @param grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
- * @param coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLL3PAD)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
- */
-__device__ __forceinline__ void
-update_pml_N(
-    int ie, int q,
-    const Real *__restrict__ grad,
-    View<Real,3> grad_prev,
-    View<const Real,4> coef,
-    View<Real,3> N
-)
-{
-#ifndef WSEM_USE_CURVSYS
-    for(int i=0;i<NDIM;++i) {
-        N(ie,i,q) = coef(ie,0,i,q) * N(ie,i,q) +
-                    coef(ie,1,i,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,i,q) * grad[i];
-        grad_prev(ie,i,q) = grad[i];
-    }
-#else 
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N(ie,idx,q) = coef(ie,0,l,q) * N(ie,idx,q) +
-                    coef(ie,1,l,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,l,q) * grad[i];
-    }}
-    for(int i = 0; i < NDIM; i ++) {
-        grad_prev(ie,i,q) = grad[i];
-    }
-#endif
-}
-
-/**
- * @brief compute displacement in PML. u_i = 1/rho (Rsum_i grad_i + Rtrans_i N_i) for cartesian system, or u_{i} = 1/rho (Rsum_{ij} grad_j + \sum_l Rtrans_{lij} N_{lj}) for curvilinear system.
- * 
- * @param ie current element index
- * @param q current quadrature point index
- * @param xrho current density at the quadrature point, shape(nspec_pml,NGLL3PAD)
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
- * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD) 
- * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
- * @param ux/y/z displacement in PML, output
- */
-// RK counterpart of update_pml_N: the integrator advances N itself, so only
-// evaluate dN_i/dt = -beta_i N_i + grad_i (CPML.pdf 3.20/3.22).
-__device__ __forceinline__ void
-compute_N_rhs(
-    int ie, int q,
-    const Real *__restrict__ grad,
-    View<const Real,4> coef,
-    View<const Real,3> N,
-    View<Real,3> N_rhs
-)
-{
-#ifndef WSEM_USE_CURVSYS
-    for(int i = 0; i < NDIM; ++i) {
-        N_rhs(ie,i,q) = -coef(ie,0,i,q) * N(ie,i,q) + grad[i];
-    }
-#else
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N_rhs(ie,idx,q) = -coef(ie,0,l,q) * N(ie,idx,q) + grad[i];
-    }}
-#endif
-}
-
-/** @brief evaluate the PML displacement u_i = (Rsum_i grad_i + Rtrans_i N_i) / rho, device version of compute_N_rhs's companion */
-__device__ __forceinline__ void
-compute_pml_displ(
-    int ie,int q,
-    const Real rhoinv,
-    const Real* __restrict__ grad,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<const Real,3> N,
-    Real &ux, Real &uy, Real &uz
-)
-{
-#ifndef WSEM_USE_CURVSYS
-    ux = Rsum(ie,0,q) * grad[0] + Rtrans(ie,0,q) * N(ie,0,q);
-    uy = Rsum(ie,1,q) * grad[1] + Rtrans(ie,1,q) * N(ie,1,q);
-    uz = Rsum(ie,2,q) * grad[2] + Rtrans(ie,2,q) * N(ie,2,q);
-#else
-    ux = 0; uy = 0; uz = 0;
-    for(int j = 0; j < NDIM; j ++) {
-        ux += Rsum(ie,0*NDIM+j,q) * grad[j];
-        uy += Rsum(ie,1*NDIM+j,q) * grad[j];
-        uz += Rsum(ie,2*NDIM+j,q) * grad[j];
-    }
-    // NOTE: the DEVICE Rtrans is padded to NGLL3PAD on its last axis (see
-    // gpu_init.cpp), so this reinterpret must stride by NGLL3PAD, not NGLLEM,
-    // or every (l,i,j)>0 slice reads the wrong element. (The CPU array is
-    // unpadded, so the host version of this kernel correctly uses NGLLEM.)
-    auto Rt = ViewFixed<const Real,NDIM,NDIM,NDIM,NGLL3PAD>(&Rtrans(ie,0,0));
-    for(int l = 0; l < NDIM; l ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            ux += Rt(l,0,j,q) * N(ie,l*NDIM+j,q);
-            uy += Rt(l,1,j,q) * N(ie,l*NDIM+j,q);
-            uz += Rt(l,2,j,q) * N(ie,l*NDIM+j,q);
-        }
-    }
-#endif
-
-    // multiply by 1/rho
-    ux *= rhoinv;
-    uy *= rhoinv;
-    uz *= rhoinv;
-}
+// PML N-side helpers, in kernels/gpu/acoustic_pml_n.cuh
+using pml_ac::update_pml_N;
+using pml_ac::compute_N_rhs;
+using pml_ac::compute_pml_displ;
 
 /**
  * @brief fluid displacement u = grad(chi)/rho at the regular (non-PML) elements.
@@ -340,12 +228,12 @@ compute_pml_displ_ac_kernel(
  *
  * u_a(q) = J(q) w(q) sum_b s_b(q) dxi_a/dx_b(q) is formed at the QUADRATURE
  * point, jacomat included, before the transposed derivative sums over q --
- * exactly as compute_internal_force_ac() in acoustic.cpp. Applying jacomat
+ * exactly as compute_internal_force_from_displ_ac() in acoustic.cpp. Applying jacomat
  * after that sum, at the output node p, is only the same when jacomat is
  * constant over the element (a regular Cartesian grid); on a tilted or curved
  * mesh it made the GPU fluid force differ from the CPU one by several percent.
  */
-__global__ void compute_internal_force_ac_kernel(
+__global__ void compute_internal_force_from_displ_ac_kernel(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -643,6 +531,128 @@ __global__ void compute_att_ddchi_rhs_ac_kernel(
     }
 }
 
+
+/**
+ * @brief Merged compute_displ_ac_kernel + compute_internal_force_from_displ_ac_kernel: the
+ *        fluid displacement is written out as before, and the force stage takes it
+ *        from the registers instead of reading it back.
+ *
+ * sh_chi and sh_u are separate buffers, so the force stage needs no extra barrier
+ * between the gradient reads of sh_chi and the first write of sh_u. jacomat and the
+ * integration weight are loaded before the first barrier and reused by both stages.
+ * No launch bounds, as for the elastic merged kernel.
+ */
+__global__ void
+compute_internal_force_ac_kernel(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<Real,3>       displ,
+    View<Real,1>       force,
+    int ispec_start, int offset,
+    const Real* __restrict__ hprime,
+    const Real* __restrict__ hprimeT,
+    const Real* __restrict__ wgll3d
+)
+{
+    extern __shared__ Real shmem[];
+    auto sh_chi = ViewFixed<Real, NGLL3PAD>(shmem);
+    auto sh_u   = ViewFixed<Real, NDIM, NGLL3PAD>(shmem + sh_chi.size());
+    auto sh_hp  = ViewFixed<Real, NGLL, NGLL>(shmem + sh_chi.size() + sh_u.size());
+    auto sh_hpT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_chi.size() + sh_u.size() + sh_hp.size());
+
+    const int ispec = blockIdx.x + ispec_start;
+    const int ielem = ispec + offset;
+    const int q = threadIdx.x;
+    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
+    // elem_lookup is keyed on ispec, see compute_displ_ac_kernel
+    const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
+    const int inode = conn(ispec, igll3);
+
+    // per-point data, issued before the barrier and kept in registers
+    const Real rhoinv = Real(1.) / xrho(ispec, igll3);
+    Real J[NDIM][NDIM];
+    #pragma unroll
+    for (int a = 0; a < NDIM; ++a)
+    #pragma unroll
+    for (int n = 0; n < NDIM; ++n) J[a][n] = jacomat(ielem, a, n, igll3);
+    const Real weight = jacodet(ielem, igll3) * wgll3d[igll3];
+
+    // ---- displacement stage (compute_displ_ac_kernel)
+    if (q < NGLLEM) {
+        sh_chi[q] = chi(inode);
+        if (has_wd) {
+            const int ispec_wd = elem_look_up_wd(ispec);
+            const int idx = conn_wd(ispec_wd, q);
+            if (idx >= 0) {
+                // conn_wd stores iface0*NGLLSF + igll2; chi_wd is keyed on the face
+                const int iface0 = idx / NGLL2;
+                const int igll2  = idx - iface0 * NGLL2;
+                sh_chi[q] += chi_wd(iface0, igll2);
+            }
+        }
+    }
+    else {
+        sh_chi[q] = 0;
+    }
+    if (q < NGLL2) {
+        const int r = q / NGLL;
+        const int c = q - r * NGLL;
+        sh_hp(r,c)  = hprime[r * NGLL + c];
+        sh_hpT(r,c) = hprimeT[r * NGLL + c];
+    }
+    __syncthreads();
+
+    const int k  = igll3 / NGLL2;
+    const int ij = igll3 - k * NGLL2;
+    const int j  = ij / NGLL;
+    const int i  = ij - j * NGLL;
+
+    Real dchidxi[NDIM];
+    for (int a = 0; a < NDIM; ++a)
+        detail::compute_dchidxi_single(sh_chi.data_handle(), sh_hp.data_handle(),
+                                       i, j, k, a, dchidxi[a]);
+
+    Real u[NDIM];
+    #pragma unroll
+    for (int n = 0; n < NDIM; ++n)
+        u[n] = (dchidxi[0] * J[0][n] + dchidxi[1] * J[1][n] + dchidxi[2] * J[2][n]) * rhoinv;
+
+    // ---- force stage (compute_internal_force_from_displ_ac_kernel), u from the registers
+    if (q < NGLLEM) {
+        displ(ispec, 0, q) = u[0];
+        displ(ispec, 1, q) = u[1];
+        displ(ispec, 2, q) = u[2];
+        #pragma unroll
+        for (int a = 0; a < NDIM; ++a)
+            sh_u(a,q) = weight * (u[0] * J[a][0] + u[1] * J[a][1] + u[2] * J[a][2]);
+    }
+    else {
+        sh_u(0,q) = sh_u(1,q) = sh_u(2,q) = Real(0);
+    }
+    __syncthreads();
+
+    Real f0 = 0;
+    for (int a = 0; a < NDIM; ++a) {
+        Real part;
+        detail::compute_dchidxi_single(&sh_u(a,0), sh_hpT.data_handle(), i, j, k, a, part);
+        f0 -= part;
+    }
+
+    if (q < NGLLEM) {
+        const bool is_on_edge = (k == 0 || k == NGLL-1 || j == 0 || j == NGLL-1 ||
+                                 i == 0 || i == NGLL-1);
+        if (is_on_edge) atomicAdd(&force(inode), f0);
+        else            force(inode) += f0;
+    }
+}
+
+
 } // end anonymous namespace
 
 /**
@@ -840,7 +850,7 @@ void compute_pml_displ_ac_gpu(
  * @param nspec_used number of elements used
  * @param offset element offset
  */
-void compute_internal_force_ac_gpu(
+void compute_internal_force_from_displ_ac_gpu(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
@@ -865,7 +875,7 @@ void compute_internal_force_ac_gpu(
     // leaves a sticky GPU error that surfaces in the NEXT unrelated runtime call.
     if (nspec_used <= 0) return;
 
-    compute_internal_force_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+    compute_internal_force_from_displ_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         displ, jacodet, jacomat, conn,
         libgll::d_hprimeT.data_handle(), 
         libgll::d_wgll_elem.data_handle(),
@@ -873,6 +883,43 @@ void compute_internal_force_ac_gpu(
         ispec_start, offset
     );
 }
+
+
+/**
+ * @brief fluid displacement and internal force of the regular elements in one kernel,
+ *        gpu version. Same result as compute_displ_ac_gpu followed by
+ *        compute_internal_force_from_displ_ac_gpu (displ is still written); arguments as there.
+ */
+void compute_internal_force_ac_gpu(
+    View<const Real,1> chi,
+    View<const Real,2> xrho,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const int,2>  conn,
+    View<const int,1>  elem_look_up_wd,
+    View<const int,2>  conn_wd,
+    View<const Real,2> chi_wd,
+    View<Real,3>       displ,
+    View<Real,1>       force,
+    int ispec_start, int nspec_used, int offset)
+{
+    if (nspec_used <= 0) return;
+
+    auto stream = (gpu::gpuStream_t)gpu::stream_compute;
+
+    // sh_chi[NGLL3PAD] + sh_u[NDIM][NGLL3PAD] + sh_hp + sh_hpT
+    const size_t shmem_bytes = ((1 + NDIM) * NGLL3PAD + 2 * NGLL * NGLL) * sizeof(Real);
+
+    compute_internal_force_ac_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
+        chi, xrho, jacodet, jacomat, conn,
+        elem_look_up_wd, conn_wd, chi_wd,
+        displ, force, ispec_start, offset,
+        libgll::d_hprime.data_handle(),
+        libgll::d_hprimeT.data_handle(),
+        libgll::d_wgll_elem.data_handle()
+    );
+}
+
 
 } // namespace kernels
 } // namespace WaveSem3D

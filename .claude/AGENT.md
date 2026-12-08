@@ -903,8 +903,12 @@ Rules for GPU code:
   metallib is compiled with `-fmetal-math-mode=safe`), `f` literals, no stdlib,
   small read-only tables `constant`, the rest `device`; `half` is a type in MSL.
 - `gpu::backend()` (`Cuda`, `Hip`, `Metal`, `None`): on Metal the solvers refuse
-  `--adjoint`, TASI, GASI, heat and every Krylov operator (`SpMatOpBase`) at
-  init; Westervelt aborts at its first step (`westervelt_solve_accel_gpu`).
+  TASI, GASI, heat and every Krylov operator (`SpMatOpBase`) at init. `--adjoint`
+  (acoustic, elastic, ASI, Westervelt) and the Westervelt solver are ported:
+  `frechet_ac`, `frechet_el`, `adjoint_ops`, `westervelt`, `add_adjoint_source`,
+  and of `spmat_blas` only `spmat_axpy_gpu<float,float>` (the psi integration of
+  `AcousticKernel`), through the Metal-only `axpy_f32_kernel` (no double in MSL:
+  `a = a_hi + a_lo`, two explicit fmas; a drift-check exception).
 
 CMake: `WSEM_GPU_BACKEND=CUDA|HIP|METAL` (METAL: macOS only, fp32 only, no `.cu`
 compiled; `kernels/*.cpp` + the launcher halves of `metal/*.metal` (C++, `-x c++`)

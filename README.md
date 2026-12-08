@@ -200,7 +200,8 @@ specific to one cluster, so adapt them to your system.
 
 **Apple silicon (Metal).** This backend is experimental. It needs macOS 26 or later on
 an M-series Mac, and Xcode 26 with the Metal toolchain. It supports single precision and
-forward runs of `xfwd_ac`, `xfwd_el` and `xasi` only. The build writes `wsem.metallib`
+runs of `xfwd_ac`, `xfwd_el`, `xasi` and `xwestervelt`, forward and adjoint (`--adjoint`).
+The build writes `wsem.metallib`
 (the compiled GPU kernels) next to the executables. Keep it there, or point the
 environment variable `WSEM_METALLIB` at it.
 
@@ -514,10 +515,10 @@ project's own sources.
   and wave32 (RDNA, gfx10-12) families. Generic targets (`gfx9-generic`, ...) are not
   accepted.
 - **Metal (Apple silicon):** experimental. Needs macOS 26+ and Xcode 26 with the Metal
-  toolchain. Single precision and forward simulations only. The acoustic, elastic and
-  fluid-solid (ASI) forward solvers, with PML and attenuation, are ported. Adjoint runs,
-  TASI, GASI, the heat solver, the gravity (Krylov) solvers and the Westervelt solver
-  stop with an error message, at start-up or at their first unported kernel. Metal builds
+  toolchain. Single precision only. The acoustic, elastic and fluid-solid (ASI) solvers,
+  with PML and attenuation, and the Westervelt solver are ported, forward and adjoint
+  (`--adjoint`, including interface kernels). TASI, GASI, the heat solver and the gravity
+  (Krylov) solvers stop with an error message at start-up. Metal builds
   and its GPU tests pass in CI on a hosted macOS virtual machine, but it has not yet been
   validated with full simulations on real Mac hardware.
 - **GPU reproducibility:** GPU results are not bit-for-bit reproducible from run to run,
@@ -531,3 +532,8 @@ project's own sources.
 - **Build type:** the code is always built in Release mode with `-march=native`, so
   binaries may not run on a CPU older than the one that compiled them.
 - **Receivers** can only be read from an ASCII file (`receivers.format: ascii`).
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE). The
+third-party libraries in `external/` keep their own licenses.
