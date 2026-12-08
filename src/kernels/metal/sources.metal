@@ -1,8 +1,6 @@
 // Metal counterpart of kernels/gpu/sources.cu (gpu-portability plan 4.10): the
 // MSL kernels (xcrun metal, __METAL_VERSION__ defined) and the Metal launchers
-// (C++ compiler, -x c++), line for line with the CUDA ones. The adjoint source
-// runs only in adjoint simulations (SIMU_TYPE 'A', --adjoint), refused on Metal
-// at init: its launcher aborts.
+// (C++ compiler, -x c++), line for line with the CUDA ones.
 
 #if defined(__METAL_VERSION__)
 
@@ -173,6 +171,60 @@ struct add_forward_source_visco_ac_params {
     atomic_add(&field[inode], evts_terms[iev * evts_terms_e1 + igll] * acc);
 }
 
+/// params of add_adjoint_source_kernel, in launcher order: field(2), conn(2),
+/// recv_elemnts(1), recv_terms(2), stf_adj(3) extents, t, t0, dt, nt,
+/// it_offset, nrecvs, ncomp
+struct add_adjoint_source_params {
+    uint field_e0, field_e1;
+    uint conn_e0, conn_e1;
+    uint recv_elemnts_e0;
+    uint recv_terms_e0, recv_terms_e1;
+    uint stf_adj_e0, stf_adj_e1, stf_adj_e2;
+    float t, t0, dt;
+    int nt, it_offset;
+    int nrecvs, ncomp;
+};
+
+/// scatter-add the interpolated adjoint source time function, weighted by the
+/// receiver's spatial term, into field at each receiver's element
+[[kernel]] void add_adjoint_source_kernel(
+    device float       *field_p        [[buffer(0)]],
+    device const int   *conn_p         [[buffer(1)]],
+    device const int   *recv_elemnts_p [[buffer(2)]],
+    device const float *recv_terms_p   [[buffer(3)]],
+    device const float *stf_adj_p      [[buffer(4)]],
+    constant add_adjoint_source_params &p [[buffer(5)]],
+    uint threadIdx_x [[thread_position_in_threadgroup]],
+    uint blockIdx_x  [[threadgroup_position_in_grid]],
+    uint blockDim_x  [[threads_per_threadgroup]])
+{
+    device float *field = field_p;
+    const uint field_e1 = p.field_e1;
+    device const int *conn = conn_p;
+    const uint conn_e1 = p.conn_e1;
+    device const int *recv_elemnts = recv_elemnts_p;
+    device const float *recv_terms = recv_terms_p;
+    const uint recv_terms_e1 = p.recv_terms_e1;
+    device const float *stf_adj = stf_adj_p;
+    const uint stf_adj_e1 = p.stf_adj_e1, stf_adj_e2 = p.stf_adj_e2;
+
+    const int tid = blockIdx_x * blockDim_x + threadIdx_x;
+    if (tid >= p.nrecvs * p.ncomp * NGLLEM) return;
+
+    // decode flat index into (ir, icomp, igll)
+    const int igll = tid % NGLLEM;
+    const int icomp = (tid / NGLLEM) % p.ncomp;
+    const int ir = tid / (NGLLEM * p.ncomp);
+
+    const int ispec = recv_elemnts[ir];
+    const int inode = conn[ispec * conn_e1 + igll];
+
+    // recv_terms is a scalar spatial weight; each output component reads its own
+    // adjoint STF component (stf_adj shaped (nrecvs, ncomp, nt) to match field)
+    const float stf = interpolate_stf(p.t, p.t0, p.dt, p.nt, p.it_offset, stf_adj, stf_adj_e1, stf_adj_e2, ir, icomp);
+    atomic_add(&field[inode * field_e1 + icomp], recv_terms[ir * recv_terms_e1 + igll] * stf);
+}
+
 #else // the launchers
 
 #include "kernels/metal/common.h"
@@ -235,14 +287,27 @@ void add_forward_source_visco_ac_gpu(View<Real,1> field,
         scale_kappa, Dfactor_k, t, t0, dt, nt, it_offset, nevts, nsls);
 }
 
-// adjoint simulations only (SIMU_TYPE 'A'), refused on Metal at init
+/** @brief launch add_adjoint_source_kernel over all (receiver,component,GLL) triples */
 void add_adjoint_source_gpu(View<Real,2> field,
                         View<const int,2> conn,
                         View<const int,1> recv_elemnts,
                         View<const Real,2> recv_terms,
                         View<const Real,3> stf_adj,
                         Real t, Real t0, Real dt, int nt, int it_offset)
-{ mpi::abort("add_adjoint_source_gpu: not available on the Metal backend"); }
+{
+    const int nrecvs = static_cast<int>(recv_elemnts.extent(0));
+    const int ncomp = static_cast<int>(field.extent(1));
+    if (nrecvs <= 0 || ncomp <= 0) return;
+
+    const int total = nrecvs * ncomp * NGLLEM;
+    const int grid = (total + SRC_BLOCK - 1) / SRC_BLOCK;
+    // no work: no launch
+    if (grid <= 0) return;
+
+    gpu::metal::launch("add_adjoint_source_kernel", grid, SRC_BLOCK, 0)(
+        field, conn, recv_elemnts, recv_terms, stf_adj,
+        t, t0, dt, nt, it_offset, nrecvs, ncomp);
+}
 
 } // namespace kernels
 } // namespace WaveSem3D
