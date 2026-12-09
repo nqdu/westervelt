@@ -205,6 +205,68 @@ TEST_F(HDF5IOTest, NumericAttributesOnGroupAndDataset)
     cleanup_file(path);
 }
 
+/// scalar-dataspace attribute on "/", as h5py writes f.attrs[name] = value
+void write_scalar_attr(hid_t file_id, const char *name, hid_t type, const void *value)
+{
+    hid_t space = H5Screate(H5S_SCALAR);
+    hid_t attr = H5Acreate2(file_id, name, type, space, H5P_DEFAULT, H5P_DEFAULT);
+    ASSERT_GE(attr, 0);
+    ASSERT_GE(H5Awrite(attr, type, value), 0);
+    H5Aclose(attr);
+    H5Sclose(space);
+}
+
+TEST_F(HDF5IOTest, NumericAttributesConvertToTheCallersType)
+{
+    const std::string path = test_file_path("attr_conv");
+    cleanup_file(path);
+
+    HDF5File file(path, "w");
+
+    const int64_t i64[2] = {7, -3};
+    const double f64[2] = {0.1, 2.5};
+    const int i32[1] = {42};
+    file.put_attr("i64", i64, 2, "/");
+    file.put_attr("f64", f64, 2, "/");
+    file.put_attr("i32", i32, 1, "/");
+
+    // scalar int64 / float64 attributes, the way h5py stores Python ints and floats
+    const int64_t nevts = 3;
+    const double f0 = 1.5;
+    if(has_parallel_hdf5() || mpi_rank() == 0) {   // serial HDF5: only rank 0 holds the file
+        write_scalar_attr(file.file_id, "nevts", H5T_STD_I64LE, &nevts);
+        write_scalar_attr(file.file_id, "f0", H5T_IEEE_F64LE, &f0);
+    }
+
+    // int64 into int: the neighbour of the target must stay untouched
+    struct { int v[2]; int guard; } in32 = {{0, 0}, -99};
+    file.get_attr("i64", in32.v, 2, "/");
+    EXPECT_EQ(in32.v[0], 7);
+    EXPECT_EQ(in32.v[1], -3);
+    EXPECT_EQ(in32.guard, -99);
+
+    float f32[2] = {0.f, 0.f};
+    file.get_attr("f64", f32, 2, "/");
+    EXPECT_EQ(f32[0], 0.1f);
+    EXPECT_EQ(f32[1], 2.5f);
+
+    double d = 0;
+    file.get_attr("i32", &d, 1, "/");
+    EXPECT_EQ(d, 42.0);
+
+    struct { int v; int guard; } nev = {0, -99};
+    file.get_attr("nevts", &nev.v, 1, "/");
+    EXPECT_EQ(nev.v, 3);
+    EXPECT_EQ(nev.guard, -99);
+
+    double f0_out = 0;
+    file.get_attr("f0", &f0_out, 1, "/");
+    EXPECT_EQ(f0_out, 1.5);
+
+    file.close();
+    cleanup_file(path);
+}
+
 TEST_F(HDF5IOTest, StringAttributesOnGroupAndDataset)
 {
     const std::string path = test_file_path("attr_str");

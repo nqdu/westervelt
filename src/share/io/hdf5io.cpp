@@ -2,6 +2,7 @@
 
 #include <mpi.h>
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <iostream>
 #include <cstring>
@@ -1061,16 +1062,77 @@ put_attr_impl(const std::string &attrname,const void *data,size_t n,
 #endif
 }
 
+namespace {
+
+/**
+ * @brief read numeric attribute `attrname` of `vname` into `data` (n values of `memtype`)
+ *
+ * HDF5 converts the stored type to `memtype`. Aborts if the location or the
+ * attribute does not exist, or if the attribute does not hold exactly n values
+ * (a scalar attribute holds one).
+ */
+void read_attr_local(hid_t file_id, const std::string &attrname, void *data,
+                     size_t n, hid_t memtype, const std::string &vname)
+{
+    H5O_type_t vname_type = get_obj_type(file_id, vname);
+    if (vname_type != H5O_TYPE_GROUP && vname_type != H5O_TYPE_DATASET) {
+        printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+
+    // open vname
+    hid_t vname_id;
+    if(vname_type == H5O_TYPE_GROUP){
+        vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+    else{
+        vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
+    }
+    CHECK_HDF5_STATUS(vname_id);
+
+    if(H5Aexists(vname_id, attrname.data()) <= 0) {
+        printf("Attribute %s not found at %s\n", attrname.c_str(), vname.c_str());
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+
+    // check the size, then read with conversion to memtype
+    auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
+    CHECK_HDF5_STATUS(attr_id);
+    auto attr_space = H5Aget_space(attr_id);
+    CHECK_HDF5_STATUS(attr_space);
+    const hssize_t npoints = H5Sget_simple_extent_npoints(attr_space);
+    if(npoints < 0 || (size_t)npoints != n) {
+        printf("Attribute %s at %s holds %lld values, expected %zu\n",
+               attrname.c_str(), vname.c_str(), (long long)npoints, n);
+        MPI_Abort(MPI_COMM_WORLD, -1);
+    }
+    CHECK_HDF5_STATUS(H5Aread(attr_id,memtype,data));
+
+    // close
+    CHECK_HDF5_STATUS(H5Aclose(attr_id));
+    CHECK_HDF5_STATUS(H5Sclose(attr_space));
+
+    if(vname_type == H5O_TYPE_GROUP){
+        CHECK_HDF5_STATUS(H5Gclose(vname_id));
+    }
+    else{
+        CHECK_HDF5_STATUS(H5Dclose(vname_id));
+    }
+}
+
+} // namespace
+
 /**
  * @brief read attribute from a group or a dataset
  * @param attrname name of this attribute
- * @param data output buffer
- * @param n size of data
+ * @param data output buffer, n values of memtype
+ * @param n number of values; the attribute must hold exactly n
+ * @param memtype hdf5 memory datatype; the stored type is converted to it
  * @param vname location of this attribute, could be a group or a dataset
  */
 void HDF5File::
-get_attr(const std::string &attrname,void *data,size_t n,
-               const std::string &vname) const
+get_attr_impl(const std::string &attrname,void *data,size_t n,
+              hid_t memtype, const std::string &vname) const
 {
     // mpi info 
     int nprocs,myrank;
@@ -1085,104 +1147,16 @@ get_attr(const std::string &attrname,void *data,size_t n,
 
 #ifdef H5_HAVE_PARALLEL
     // Parallel HDF5: all ranks can read attributes
-    
-    H5O_type_t vname_type = get_obj_type(file_id, vname);
-    bool is_group = (vname_type == H5O_TYPE_GROUP);
-    bool is_dset  = (vname_type == H5O_TYPE_DATASET);
-    if (!is_group && !is_dset) {
-        if (myrank == 0)
-            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
-        MPI_Abort(MPI_COMM_WORLD, -1);
-    }
-
-    // open vname 
-    hid_t vname_id;
-    if(vname_type == H5O_TYPE_GROUP){
-        vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
-    }
-    else{
-        vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
-    }
-
-    // read attribute
-    auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
-    auto attr_space = H5Aget_space(attr_id);
-    hsize_t attr_dims[1];
-    H5Sget_simple_extent_dims(attr_space, attr_dims, NULL);
-    auto datatype =  H5Aget_type(attr_id);
-    CHECK_HDF5_STATUS(H5Aread(attr_id,datatype,data));
-
-    // close
-    CHECK_HDF5_STATUS(H5Aclose(attr_id));
-    CHECK_HDF5_STATUS(H5Sclose(attr_space));
-    CHECK_HDF5_STATUS(H5Tclose(datatype));
-
-    if(vname_type == H5O_TYPE_GROUP){
-        CHECK_HDF5_STATUS(H5Gclose(vname_id));
-    }
-    else{
-        CHECK_HDF5_STATUS(H5Dclose(vname_id));
-    }
-    
+    read_attr_local(file_id, attrname, data, n, memtype, vname);
 #else
-    // Serial HDF5: only rank 0 reads, then broadcasts
-    
-    size_t elem_size = 0;
-    
+    // Serial HDF5: only rank 0 reads, then sends the values to the other ranks
     if(myrank == 0) {
-        H5O_type_t vname_type = get_obj_type(file_id, vname);
-        bool is_group = (vname_type == H5O_TYPE_GROUP);
-        bool is_dset  = (vname_type == H5O_TYPE_DATASET);
-        if (!is_group && !is_dset) {
-            printf("Location %s is neither a group nor a dataset!\n", vname.c_str());
-            MPI_Abort(MPI_COMM_WORLD, -1);
-        }
-
-        // open vname 
-        hid_t vname_id;
-        if(vname_type == H5O_TYPE_GROUP){
-            vname_id =  H5Gopen2(file_id,vname.data(),H5P_DEFAULT);
-        }
-        else{
-            vname_id = H5Dopen2(file_id,vname.data(),H5P_DEFAULT);
-        }
-
-        // read attribute
-        auto attr_id = H5Aopen(vname_id, attrname.data(), H5P_DEFAULT);
-        auto attr_space = H5Aget_space(attr_id);
-        hsize_t attr_dims[1];
-        H5Sget_simple_extent_dims(attr_space, attr_dims, NULL);
-        auto datatype =  H5Aget_type(attr_id);
-        elem_size = H5Tget_size(datatype);
-        CHECK_HDF5_STATUS(H5Aread(attr_id,datatype,data));
-
-        // close
-        CHECK_HDF5_STATUS(H5Aclose(attr_id));
-        CHECK_HDF5_STATUS(H5Sclose(attr_space));
-        CHECK_HDF5_STATUS(H5Tclose(datatype));
-
-        if(vname_type == H5O_TYPE_GROUP){
-            CHECK_HDF5_STATUS(H5Gclose(vname_id));
-        }
-        else{
-            CHECK_HDF5_STATUS(H5Dclose(vname_id));
-        }
+        read_attr_local(file_id, attrname, data, n, memtype, vname);
     }
-    
-    // Broadcast element size and then data using point-to-point communication
-    uint64_t bcast_elem_size_u64 = (uint64_t)elem_size;
-    
-    if(myrank == 0) {
-        for(int i = 1; i < nprocs; i++) {
-            MPI_Send(&bcast_elem_size_u64, 1, MPI_UINT64_T, i, 999, MPI_COMM_WORLD);
-        }
-    } else {
-        MPI_Recv(&bcast_elem_size_u64, 1, MPI_UINT64_T, 0, 999, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-    }
-    
-    // All ranks calculate total bytes
-    size_t total_bytes = n * (size_t)bcast_elem_size_u64;
-    
+
+    // every rank knows the size from n and memtype
+    size_t total_bytes = n * H5Tget_size(memtype);
+
     // Check that total_bytes fits in an int for MPI
     if(total_bytes > INT_MAX) {
         if(myrank == 0) {
@@ -1190,7 +1164,7 @@ get_attr(const std::string &attrname,void *data,size_t n,
         }
         MPI_Abort(MPI_COMM_WORLD, -1);
     }
-    
+
     // Send/receive the actual data
     int count = (int)total_bytes;
     if(myrank == 0) {

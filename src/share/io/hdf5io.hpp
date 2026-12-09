@@ -157,8 +157,24 @@ public:
     }
 
 
-    void get_attr(const std::string &attrname,void *data,size_t n,
-                    const std::string &vname ="/") const;
+    /**
+     * @brief read attribute from a group or a dataset
+     * @tparam T typename numerical numbers
+     * @param attrname name of this attribute
+     * @param data output, room for n values
+     * @param n number of values; the attribute must hold exactly n
+     * @param vname location of this attribute, could be a group or a dataset
+     * @note HDF5 converts the stored type to T (an int64 attribute written by
+     *       h5py reads fine into an int). A size other than n aborts.
+     */
+    template<typename T>
+    void get_attr(const std::string &attrname,T *data,size_t n,
+                    const std::string &vname ="/") const
+    {
+        static_assert(std::is_arithmetic_v<T> || std::is_same_v<T, bool>,
+                     "Please check input type!");
+        this -> get_attr_impl(attrname,data,n,this->h5_datatype<T>(),vname);
+    }
 
     // for string attribute
     void put_attr(const std::string &attrname,const std::string &info,
@@ -199,6 +215,8 @@ private:
                     hid_t datatype,int in_rank=-1) const;
     void put_attr_impl(const std::string &attrname,const void *data,size_t n,
                     hid_t datatype, const std::string &vname ="./");
+    void get_attr_impl(const std::string &attrname,void *data,size_t n,
+                    hid_t memtype, const std::string &vname) const;
 };
     
 } // namespace WaveSem3D
