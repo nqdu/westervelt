@@ -1,0 +1,65 @@
+
+######## ac_pml5_cart ########
+  case                        old ms    new ms new faster   eff old eff new
+  strong_cpu_ne56_np1         192.64    192.26      1.00x
+  strong_cpu_ne56_np192         2.70      1.84      1.47x      37%      54%
+  strong_cpu_ne56_np384         1.11      0.76      1.46x      45%      66%
+  strong_cpu_ne112_np16        96.12     81.17      1.18x
+  strong_cpu_ne112_np192       19.63     16.87      1.16x      41%      40%
+  strong_cpu_ne112_np384        9.10      7.84      1.16x      44%      43%
+  strong_cpu_ne112_np768        4.16      3.33      1.25x      48%      51%
+  weak_cpu_ne151_np192         41.11     37.55      1.09x
+  weak_cpu_ne189_np384         37.11     34.52      1.08x     109%     107%
+  weak_cpu_ne239_np768         34.46     32.96      1.05x     118%     112%
+
+######## asi_pml0_cart ########
+  case                        old ms    new ms new faster   eff old eff new
+  strong_cpu_ne56_np1         172.53    171.86      1.00x
+  strong_cpu_ne56_np192         2.41      1.53      1.58x      37%      59%
+  strong_cpu_ne56_np384         1.34      0.68      1.98x      33%      66%
+  strong_cpu_ne112_np16       118.04    101.24      1.17x
+  strong_cpu_ne112_np192       25.62     18.37      1.40x      38%      46%
+  strong_cpu_ne112_np384       13.17      7.41      1.78x      37%      57%
+  strong_cpu_ne112_np768        5.69      3.35      1.70x      43%      63%
+  weak_cpu_ne151_np192         64.69     47.67      1.36x
+  weak_cpu_ne189_np384         64.04     46.36      1.38x     100%     101%
+  weak_cpu_ne239_np768         66.83     47.58      1.40x      96%      99%
+
+######## asi_pml5_cart ########
+  case                        old ms    new ms new faster   eff old eff new
+  strong_cpu_ne56_np1         262.74    262.80      1.00x
+  strong_cpu_ne56_np192         7.15      3.46      2.06x      19%      40%
+  strong_cpu_ne56_np384         3.23      1.37      2.35x      21%      50%
+  strong_cpu_ne112_np16       182.22    151.53      1.20x
+  strong_cpu_ne112_np192       45.21     29.79      1.52x      34%      42%
+  strong_cpu_ne112_np384       25.60     13.96      1.83x      30%      45%
+  strong_cpu_ne112_np768       13.45      5.87      2.29x      28%      54%
+  weak_cpu_ne151_np192        105.35     70.46      1.50x
+  weak_cpu_ne189_np384        105.26     63.22      1.67x      99%     110%
+  weak_cpu_ne239_np768        100.92     59.45      1.70x     103%     117%
+
+######## asi_pml5_curv ########
+  case                        old ms    new ms new faster   eff old eff new
+  strong_cpu_ne56_np1         496.51    494.84      1.00x
+  strong_cpu_ne56_np192        13.87      7.66      1.81x      19%      34%
+  strong_cpu_ne56_np384         7.24      3.08      2.35x      18%      42%
+  strong_cpu_ne112_np16       275.03    271.25      1.01x
+  strong_cpu_ne112_np192       67.17     47.59      1.41x      34%      47%
+  strong_cpu_ne112_np384       36.52     20.37      1.79x      31%      55%
+  strong_cpu_ne112_np768       18.59     10.31      1.80x      31%      55%
+  weak_cpu_ne151_np192        143.32    102.29      1.40x
+  weak_cpu_ne189_np384        133.54     86.14      1.55x     106%     117%
+  weak_cpu_ne239_np768      missing/failed: [Errno 2] No such file or directory: '/scratch/nqdu/westervelt/benchmarks/partition_weights/validate/asi_pml5_curv/old/curv/weak_cpu_ne239_np768/run_asi.log'
+
+######## el_pml5_cart ########
+  case                        old ms    new ms new faster   eff old eff new
+  strong_cpu_ne56_np1         283.05    285.04      0.99x
+  strong_cpu_ne56_np192         4.87      3.76      1.30x      30%      39%
+  strong_cpu_ne56_np384         2.25      1.55      1.45x      33%      48%
+  strong_cpu_ne112_np16       173.95    145.54      1.20x
+  strong_cpu_ne112_np192       37.08     32.09      1.16x      39%      38%
+  strong_cpu_ne112_np384       18.27     15.22      1.20x      40%      40%
+  strong_cpu_ne112_np768        8.55      6.44      1.33x      42%      47%
+  weak_cpu_ne151_np192         84.38     75.06      1.12x
+  weak_cpu_ne189_np384         78.60     70.17      1.12x     106%     105%
+  weak_cpu_ne239_np768         72.81     66.86      1.09x     114%     111%

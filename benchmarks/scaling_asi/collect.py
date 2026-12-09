@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Collect the timings of the ASI scaling runs into results.csv.
 
-Usage: collect.py [case-name-prefix ...]      (default: strong weak rep)
+Usage: collect.py [--dir DIR] [case-name-prefix ...]   (default: strong weak rep)
 
-Reads cases/<name>/{case.txt,run_asi.log,stages.txt}. A case that
+Reads DIR/cases/<name>/ (DIR defaults to this directory; a machine-specific
+study such as trillium_cpu/ keeps its own) and writes DIR/results.csv. Reads
+{case.txt,run_asi.log,stages.txt}. A case that
 did not finish is an error, not a missing row: a scaling curve with a silently
 dropped point reads as a better curve than the one that was measured.
 
@@ -33,7 +35,7 @@ def grab(pattern, text, cast=float, which=-1):
 
 def read_case(d):
     meta = dict(kv.split("=") for kv in (d / "case.txt").read_text().split())
-    log = (d / "run_asi.log").read_text()
+    log = (d / meta.get("log", "run_asi.log")).read_text()   # scaling_el/ac: run_solve.log
     nstep = int(meta["nstep"])
 
     total = grab(r"time elapsed = (\S+)", log)
@@ -43,9 +45,10 @@ def read_case(d):
     avg5 = float(avgs[0])
     t_step = (total - WARMUP * avg5) / (nstep - WARMUP)
 
-    unorm = grab(r"max norm displacement = (\S+)", log)
+    # displacement for the solid solvers, pressure for xfwd_ac
+    unorm = grab(r"max norm (?:displacement|pressure) = (\S+)", log)
     if not (math.isfinite(unorm) and unorm > 0.0):
-        raise ValueError(f"max norm displacement = {unorm}: the run diverged or did nothing")
+        raise ValueError(f"max norm = {unorm}: the run diverged or did nothing")
 
     stages = dict(line.split() for line in (d / "stages.txt").read_text().splitlines())
     return {
@@ -67,9 +70,13 @@ def read_case(d):
 
 
 def main():
-    prefixes = sys.argv[1:] or ["strong", "weak", "rep"]
+    args = sys.argv[1:]
+    base = HERE
+    if args[:1] == ["--dir"]:
+        base, args = Path(args[1]).resolve(), args[2:]
+    prefixes = args or ["strong", "weak", "rep"]
     rows, bad = [], []
-    for d in sorted((HERE / "cases").iterdir()):
+    for d in sorted((base / "cases").iterdir()):
         if not any(d.name.startswith(p) for p in prefixes):
             continue
         try:
@@ -82,7 +89,7 @@ def main():
         sys.exit("collect.py: no cases found")
 
     rows.sort(key=lambda r: (r["study"], r["backend"], r["ne"], r["np"]))
-    out = HERE / "results.csv"
+    out = base / "results.csv"
     with open(out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()

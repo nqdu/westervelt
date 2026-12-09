@@ -1,0 +1,16 @@
+prof_ne52_np8_l3: step 21.28 ms; kernel = 1.77 us x solid + 1.05 us x fluid (ratio 1.68), rms residual 0.14 ms
+   pure-solid ranks 3: 15.74 ms; pure-fluid ranks 0: 0.00 ms; mixed 5: 15.56 ms
+prof_ne52_np8_packed: step 20.88 ms; kernel = 1.76 us x solid + 1.04 us x fluid (ratio 1.69), rms residual 0.21 ms
+   pure-solid ranks 3: 15.68 ms; pure-fluid ranks 0: 0.00 ms; mixed 5: 15.37 ms
+prof_ne75_np24_l3: step 18.35 ms; kernel = 1.85 us x solid + 1.09 us x fluid (ratio 1.71), rms residual 0.46 ms
+   pure-solid ranks 11: 16.45 ms; pure-fluid ranks 0: 0.00 ms; mixed 13: 16.06 ms
+prof_ne75_np24_packed: step 20.46 ms; kernel = 2.10 us x solid + 1.27 us x fluid (ratio 1.65), rms residual 0.40 ms
+   pure-solid ranks 11: 18.58 ms; pure-fluid ranks 0: 0.00 ms; mixed 13: 18.38 ms
+prof_ne104_np64_packed: step 34.90 ms; kernel = 2.79 us x solid + 1.60 us x fluid (ratio 1.74), rms residual 1.19 ms
+   pure-solid ranks 43: 24.58 ms; pure-fluid ranks 1: 20.79 ms; mixed 20: 23.80 ms
+   by chiplet (8 ranks): solid share, mean kernel ms, mean residual ms
+   0:1.00/24.9/+0.2  1:0.49/24.4/+0.5  2:1.00/24.2/-0.5  3:0.52/23.8/-0.2  4:0.54/24.0/+0.1  5:1.00/24.5/-0.0  6:0.55/24.3/+0.3  7:1.00/24.1/-0.5
+prof_ne151_np192_packed: step 49.59 ms; kernel = 3.65 us x solid + 2.01 us x fluid (ratio 1.82), rms residual 2.39 ms
+   pure-solid ranks 136: 32.93 ms; pure-fluid ranks 25: 28.83 ms; mixed 31: 32.48 ms
+   by chiplet (8 ranks): solid share, mean kernel ms, mean residual ms
+   0:0.39/31.1/-0.2  1:0.48/32.6/+1.1  2:0.57/33.4/+1.5  3:1.00/32.5/-0.6  4:1.00/32.2/-0.8  5:1.00/34.2/+1.1  6:0.66/32.4/+0.3  7:0.59/31.7/-0.1  8:0.50/31.5/-0.0  9:1.00/32.0/-1.1  10:1.00/31.3/-1.8  11:1.00/32.3/-0.7  12:0.69/31.3/-0.8  13:0.44/32.0/+0.7  14:0.49/32.6/+1.1  15:1.00/32.5/-0.6  16:1.00/34.2/+1.2  17:1.00/30.8/-2.2  18:0.48/31.9/+0.4  19:0.41/31.2/+0.0  20:0.42/32.5/+1.2  21:1.00/32.4/-0.7  22:1.00/33.9/+0.8  23:1.00/33.1/+0.0

@@ -6,3 +6,5 @@ cases_invalid/
 figures/
 results*.csv
 cases_invalid_aware/
+cases_w20/
+__pycache__/

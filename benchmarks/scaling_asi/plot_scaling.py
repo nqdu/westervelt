@@ -9,9 +9,23 @@
 Speedup and efficiency are relative to the smallest rank count that was run for
 that mesh, which is not always 1: the large mesh is too slow for a single CPU
 rank. The baseline is named in each legend entry.
+
+Usage: plot_scaling.py [--dir DIR] [--label TEXT] [--weak-baseline rank|node]
+                       [--ranks-per-node N]
+    reads DIR/results.csv, writes DIR/figures/; TEXT replaces the default
+    "xasi ... (water over solid, explicit" in the titles.
+
+Weak baseline: "rank" (default) measures weak efficiency against one rank.
+"node" measures it against one full node (N ranks, default 192 = a Trillium
+CPU node), with the x axis in nodes, so that it shows the parallelization alone.
+On a CPU node one rank has the node's memory bandwidth, cache and turbo clock to
+itself, and the slowdown as the node fills up is a property of the hardware, not
+of the decomposition. That curve is drawn in a second panel, "node saturation":
+cost per element-step on one node against the ranks used.
 """
 import csv
 from collections import defaultdict
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -19,6 +33,25 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
+LABEL = "water over solid, explicit"
+WEAK_BASELINE = "rank"
+RANKS_PER_NODE = 192
+SOLVER = "xasi"
+_a = sys.argv[1:]
+while _a:
+    if _a[0] == "--dir":
+        HERE = Path(_a[1]).resolve()
+    elif _a[0] == "--label":
+        SOLVER, _, LABEL = _a[1].partition(": ")
+    elif _a[0] == "--weak-baseline":
+        WEAK_BASELINE = _a[1]
+        if WEAK_BASELINE not in ("rank", "node"):
+            sys.exit("--weak-baseline must be rank or node")
+    elif _a[0] == "--ranks-per-node":
+        RANKS_PER_NODE = int(_a[1])
+    else:
+        sys.exit(f"unknown argument {_a[0]}")
+    _a = _a[2:]
 FIG = HERE / "figures"
 
 SURFACE, INK, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
@@ -88,7 +121,7 @@ def mesh_label(rs):
 def plot_strong(rows):
     g = groups(rows, "strong")
     backends = [b for b in BACKENDS if b in g]
-    fig, axes = plt.subplots(2, len(backends), figsize=(5.6 * len(backends), 7.6),
+    fig, axes = plt.subplots(2, len(backends), figsize=(max(5.6 * len(backends), 8.4), 7.6),
                              squeeze=False, sharex="col")
     for j, b in enumerate(backends):
         ax_s, ax_e = axes[0][j], axes[1][j]
@@ -126,7 +159,7 @@ def plot_strong(rows):
         ax_e.axhline(1.0, color=MUTED, linewidth=1, linestyle=":")
         ax_e.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
         ax_e.set_xlabel(UNIT[b])
-    fig.suptitle("xasi strong scaling (water over solid, explicit, time per step after warm-up)",
+    fig.suptitle(f"{SOLVER} strong scaling ({LABEL}, time per step after warm-up)",
                  fontsize=12, x=0.02, ha="left")
     fig.text(0.02, 0.005,
              "Explicit time stepping, no global solve: the step time is the element kernels "
@@ -140,7 +173,7 @@ def plot_strong(rows):
 def plot_weak(rows):
     g = groups(rows, "weak")
     backends = [b for b in BACKENDS if b in g]
-    fig, axes = plt.subplots(2, len(backends), figsize=(5.6 * len(backends), 7.2),
+    fig, axes = plt.subplots(2, len(backends), figsize=(max(5.6 * len(backends), 8.4), 7.2),
                              squeeze=False, sharex="col")
     for j, b in enumerate(backends):
         rs = sorted((r for per_ne in g[b].values() for r in per_ne), key=lambda r: r["np"])
@@ -175,7 +208,7 @@ def plot_weak(rows):
         ax.set_xlabel(UNIT[b])
         for a in axes[:, j]:
             log2_axis(a, n)
-    fig.suptitle("xasi weak scaling (water over solid, explicit, time per step after warm-up)",
+    fig.suptitle(f"{SOLVER} weak scaling ({LABEL}, time per step after warm-up)",
                  fontsize=12, x=0.02, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(FIG / "weak_scaling.png", dpi=170)
@@ -184,6 +217,9 @@ def plot_weak(rows):
 
 def plot_cpu_vs_gpu(rows):
     g = groups(rows, "strong")
+    if len([b for b in BACKENDS if b in g]) < 2:
+        print("cpu_vs_gpu: only one backend was run, figure skipped")
+        return
     common = sorted(set.intersection(*[set(g[b]) for b in BACKENDS if b in g]))
     if not common:
         print("cpu_vs_gpu: no mesh was run on both backends, figure skipped")
@@ -209,7 +245,7 @@ def plot_cpu_vs_gpu(rows):
                     xytext=(5, 0), va="center", color=INK, fontsize=9)
     ax.set_xlim(right=max(r["t_step"] for r in rs) * 2.2)
     ax.set_xlabel("wall time per step [s], log scale")
-    ax.set_title(f"xasi time per step, {mesh_label(rs)}", loc="left")
+    ax.set_title(f"{SOLVER} time per step, {mesh_label(rs)}", loc="left")
     handles = [matplotlib.patches.Patch(color=COLOR[b], label=TITLE[b])
                for b in BACKENDS if b in g]
     ax.legend(handles=handles, loc="lower right")
@@ -218,11 +254,75 @@ def plot_cpu_vs_gpu(rows):
     plt.close(fig)
 
 
+def plot_weak_node(rows):
+    """weak efficiency against one full node, and the node saturation curve"""
+    g = groups(rows, "weak")
+    backends = [b for b in BACKENDS if b in g]
+    rpn = RANKS_PER_NODE
+    fig, axes = plt.subplots(2, len(backends), figsize=(max(5.6 * len(backends), 8.4), 7.6),
+                             squeeze=False)
+    for j, b in enumerate(backends):
+        rs = sorted((r for per_ne in g[b].values() for r in per_ne), key=lambda r: r["np"])
+        cost = {r["np"]: r["t_step"] * r["np"] / r["elements"] * 1e6 for r in rs}
+        per_rank = sum(r["elements"] / r["np"] for r in rs) / len(rs)
+        unit = "rank" if b == "cpu" else "GPU"
+        kw = dict(color=COLOR[b], marker=MARKER[b])
+
+        # full nodes only
+        full = [r for r in rs if r["np"] >= rpn and r["np"] % rpn == 0]
+        ax = axes[0][j]
+        if full and full[0]["np"] == rpn:
+            nodes = [r["np"] // rpn for r in full]
+            eff = [cost[rpn] / cost[r["np"]] for r in full]
+            ax.plot(nodes, eff, **kw)
+            for n, e in zip(nodes, eff):
+                ax.annotate(f"{e:.0%}", (n, e), textcoords="offset points", xytext=(0, 9),
+                            ha="center", color=INK, fontsize=9)
+            log2_axis(ax, nodes)
+            ax.set_ylim(0, 1.25)
+        else:
+            ax.text(0.5, 0.5, f"no run on exactly one full node ({rpn} {unit}s)",
+                    transform=ax.transAxes, ha="center", color=MUTED)
+        ax.axhline(1.0, color=MUTED, linewidth=1, linestyle=":")
+        ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
+        ax.set_ylabel("weak efficiency vs 1 node")
+        ax.set_xlabel(f"nodes ({rpn} {unit}s each, full)")
+        ax.set_title(f"{TITLE[b]}: weak scaling across nodes, ~{per_rank / 1e3:.0f}k el. per {unit}")
+
+        # one node, filling up
+        part = [r for r in rs if r["np"] <= rpn]
+        ax = axes[1][j]
+        n = [r["np"] for r in part]
+        c = [cost[k] for k in n]
+        ax.plot(n, c, **kw)
+        for k in (0, len(part) - 1):
+            ax.annotate(f"{c[k]:.2f} µs", (n[k], c[k]), textcoords="offset points",
+                        xytext=(0, 9), ha="center", color=INK, fontsize=9)
+        ax.set_ylim(0, max(c) * 1.25)
+        log2_axis(ax, n)
+        ax.set_ylabel(f"µs per element-step, per {unit}")
+        ax.set_xlabel(f"{unit}s used on one node")
+        ax.set_title(f"{TITLE[b]}: one node filling up, same load per {unit}")
+    fig.suptitle(f"{SOLVER} weak scaling ({LABEL}, time per step after warm-up)",
+                 fontsize=12, x=0.02, ha="left")
+    fig.text(0.02, 0.005,
+             "Top: against one full node, so every point runs on full nodes and only the "
+             "parallelization changes.\nBottom: one node as more of its cores share memory "
+             "bandwidth, cache and clock (plus any load imbalance of the partition).",
+             color=MUTED, fontsize=8.5, va="bottom")
+    fig.tight_layout(rect=(0, 0.05, 1, 0.97))
+    fig.savefig(FIG / "weak_scaling.png", dpi=170)
+    plt.close(fig)
+
+
 def main():
     FIG.mkdir(exist_ok=True)
     rows = load()
     plot_strong(rows)
-    plot_weak(rows)
+    if WEAK_BASELINE == "node":
+        plot_weak_node(rows)
+    else:
+        plot_weak(rows)
     plot_cpu_vs_gpu(rows)
     print(f"figures written to {FIG}")
 

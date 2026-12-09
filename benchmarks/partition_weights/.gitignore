@@ -1,0 +1,10 @@
+# run directories and logs; the summaries (*.txt) and README.md hold the results
+cases/
+cases_bad/
+curvbug/
+scan/
+scan_bad_curv_no_cube2sph/
+validate/*/
+validate_bad_asi_pml5_curv_no_cube2sph/
+logs/
+__pycache__/

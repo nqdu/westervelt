@@ -1,0 +1,193 @@
+
+=== prof_ne26_np1_packed: 10140 el, 1 ranks, 15.53 ms/step, 1.53 us/el-step
+  IPC mean 2.93 (min 2.93, max 2.93); cache-miss/ref mean 8.4%; CPU busy 100%; user clock ~4.49 GHz (last rank)
+  kernels per step over ranks: min 15.53, mean 15.53, max 15.53 ms (max/mean 1.00); waiting min 0.00, max 0.00 ms
+  METIS weight max/mean 1.000; correlation weight vs kernel time nan
+    rank  elements  weight/mean  kernel ms  waiting ms
+       0     10140        1.000      15.53        0.00
+  slowest rank 0: top functions
+      47.5%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      24.1%  xasi                   WaveSem3D::kernels::compute_dudx
+       9.4%  xasi                   WaveSem3D::kernels::displ_elem_ac
+       4.8%  xasi                   WaveSem3D::kernels::strain_elem_el
+       3.4%  xasi                   WaveSem3D::kernels::force_elem_ac
+       2.6%  xasi                   WaveSem3D::kernels::newmark_update
+  fastest rank 0: top functions
+      47.5%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      24.1%  xasi                   WaveSem3D::kernels::compute_dudx
+       9.4%  xasi                   WaveSem3D::kernels::displ_elem_ac
+       4.8%  xasi                   WaveSem3D::kernels::strain_elem_el
+       3.4%  xasi                   WaveSem3D::kernels::force_elem_ac
+       2.6%  xasi                   WaveSem3D::kernels::newmark_update
+
+=== prof_ne52_np8_l3: 78416 el, 8 ranks, 21.28 ms/step, 2.17 us/el-step
+  IPC mean 3.32 (min 3.19, max 3.43); cache-miss/ref mean 8.8%; CPU busy 100%; user clock ~4.49 GHz (last rank)
+  kernels per step over ranks: min 15.37, mean 15.63, max 15.91 ms (max/mean 1.02); waiting min 5.37, max 5.90 ms
+  METIS weight max/mean 1.000; correlation weight vs kernel time 0.40
+    rank  elements  weight/mean  kernel ms  waiting ms
+       7     10611        1.000      15.37        5.90
+       3     10623        1.000      15.39        5.88
+       4     11475        1.000      15.49        5.79
+       6      8898        1.000      15.60        5.67
+       1      9282        1.000      15.62        5.66
+       2      8898        1.000      15.75        5.53
+       5      8898        1.000      15.87        5.41
+       0      9731        1.000      15.91        5.37
+  slowest rank 0: top functions
+      30.5%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      22.1%  xasi                   WaveSem3D::kernels::compute_dudx
+      10.4%  libuct.so.0.0.0        uct_mm_iface_progress
+      10.0%  xasi                   WaveSem3D::kernels::displ_elem_ac
+       5.1%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+       4.2%  libuct_ib.so.0.0.0     uct_rc_mlx5_iface_progress_cyclic
+  fastest rank 7: top functions
+      23.6%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      19.0%  xasi                   WaveSem3D::kernels::displ_elem_ac
+      14.9%  xasi                   WaveSem3D::kernels::compute_dudx
+       8.0%  libuct.so.0.0.0        uct_mm_iface_progress
+       5.6%  xasi                   WaveSem3D::kernels::force_elem_ac
+       4.6%  libuct_ib.so.0.0.0     uct_rc_mlx5_iface_progress_cyclic
+
+=== prof_ne52_np8_packed: 78416 el, 8 ranks, 20.88 ms/step, 2.13 us/el-step
+  IPC mean 3.34 (min 3.19, max 3.43); cache-miss/ref mean 8.9%; CPU busy 100%; user clock ~4.47 GHz (last rank)
+  kernels per step over ranks: min 15.10, mean 15.49, max 15.83 ms (max/mean 1.02); waiting min 5.05, max 5.78 ms
+  METIS weight max/mean 1.000; correlation weight vs kernel time 0.41
+    rank  elements  weight/mean  kernel ms  waiting ms
+       1      9282        1.000      15.10        5.78
+       4     11475        1.000      15.19        5.69
+       3     10623        1.000      15.29        5.59
+       7     10611        1.000      15.43        5.45
+       5      8898        1.000      15.61        5.27
+       2      8898        1.000      15.67        5.21
+       6      8898        1.000      15.76        5.12
+       0      9731        1.000      15.83        5.05
+  slowest rank 0: top functions
+      30.9%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      20.6%  xasi                   WaveSem3D::kernels::compute_dudx
+      10.4%  xasi                   WaveSem3D::kernels::displ_elem_ac
+       8.3%  libuct.so.0.0.0        uct_mm_iface_progress
+       5.1%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+       4.9%  libuct_ib.so.0.0.0     uct_rc_mlx5_iface_progress_cyclic
+  fastest rank 1: top functions
+      33.7%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      20.6%  xasi                   WaveSem3D::kernels::compute_dudx
+      10.2%  libuct.so.0.0.0        uct_mm_iface_progress
+       4.4%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+       4.3%  libopen-pal.so.40.30.3 opal_progress
+       4.2%  xasi                   WaveSem3D::kernels::displ_elem_ac
+
+=== prof_ne75_np24_l3: 236250 el, 24 ranks, 18.35 ms/step, 1.86 us/el-step
+  IPC mean 1.00 (min 1.00, max 1.00); cache-miss/ref mean 200.0%; CPU busy 98%; user clock ~47845.97 GHz (last rank)
+  kernels per step over ranks: min 15.16, mean 16.24, max 17.07 ms (max/mean 1.05); waiting min 1.28, max 3.18 ms
+  METIS weight max/mean 1.015; correlation weight vs kernel time 0.41
+    rank  elements  weight/mean  kernel ms  waiting ms
+       3     10980        0.998      15.16        3.18
+      15     10336        0.998      15.37        2.98
+      14      8846        0.998      15.43        2.92
+      17     10225        0.998      16.33        2.02
+      13      8846        0.998      16.71        1.64
+      23     10642        1.015      16.89        1.46
+       7      8848        0.998      16.92        1.42
+      21      9002        1.015      16.92        1.42
+       1      8846        0.998      17.07        1.28
+  slowest rank 1: top functions
+      50.1%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      30.1%  xasi                   WaveSem3D::kernels::compute_dudx
+       6.9%  xasi                   WaveSem3D::kernels::strain_elem_el
+       2.4%  libuct.so.0.0.0        uct_mm_iface_progress
+       1.9%  xasi                   WaveSem3D::kernels::newmark_update
+       1.5%  xasi                   WaveSem3D::kernels::compute_internal_force_el<WaveSem3D::kernels::LinearElastic>
+  fastest rank 3: top functions
+      24.4%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      24.3%  xasi                   WaveSem3D::kernels::displ_elem_ac
+      15.7%  xasi                   WaveSem3D::kernels::compute_dudx
+       9.6%  xasi                   WaveSem3D::kernels::force_elem_ac
+       6.4%  libuct.so.0.0.0        uct_mm_iface_progress
+       4.5%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+
+=== prof_ne75_np24_packed: 236250 el, 24 ranks, 20.46 ms/step, 2.08 us/el-step
+  IPC mean 2.61 (min 2.42, max 2.80); cache-miss/ref mean 10.1%; CPU busy 100%; user clock ~4.45 GHz (last rank)
+  kernels per step over ranks: min 17.29, mean 18.47, max 19.17 ms (max/mean 1.04); waiting min 1.29, max 3.17 ms
+  METIS weight max/mean 1.015; correlation weight vs kernel time 0.30
+    rank  elements  weight/mean  kernel ms  waiting ms
+       3     10980        0.998      17.29        3.17
+      11     11160        0.998      17.57        2.89
+      20     10667        0.998      18.03        2.43
+      13      8846        0.998      18.60        1.86
+      23     10642        1.015      18.82        1.64
+       4     10886        0.998      18.88        1.58
+      10     11122        0.998      18.89        1.57
+       5     10376        0.998      18.99        1.47
+      14      8846        0.998      19.17        1.29
+  slowest rank 14: top functions
+      43.1%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      27.4%  xasi                   WaveSem3D::kernels::compute_dudx
+       8.7%  xasi                   WaveSem3D::kernels::strain_elem_el
+       5.2%  xasi                   WaveSem3D::kernels::newmark_update
+       2.8%  libuct.so.0.0.0        uct_mm_iface_progress
+       2.4%  xasi                   WaveSem3D::kernels::halo_unpack_buffer
+  fastest rank 3: top functions
+      25.4%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      25.4%  xasi                   WaveSem3D::kernels::displ_elem_ac
+      12.6%  xasi                   WaveSem3D::kernels::compute_dudx
+       6.6%  xasi                   WaveSem3D::kernels::force_elem_ac
+       5.8%  libuct.so.0.0.0        uct_mm_iface_progress
+       3.8%  xasi                   WaveSem3D::kernels::strain_elem_el
+
+=== prof_ne104_np64_packed: 627328 el, 64 ranks, 34.90 ms/step, 3.56 us/el-step
+  IPC mean 2.82 (min 2.52, max 3.11); cache-miss/ref mean 17.1%; CPU busy 99%; user clock ~4.07 GHz (last rank)
+  kernels per step over ranks: min 20.79, mean 24.28, max 27.20 ms (max/mean 1.12); waiting min 7.71, max 14.11 ms
+  METIS weight max/mean 1.016; correlation weight vs kernel time 0.10
+    rank  elements  weight/mean  kernel ms  waiting ms
+      38     13395        0.991      20.79       14.11
+      25     12368        1.002      21.97       12.94
+       8     12026        1.002      22.29       12.61
+      13     13214        1.002      24.17       10.73
+       2      8862        1.002      26.46        8.44
+      12      8907        1.002      26.51        8.39
+      35      8862        1.002      26.93        7.98
+       5      8860        1.002      27.12        7.79
+      28      8860        1.002      27.20        7.71
+  slowest rank 28: top functions
+      34.6%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      19.0%  xasi                   WaveSem3D::kernels::compute_dudx
+       9.2%  xasi                   WaveSem3D::kernels::newmark_update
+       7.7%  libuct.so.0.0.0        uct_mm_iface_progress
+       6.1%  xasi                   WaveSem3D::kernels::strain_elem_el
+       4.9%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+  fastest rank 38: top functions
+      35.5%  xasi                   WaveSem3D::kernels::displ_elem_ac
+      13.4%  xasi                   WaveSem3D::kernels::force_elem_ac
+      12.0%  libuct.so.0.0.0        uct_mm_iface_progress
+       7.5%  libmpi.so.40.30.5      ompi_coll_libnbc_progress
+       6.5%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+       6.2%  libopen-pal.so.40.30.3 opal_progress
+
+=== prof_ne151_np192_packed: 1938085 el, 192 ranks, 49.59 ms/step, 4.91 us/el-step
+  IPC mean 28.96 (min 1.00, max 2536.50); cache-miss/ref mean 5783769.3%; CPU busy 97%; user clock ~2.87 GHz (last rank)
+  kernels per step over ranks: min 23.96, mean 32.33, max 39.82 ms (max/mean 1.23); waiting min 9.77, max 25.63 ms
+  METIS weight max/mean 1.015; correlation weight vs kernel time -0.25
+    rank  elements  weight/mean  kernel ms  waiting ms
+     147     14426        1.005      23.96       25.63
+     155     14172        0.999      25.29       24.30
+      50     14495        0.999      26.03       23.56
+     124      9059        0.999      32.32       17.27
+     149      9445        1.000      38.06       11.54
+      17      9061        1.000      38.38       11.21
+     174      9060        1.000      38.76       10.83
+     144      9122        1.000      39.34       10.25
+     134      9059        0.999      39.82        9.77
+  slowest rank 134: top functions
+      32.1%  xasi                   WaveSem3D::kernels::force_elem_el<WaveSem3D::kernels::LinearElastic>
+      18.9%  xasi                   WaveSem3D::kernels::compute_dudx
+      11.0%  xasi                   WaveSem3D::kernels::newmark_update
+       6.7%  libuct.so.0.0.0        uct_mm_iface_progress
+       6.4%  xasi                   WaveSem3D::kernels::strain_elem_el
+       5.1%  xasi                   WaveSem3D::kernels::apply_massinv
+  fastest rank 147: top functions
+      31.9%  xasi                   WaveSem3D::kernels::displ_elem_ac
+      17.1%  libuct.so.0.0.0        uct_mm_iface_progress
+      10.1%  libopen-pal.so.40.30.3 opal_timer_linux_get_cycles_sys_timer
+       9.7%  xasi                   WaveSem3D::kernels::force_elem_ac
+       7.7%  libopen-pal.so.40.30.3 opal_progress
+       7.7%  libucp.so.0.0.0        ucp_worker_progress

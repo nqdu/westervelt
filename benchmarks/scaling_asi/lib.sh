@@ -28,6 +28,14 @@ GPU_BIN="${GPU_BIN:-$ROOT/build_gpu/bin}"
 # memory ("gpu" = build_gpu, staged)
 GPUAWARE_BIN="${GPUAWARE_BIN:-$ROOT/build_gpu_aware/bin}"
 EXAMPLE="$ROOT/EXAMPLES/coupling_ac_el"
+# where the cases go (a machine-specific study sets its own, e.g. trillium_cpu/cases)
+CASES_DIR="${CASES_DIR:-$SCAL_DIR/cases}"
+# CPU rank placement; override per case for runs spread over several nodes,
+# e.g. CPU_MAP="--map-by ppr:48:node --bind-to core"
+CPU_MAP="${CPU_MAP:---bind-to core}"
+# optional command put in front of xasi on every rank (e.g. a profiler wrapper);
+# the meshing stages never get it
+ASI_WRAP="${ASI_WRAP:-}"
 
 layers() {   # $1 = NE -> "nz_solid nz_fluid"
     python3 -c "ne = $1; print(round(13 * ne / 32), round(5 * ne / 32))"
@@ -68,6 +76,33 @@ physical_groups:
 YAML
 }
 
+# PML_T > 0: a PML this many elements thick on the sides and the bottom (free
+# surface on top) instead of no absorbing layer. Used by partition_weights/.
+apply_pml() {
+    [ "${PML_T:-0}" -gt 0 ] || return 0
+    sed -i -E -e 's/abc_type: "None"/abc_type: "PML"/' \
+        -e "s/abs_thickness: \{x: \[0, 0\], y: \[0, 0\], z: \[0, 0\]\}/abs_thickness: {x: [$PML_T, $PML_T], y: [$PML_T, $PML_T], z: [$PML_T, 0]}/" DATA/mesh.yaml
+}
+
+# CURV=1 (a WSEM_USE_CURVSYS=ON build): the curvilinear workflow of docs/mesh.md.
+# After the database, xcube2sph bends the box onto a chunk of the sphere (radius
+# and centre from the cube2sph block of config.yaml: R = 6371 km at lat 0, lon 0,
+# so the 120 km box spans ~1.08 degrees), then the source and receivers, given as
+# (lon, lat, depth) at the positions of the Cartesian case, go through xtrans_src_rec.
+curv_stage() {   # $1 = el|ac|asi, rest = mpirun command prefix
+    [ "${CURV:-0}" = 1 ] || return 0
+    local phys=$1; shift
+    stage c2s "$@" "$CPU_BIN/xcube2sph" || return 1
+    if [ "$phys" = ac ]; then
+        printf '1\n0. 0. 30\n0.25\n0.0\n1.0e5\n0\n1.\n1\n' > DATA/source.in
+    else
+        printf '1\n0. 0. 30\n0.25\n0.0\n1.0e5\n1\n0.0 0.0 1.0\n1\n' > DATA/source.in
+    fi
+    # 21.3 km from the centre = 0.19155 degrees on R = 6371 km; 10.5 and 9.5 km deep
+    printf '2\nTA A43 0.19155 0 10.5\nTA A43P 0.19155 0 9.5\n' > DATA/receivers.in
+    stage srcrec "$CPU_BIN/xtrans_src_rec" || return 1
+}
+
 set_config() {   # $1 = dt, $2 = nstep: the example's config with these two changed
     sed -i -E -e "s/^(\s*dt:\s*)[0-9.eE+-]+/\1$1/" -e "s/^(\s*nstep:\s*)[0-9]+/\1$2/" \
               -e "s/^(\s*stability_check_interval:\s*)[0-9]+/\11000000/" \
@@ -88,7 +123,7 @@ stage() {   # $1 = stage name, rest = command
 
 run_case() {   # $1 = name, $2 = NE, $3 = NP, $4 = cpu|gpu, $5 = nstep
     local name=$1 ne=$2 np=$3 backend=$4 nstep=$5
-    local dir="$SCAL_DIR/cases/$name" bin gpuflag mpi
+    local dir="$CASES_DIR/$name" bin gpuflag mpi
     if [ "$backend" = "gpu" ] || [ "$backend" = "gpuaware" ]; then
         # one rank per GPU: the solver picks device rank % device_count
         bin="$GPU_BIN"; gpuflag="--gpu_mode"
@@ -96,16 +131,19 @@ run_case() {   # $1 = name, $2 = NE, $3 = NP, $4 = cpu|gpu, $5 = nstep
         mpi=(mpirun -np "$np" --map-by ppr:4:node:PE=4)
     else
         bin="$CPU_BIN"; gpuflag=""
-        mpi=(mpirun -np "$np" --bind-to core)
+        mpi=(mpirun -np "$np" $CPU_MAP)
     fi
     rm -rf "$dir"; mkdir -p "$dir/OUTPUT_FILES"; cd "$dir" || return 1
     cp -r "$EXAMPLE/DATA" .
     gen_mesh_yaml "$ne"
-    echo "name=$name ne=$ne np=$np backend=$backend nstep=$nstep" > case.txt
+    apply_pml
+    echo "name=$name ne=$ne np=$np backend=$backend nstep=$nstep pml=${PML_T:-0} curv=${CURV:-0}" > case.txt
+    echo "mpi=${mpi[*]}" > mpi.txt
 
     set_config 0.05 "$nstep"   # dt is not read by the two meshing stages
     stage mesh "${mpi[@]}" "$bin/xmesh3D" || return 1
     stage db   "${mpi[@]}" "$bin/xgen_database" || return 1
+    curv_stage asi "${mpi[@]}" || return 1
     # the example runs at dt = 0.05 where the mesher recommends 0.0668 (CFL 0.5);
     # keep that ratio so every resolution sits at the same CFL
     local dt
@@ -114,7 +152,7 @@ import re; m = re.search(r'Recommended Time Step (\S+)', open('run_db.log').read
 print(f'{float(m.group(1)) * 0.05 / 0.0667548:.6g}')") || return 1
     set_config "$dt" "$nstep"
     rm -f OUTPUT_FILES/seismograms_*.h5
-    stage asi "${mpi[@]}" "$bin/xasi" $gpuflag || return 1
+    stage asi "${mpi[@]}" $ASI_WRAP "$bin/xasi" $gpuflag || return 1
 
     ls OUTPUT_FILES/seismograms_*.h5 > /dev/null || return 1
     grep -q "time elapsed" run_asi.log || return 1
