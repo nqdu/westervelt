@@ -2,8 +2,7 @@ cases/
 logs/
 cases_failed_*/
 cases_invalid/
-# results of the runs: regenerate with collect.py and plot_scaling.py
-figures/
+# results of the runs (figures/ are kept): regenerate with collect.py
 results*.csv
 cases_invalid_aware/
 cases_w20/
