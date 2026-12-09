@@ -9,6 +9,8 @@
 #include "share/mpi/mpi.hpp"
 
 #include <tuple>
+#include <algorithm>
+#include <cmath>
 
 namespace WaveSem3D {
 
@@ -123,40 +125,64 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     int status = METIS_MeshToDual(&nelems,&npointot,eptr,eind,&ncomm,
                                    &numflags,&xadj,&adjncy);
 
-    // add weights according to different type of mesh
-    idx_t *vwgt = new idx_t [nelems]();
+    // vertex weights: the cost of one element per time step, acoustic = 10.
+    // Measured and validated for the explicit CPU solvers on Trillium (2 x 96-core
+    // EPYC 9655), see benchmarks/partition_weights/README.md:
+    //   elastic : a solid element costs 1.6-2.2 fluid elements; partitioned runs
+    //             are fastest at 12-18
+    //   PML     : multiplies the element's weight; the curvilinear PML kernels
+    //             (WSEM_USE_CURVSYS) cost about twice the Cartesian ones
+    //   discon  : the fluid-solid coupling, ~2% of an ASI step, multiplies both
+    //             elements of a fluid-solid pair. Pairs of the same physics
+    //             (solid-solid, fluid-fluid) do no extra work in a time step.
+    // GRAVITY, POROUS and the default were not measured.
+    // Kept x10 as integers, so that fractional products (16 x 1.2) survive.
+    constexpr double W_FLUID = 10, W_SOLID = 16, W_POROUS = 30, W_GRAVITY = 5, W_DEFAULT = 10;
+#ifdef WSEM_USE_CURVSYS
+    constexpr double F_PML = 5.5;
+#else
+    constexpr double F_PML = 3.0;
+#endif
+    constexpr double F_DISCON = 1.2;
+    std::vector<double> welem(nelems);
     for(idx_t ielem = 0; ielem < nelems; ielem++){
         switch (imaterial_type[ielem])
         {
         case (int) MaterialType::FLUID :
-            vwgt[ielem] = 10;
+            welem[ielem] = W_FLUID;
             break;
         case (int) MaterialType::SOLID :
-            vwgt[ielem] = 40;
+            welem[ielem] = W_SOLID;
             break;
         case (int) MaterialType::POROUS :
-            vwgt[ielem] = 60;
+            welem[ielem] = W_POROUS;
             break;
         case (int) MaterialType::GRAVITY :
             // vacuum exterior: carries only the Poisson operator, no mechanical
             // work, so it is deliberately cheap for the partitioner
-            vwgt[ielem] = 5;
+            welem[ielem] = W_GRAVITY;
             break;
         default:
-            vwgt[ielem] = 40;
+            welem[ielem] = W_DEFAULT;
             break;
         }
         if(is_abs[ielem]){
-            vwgt[ielem] = (idx_t)(vwgt[ielem] * 5.5);
+            welem[ielem] *= F_PML;
         }
     }
 
-    // for multiphysics boundary, more weights need to be considered for coupling 
+    // multiphysics boundary: the coupling terms cost extra on both sides
     int ns = static_cast<int>(discon_elems.extent(0));
     for(int i = 0; i < ns; i ++){
         int ielem1 = discon_elems(i,0), ielem2 = discon_elems(i,1);
-        vwgt[ielem1] = (idx_t) (vwgt[ielem1] * 1.2);
-        vwgt[ielem2] = (idx_t) (vwgt[ielem2] * 1.2);
+        if(imaterial_type[ielem1] != imaterial_type[ielem2]) {
+            welem[ielem1] *= F_DISCON;
+            welem[ielem2] *= F_DISCON;
+        }
+    }
+    idx_t *vwgt = new idx_t [nelems]();
+    for(idx_t ielem = 0; ielem < nelems; ielem++){
+        vwgt[ielem] = std::max<idx_t>(1, (idx_t) std::lround(10.0 * welem[ielem]));
     }
 
     // get edge weights
@@ -165,7 +191,8 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     for(idx_t i = 0; i < total_edges; i ++){
         adjwgt[i] = 1;
     }
-    // increase weights on multiphyics boundary edges
+    // keep every discon pair on one rank (get_coupling_surfaces requires it,
+    // whatever the two physics are)
     for(int i = 0; i < ns; i ++) {
         int ielem1 = discon_elems(i,0), ielem2 = discon_elems(i,1);
 
@@ -254,7 +281,7 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     double total_weight_all = 0;
     for(idx_t ielem = 0; ielem < nelems; ielem++) {
         idx_t p = eparts[ielem]; // The partition METIS assigned
-        double w = (double)vwgt[ielem] / 10.;        // The weight of this element
+        double w = (double)vwgt[ielem] / 100.;       // The weight of this element
         part_weights[p] += w;
         part_counts[p]++;
         total_weight_all += w;
