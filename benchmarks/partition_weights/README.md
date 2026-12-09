@@ -64,7 +64,7 @@ Full runs, 500 steps, PML 5 elements thick (sides and bottom) where present.
 
 Rerun of the full scaling studies with the applied weights (solid 16):
 `../scaling_asi/trillium_cpu/README.md`, `../scaling_el/trillium_cpu`,
-`../scaling_ac/trillium_cpu` (the old-weight runs are in the `trillium_cpu_w40` directories).
+`../scaling_ac/trillium_cpu`.
 
 ## How the weights were found
 

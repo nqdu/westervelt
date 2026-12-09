@@ -14,7 +14,7 @@
 # rank per chiplet. Compare kernel IPC (contention) and MPI time (waiting).
 #
 #   sbatch slurm_profile.sh [cases-subdir] [cpu-bin-dir]
-# e.g. sbatch slurm_profile.sh cases_w20 $ROOT/build_w20/bin (see ../../trillium_cpu_w40/profile)
+# e.g. sbatch slurm_profile.sh cases_test $ROOT/build_test/bin for a build with
 # other partition weights (sbatch here does not pass the environment through)
 set -uo pipefail
 module use $HOME/.modules

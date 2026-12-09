@@ -5,5 +5,4 @@ cases_invalid/
 # results of the runs (figures/ are kept): regenerate with collect.py
 results*.csv
 cases_invalid_aware/
-cases_w20/
 __pycache__/

@@ -2,9 +2,7 @@
 
 `perf` on every rank of the weak cases (~10k elements per rank), 1 to 192
 ranks on one node, 2026-12-09 (job 3063423, debug partition), with the
-partition weights now in the repository (solid 16, fluid 10). The same profile
-with the old weights (solid 40), which found the load imbalance they caused, is
-`../../trillium_cpu_w40/profile`.
+partition weights now in the repository (solid 16, fluid 10).
 
 - `slurm_profile.sh` runs the cases; `perf_wrap.sh` wraps every rank (`perf
   stat` each second, `perf record` at 199 Hz on every rank).
