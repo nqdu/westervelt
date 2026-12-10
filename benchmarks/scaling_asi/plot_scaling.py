@@ -10,9 +10,10 @@ Speedup and efficiency are relative to the smallest rank count that was run for
 that mesh, which is not always 1: the large mesh is too slow for a single CPU
 rank. The baseline is named in each legend entry.
 
-Usage: plot_scaling.py [--dir DIR] [--label TEXT] [--weak-baseline rank|node]
-                       [--ranks-per-node N]
-    reads DIR/results.csv, writes DIR/figures/; TEXT replaces the default
+Usage: plot_scaling.py [--dir DIR] [--csv FILE] [--fig DIR] [--label TEXT]
+                       [--weak-baseline rank|node] [--ranks-per-node N]
+    reads DIR/results.csv (or FILE), writes DIR/figures/ (or --fig); TEXT,
+    "solver: description", replaces the default
     "xasi ... (water over solid, explicit" in the titles.
 
 Weak baseline: "rank" (default) measures weak efficiency against one rank.
@@ -33,6 +34,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
+CSV = FIG = None   # --csv FILE, --fig DIR: override DIR/results.csv, DIR/figures/
 LABEL = "water over solid, explicit"
 WEAK_BASELINE = "rank"
 RANKS_PER_NODE = 192
@@ -41,6 +43,10 @@ _a = sys.argv[1:]
 while _a:
     if _a[0] == "--dir":
         HERE = Path(_a[1]).resolve()
+    elif _a[0] == "--csv":
+        CSV = Path(_a[1]).resolve()
+    elif _a[0] == "--fig":
+        FIG = Path(_a[1]).resolve()
     elif _a[0] == "--label":
         SOLVER, _, LABEL = _a[1].partition(": ")
     elif _a[0] == "--weak-baseline":
@@ -52,7 +58,8 @@ while _a:
     else:
         sys.exit(f"unknown argument {_a[0]}")
     _a = _a[2:]
-FIG = HERE / "figures"
+CSV = CSV or HERE / "results.csv"
+FIG = FIG or HERE / "figures"
 
 SURFACE, INK, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
 # "gpu": halo exchange staged through pinned host memory (build_gpu);
@@ -78,7 +85,7 @@ plt.rcParams.update({
 
 def load():
     rows = []
-    with open(HERE / "results.csv") as f:
+    with open(CSV) as f:
         for r in csv.DictReader(f):
             for k in ("ne", "np", "nstep", "elements", "dof"):
                 r[k] = int(r[k])
@@ -316,7 +323,7 @@ def plot_weak_node(rows):
 
 
 def main():
-    FIG.mkdir(exist_ok=True)
+    FIG.mkdir(parents=True, exist_ok=True)
     rows = load()
     plot_strong(rows)
     if WEAK_BASELINE == "node":

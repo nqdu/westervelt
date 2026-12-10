@@ -1,3 +1,9 @@
 cases/
 logs/
 results*.csv
+# Rorqual runs (rorqual/): as-built and FTZ diagnostic cases
+cases_r*/
+profile_r*/
+# Dec 9 campaign: keep results.csv and figures, not the cases
+rorqual-*/cases/
+!rorqual-*/results.csv

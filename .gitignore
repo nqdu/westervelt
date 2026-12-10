@@ -37,6 +37,9 @@ __pycache__/
 /build_gpu/
 /build_quad/
 /build_gpu_quad/
+/build_scal/
+/build_rq/
+/build_rq_intel/
 # -DWSEM_USE_CURVSYS=ON tree, needed by EXAMPLES/typhoon_sphere
 /build_curv/
 /bin/

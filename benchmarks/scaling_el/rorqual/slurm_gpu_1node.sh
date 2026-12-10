@@ -1,0 +1,29 @@
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=4
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=240G
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --time=01:45:00
+#SBATCH --account=rrg-liuqy
+#SBATCH --job-name=el-r2-gpu1
+#SBATCH --output=logs/%x-%j.out
+#
+# Pure elastic (xfwd_el), GPU, one node, 1..4 H100 with one rank each, host-
+# staged halo (BACKEND=gpuaware for CUDA-aware MPI). Meshes as the ASI study.
+set -uo pipefail
+exec 2>&1
+cd "${SLURM_SUBMIT_DIR}"; source rorqual/env.sh
+BACKEND=${BACKEND:-gpu}
+[ "$BACKEND" = gpuaware ] && use_gpuaware_env
+echo "backend $BACKEND"; nvidia-smi -L
+
+for ne in 128 192; do
+    echo "== strong scaling, ne=$ne"
+    for np in 4 2 1; do try strong_${BACKEND}_ne${ne}_np$np $ne $np $BACKEND 500; done
+done
+echo "== weak scaling, ~500k elements per GPU"
+for pair in 1:96 2:121 4:153; do
+    np=${pair%%:*}; ne=${pair##*:}; try weak_${BACKEND}_ne${ne}_np$np $ne $np $BACKEND 500
+done
+echo "== done $(date)"

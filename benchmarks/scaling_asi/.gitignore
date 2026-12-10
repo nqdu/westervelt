@@ -6,3 +6,10 @@ cases_invalid/
 results*.csv
 cases_invalid_aware/
 __pycache__/
+cases_r*/
+cases_smoke*/
+profile_r*/
+trace_r*/
+# Dec 9 campaign: keep results.csv and figures, not the cases
+rorqual-*/cases/
+!rorqual-*/results.csv
