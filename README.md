@@ -8,10 +8,23 @@ sensitivity kernels, which are the gradients you need for full-waveform inversio
 
 The *spectral-element method* (SEM) is a high-order finite-element method. The model is
 divided into hexahedral (brick-shaped) elements. Inside each element the wavefield is
-represented on a 5 x 5 x 5 grid of Gauss-Lobatto-Legendre (GLL) points. The mesh must
-be *conforming*, meaning neighbouring elements share whole faces, but it can be
-structured or unstructured. You can generate a layered mesh with the built-in mesher or
-import one from an external mesher.
+represented on a 5 x 5 x 5 grid of quadrature points (polynomial degree 4). There are
+two types of element:
+
+- **GLL elements** use Gauss-Lobatto-Legendre (GLL) points in all three directions.
+  These are the ordinary elements: every element is a GLL element unless it is flagged
+  as infinite.
+- **GRL elements** (infinite elements) use GLL points in the two tangential directions
+  and Gauss-Radau-Legendre (GRL) points in the radial direction. The Radau rule has no
+  point at its free end, which is mapped to infinity, so these elements carry the
+  gravity potential out to infinity. They form the outermost radial layer of a gravity
+  mesh: every element that owns a face of the `fixed_gravity` surface (see
+  `EXAMPLES/global_infinite_gravity`). Only the gravity solvers, `xfwd_grav0` and
+  `xgasi`, use them; without that surface the mesh has no GRL elements.
+
+The mesh must be *conforming*, meaning neighbouring elements share whole faces, but it
+can be structured or unstructured. You can generate a layered mesh with the built-in
+mesher or import one from an external mesher.
 
 The code runs on CPUs, and on NVIDIA GPUs (CUDA). It also builds for AMD GPUs (HIP) and
 Apple-silicon GPUs (Metal), but those two backends are not yet validated. See
