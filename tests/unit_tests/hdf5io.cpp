@@ -36,8 +36,14 @@ class HDF5IOTest : public ::testing::Test {
 protected:
     static std::string test_file_path(const char *suffix)
     {
+        // unit_hdf5io_serial and unit_hdf5io_parallel run this same binary and
+        // ctest -j may start them together: the rank count keeps their files
+        // apart, or one loses the HDF5 file lock (errno 11) to the other
+        int nprocs = 1;
+        MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
         const auto *info = ::testing::UnitTest::GetInstance()->current_test_info();
-        std::string base = std::string("/tmp/wsem_hdf5io_") + info->test_suite_name() + "_" + info->name();
+        std::string base = std::string("/tmp/wsem_hdf5io_np") + std::to_string(nprocs) + "_" +
+                           info->test_suite_name() + "_" + info->name();
         std::replace(base.begin(), base.end(), '/', '_');
         return base + "_" + suffix + ".h5";
     }
