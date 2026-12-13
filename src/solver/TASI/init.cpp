@@ -305,6 +305,12 @@ void TASISolver::initialize()
     if(param_->it_begin > 0 || param_->SAVE_RESTART) {
         mpi::abort("TASISolver: simulation.it_begin and save_restart are not supported.\n");
     }
+    // the TASI adjoint (frechet_heat) knows the three diagonal conductivities only
+    if(SIMU_TYPE == 'A' && mat_db_ != nullptr && mat_db_->has_heat_material() &&
+       mat_db_->heat()->has_offdiag()) {
+        mpi::abort("TASISolver: the adjoint does not support an off-diagonal "
+                   "conductivity (xkappa_T_off)\n");
+    }
 
     // the sub-solvers read their own copy
     elsol->SIMU_TYPE = SIMU_TYPE;

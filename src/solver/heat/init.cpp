@@ -87,7 +87,7 @@ void HeatSolver::initialize()
         rhs_ = pool_.addDevice<Real>("HeatSolver/rhs", ndof);
     }
 
-    if(std::filesystem::exists(IO::CONFIG_PAR_FILE)) {
+    if(use_boundary_conditions && std::filesystem::exists(IO::CONFIG_PAR_FILE)) {
         bc_ptr_ = std::make_unique<BCManager>();
         // 'C' replays forward in time (TASISolver), so it reads its boundary data
         // like a forward run; 'A' drops the Dirichlet values and the Neumann flux

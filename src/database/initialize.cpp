@@ -193,6 +193,18 @@ initialize(int nelmnts_in)
     xalpha_T = pool_.addHost<Real>("MaterialHeat/xalpha_T", nelmnts, NGLLEM);
 }
 
+/**
+ * @brief allocate the optional off-diagonal conductivity (kxy, kxz, kyz), zeroed.
+ *        Call after initialize(). Not persisted by the database I/O.
+ */
+void MaterialHeat::
+allocate_offdiag()
+{
+    using namespace constants;
+    xkappa_T_off = pool_.addHost<Real>("MaterialHeat/xkappa_T_off", nelmnts, NDIM, NGLLEM);
+    detail::fill(xkappa_T_off, 0.0);
+}
+
 static double
 get_global_minmax(double local_min, bool min) 
 {
@@ -601,6 +613,7 @@ rescale(bool to_nodim)
 
     apply_scale(Cvxrho.data_handle(),   Cvxrho.size(),   scale_Cvrho);
     apply_scale(xkappa_T.data_handle(), xkappa_T.size(), scale_kappa);
+    apply_scale(xkappa_T_off.data_handle(), xkappa_T_off.size(), scale_kappa); // empty unless allocated
     apply_scale(xalpha_T.data_handle(), xalpha_T.size(), scale_alpha);
 }
 

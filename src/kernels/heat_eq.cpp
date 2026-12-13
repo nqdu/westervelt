@@ -17,6 +17,7 @@ void compute_forces_heat_gpu(
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const Real,3> k_cond,
+    View<const Real,3> k_off,
     int ispec_start, int nspec_used,
     View<Real,1> force)
 #ifndef WSEM_USE_GPU
@@ -25,37 +26,22 @@ void compute_forces_heat_gpu(
 ;
 #endif
 
-/**
- * @brief compute the forces for heat equation
- * @param theta perturbation of temperature field (theta = T - T0) shape(ndof)
- * @param conn connectivity, shape(nspec, NGLLEM)
- * @param jacodet jacobian determinant, shape(nspec, NGLLEM)
- * @param jacomat jacobian matrix, shape(nspec, NDIM, NDIM, NGLLEM)
- * @param k_cond conductivity, shape(nspec, NDIM, NGLLEM)
- * @param ispec_start starting index of the elements to compute
- * @param nspec_used number of elements to compute
- * @param force output force, shape(ndof)
- */
-void compute_forces_heat(
+namespace {
+
+// The host kernel. HAS_OFF = false is the original diagonal-conductivity code,
+// unchanged, so a run without off-diagonal terms is bit-identical to before;
+// HAS_OFF = true forms the flux with the full symmetric tensor.
+template<bool HAS_OFF>
+void compute_forces_heat_host_(
     View<const Real,1> theta,
     View<const int,2> conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const Real,3> k_cond,
+    View<const Real,3> k_off,
     int ispec_start, int nspec_used,
-    View<Real,1> force,
-    bool gpu_mode)
-
+    View<Real,1> force)
 {
-    if(gpu_mode) {
-        compute_forces_heat_gpu(
-            theta, conn, jacodet, jacomat, k_cond,
-            ispec_start, nspec_used,
-            force
-        );
-        return;
-    }
-
     using namespace constants;
     const Real* __restrict hp = libgll::hprime.data();
     const Real* __restrict hpT = libgll::hprimeT.data();
@@ -95,15 +81,26 @@ void compute_forces_heat(
                       dudy * jm(1,2,q) +
                       dudz * jm(2,2,q);
 
-            // compute diffusivity * grad(u)
-            Real diffx = k_cond(ispec,0,q) * tx;
-            Real diffy = k_cond(ispec,1,q) * ty;
-            Real diffz = k_cond(ispec,2,q) * tz;
+            if constexpr (!HAS_OFF) {
+                // compute diffusivity * grad(u)
+                Real diffx = k_cond(ispec,0,q) * tx;
+                Real diffy = k_cond(ispec,1,q) * ty;
+                Real diffz = k_cond(ispec,2,q) * tz;
 
-            // add to temp
-            tempx[q] = diffx;
-            tempy[q] = diffy;
-            tempz[q] = diffz;
+                // add to temp
+                tempx[q] = diffx;
+                tempy[q] = diffy;
+                tempz[q] = diffz;
+            }
+            else {
+                // full symmetric conductivity, k_off = (kxy, kxz, kyz)
+                const Real kxy = k_off(ispec,0,q);
+                const Real kxz = k_off(ispec,1,q);
+                const Real kyz = k_off(ispec,2,q);
+                tempx[q] = k_cond(ispec,0,q) * tx + kxy * ty + kxz * tz;
+                tempy[q] = kxy * tx + k_cond(ispec,1,q) * ty + kyz * tz;
+                tempz[q] = kxz * tx + kyz * ty + k_cond(ispec,2,q) * tz;
+            }
         }
 
         // compute divergence of diffusivity * grad(u)
@@ -134,6 +131,52 @@ void compute_forces_heat(
             Real contrib = tempx[q] + tempy[q] + tempz[q];
             force(inode) -= contrib;
         }
+    }
+}
+
+} // namespace
+
+/**
+ * @brief compute the forces for heat equation
+ * @param theta perturbation of temperature field (theta = T - T0) shape(ndof)
+ * @param conn connectivity, shape(nspec, NGLLEM)
+ * @param jacodet jacobian determinant, shape(nspec, NGLLEM)
+ * @param jacomat jacobian matrix, shape(nspec, NDIM, NDIM, NGLLEM)
+ * @param k_cond conductivity, diagonal (kxx, kyy, kzz), shape(nspec, NDIM, NGLLEM)
+ * @param k_off optional off-diagonal conductivity (kxy, kxz, kyz), shape(nspec, 3, NGLLEM),
+ *        or an empty view (extent(0) == 0) for a diagonal conductivity
+ * @param ispec_start starting index of the elements to compute
+ * @param nspec_used number of elements to compute
+ * @param force output force, shape(ndof)
+ */
+void compute_forces_heat(
+    View<const Real,1> theta,
+    View<const int,2> conn,
+    View<const Real,2> jacodet,
+    View<const Real,4> jacomat,
+    View<const Real,3> k_cond,
+    View<const Real,3> k_off,
+    int ispec_start, int nspec_used,
+    View<Real,1> force,
+    bool gpu_mode)
+
+{
+    if(gpu_mode) {
+        compute_forces_heat_gpu(
+            theta, conn, jacodet, jacomat, k_cond, k_off,
+            ispec_start, nspec_used,
+            force
+        );
+        return;
+    }
+
+    if(k_off.extent(0) == 0) {
+        compute_forces_heat_host_<false>(theta, conn, jacodet, jacomat, k_cond, k_off,
+                                         ispec_start, nspec_used, force);
+    }
+    else {
+        compute_forces_heat_host_<true>(theta, conn, jacodet, jacomat, k_cond, k_off,
+                                        ispec_start, nspec_used, force);
     }
 }
 

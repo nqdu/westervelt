@@ -45,6 +45,7 @@ void accumulate_heat_stiffness(
             mesh.d_jacodet,
             mesh.d_jacomat,
             mat_heat->d_xkappa_T,
+            mat_heat->d_xkappa_T_off, // empty unless the smoother set it
             istart,nspec_used,
             force,gpu_mode
         );

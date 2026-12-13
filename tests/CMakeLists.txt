@@ -169,6 +169,13 @@ target_link_libraries(unit_heat_solver solver kernels database mesh shared
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_heat_solver unit_heat_solver DEVICE)
 
+# unit_pde_smooth : xpde_smooth (solver/heat/smooth.cpp) and the off-diagonal
+# heat conductivity it drives; own main (MPI), device cases compare GPU with CPU
+add_executable(unit_pde_smooth unit_tests/pde_smooth.cpp)
+target_link_libraries(unit_pde_smooth solver kernels database mesh shared
+                      ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
+wsem_add_test(unit_pde_smooth unit_pde_smooth DEVICE)
+
 # unit_gravity_poisson : gravity kernels of Elasto_Gravity.pdf Eq. (118)
 add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
 target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)

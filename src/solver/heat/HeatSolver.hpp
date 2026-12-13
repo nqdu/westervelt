@@ -122,6 +122,11 @@ public:
     // also restores the forward temperature for 'C'); set before initialize()
     char SIMU_TYPE = 'F';
 
+    // Build the BCManager from config.yaml in initialize() (when the file exists).
+    // Set to false before initialize() for natural (zero-flux) boundaries only and
+    // no config.yaml at all -- the PDE smoother (solver/heat/smooth.cpp) does.
+    bool use_boundary_conditions = true;
+
     const SolverConfig *param_ = nullptr;
 
     // configs

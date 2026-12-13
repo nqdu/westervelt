@@ -5,6 +5,7 @@
 #include "kernels/frechet_heat.hpp"
 #include "share/gpu/gpu.hpp"
 #include "share/io/hdf5io.hpp"
+#include "share/mpi/mpi.hpp"
 #include "constants.hpp"
 
 namespace WaveSem3D
@@ -16,6 +17,11 @@ ThermalKernel::ThermalKernel(TASISolver &b, TASISolver &a, const Mesh &mesh,
     : b_(b), a_(a), mesh_(mesh), matdb_(matdb), el_(el), ac_(ac)
 {
     nelmnts_ = mesh.nelmnts;
+    // frechet_heat knows the three diagonal conductivities only
+    if(matdb.has_heat_material() && matdb.heat()->has_offdiag()) {
+        mpi::abort("ThermalKernel: the heat material has an off-diagonal conductivity "
+                   "(xkappa_T_off), which the thermal kernels do not support\n");
+    }
 }
 
 void ThermalKernel::allocate()

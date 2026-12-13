@@ -23,10 +23,10 @@ target_link_libraries(xcreate_slice mesh shared ${EXTERNAL_LIBS})
 add_executable(xinterp_slice interp_slice.cpp)
 target_link_libraries(xinterp_slice mesh shared ${EXTERNAL_LIBS})
 
-# # xpde_smooth: PDE based smoothing
-# add_executable(xpde_smooth pde_smooth.cpp)
-# target_link_libraries(xpde_smooth tomo mesh shared ${METIS_LIBRARIES} ${HDF5_C_LIBRARIES} ${MPI_C_LIBRARIES}
-#                     ${MKL_LIBRARIES} ${BLAS_LIBRARIES} ${GPULIBS} yaml-cpp )
+# xpde_smooth: PDE (diffusion) smoothing of kernels with the heat solver,
+# solver/heat/smooth.cpp
+add_executable(xpde_smooth xpde_smooth.cpp)
+target_link_libraries(xpde_smooth solver kernels database mesh shared ${EXTERNAL_LIBS} )
 
 # xfwd_el: forward elastic modeling (--adjoint: sensitivity kernels)
 add_executable(xfwd_el xfwd_el.cpp)

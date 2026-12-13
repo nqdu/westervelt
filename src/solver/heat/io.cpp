@@ -59,7 +59,10 @@ check_simu_parameters() const
         return k * NGLLX * NGLLY + j * NGLLX + i;
     };
 
-    // smallest node spacing and largest diffusivity over the active elements
+    // smallest node spacing and largest diffusivity over the active elements.
+    // With an off-diagonal conductivity the largest diffusivity is bounded by
+    // the Gershgorin row sum instead of the largest diagonal entry.
+    const bool has_off = mat->has_offdiag();
     Real dx_min = std::numeric_limits<Real>::infinity();
     Real alpha_max = 0;
     const int nphys = static_cast<int>(MaterialType::SIZE);
@@ -73,8 +76,24 @@ check_simu_parameters() const
             for(int q = 0; q < NGLLEM; q ++) {
                 const Real rhocv = mat->Cvxrho(ispec,q);
                 if(rhocv > 0) {
-                    for(int d = 0; d < NDIM; d ++) {
-                        alpha_max = std::max(alpha_max, mat->xkappa_T(ispec,d,q) / rhocv);
+                    if(!has_off) {
+                        for(int d = 0; d < NDIM; d ++) {
+                            alpha_max = std::max(alpha_max, mat->xkappa_T(ispec,d,q) / rhocv);
+                        }
+                    }
+                    else {
+                        // full tensor: Gershgorin row sums bound its largest
+                        // eigenvalue (conservative). k_off = (kxy, kxz, kyz)
+                        const Real kxy = std::abs(mat->xkappa_T_off(ispec,0,q));
+                        const Real kxz = std::abs(mat->xkappa_T_off(ispec,1,q));
+                        const Real kyz = std::abs(mat->xkappa_T_off(ispec,2,q));
+                        const Real row[NDIM] = {
+                            std::abs(mat->xkappa_T(ispec,0,q)) + kxy + kxz,
+                            std::abs(mat->xkappa_T(ispec,1,q)) + kxy + kyz,
+                            std::abs(mat->xkappa_T(ispec,2,q)) + kxz + kyz };
+                        for(int d = 0; d < NDIM; d ++) {
+                            alpha_max = std::max(alpha_max, row[d] / rhocv);
+                        }
                     }
                 }
             }

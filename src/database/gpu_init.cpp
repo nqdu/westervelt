@@ -152,6 +152,7 @@ to_device()
         d_Cvxrho   = Cvxrho;
         d_xkappa_T = xkappa_T;
         d_xalpha_T = xalpha_T;
+        d_xkappa_T_off = xkappa_T_off; // empty unless allocated
     }
     else {
         // allocate padded device space and copy
@@ -163,6 +164,13 @@ to_device()
         detail::deep_copy2D(d_Cvxrho,   Cvxrho);
         detail::deep_copy2D(d_xkappa_T, xkappa_T);
         detail::deep_copy2D(d_xalpha_T, xalpha_T);
+
+        // the optional off-diagonal conductivity, only when a caller allocated it
+        if(has_offdiag()) {
+            d_xkappa_T_off = pool_.addDevice<Real>("xkappa_T_off", nelmnts, NDIM, N);
+            detail::fill(d_xkappa_T_off, 0.0);
+            detail::deep_copy2D(d_xkappa_T_off, xkappa_T_off);
+        }
     }
 }
 

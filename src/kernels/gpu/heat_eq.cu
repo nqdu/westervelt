@@ -24,13 +24,19 @@ namespace {
  * contracts back to the physical gradient and accumulates -div(...) into
  * force. Nodes on the element boundary use atomicAdd since they are shared
  * with other elements' blocks; interior nodes write directly.
+ *
+ * HAS_OFF = false is the original diagonal-conductivity kernel, unchanged;
+ * HAS_OFF = true also applies the off-diagonal conductivity k_off = (kxy, kxz,
+ * kyz), shape(nspec,3,NGLL3PAD), i.e. the full symmetric tensor.
  */
+template<bool HAS_OFF>
 __global__ void compute_forces_heat_kernel(
     View<const Real,1> temperature,
     View<const int,2> conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const Real,3> k_cond,
+    View<const Real,3> k_off,
     const Real* __restrict hprime,
     const Real* __restrict hprimeT,
     const Real* __restrict wgll3d,
@@ -97,9 +103,20 @@ __global__ void compute_forces_heat_kernel(
     Real tempz = dudx * jacomat(ispec,0,2,q) +
                  dudy * jacomat(ispec,1,2,q) +
                  dudz * jacomat(ispec,2,2,q);
-    tempx = k_cond(ispec,0,q) * tempx;
-    tempy = k_cond(ispec,1,q) * tempy;
-    tempz = k_cond(ispec,2,q) * tempz;
+    if constexpr (!HAS_OFF) {
+        tempx = k_cond(ispec,0,q) * tempx;
+        tempy = k_cond(ispec,1,q) * tempy;
+        tempz = k_cond(ispec,2,q) * tempz;
+    }
+    else {
+        const Real gx = tempx, gy = tempy, gz = tempz;
+        const Real kxy = k_off(ispec,0,q);
+        const Real kxz = k_off(ispec,1,q);
+        const Real kyz = k_off(ispec,2,q);
+        tempx = k_cond(ispec,0,q) * gx + kxy * gy + kxz * gz;
+        tempy = kxy * gx + k_cond(ispec,1,q) * gy + kyz * gz;
+        tempz = kxz * gx + kyz * gy + k_cond(ispec,2,q) * gz;
+    }
 
     Real out[NDIM];
     Real J = jacodet(ispec,q) * wgll3d[igll3];
@@ -147,6 +164,7 @@ void compute_forces_heat_gpu(
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<const Real,3> k_cond,
+    View<const Real,3> k_off,
     int ispec_start, int nspec_used,
     View<Real,1> force)
 {
@@ -166,13 +184,25 @@ void compute_forces_heat_gpu(
     // launch whose sticky error surfaces in the NEXT unrelated runtime call.
     if (nblocks <= 0) return;
 
-    compute_forces_heat_kernel<<<nblocks,nthreads,shmem_size,stream>>>(
-        temperature, conn, jacodet, jacomat, k_cond,
-        libgll::d_hprime.data_handle(), 
-        libgll::d_hprimeT.data_handle(), 
-        libgll::d_wgll_elem.data_handle(),
-        force, ispec_start
-    );
+    // an empty k_off is a diagonal conductivity: the original kernel
+    if(k_off.extent(0) == 0) {
+        compute_forces_heat_kernel<false><<<nblocks,nthreads,shmem_size,stream>>>(
+            temperature, conn, jacodet, jacomat, k_cond, k_off,
+            libgll::d_hprime.data_handle(), 
+            libgll::d_hprimeT.data_handle(), 
+            libgll::d_wgll_elem.data_handle(),
+            force, ispec_start
+        );
+    }
+    else {
+        compute_forces_heat_kernel<true><<<nblocks,nthreads,shmem_size,stream>>>(
+            temperature, conn, jacodet, jacomat, k_cond, k_off,
+            libgll::d_hprime.data_handle(), 
+            libgll::d_hprimeT.data_handle(), 
+            libgll::d_wgll_elem.data_handle(),
+            force, ispec_start
+        );
+    }
 }
 
 } // namespace kernels

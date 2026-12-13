@@ -76,6 +76,7 @@ TEST(HeatKernel, ConstantThetaHasZeroForce)
         View<Real,2>(jacodet_vec.data(), 1, NGLLEM),
         View<Real,4>(jacomat_vec.data(), 1, NDIM, NDIM, NGLLEM),
         View<Real,3>(kappa_vec.data(), 1, NDIM, NGLLEM),
+        View<const Real,3>{},   // no off-diagonal conductivity
         0, 1,
         View<Real,1>(force_vec.data(), NGLLEM),
         false);
@@ -121,6 +122,7 @@ TEST(HeatKernel, RecoversTheLaplacianOnAQuadratic)
         View<Real,2>(jacodet_vec.data(), 1, NGLLEM),
         View<Real,4>(jacomat_vec.data(), 1, NDIM, NDIM, NGLLEM),
         View<Real,3>(kappa_vec.data(), 1, NDIM, NGLLEM),
+        View<const Real,3>{},   // no off-diagonal conductivity
         0, 1,
         View<Real,1>(force_vec.data(), NGLLEM),
         false);
@@ -193,7 +195,7 @@ TEST(HeatKernelDevice, MatchesHostOnAQuadratic)
     // host reference
     std::vector<Real> force_host(NGLLEM, 0.0);
     kernels::compute_forces_heat(h_theta, h_conn, h_jacodet, h_jacomat, h_kappa,
-                                 0, 1, View<Real,1>(force_host.data(), NGLLEM), false);
+                                 View<const Real,3>{}, 0, 1, View<Real,1>(force_host.data(), NGLLEM), false);
 
     // device inputs: element-indexed arrays are padded to NGLL3PAD, nodal ones are not
     MemoryPool pool;
@@ -212,7 +214,7 @@ TEST(HeatKernelDevice, MatchesHostOnAQuadratic)
     detail::deep_copy2D(d_kappa, h_kappa);
 
     kernels::compute_forces_heat(d_theta, d_conn, d_jacodet, d_jacomat, d_kappa,
-                                 0, 1, d_force, true);
+                                 View<const Real,3>{}, 0, 1, d_force, true);
     gpu::sync_compute_stream();
 
     std::vector<Real> force_gpu(NGLLEM, 0.0);

@@ -29,6 +29,7 @@ These solvers can compute kernels:
 - [TASI (`xtasi --adjoint`)](#tasi-xtasi---adjoint)
 - [GASI (`xgasi --adjoint`)](#gasi-xgasi---adjoint)
 - [Westervelt (`xwestervelt --adjoint`)](#westervelt-xwestervelt---adjoint)
+- [Smoothing kernels (`xpde_smooth`)](#smoothing-kernels-xpde_smooth)
 - [Checking kernels against finite differences](#checking-kernels-against-finite-differences)
 - [Limitations](#limitations)
 
@@ -332,6 +333,66 @@ snapshots for a linear fluid.
 The `kappa` kernel does not include that effect (neither does the `xfwd_ac` one). Keep this
 in mind if you perturb the model at the source position.
 
+## Smoothing kernels (`xpde_smooth`)
+
+`xpde_smooth` smooths kernels by diffusion: each kernel is the initial temperature of a
+heat-conduction run (the `HeatSolver`, forward Euler, natural zero-flux boundaries), and
+the result after time T is a Gaussian-like average of it. It follows specfem3d-cube2sph's
+`smooth_sem_sph_pde`.
+
+```bash
+mpirun -np NPROC bin/xpde_smooth SIGMA_1 SIGMA_2 SIGMA_3 KERNEL_NAMES INPUT_H5 OUTPUT_H5 \
+                                 [--spherical] [--gpu_mode] [--keep_abs]
+# e.g. 3 km vertically, 10 km laterally, on a spherical mesh
+mpirun -np 4 bin/xpde_smooth 3000 10000 10000 kappa,mu,rho \
+       OUTPUT_FILES/frechet.h5 OUTPUT_FILES/frechet_smooth.h5 --spherical
+```
+
+Run it in the directory of the run that wrote the kernels: it reads the mesh from
+`OUTPUT_FILES/mesh.h5`, and needs the same mesh and the same number of MPI ranks. It reads
+neither `config.yaml` nor `database.h5`.
+
+- **`KERNEL_NAMES`** is a comma-separated list of dataset names. Each one is smoothed in
+  every material group of `INPUT_H5` (`fluid/`, `solid/`, `porous/`) that has it; a name
+  in no group is an error. `OUTPUT_H5` has the same groups and dataset names (plus
+  `nelmnts`), so it reads like `frechet.h5`. Datasets that were not named are not copied.
+  `OUTPUT_H5` must be a different file.
+- **Sigmas.** They are Gaussian standard deviations, `sigma^2 = 2 c T` per direction
+  (the reference's convention), in the mesh's physical length unit (they are divided by
+  `grid.scaling_length` internally). Without `--spherical` they are `SIGMA_X SIGMA_Y
+  SIGMA_Z` and the diffusivity is `diag(c_x, c_y, c_z)`.
+- **`--spherical`.** The sigmas are `SIGMA_R SIGMA_THETA SIGMA_PHI`: radial, north-south
+  and east-west, all lengths (not angles). The frame at each GLL point comes from its
+  Cartesian position x: `r = |x|` (geocentric, no ellipticity correction),
+  `e_phi = z x r_hat / |z x r_hat|`, `e_theta = e_phi x r_hat`, and
+  `D = c_r r r^T + c_theta e_theta e_theta^T + c_phi e_phi e_phi^T`. With
+  `SIGMA_THETA = SIGMA_PHI` this is the reference's `ch I + (cv - ch) r r^T`.
+  A `WSEM_USE_CURVSYS` build (cube2sph meshes) refuses to run without `--spherical`. The
+  globe mesh (Cartesian build, Earth-centred) may use either.
+- **Poles and the centre.** On the polar axis the horizontal frame is undefined: with
+  `SIGMA_THETA = SIGMA_PHI` that does not matter (`D = c_r r r^T + c_h (I - r r^T)`),
+  otherwise the run stops and reports how many points are affected. A point at the centre
+  of the Earth (`x = 0`) needs all three sigmas equal.
+- **Domains are independent.** Each material domain is smoothed on its own, with its own
+  time step: nothing diffuses across a fluid-solid interface, which is a zero-flux
+  boundary of both sides. The integral of the kernel over each domain is conserved
+  (except for what the absorbing layers remove, below).
+- **Steps.** Per domain, `hmin` is the smallest GLL spacing, `cmax = hmin^2 / 9`,
+  `nt = ceil(sigma_max^2 / (2 cmax))`, `dt = 1` and `c_k = sigma_k^2 / (2 nt)`. The cost
+  grows as `(sigma / hmin)^2`.
+- **Absorbing layers.** Every node an absorbing element touches is set to 0 after each
+  step, as in the reference (the kernels are already 0 there). `--keep_abs` turns this off.
+- **Initial field.** The element kernel is projected onto the nodes with the mass
+  weighting `s_i = sum_e (k w J) / sum_e (w J)`, so a kernel that jumps between elements
+  is averaged at shared nodes. The output is not normalised by a smoothed unit field.
+
+Differences from the reference: three sigmas instead of `(sigma_h, sigma_v)`; an HDF5 file
+and a list of names instead of one `.bin` file per rank and kernel; one run per domain
+instead of one undivided domain; `c` adjusted so the width is exactly sigma, where the
+reference keeps `cmax` and rounds `nstep` up (slightly overshooting); the absorbing-layer
+reset zeroes every node an absorbing element touches, where the reference resets each
+shared node to whichever element it visits last.
+
 ## Checking kernels against finite differences
 
 `tests/adjoint_fd/run.sh` checks the kernels on small models. For each misfit (`l2` and
@@ -398,3 +459,4 @@ solvers.
   and `xwestervelt` in single precision, but has not yet been run on Mac hardware. `xtasi`
   and `xgasi` stop at start-up there.
 - A split run (`simulation.it_begin > 0`) cannot save its state for an adjoint run.
+- `xpde_smooth` does not run on the Metal backend (the heat solver stops at start-up there).

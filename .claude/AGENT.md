@@ -156,6 +156,9 @@ step; Coriolis correctors are exact local 3×3 blocks, Eq. (136).
     tools/wsem/global_mesh.py            6-chunk cubed-sphere external mesh writer
     EXAMPLES/global_earth/               mesh/config/1d-PREM/source/receivers/run.sh
     tests/unit_tests/{gravity_poisson,reference_gravity,coriolis_block,eg_kernels}.cpp
+    src/solver/heat/smooth.{hpp,cpp}     PDE kernel smoothing on HeatSolver, one domain per run
+                                         (plan .claude/plans/pde-smooth.md, docs/adjoint.md)
+    app/xpde_smooth.cpp                  its executable (argument parsing only)
 
 Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
 (size invariants, METIS weight), `kernels/{elastic,acoustic,timescheme}`,

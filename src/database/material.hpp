@@ -251,11 +251,20 @@ public:
     View<Real,2> xalpha_T; // linear thermal expansion coefficient alpha (1/K), shape(nelmnts_all,NGLLEM);
                            // the thermoelastic coupling of heat.pdf (5) is gamma = 3*kappa*alpha
 
+    // Optional off-diagonal conductivity (kxy, kxz, kyz), shape(nelmnts_all,3,NGLLEM).
+    // EMPTY unless a caller allocates it with allocate_offdiag(); the heat kernels
+    // then take the diagonal-only path, bit for bit. Only the PDE smoother
+    // (solver/heat/smooth.cpp) sets it. NOT persisted by read_gll/write_gll, and
+    // the thermal kernels (frechet_heat) know only the diagonal, so ThermalKernel
+    // refuses a material that has it.
+    View<Real,3> xkappa_T_off;
+
 
     // device mirror
     View<Real,2> d_Cvxrho; // specific heat capacity * times density, shape(nelmnts_all,NGLL3PAD)
     View<Real,3> d_xkappa_T; // thermal conductivity, shape(nelmnts_all,3,NGLL3PAD),
     View<Real,2> d_xalpha_T; // thermal expansion coefficient, shape(nelmnts_all,NGLL3PAD)
+    View<Real,3> d_xkappa_T_off; // off-diagonal conductivity, shape(nelmnts_all,3,NGLL3PAD); empty unless allocated
 
     // average temperature for each element
     Real T0 = 0; // reference temperature
@@ -275,6 +284,10 @@ public:
     MaterialHeat() : MaterialBase(MaterialType::SIZE) {}
 
     void initialize(int nelmnts_in);
+
+    // allocate xkappa_T_off (zeroed) after initialize(); to_device() mirrors it from then on
+    void allocate_offdiag();
+    bool has_offdiag() const { return xkappa_T_off.extent(0) > 0; }
 
     // overloaded virtual functions
     virtual void read_gll() override;
