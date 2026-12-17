@@ -1,5 +1,8 @@
 # westervelt
 
+[![build-and-test](https://github.com/nqdu/westervelt/actions/workflows/build-and-test.yml/badge.svg?branch=devel)](https://github.com/nqdu/westervelt/actions/workflows/build-and-test.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 `westervelt` is an MPI-parallel spectral-element code that simulates wave propagation in
 3-D. It handles acoustic (fluid), elastic and viscoelastic (solid), nonlinear acoustic
 (Westervelt equation), heat-conduction, thermoelastic and elasto-gravity problems, and the

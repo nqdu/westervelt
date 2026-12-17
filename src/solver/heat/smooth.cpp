@@ -469,14 +469,11 @@ void run(const Mesh &mesh, const Options &opt, const std::vector<std::string> &n
         }
     }
 
-    // ---- read, collectively -------------------------------------------------------
+    // ---- check every shape first, so a bad file aborts before any smoothing --------
     std::array<int,3> nspec{}, nspec_glob{};
     for(int d = 0; d < ndom; d ++) {
         nspec[d] = local_nspec(mesh, DOMAINS[d]);
         mpi::allreduce(&nspec[d], &nspec_glob[d], 1, MPI_SUM);
-    }
-    std::vector<std::vector<std::vector<Real>>> data(ndom, std::vector<std::vector<Real>>(nnames));
-    for(int d = 0; d < ndom; d ++) {
         const std::string grp = IO::material_group(static_cast<MaterialType>(DOMAINS[d]));
         for(int n = 0; n < nnames; n ++) {
             if(!present[d * nnames + n]) continue;
@@ -491,52 +488,53 @@ void run(const Mesh &mesh, const Options &opt, const std::vector<std::string> &n
                     "the same number of MPI ranks\n", grp, names[n], input, shape,
                     nspec_glob[d], IO::material_name(DOMAINS[d]), NGLLEM));
             }
-            auto &buf = data[d][n];
-            buf.assign(std::max<size_t>(1, (size_t)nspec[d] * NGLLEM), Real(0));
-            fin.get_var(grp + names[n], buf.data(), {nspec[d], NGLLEM});
         }
     }
-    fin.close();
 
-    // ---- smooth, domain by domain ---------------------------------------------------
-    for(int d = 0; d < ndom; d ++) {
-        std::vector<View<Real,2>> views;
-        for(int n = 0; n < nnames; n ++) {
-            if(present[d * nnames + n]) {
-                views.emplace_back(data[d][n].data(), (size_t)nspec[d], (size_t)NGLLEM);
-            }
-        }
-        if(views.empty()) continue;
-        if(myrank == 0 && opt.verbose) {
-            fmt::print("\n{}: ", IO::material_name(DOMAINS[d]));
-            for(int n = 0; n < nnames; n ++) {
-                if(present[d * nnames + n]) fmt::print("{} ", names[n]);
-            }
-            fmt::print("\n");
-        }
-        smooth_domain(mesh, DOMAINS[d], opt, views);
-    }
-
-    // ---- write ------------------------------------------------------------------
+    // ---- one domain at a time: read, smooth, write ---------------------------------
+    // Every rank makes the same HDF5 calls in the same order (the get_var/put_var are
+    // collective, also on a rank with nspec = 0), and only one domain's kernels are
+    // held at once, in a single buffer of shape (nk, nspec, NGLLEM).
     HDF5File fout(output, "w");
     const double sigma[3] = {opt.sigma[0], opt.sigma[1], opt.sigma[2]};
     const bool spherical = opt.spherical, keep_abs = opt.keep_abs;
     fout.put_attr("pde_smooth_sigma", sigma, 3);
     fout.put_attr("pde_smooth_spherical", &spherical, 1);
     fout.put_attr("pde_smooth_keep_abs", &keep_abs, 1);
+
     for(int d = 0; d < ndom; d ++) {
-        bool any = false;
-        for(int n = 0; n < nnames; n ++) any = any || present[d * nnames + n];
-        if(!any) continue;
+        std::vector<int> ids;   // indices into names[] of the kernels this domain has
+        for(int n = 0; n < nnames; n ++) {
+            if(present[d * nnames + n]) ids.push_back(n);
+        }
+        if(ids.empty()) continue;
+        const int nk = ids.size();
         const std::string grp = IO::material_group(static_cast<MaterialType>(DOMAINS[d]));
+
+        // never empty, so data() is a valid pointer on a rank owning no element
+        std::vector<Real> buf(std::max<size_t>(1, (size_t)nk * nspec[d] * NGLLEM), Real(0));
+        std::vector<View<Real,2>> views;
+        for(int k = 0; k < nk; k ++) {
+            Real *p = buf.data() + (size_t)k * nspec[d] * NGLLEM;
+            fin.get_var(grp + names[ids[k]], p, {nspec[d], NGLLEM});
+            views.emplace_back(p, (size_t)nspec[d], (size_t)NGLLEM);
+        }
+
+        if(myrank == 0 && opt.verbose) {
+            fmt::print("\n{}: ", IO::material_name(DOMAINS[d]));
+            for(int n : ids) fmt::print("{} ", names[n]);
+            fmt::print("\n");
+        }
+        smooth_domain(mesh, DOMAINS[d], opt, views);
+
         fout.create_group(grp);
         int nel = nspec[d];
         fout.put_var(grp + "nelmnts", &nel, {1});
-        for(int n = 0; n < nnames; n ++) {
-            if(!present[d * nnames + n]) continue;
-            fout.put_var(grp + names[n], data[d][n].data(), {nspec[d], NGLLEM});
+        for(int k = 0; k < nk; k ++) {
+            fout.put_var(grp + names[ids[k]], views[k].data_handle(), {nspec[d], NGLLEM});
         }
     }
+    fin.close();
     fout.close();
     if(myrank == 0 && opt.verbose) {
         fmt::print("\nsmoothed kernels written to {}\n", output);
