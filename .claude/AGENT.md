@@ -648,6 +648,41 @@ printed nothing useful until `OMPI_MCA_osc=^ucx` and a larger limit were set.
 And `addr2line` over a `sort -u` list of addresses is NOT a stack -- reading one
 as if it were pointed the investigation at a class that turned out to be clean.
 
+### The adjoint on the GPU (2026-12-17)
+
+`xtasi --adjoint --gpu_mode` works, and needed NO solver change. Plan and record:
+`.claude/plans/tasi-gpu-adjoint.md`. Unlike the forward gate, nothing refused the
+adjoint on a device, and every call on its path (`AdjointOpt<TASISolver>`, the 'A'
+step with the transposed `SpMatOpTASI`, `moment_y_`, the CN advance of E, the 'C'
+subsample read and checkpoint replay, the heat adjoint sources, `ThermalKernel` and
+`gpu/frechet_heat.cu`) already took the device views and `gpu::GPU_MODE`; the five
+families above were looked for and are not there. What it lacked was ever having run:
+
+- `tests/adjoint_fd/tasi` (water over solid, heat in both, all six coupling operators,
+  adjoint sources of all three kinds), CPU vs GPU, each build's own forward state, the
+  CPU run's adjoint sources: every kernel within 1.8e-4 of its peak (fluid rho/kappa;
+  the solid and heat kernels 2e-6 to 1e-4), NP=1 and NP=4, `checkpointing` (nt_dump 10)
+  and `subsample` (NT_SAMP 2). Solid-only (`EXAMPLES/thermoelastic`, no `acsol`): 6.4e-6.
+- compute-sanitizer memcheck, NP=2, both save modes: 0 errors. initcheck flags millions of
+  reads of uninitialised GLL padding in `compute_forces_heat_kernel` (all by threads
+  `x >= NGLLEM`, whose values are discarded: it reads jacomat/k_cond/jacodet at the
+  padded q, the same pattern as the `d_wgll_elem` note above; pre-existing, forward
+  path too, not fixed). It also eats any `--print-limit`, so exclude it
+  (`--kernel-name-exclude kns=compute_forces_heat_kernel`): then 0 errors over the
+  whole adjoint run. The new device tests are clean under memcheck, racecheck,
+  synccheck and initcheck; racecheck of a whole adjoint run is too slow to finish (not
+  one step of a 10-step run in 25 min on a MIG slice), so that one is still open.
+- New tests, the first to run these device paths: `unit_frechet_heat` (host: K_h/K_k
+  exact for linear fields, mesh vs material indexing; device vs host, which kills four
+  injected defects: jacomat transposed, hprime transposed, alpha read at ispec, a sign),
+  `TASIOperatorDevice.TransposedPreconditionedGmresMatchesHost` (the 'A' operator), and
+  `CrankNicolsonDevice.AdvanceMatchesHost` (only the TASI adjoint runs that kernel).
+
+Speed, for the record: on one H100 MIG 1g.10gb slice the GPU adjoint is 15x the CPU at
+NP=1 (0.18 vs 2.85 s per step), but at NP=4 the four ranks time-share the slice and it
+is 2.8 s per step, slower than 4 CPU ranks (1.05); the forward shows the same. One rank
+per GPU (or slice) is the configuration to use.
+
 ## 13. TASI with a fluid: EXAMPLES/thermo_acoustic_solid (2026-10-06)
 
 `EXAMPLES/thermoelastic` is a solid cube, so of the six coupling kernels of

@@ -232,6 +232,12 @@ that vanish at the end of the record; `misfit.py` tapers them.
 **Not supported:** anisotropic solids, interface kernels, attenuation (which `xtasi`
 refuses anyway), and the `backward` save mode.
 
+**GPU.** `xtasi --adjoint --gpu_mode` runs on NVIDIA GPUs, with `checkpointing` or
+`subsample`, solid-only or with a fluid. Its kernels match the CPU's to within 2e-4 of
+each kernel's peak (the fluid kernels; at most 1e-4 for the others), on one rank and on
+several. Not on the Metal backend (`xtasi` stops at start-up there), and not yet run on
+an AMD GPU.
+
 ## GASI (`xgasi --adjoint`)
 
 The adjoint of the elasto-gravity equations of
