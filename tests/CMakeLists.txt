@@ -189,6 +189,13 @@ target_link_libraries(unit_thermoelastic kernels shared
                       ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_thermoelastic unit_thermoelastic DEVICE)
 
+# unit_frechet_heat : thermal kernels of the TASI adjoint (heat.pdf 104-114), host
+# against closed forms, device against host. Own main + MPI, as unit_thermoelastic.
+add_executable(unit_frechet_heat unit_tests/frechet_heat.cpp)
+target_link_libraries(unit_frechet_heat kernels shared
+                      ${MPI_C_LIBRARIES} GTest::gtest)
+wsem_add_test(unit_frechet_heat unit_frechet_heat DEVICE)
+
 # --- integration tests ---------------------------------------------------------
 
 # integration_spmat_solvers : CG / GMRES Krylov solvers
