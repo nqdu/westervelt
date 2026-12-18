@@ -12,9 +12,12 @@
 #include "solver/timescheme/TimeScheme.hpp"
 #include "solver/spmat/spmat.hpp"
 #include "share/mpi/mpi.hpp"
+#include "share/gpu/gpu.hpp"
+#include "MemoryPool.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -156,6 +159,65 @@ TEST(CrankNicolson, UnconditionallyStableDecay) {
     // and it has decayed substantially toward the (zero) steady state
     EXPECT_LT(E_prev, 0.5 * E0);
 }
+
+// CrankNicolsonScheme::advance, the update a coupled solver applies to a state it owns
+// (TASISolver's adjoint E, E.): E.' = b0 (E' - E) - E., then E <- E'.
+namespace {
+std::vector<Real> cn_vec(int n, int seed) {
+    std::vector<Real> v(n);
+    for(int i = 0; i < n; ++i) v[i] = Real(std::sin(0.37 * (i + 1) * (seed + 1)));
+    return v;
+}
+} // namespace
+
+TEST(CrankNicolson, AdvanceUpdatesRateAndState) {
+    const int n = 37;
+    const Real dt = 0.05;
+    CrankNicolsonScheme cn;
+    cn.set_params(dt);
+    auto yn = cn_vec(n, 1), y = cn_vec(n, 2), yd = cn_vec(n, 3);
+    const auto y0 = y, yd0 = yd;
+    cn.advance(View<const Real,1>(yn.data(), n), View<Real,1>(y.data(), n),
+               View<Real,1>(yd.data(), n));
+    for(int i = 0; i < n; ++i) {
+        EXPECT_EQ(y[i], yn[i]);
+        EXPECT_NEAR(yd[i], Real(2) / dt * (yn[i] - y0[i]) - yd0[i], 1e-4);
+    }
+}
+
+#ifdef WSEM_USE_GPU
+// the same update by the device kernel, which only the TASI adjoint runs
+TEST(CrankNicolsonDevice, AdvanceMatchesHost) {
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
+    const int n = 1000;
+    const Real dt = 0.05;
+    CrankNicolsonScheme cn;
+    cn.set_params(dt);
+    auto yn = cn_vec(n, 4), y = cn_vec(n, 5), yd = cn_vec(n, 6);
+
+    gpu::initialize(true);
+    MemoryPool pool;
+    auto d_yn = pool.addDevice<Real>("cn/yn", n), d_y = pool.addDevice<Real>("cn/y", n);
+    auto d_yd = pool.addDevice<Real>("cn/yd", n);
+    detail::deep_copy(d_yn, View<const Real,1>(yn.data(), n));
+    detail::deep_copy(d_y, View<const Real,1>(y.data(), n));
+    detail::deep_copy(d_yd, View<const Real,1>(yd.data(), n));
+    cn.advance(d_yn, d_y, d_yd);
+    gpu::sync_compute_stream();
+    std::vector<Real> g_y(n), g_yd(n);
+    detail::deep_copy(View<Real,1>(g_y.data(), n), d_y);
+    detail::deep_copy(View<Real,1>(g_yd.data(), n), d_yd);
+    gpu::GPU_MODE = false;
+
+    cn.advance(View<const Real,1>(yn.data(), n), View<Real,1>(y.data(), n),
+               View<Real,1>(yd.data(), n));
+    for(int i = 0; i < n; ++i) {
+        EXPECT_EQ(g_y[i], y[i]) << "state at " << i;
+        EXPECT_NEAR(g_yd[i], yd[i], 1e-5 * std::max<Real>(1, std::abs(yd[i]))) << "rate at " << i;
+    }
+}
+#endif
 
 int main(int argc, char** argv) {
     mpi::initialize(&argc, &argv);

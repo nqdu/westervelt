@@ -818,10 +818,12 @@ struct DiagOpGpu : SpMatOpBase {
 
 } // namespace
 
-TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
+namespace {
+
+// the step solve on the device against the host one; `transpose` is the transposed
+// operator of the SIMU_TYPE 'A' step (TASISolver::advance_adjoint_step_)
+void gmres_device_matches_host(bool transpose)
 {
-    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
-    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
     libgll::initialize();
 
     const int64_t n = (int64_t)NGLLEM * NDIM + NGLLEM + NGLLEM;
@@ -831,7 +833,7 @@ TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
     std::vector<Real> x_host(n, 0);
     {
         Problem p(true);
-        SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0);
+        SpMatOpTASI A(&p.Auu, &p.Axx, &p.Att, p.data(true), kA0, kB0, kT0, transpose);
         ASSERT_EQ(A.ncols, n);
         BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
         gmres_preconditioned(A, M, View<const Real,1>(b.data(), n),
@@ -886,7 +888,7 @@ TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
     detail::deep_copy(d_dtt, View<const Real,1>(p.Att.d.data(), NGLLEM));
     DiagOpGpu Auu(d_duu, nu), Axx(d_dxx, NGLLEM), Att(d_dtt, NGLLEM);
 
-    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kB0, kT0);
+    SpMatOpTASI A(&Auu, &Axx, &Att, d, kA0, kB0, kT0, transpose);
     ASSERT_EQ(A.ncols, n);
     BlockJacobiPrec M(A.diagonal_blocks(), 1e-8, 500);
 
@@ -909,5 +911,23 @@ TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
     for(int64_t i = 0; i < n; ++i) {
         EXPECT_NEAR(x_gpu[i], x_host[i], 1e-3 * peak) << "solution at " << i;
     }
+}
+
+} // namespace
+
+TEST(TASIOperatorDevice, PreconditionedGmresMatchesHost)
+{
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
+    gmres_device_matches_host(false);
+}
+
+// the adjoint step's operator: the same six coupling kernels with the transposed
+// scales and roles (SpMatOpTASI::couple_), which no forward run reaches
+TEST(TASIOperatorDevice, TransposedPreconditionedGmresMatchesHost)
+{
+    if(gpu::backend() == gpu::Backend::Metal) GTEST_SKIP() << "TASI is not on the Metal backend (plan 4.1)";
+    ASSERT_GT(gpu::device_count(), 0) << "no GPU device available";
+    gmres_device_matches_host(true);
 }
 #endif // WSEM_USE_GPU

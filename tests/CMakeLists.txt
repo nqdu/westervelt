@@ -228,7 +228,7 @@ wsem_add_test(integration_tasi_blocks integration_tasi_blocks DEVICE)
 # integration_crank_nicolson : Crank-Nicolson (parabolic / heat) time stepping
 add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)
 target_link_libraries(integration_crank_nicolson solver kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
-wsem_add_test(integration_crank_nicolson integration_crank_nicolson)
+wsem_add_test(integration_crank_nicolson integration_crank_nicolson DEVICE)
 
 # Physical/injection interface intersections: element-side lifts and shared nodes.
 add_executable(unit_coupling_injection unit_tests/coupling_injection.cpp)
