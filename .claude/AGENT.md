@@ -841,10 +841,11 @@ same seismograms to 3e-5 of peak, except the pre-arrival trace at IU.HRV (2.8%).
 
 ## 15. Westervelt solver: power-law attenuation, nonlinearity, adjoint (2026-11-13)
 
-Theory `docs/theory/Westervelt.pdf` (revision 2026-11-13; equation numbers below are
-its), plan and decisions `.claude/plans/westervelt.md`, user docs `docs/example.md`
-("The Westervelt solver"), `docs/mesh.md` ("Power-law fluid"), `docs/adjoint.md`
-("Westervelt").
+Theory `docs/theory/Westervelt.pdf` (revision 2026-12-18; equation numbers below are
+its, and those in the code), plan and decisions `.claude/plans/westervelt.md`, the
+calibration and the old -> new equation map `.claude/plans/westervelt-powerlaw-update.md`,
+user docs `docs/example.md` ("The Westervelt solver"), `docs/mesh.md` ("Power-law
+fluid"), `docs/adjoint.md` ("Westervelt").
 
 Theory -> code:
 
@@ -852,17 +853,17 @@ Theory -> code:
 |---|---|
 | (7)-(8) power law, Szabo dispersion | `powerlaw_dispersion` (database/attenuation_model.cpp), smooth through y0 = 1 |
 | (12)-(18) normalized Prony fit | outside the code: `tools/wsem/attenuation/fit_powerlaw.py` (one y0, prints the config block), `powerlaw_table.py` (HDF5 table a_l^0(y)) |
-| (15), (21), (22) restore a_l, kappa_R, kappa_U | `set_powerlaw_model` -> `scale_kappa`, `Dfactor_k` (same arrays as the constant-Q compliance) |
-| (24)-(25) forward equation, memory states | `WesterveltSolver` wraps `AcousticSolver`; p, p_t, p_tt live in chi, dchi, ddchi |
-| (29) D_beta | `WesterveltSolver::assemble_nonlinear_mass_`, lumped, zero in absorbing elements |
-| (32)-(36), (46) memory update, M_eff | the existing `compute_visco_conv_coefs`, `update_att_ddchi_ac`, `rmassinv` |
-| (42)-(44), (47)-(50) second difference of P^2, nodal quadratic and root | `kernels::westervelt_solve_accel` (+ gpu/westervelt.cu) |
-| (57)-(62) reversed-time adjoint, mass (60) | `WesterveltSolver` 'A' path with `set_forward`, `AdjointStepOrder` in adjoint/AdjointOpt.hpp |
-| (63)-(66) interaction integrals | `WesterveltKernel`, `compute_nl_kl_ac` (I_beta), `compute_att_kl_ac`, `compute_rho_kl_ac` |
-| (70)-(72), (75)-(83) kernels and factor derivatives | `set_powerlaw_model_dm`, one chain through eps0 = alpha0 c0 / w0 |
+| (19)-(25) calibration at w_c (complex 1/kappa matched): kappa_R^-1 a_l, kappa_U | `set_powerlaw_model` -> `scale_kappa`, `Dfactor_k` (same arrays as the constant-Q compliance); numpy copies: `restore()` in `fit_powerlaw.py`, `powerlaw_factors()` in `tests/adjoint_fd/fd_tools.py` |
+| (27)-(28) forward equation, memory states | `WesterveltSolver` wraps `AcousticSolver`; p, p_t, p_tt live in chi, dchi, ddchi |
+| (32) D_beta | `WesterveltSolver::assemble_nonlinear_mass_`, lumped, zero in absorbing elements |
+| (35)-(39), (49) memory update, M_eff | the existing `compute_visco_conv_coefs`, `update_att_ddchi_ac`, `rmassinv` |
+| (45)-(47), (50)-(53) second difference of P^2, nodal quadratic and root | `kernels::westervelt_solve_accel` (+ gpu/westervelt.cu) |
+| (60)-(65) reversed-time adjoint, mass (63) | `WesterveltSolver` 'A' path with `set_forward`, `AdjointStepOrder` in adjoint/AdjointOpt.hpp |
+| (66)-(69) interaction integrals | `WesterveltKernel`, `compute_nl_kl_ac` (I_beta), `compute_att_kl_ac`, `compute_rho_kl_ac` |
+| (72), (73)-(80) kernels and factor derivatives | `set_powerlaw_model_dm`, one chain through eps0 = alpha0 c0 / w0 |
 
 Where the code differs from the PDF, on purpose: y0 is one global constant from
-config.yaml (no y0 field, no G_y0); the beta kernel is per absolute change (PDF (74)
+config.yaml (no y0 field, no G_y0); the beta kernel is per absolute change (PDF (72)
 is relative); a failed nodal solve aborts (the PDF retries with a smaller step); RK is
 accepted for the forward run (algebraic acceleration); `tau_sls` holds a_l^0 >= 0;
 the source forcing is held fixed in the kappa0 kernel.
@@ -871,8 +872,14 @@ Limits: fluid-only meshes; nonlinear adjoint needs `checkpointing` and Newmark;
 constant-Q fluids are refused by `WesterveltKernel`, power-law fluids by
 `AcousticKernel`; power-law attenuation needs the time unit 1 s.
 
+`database.h5` marks the calibration of its power-law factors in `fluid/att_model`
+(`FluidAttModel::POWER_LAW` = 2; 1 was the real-part-only one of 2026-11-12). A change of
+`set_powerlaw_model` needs a new value: the kernels differentiate the current formulas
+while the solver reads the stored factors, so an old database must be refused.
+
 Tests: `tests/unit_tests/westervelt_kernel.cpp`, `AttenuationPowerLaw` in
-`tests/unit_tests/attenuation.cpp`, `tests/adjoint_fd/westervelt*`,
+`tests/unit_tests/attenuation.cpp`, `tests/unit_tests/test_fit_powerlaw.py` (Python, run
+by hand, needs scipy), `tests/adjoint_fd/westervelt*`,
 `EXAMPLES/westervelt` (Fubini, Mendousse, 1-D reference, MPI, rescaled units,
 beta = 0 bitwise equal to `xfwd_ac`), `EXAMPLES/powerlaw_acoustic`.
 

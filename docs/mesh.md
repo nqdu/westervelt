@@ -1037,10 +1037,15 @@ python3 tools/wsem/attenuation/fit_powerlaw.py --fmin 2e5 --fmax 5e6 --fref 1e6 
 ```
 
 - The fit does not depend on alpha0, so one fit serves every point of the fluid.
+- `xgen_database` calibrates the fitted strengths at each point, so that the attenuation
+  **and** the phase speed are exactly those of the power law at the centre of the band,
+  `sqrt(fmin * fmax)` ([Westervelt.pdf](theory/Westervelt.pdf) eqs. (19)-(25)). Away from
+  the centre, the error is that of the fit.
 - With `--alpha0` and `--c0`, the script also rebuilds alpha(omega) and c(omega) the way
   `xgen_database` will, reports their error against the exact power law over the band,
   and plots them. Check that report for your alpha0: the accuracy decreases as
-  `alpha0 * c0 / omega0` grows.
+  `alpha0 * c0 / omega0` grows. The exact match at the band centre does not mean that the
+  fit is good elsewhere: too few mechanisms for a wide band show up only in this report.
 - `powerlaw_table.py` runs the same fit for a list of exponents and writes a table to an
   HDF5 file. The solver does not read this table; it uses the single `y0` from the
   configuration.
@@ -1058,8 +1063,8 @@ python3 tools/wsem/attenuation/fit_powerlaw.py --fmin 2e5 --fmax 5e6 --fref 1e6 
   meaning the coefficients were fitted for other inputs;
 - attenuation turned off (some model has `tag_att = 0`), a fluid model without the
   `alpha0` column, or a fluid given as a radial profile;
-- an `alpha0` too large for the fitted coefficients (the script prints the largest value
-  they allow);
+- an `alpha0` too large for the fitted coefficients (the script prints the largest
+  `eps0 = alpha0 * c0 / omega0` they allow), or a nonzero `alpha0` with `tau_sls` all zero;
 - a time unit other than 1 s (see [Units and scaling](#units-and-scaling));
 - `y0` or `fit_inputs` under a `constant_q` fluid.
 
@@ -1080,7 +1085,9 @@ and the per-point datasets `Qkinv`, `Qminv`, `scale_kappa`, `scale_mu`, `Dfactor
 anywhere stores `beta`.
 
 A `database.h5` written by an older version of the code may not read back. Rerun
-`xgen_database` after updating the code.
+`xgen_database` after updating the code. In particular, the solvers refuse a power-law
+database with `att_model` = 1, whose strengths were calibrated differently (current: 2).
+The mesh and `config.yaml` stay valid, with the same `w_sls` and `tau_sls`.
 
 ## Curvilinear chunk on the sphere (`WSEM_USE_CURVSYS=ON`)
 

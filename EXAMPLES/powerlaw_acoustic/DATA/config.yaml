@@ -22,8 +22,8 @@ materials:
   # Generated with tools/wsem/attenuation/fit_powerlaw.py:
   #   --fmin 2 --fmax 40 --fref 10 --y0 1.5 --N 8 --alpha0 2e-4 --c0 1500
   # (one of the 8 poles fitted to a zero strength and is omitted). That run
-  # reports, for this alpha0 and c0, max errors over the band of 1.28 % in alpha
-  # and 1.5e-5 in c_p of the restored model against (7)-(8).
+  # reports, for this alpha0 and c0, max errors over the band of 0.60 % in alpha
+  # and 1.9e-5 in c_p of the calibrated model against (7)-(8).
   attenuation:
     freq_ref: 10.
     user_att: true

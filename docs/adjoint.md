@@ -300,8 +300,8 @@ tests, at `2 beta p / kappa0` about 0.1, it is far below their tolerance.
 
 **Kernels** (in `fluid/`, densities per physical volume, zero in the absorbing layers).
 With lambda the adjoint field and p the forward pressure, define
-`I_0 = int lambda p.. dt`, `I_beta = int lambda.. p^2 dt` (Westervelt.pdf (65)) and
-`I_rho = int grad(lambda).grad(p) dt` (66):
+`I_0 = int lambda p.. dt`, `I_beta = int lambda.. p^2 dt` (Westervelt.pdf (68)) and
+`I_rho = int grad(lambda).grad(p) dt` (69):
 
 | Dataset | Kernel | With respect to |
 |---|---|---|
@@ -310,7 +310,7 @@ With lambda the adjoint field and p the forward pressure, define
 | `beta` | `I_beta / kappa0^2` | beta itself, **not** its logarithm |
 | `hess` | `int |grad(lambda)/rho|^2 dt` | pseudo-Hessian |
 
-The `beta` kernel is with respect to an absolute change of beta, while Westervelt.pdf (74)
+The `beta` kernel is with respect to an absolute change of beta, while Westervelt.pdf (72)
 writes it for a relative change, `G_beta = beta I_beta / kappa0^2`. They differ by the
 factor beta. The absolute form is used because beta = 0 is a valid linear fluid, where a
 relative kernel would vanish.
@@ -320,7 +320,8 @@ relative kernel would vanish.
 For a [power-law fluid](mesh.md#power-law-fluid), the attenuation depends on the material
 through `eps0 = alpha0 c0 / omega0`, with `c0 = sqrt(kappa0 / rho)`. Its contribution is
 split between the kernels as follows, with `A` the attenuation term of Westervelt.pdf
-(63)-(64) and `B` its derivative with respect to ln(eps0):
+(66)-(67) and `B` its derivative with respect to ln(eps0), which includes the change of
+the calibration at the band centre (73)-(76):
 
 | Dataset | Kernel | With respect to |
 |---|---|---|
@@ -329,7 +330,7 @@ split between the kernels as follows, with `A` the attenuation term of Westervel
 | `alpha0` | `-B` | ln(alpha0); zero where alpha0 = 0 |
 | `beta` | `I_beta / kappa0^2` | beta (absolute) |
 
-ln(kappa0), ln(rho) and ln(alpha0) are relative changes, as in Westervelt.pdf (67); beta is
+ln(kappa0), ln(rho) and ln(alpha0) are relative changes, as in Westervelt.pdf (70); beta is
 absolute. The exponent `y0` has no kernel: it is one constant for the whole fluid. The
 forward field, memory variables included, is rebuilt from checkpoints, or from subsampled
 snapshots for a linear fluid.

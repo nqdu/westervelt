@@ -1,5 +1,10 @@
 # Plan: WesterveltSolver (power-law attenuation + nonlinearity, pressure form)
 
+Note (2026-12-20): decision O1 below (a_l = eps0 a_l^0, only the real part of 1/kappa
+matched at w_c) is REPLACED by the calibration of the 2026-12-18 document, a_l = gamma
+eps0 a_l^0 with real and imaginary parts matched, see `westervelt-powerlaw-update.md`.
+Equation numbers in this file are those of the 2026-11-13 PDF; that plan has the map.
+
 Status (2026-11-13): implemented and committed (power-law attenuation; xwestervelt
 forward; adjoint with kernels ln rho, ln kappa0, ln alpha0, beta). FD-tested on CPU,
 4-rank MPI and GPU at TOL 0.05; with the FD bump on the source the l2 kappa check of an
@@ -19,6 +24,7 @@ Decisions:
   DECIDED by the user (2026-11-12): the config series is the normalised a_l^0 and the
   code multiplies by eps0 only, a_l = eps0 a_l^0, i.e. Eq. (15) as written. No
   kappa_R/kappa0 factor. Stage 3b differentiates exactly this form.
+  REPLACED (2026-12-20, user): see the note at the top.
 - O2 (default nonlinear step): the product-rule step (41 of the 2026-11-12 PDF) drops
   d h^2 A^2/2 relative to the second difference of P^2 and drifts in the mean (6 % of P0
   at 0.9 shock distance).
