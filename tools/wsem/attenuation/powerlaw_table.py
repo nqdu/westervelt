@@ -17,12 +17,16 @@ Output file
 
     attributes: fmin, fmax, fref [Hz], n_mech, pad_decades, pole_pad_decades, nf
 
-Restore the physical strengths with a_l = eps0 a_l^0, eps0 = alpha0 c0 / w0 (15).
+The physical strengths are a_l = gamma eps0 a_l^0, eps0 = alpha0 c0 / w0 (19), with
+gamma from the calibration at w_c: fit_powerlaw.restore() applies it, (22)-(25).
 Changing the band, f_ref, the poles or either padding needs a new table.
 
 The fit is a non-negative least squares, so a mechanism can be exactly zero over a
 range of y and switch on at some y: a_l^0(y) is continuous but not smooth there.
-Differentiate a smooth fit to the table, not the table itself, for d a_l^0 / dy.
+Between the tabulated exponents use an interpolant that keeps a_l^0 >= 0, e.g.
+scipy.interpolate.PchipInterpolator(y, a), and take d a_l^0 / dy from that same
+interpolant (section 3.1). A smooth fit or a cubic spline can go negative next to a
+zero entry. Keep the zero entries: their derivative need not vanish.
 
 Usage
 -----
@@ -39,15 +43,16 @@ import h5py
 import numpy as np
 
 try:
-    from .fit_powerlaw import fit_normalized
+    from .fit_powerlaw import fit_normalized, largest_eps0
 except ImportError:          # run as a script from this directory
-    from fit_powerlaw import fit_normalized
+    from fit_powerlaw import fit_normalized, largest_eps0
 
 
 def build_table(fmin, fmax, fref, n_mech, y, pad_decades=0.0, pole_pad_decades=1.0, nf=200):
     """a_l^0 for every exponent in y.
 
-    Returns dict(y (n,), a (n, n_mech), w_sls (n_mech,), rel_residual (n,)).
+    Returns dict(y (n,), a (n, n_mech), w_sls (n_mech,), rel_residual (n,),
+    eps0_max (n,)), eps0_max being the passivity limit, which is not stored.
     """
     y = np.unique(np.asarray(y, dtype=float))        # sorted, no repeats
     if y.size == 0:
@@ -57,16 +62,17 @@ def build_table(fmin, fmax, fref, n_mech, y, pad_decades=0.0, pole_pad_decades=1
 
     a = np.zeros((y.size, n_mech))
     rel = np.zeros(y.size)
+    eps0_max = np.zeros(y.size)
     w_sls = None
     for i, yi in enumerate(y):
         fit = fit_normalized(fmin, fmax, fref, float(yi), n_mech,
                              pad_decades, pole_pad_decades, nf)
-        a[i], rel[i] = fit["a0"], fit["rel_residual"]
+        a[i], rel[i], eps0_max[i] = fit["a0"], fit["rel_residual"], largest_eps0(fit)
         if w_sls is None:
             w_sls = fit["w_sls"]
         elif not np.array_equal(w_sls, fit["w_sls"]):
             raise RuntimeError("the poles changed with y")    # they must not, (13)
-    return dict(y=y, a=a, w_sls=w_sls, rel_residual=rel)
+    return dict(y=y, a=a, w_sls=w_sls, rel_residual=rel, eps0_max=eps0_max)
 
 
 def write_table(fname, tab, fmin, fmax, fref, pad_decades, pole_pad_decades, nf):
@@ -138,8 +144,9 @@ def main():
           f"poles {tab['w_sls'][0] / (2 * np.pi):.4g} to {tab['w_sls'][-1] / (2 * np.pi):.4g} Hz")
     print(f"largest relative fit residual {tab['rel_residual'][worst]:.3e} at y = {tab['y'][worst]:g}")
     print(f"mechanisms that are zero for every y: {int(np.sum(np.all(tab['a'] == 0.0, axis=0)))} of {n_mech}")
-    print(f"largest sum_l a_l^0 = {tab['a'].sum(axis=1).max():.4g} "
-          f"(eps0 must stay below its inverse, {1.0 / tab['a'].sum(axis=1).max():.4g})")
+    tight = int(np.argmin(tab["eps0_max"]))
+    print(f"eps0 must stay below {tab['eps0_max'][tight]:.4g} (at y = {tab['y'][tight]:g}; "
+          "passivity of the calibrated model)")
 
 
 if __name__ == "__main__":
