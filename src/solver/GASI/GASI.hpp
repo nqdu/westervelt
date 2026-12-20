@@ -141,9 +141,12 @@ public:
     // adjoint psi~ = 4 pi G psi for 'A'; shape(nspec_mesh,NDIM,N)
     void refresh_potential() { this->solve_dynamic_potential(); }
     View<const Real,3> grad_phi() const { return grad_phi_; }
-    // 'A' with gravity: this step's pressure residual of every local fluid receiver
+    // 'A' with gravity: the pressure residual of every local fluid receiver at the
+    // last adjoint step, a row of adj_r_ (device memory under GPU_MODE)
     View<const Real,1> adjoint_pressure_residual() const {
-        return View<const Real,1>(adj_r_step_.data(), adj_r_step_.size());
+        if(adj_r_.size() == 0) return View<const Real,1>();
+        return View<const Real,1>(adj_r_.data_handle() + (size_t)adj_it_ * adj_r_.extent(1),
+                                  (size_t)acsol->nrecvs);
     }
 
 private:
@@ -167,9 +170,12 @@ private:
 
     // SIMU_TYPE 'A' with gravity: the pressure residual r of every local fluid
     // receiver, reversed in time and in solver units, shape(nrecvs_ac, nt), host
-    // (see read_adjoint_pressure_()), and this step's column of it
+    // (see read_adjoint_pressure_()); the same values time-major, so that a step's
+    // residuals are one contiguous row, shape(nt, max(nrecvs_ac,1)), device under
+    // GPU_MODE; and the adjoint step whose row the kernels read
     View<Real,2> h_adj_r_;
-    std::vector<Real> adj_r_step_;
+    View<Real,2> adj_r_;
+    int adj_it_ = 0;
     // a zero auxiliary field, for the adjoint Poisson source rho_F mu
     View<Real,3> zero_aux_;
 

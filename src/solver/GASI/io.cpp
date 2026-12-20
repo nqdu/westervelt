@@ -363,7 +363,9 @@ void GASISolver::read_adjoint_pressure_()
     const int nr_loc = acsol->nrecvs;
     h_adj_r_ = pool_.addHost<Real>("GASI/h_adj_r", std::max(nr_loc, 1), nt);
     detail::fill(h_adj_r_, 0.0);
-    adj_r_step_.assign(nr_loc, 0.0);
+    // time-major copy for the kernels, filled at the end; zero if nothing is read
+    adj_r_ = pool_.addDevice<Real>("GASI/adj_r", nt, std::max(nr_loc, 1));
+    detail::fill(adj_r_, 0.0);
 
     if(!param_->SEISMO_FORMAT_AS_H5) {
         std::vector<Real> buffer((size_t)nt * 2);
@@ -420,6 +422,12 @@ void GASISolver::read_adjoint_pressure_()
     const Real scale_pressure = param_->SCALE_FORCE * mesh_->SCALE_LENGTH;
     Real *r = h_adj_r_.data_handle();
     for(size_t i = 0; i < h_adj_r_.size(); i ++) r[i] *= scale_pressure * scale_t;
+
+    // step it reads row it of adj_r_ (a column of h_adj_r_)
+    std::vector<Real> tm((size_t)nt * adj_r_.extent(1), 0.0);
+    for(int it = 0; it < nt; it ++)
+        for(int ir = 0; ir < nr_loc; ir ++) tm[(size_t)it * adj_r_.extent(1) + ir] = h_adj_r_(ir, it);
+    detail::deep_copy(adj_r_, View<const Real,2>(tm.data(), nt, adj_r_.extent(1)));
 }
 
 } // namespace WaveSem3D

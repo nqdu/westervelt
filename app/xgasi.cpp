@@ -31,8 +31,8 @@ int main(int argc, char **argv) {
                 fmt::print("               forward run: needs the forward state (adjoint.save_state\n");
                 fmt::print("               subsample or checkpointing) and the adjoint sources in\n");
                 fmt::print("               OUTPUT_FILES (tests/adjoint_fd/misfit.py, with BXR for the\n");
-                fmt::print("               fluid receivers); writes OUTPUT_FILES/frechet.h5. CPU only\n");
-                fmt::print("               with gravity\n");
+                fmt::print("               fluid receivers); writes OUTPUT_FILES/frechet.h5. Runs\n");
+                fmt::print("               with --gpu_mode too (CUDA/HIP, not Metal)\n");
                 fmt::print("  -h, --help   show this help message and exit\n");
             }
             mpi::finalize();

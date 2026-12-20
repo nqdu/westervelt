@@ -392,7 +392,8 @@ void GASISolver::advance_step(int it)
  *   6. correct lam_dot and eta_dot.
  *
  * Without gravity it is exactly ASISolver's adjoint step. Newmark only, no PML
- * (the globe meshes have none), CPU only with gravity.
+ * (the globe meshes have none). Every block has a device kernel
+ * (gpu/gravity.cu), so it runs under GPU_MODE as it is.
  */
 void GASISolver::advance_adjoint_step_(int it)
 {
@@ -426,11 +427,9 @@ void GASISolver::advance_adjoint_step_(int it)
     // 2. the adjoint potential psi~ = 4 pi G psi, into grad_phi_
     if(grav) this->solve_dynamic_potential();
 
-    // this step's pressure residuals r, for the q.g receiver loads
-    View<const Real,1> r_now(adj_r_step_.data(), adj_r_step_.size());
-    if(grav) {
-        for(size_t ir = 0; ir < adj_r_step_.size(); ++ir) adj_r_step_[ir] = h_adj_r_(ir, it);
-    }
+    // this step's pressure residuals r, for the q.g receiver loads: row it of adj_r_
+    adj_it_ = it;
+    const View<const Real,1> r_now = this->adjoint_pressure_residual();
 
     // 3. the solid: C_chi_s^T eta is ASI's adjoint ac2el with p = eta
     elsol->compute_forces(t,true);

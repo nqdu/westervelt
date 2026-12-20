@@ -3,7 +3,7 @@
 # just above the CMB, one fluid (pressure) and one solid receiver. Rotation is
 # exaggerated in the dynamics only: the reference field is computed without it
 # and its OMEGA attribute set to the config's afterwards, so g stays the
-# non-rotating one. Needs a CPU build (the adjoint with gravity is CPU only).
+# non-rotating one. CPU or GPU build (GPU=1).
 SOLVER=xgasi
 SEIS="el:semd ac:semp"
 MAX_LAG=2.0

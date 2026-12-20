@@ -112,9 +112,6 @@ void GASISolver::initialize()
     }
 
     if(SIMU_TYPE == 'A' && gravsol->enabled()) {
-        if(gpu::GPU_MODE) {
-            mpi::abort("GASISolver: the adjoint with gravity runs on the CPU only so far\n");
-        }
         const auto *mf = dynamic_cast<const MaterialFluid*>(mat_db_->get(MaterialType::FLUID));
         if(mf != nullptr && mf->ATTENUATION) {
             mpi::abort("GASISolver: the adjoint with gravity has no attenuating fluid yet\n");
