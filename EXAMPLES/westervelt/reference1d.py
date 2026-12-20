@@ -1,6 +1,6 @@
 """A 1-D reference integration of the same PDE xwestervelt solves, for a plane wave.
 
-Westervelt.pdf (25) in one dimension, with the memory variables (24):
+Westervelt.pdf (28) in one dimension, with the memory variables (27):
 
     (kappa_U^-1 - 2 beta p / kappa0^2) p_tt + kappa_R^-1 sum_l a_l w_l M_l
         - rho^-1 p_zz = 2 beta / kappa0^2 p_t^2,        M_l' = -w_l M_l + p_tt,

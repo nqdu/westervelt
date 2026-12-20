@@ -65,8 +65,8 @@ template<> struct AdjointTraits<GASISolver> {
                         std::vector<std::unique_ptr<PhysicsKernel>> &out);
 };
 
-// Westervelt (Westervelt.pdf (57)-(66)): ln(rho), ln(kappa0), beta of a lossless
-// fluid; connects the 'A' run to the reconstruction for the mass (60)
+// Westervelt (Westervelt.pdf (60)-(69)): ln(rho), ln(kappa0), beta of a lossless
+// fluid; connects the 'A' run to the reconstruction for the mass (63)
 template<> struct AdjointTraits<WesterveltSolver> {
     static void collect(WesterveltSolver &b, WesterveltSolver &a, const Mesh &mesh,
                         const MaterialDatabase &matdb, const SolverConfig &param,
@@ -79,7 +79,7 @@ template<> struct AdjointTraits<WesterveltSolver> {
  * false (every solver but one): 'A' then 'C' within a step, as it always was. The
  * two are independent there, so the order changes nothing. true for a solver whose
  * 'A' step reads the reconstructed forward field of the same sample (the Westervelt
- * mass (60)); only valid where the reconstruction does not step back (no backward
+ * mass (63)); only valid where the reconstruction does not step back (no backward
  * save mode, which that solver refuses).
  */
 template<class Solver>

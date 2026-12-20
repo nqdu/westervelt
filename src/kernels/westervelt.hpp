@@ -8,7 +8,7 @@ namespace WaveSem3D {
 namespace kernels {
 
 /**
- * @brief the nodal acceleration of the Westervelt equation, Westervelt.pdf (47)-(50)
+ * @brief the nodal acceleration of the Westervelt equation, Westervelt.pdf (50)-(53)
  *
  * Replaces the mass inverse ddchi *= rmassinv of the linear step. On entry ddchi
  * holds the assembled, halo-summed force r = F - K P - H_n, chi = P_{n+1} and
@@ -24,8 +24,8 @@ namespace kernels {
  * d == 0 takes the linear path ddchi *= rmassinv, the very operation of
  * apply_massinv(), so beta = 0 reproduces the linear solver bit for bit.
  *
- * A node fails when the tangent mass of (26), m - 2 d P, is not positive, or under
- * Newmark when b <= 0 or b^2 - 4ac <= 0 (the Jacobian b + 2 a A = sqrt(Delta_i) of (50)
+ * A node fails when the tangent mass of (29), m - 2 d P, is not positive, or under
+ * Newmark when b <= 0 or b^2 - 4ac <= 0 (the Jacobian b + 2 a A = sqrt(Delta_i) of (53)
  * at the root). Its ddchi is then left undefined; the caller must abort.
  *
  * @param ddchi    in: force r, out: acceleration, shape(ndof)
@@ -49,7 +49,7 @@ int westervelt_solve_accel(View<Real,1> ddchi,
                            bool gpu_mode = false);
 
 /**
- * @brief accumulate I_beta of Westervelt.pdf (65): kl(ispec,q) += w * lambda..(q) p(q)^2
+ * @brief accumulate I_beta of Westervelt.pdf (68): kl(ispec,q) += w * lambda..(q) p(q)^2
  *
  * The forward pressure p (the reconstruction's chi) and the adjoint acceleration
  * lambda.. (the 'A' run's ddchi) of the same sample, at the GLL points of each element.

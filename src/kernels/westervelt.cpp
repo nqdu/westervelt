@@ -24,7 +24,7 @@ int westervelt_solve_accel_gpu(View<Real,1> ddchi,
 /**
  * @brief host version, see westervelt.hpp for the formulas
  *
- * Derivation of the Newmark root, Westervelt.pdf (40)-(44) and (47)-(50).
+ * Derivation of the Newmark root, Westervelt.pdf (43)-(47) and (50)-(53).
  * newmark_update(0) has set
  * P = P_{n+1} = P_n + h Pdot_n + h^2/2 Pddot_n (beta_N = 0) and
  * v = Pdot_n + h/2 Pddot_n = (P_{n+1} - P_n)/h. With the unknown A = Pddot_{n+1},
@@ -40,9 +40,9 @@ int westervelt_solve_accel_gpu(View<Real,1> ddchi,
  *     R(A) = m A - r - d [2 P A + (v + h A)^2 + v^2]
  *          = -d h^2 A^2 + [m - 2 d (P + h v)] A - (r + 2 d v^2)
  *
- * is a quadratic with the coefficients (47)-(49). Its root continuous with A = r/m
+ * is a quadratic with the coefficients (50)-(52). Its root continuous with A = r/m
  * at d = 0 is the one with the + sign, written in the form without cancellation
- * for small a, (50). Its Jacobian dR/dA = b + 2 a A equals sqrt(Delta_i) =
+ * for small a, (53). Its Jacobian dR/dA = b + 2 a A equals sqrt(Delta_i) =
  * sqrt(b^2 - 4 a c) there, so a positive radicand is exactly a positive Jacobian.
  *
  * As a second difference the term telescopes in time, and
@@ -81,7 +81,7 @@ int westervelt_solve_accel(View<Real,1> ddchi,
         const Real m = (Real)1. / rmassinv(i);
         const Real P = chi(i), v = dchi(i), r = ddchi(i);
         const Real rhs = r + (Real)2. * d * v * v;     // -c
-        const Real mt = m - (Real)2. * d * P;           // tangent mass of (26)
+        const Real mt = m - (Real)2. * d * P;           // tangent mass of (29)
 
         if(is_rk) {
             if(!(mt > (Real)0.)) { nbad ++; continue; }

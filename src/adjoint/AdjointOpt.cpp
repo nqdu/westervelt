@@ -144,7 +144,7 @@ void AdjointTraits<WesterveltSolver>::collect(
     WesterveltSolver &b, WesterveltSolver &a, const Mesh &mesh, const MaterialDatabase &matdb,
     const SolverConfig &param, std::vector<std::unique_ptr<PhysicsKernel>> &out)
 {
-    // the 'A' run's mass (60) is formed from the reconstruction's pressure
+    // the 'A' run's mass (63) is formed from the reconstruction's pressure
     a.set_forward(&b);
     out.push_back(std::make_unique<WesterveltKernel>(b, a, mesh, fluid_of(matdb)));
     if(param.BOUNDARY_KERNELS && mpi::rank() == 0) {

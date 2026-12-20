@@ -72,24 +72,24 @@ void WesterveltSolver::check_supported_() const
 {
     const SolverConfig &param = *param_;
 
-    // The adjoint's mass (60) needs the forward pressure at EVERY adjoint step:
+    // The adjoint's mass (63) needs the forward pressure at EVERY adjoint step:
     // checkpointing replays it, subsample has it only every nt_dump steps, and an RK
     // stage would need it between the samples. A linear fluid needs none of it.
     if(SIMU_TYPE != 'F' && mat_fluid_->NONLINEAR) {
         if(param.SAVE_STATE == CheckpointOption::SUBSAMPLE) {
             mpi::abort("xwestervelt --adjoint: a nonlinear fluid needs the forward pressure at "
-                       "every adjoint step (the mass of Westervelt.pdf (60)); "
+                       "every adjoint step (the mass of Westervelt.pdf (63)); "
                        "adjoint.save_state.type subsample keeps it only every nt_dump steps. "
                        "Use checkpointing\n");
         }
         if(param.TIME_SCHEME == TimeSchemeOption::RK) {
             mpi::abort("xwestervelt --adjoint: a nonlinear fluid needs time_scheme Newmark (the "
-                       "mass (60) is known at the samples, not at the RK stage nodes)\n");
+                       "mass (63) is known at the samples, not at the RK stage nodes)\n");
         }
     }
     if(param.TIME_SCHEME == TimeSchemeOption::NEWMARK_IMPLICIT) {
         mpi::abort("xwestervelt: simulation.time_scheme NewmarkImplicit is not supported; "
-                   "use Newmark (explicit, the nodal solve of Westervelt.pdf (47)-(50)) or RK\n");
+                   "use Newmark (explicit, the nodal solve of Westervelt.pdf (50)-(53)) or RK\n");
     }
     if(param.SAVE_STATE == CheckpointOption::BACKWARD) {
         mpi::abort("xwestervelt: adjoint.save_state.type backward cannot reconstruct a "
@@ -123,7 +123,7 @@ void WesterveltSolver::check_supported_() const
 }
 
 /**
- * @brief D_beta of Westervelt.pdf (29), with the U4 and D4 decisions of the plan
+ * @brief D_beta of Westervelt.pdf (32), with the U4 and D4 decisions of the plan
  *
  *     (D_beta)_ii = sum_e sum_q jw_q (beta / kappa0^2)(x_q) phi_i(x_q),
  *
@@ -222,7 +222,7 @@ void WesterveltSolver::check_simu_parameters() const
 {
     acsol->check_simu_parameters();
 
-    // the largest |beta|, for the record; and the margin (26) a pressure p leaves:
+    // the largest |beta|, for the record; and the margin (29) a pressure p leaves:
     // kappa_U^-1 - 2 beta p / kappa0^2 > 0 <=> p < kappa0 / (2 beta) roughly
     double bmax = 0., kmin = std::numeric_limits<double>::max();
     for(size_t i = 0; i < mat_fluid_->xbeta.size(); i ++) {

@@ -42,7 +42,7 @@ void AcousticKernel::allocate()
     if(att_) {
         // the factors below and the kappa kernel hold Q^-1 fixed, which is the
         // constant-Q parametrisation; a power-law fluid's kernels are with respect
-        // to kappa0, rho, alpha0 (Westervelt.pdf (63)-(84)) and do not exist yet
+        // to kappa0, rho, alpha0 (Westervelt.pdf (66)-(80)) and do not exist yet
         if(mat.att_model == FluidAttModel::POWER_LAW) {
             throw std::runtime_error(
                 "AcousticKernel error: kernels for a power-law fluid "

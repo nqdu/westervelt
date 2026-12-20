@@ -324,7 +324,7 @@ read_att_band(const YAML::Node &node_att,const std::string &key,
  *       fluid:
  *         model: power_law            # constant_q (default) | power_law
  *         y0: 1.1                     # power_law only, (0, 2]
- *         freq_range: [2.0e5, 5.0e6]  # or the shared one; centre = w_c of (21)
+ *         freq_range: [2.0e5, 5.0e6]  # or the shared one; centre = w_c of (20)
  *         w_sls:   [...]              # poles (13), from fit_powerlaw.py
  *         tau_sls: [...]              # a_l^0(y0) of (18), from fit_powerlaw.py
  *         fit_inputs: {freq_ref: 1.0e6, freq_range: [2.0e5, 5.0e6], y0: 1.1}

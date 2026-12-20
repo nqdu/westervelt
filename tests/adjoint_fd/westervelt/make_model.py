@@ -4,7 +4,7 @@ tapered to 0 within R_IN of the point source (smoothstep up to R_OUT).
 
 A point source's pressure is singular at the source: its SEM value at the source node
 is ~30 times that 10 m away, so a source strong enough for 2 beta p / kappa0 ~ 0.1
-between source and receivers would lose the nonlinear mass margin (26) at the source
+between source and receivers would lose the nonlinear mass margin (29) at the source
 node itself. Making the medium linear there keeps the margin while the nonlinear
 interaction happens where the kernels are tested.
 

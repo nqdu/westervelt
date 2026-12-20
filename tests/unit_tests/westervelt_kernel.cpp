@@ -1,5 +1,5 @@
 // kernels::westervelt_solve_accel(), the nodal step of docs/theory/Westervelt.pdf
-// (47)-(50): explicit Newmark (beta_N = 0, gamma_N = 1/2) and RK.
+// (50)-(53): explicit Newmark (beta_N = 0, gamma_N = 1/2) and RK.
 
 #include "gtest/gtest.h"
 
@@ -152,7 +152,7 @@ TEST(WesterveltKernel, RungeKuttaIsTheAlgebraicAcceleration)
 
 TEST(WesterveltKernel, LostMarginIsReported)
 {
-    // m - 2 d P <= 0 (Westervelt.pdf (26)) at two nodes, of both schemes
+    // m - 2 d P <= 0 (Westervelt.pdf (29)) at two nodes, of both schemes
     Nodes x = random_nodes(10, 1e-3, 9);
     x.d[3] = (Real)1.;  x.P[3] = (Real)(1. / (double)x.minv[3]);       // m - 2dP = -m
     x.d[7] = (Real)-1.; x.P[7] = (Real)(-1. / (double)x.minv[7]);
@@ -172,10 +172,10 @@ TEST(WesterveltKernel, LostMarginIsReported)
 TEST(WesterveltKernel, AdjointStepAgainstTheTangentOfTheForwardStep)
 {
     // Dot-product test of one nodal step. The forward step maps the force r to
-    // A(r); its tangent is dA/dr = 1/J, J = b + 2aA = sqrt(Delta_i) of (50) at the
+    // A(r); its tangent is dA/dr = 1/J, J = b + 2aA = sqrt(Delta_i) of (53) at the
     // IMPLEMENTED root (checked here by differencing the kernel itself). The 'A' run
     // solves lambda.. = r_lambda / (m - 2 d P), the transpose of the continuous
-    // tangent mass (60) (the kernel with is_rk and v = 0). The two agree up to
+    // tangent mass (63) (the kernel with is_rk and v = 0). The two agree up to
     //     J - (m - 2 d P) = -2 d (h v + h^2 A),
     // the O(h) floor the continuous adjoint leaves in the nonlinear part, which
     // <y, (dA/dr) x> - <(adjoint) y, x> must reproduce, vanishing

@@ -19,18 +19,18 @@ namespace WaveSem3D
  * the nonlinear coefficient beta/kappa0^2 (plan U4: kappa0, the stored modulus, not
  * kappa_R). Plan .claude/plans/westervelt.md, sections 2-3.
  *
- * WHAT IS REUSED. The linear operator of (25) is the one AcousticSolver integrates for
+ * WHAT IS REUSED. The linear operator of (28) is the one AcousticSolver integrates for
  * its potential -- M = kappa_U^-1 (scale_kappa/kappa), K = rho^-1 grad grad, the
- * memory variables (24) in att_ddchi, PML, sponge, Dirichlet/Neumann/fixed conditions
+ * memory variables (27) in att_ddchi, PML, sponge, Dirichlet/Neumann/fixed conditions
  * -- so a wrapped AcousticSolver holds the state, with a new meaning:
  *
  *     chi, dchi, ddchi  = P, Pdot, Pddot       (the pressure, nondimensional)
- *     att_ddchi         = M_l of (24)
- *     rmassinv          = M_eff^-1 of (46)
+ *     att_ddchi         = M_l of (27)
+ *     rmassinv          = M_eff^-1 of (49)
  *
  * and this class drives the step itself (like ASISolver), replacing only the mass
- * inverse by the nodal solve of (47)-(50), kernels::westervelt_solve_accel(), with the
- * assembled D_beta of (29) in d_nl_.
+ * inverse by the nodal solve of (50)-(53), kernels::westervelt_solve_accel(), with the
+ * assembled D_beta of (32) in d_nl_.
  *
  * WHAT THE MEANING CHANGE BREAKS, and how it is handled:
  *  - receivers: the pressure is chi (not -ddchi), recorded here into
@@ -56,9 +56,9 @@ namespace WaveSem3D
  * ADJOINT (SIMU_TYPE 'C' and 'A', driven by AdjointOpt, xwestervelt --adjoint).
  * 'C' rebuilds the forward pressure, from checkpoints (replaying this class's own
  * nonlinear step) or from subsampled snapshots. 'A' integrates the PDF's multiplier
- * itself, lambda^dagger of Westervelt.pdf (57)-(62): the linear acoustic operator
+ * itself, lambda^dagger of Westervelt.pdf (60)-(65): the linear acoustic operator
  * with the source r = C^T (C p - d), the data residual (seismograms_adj_wv.h5,
- * misfit.py), and the time-dependent mass (60), M_eff - 2 D_beta p(tau - t), from the
+ * misfit.py), and the time-dependent mass (63), M_eff - 2 D_beta p(tau - t), from the
  * reconstruction's pressure of the same sample (set_forward(); AdjointOpt steps the
  * reconstruction first for this solver). That is the continuous adjoint discretised
  * by the forward scheme, not the transpose of the discrete nonlinear step; see
@@ -66,8 +66,8 @@ namespace WaveSem3D
  * pressure at every step, hence adjoint.save_state checkpointing and Newmark.
  *
  * TIME STEP. Explicit Newmark (beta_N = 0, gamma_N = 1/2) solves the nodal
- * quadratic (47)-(50) node by node, with d^2(p^2)/dt^2 discretised as the centred
- * second difference of p^2, (42)-(44) (kernels/westervelt.cpp).
+ * quadratic (50)-(53) node by node, with d^2(p^2)/dt^2 discretised as the centred
+ * second difference of p^2, (45)-(47) (kernels/westervelt.cpp).
  *
  * SCALING (plan D4). beta is dimensionless but multiplies p^2/kappa0^2, so in the
  * solver's units the coefficient is beta * scale_pressure / SCALE_MODULUS / kappa0'^2,
@@ -88,13 +88,13 @@ public:
     // the state container and linear operator
     std::unique_ptr<AcousticSolver> acsol;
 
-    // D_beta of (29), assembled and halo-summed, nondimensional, shape(ndof).
+    // D_beta of (32), assembled and halo-summed, nondimensional, shape(ndof).
     // Zero everywhere for a linear fluid
     View<Real,1> d_nl_;
 
     WesterveltSolver() = default;
 
-    // 'A' only: the reconstruction ('C') whose pressure gives the mass (60) at the
+    // 'A' only: the reconstruction ('C') whose pressure gives the mass (63) at the
     // matching sample. Set by AdjointTraits<WesterveltSolver>::collect()
     void set_forward(const WesterveltSolver *fwd) { fwd_ = fwd; }
 

@@ -12,11 +12,11 @@ namespace WaveSem3D
 {
 
 /**
- * @brief Pddot from the assembled force, Westervelt.pdf (47)-(50) per node, then what the
+ * @brief Pddot from the assembled force, Westervelt.pdf (50)-(53) per node, then what the
  *        acoustic solver does after its mass inverse
  *
- * Aborts (this rank, which takes the run down) when the nonlinear mass margin (26)
- * or the Jacobian b + 2 a A = sqrt(Delta_i) of (50) is lost at any node: past that
+ * Aborts (this rank, which takes the run down) when the nonlinear mass margin (29)
+ * or the Jacobian b + 2 a A = sqrt(Delta_i) of (53) is lost at any node: past that
  * point the Newmark root does not exist or is not the physical branch, i.e. the wave
  * has steepened into a shock the mesh cannot carry, or the amplitude is beyond the
  * model.
@@ -26,7 +26,7 @@ void WesterveltSolver::solve_acceleration_(int it)
     const bool is_rk = param_->TIME_SCHEME == TimeSchemeOption::RK;
     int nbad = 0;
     if(SIMU_TYPE == 'A') {
-        // Westervelt.pdf (60)-(61): lambda.. = r / (M_eff - 2 D_beta p(tau - t)), the
+        // Westervelt.pdf (63)-(64): lambda.. = r / (M_eff - 2 D_beta p(tau - t)), the
         // linear solve with the forward pressure of this sample; the RK formula with a
         // zero velocity is exactly that quotient (and r * rmassinv where D_beta = 0)
         if(fwd_ == nullptr) {
@@ -46,8 +46,8 @@ void WesterveltSolver::solve_acceleration_(int it)
         const Real pmax = kernels::get_field_abs_max(
             View<const Real,1>(acsol->chi.data_handle(), acsol->chi.size()), gpu::GPU_MODE);
         mpi::abort_rank(mpi::rank(), fmt::format(
-            "xwestervelt: step {} (global {}): the nonlinear mass of Westervelt.pdf (26) "
-            "kappa_U^-1 - 2 beta p / kappa0^2, or the Jacobian sqrt(Delta) of the Newmark step (50), is "
+            "xwestervelt: step {} (global {}): the nonlinear mass of Westervelt.pdf (29) "
+            "kappa_U^-1 - 2 beta p / kappa0^2, or the Jacobian sqrt(Delta) of the Newmark step (53), is "
             "not positive at {} node(s) of rank {}; max |p| on this rank = {:g} (physical). "
             "The amplitude is too large for the model, or the wave has shocked: reduce the "
             "source, refine the mesh or add loss.\n",
