@@ -61,7 +61,8 @@ private:
     bool total_ = false;
 
     // stage 4: dJ/dg (mesh nodes, rank-local), dJ/dH and dJ/dgrad(p0) of the solid
-    // elements, accumulated over the run and pulled back in finalize()
+    // elements, accumulated over the run (device under GPU_MODE, element arrays
+    // padded) and pulled back on the host in finalize()
     View<Real,2> lam_g_;
     View<Real,4> lam_H_;
     View<Real,3> lam_P_;

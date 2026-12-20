@@ -39,9 +39,11 @@ void GASIKernel::allocate()
     detail::fill(rho_el_kl_, 0);
     total_ = total_ && b.gravsol->enabled();
     if(total_) {
-        lam_g_ = pool_.addHost<Real>("GASIKernel/lam_g", mesh_.ndof, NDIM);
-        lam_H_ = pool_.addHost<Real>("GASIKernel/lam_H", nspec_el_, NDIM, NDIM, NGLLEM);
-        lam_P_ = pool_.addHost<Real>("GASIKernel/lam_P", nspec_el_, NDIM, NGLLEM);
+        // accumulated where the fields are (device under GPU_MODE, element arrays
+        // padded like every other one), staged to the host once in finalize()
+        lam_g_ = pool_.addDevice<Real>("GASIKernel/lam_g", mesh_.ndof, NDIM);
+        lam_H_ = pool_.addDevice<Real>("GASIKernel/lam_H", nspec_el_, NDIM, NDIM, N);
+        lam_P_ = pool_.addDevice<Real>("GASIKernel/lam_P", nspec_el_, NDIM, N);
         detail::fill(lam_g_, 0);
         detail::fill(lam_H_, 0);
         detail::fill(lam_P_, 0);
@@ -104,17 +106,17 @@ void GASIKernel::accumulate(Real w)
     if(!total_) return;
     kernels::gasi_reference_sensitivity_el(w, b.elsol->displ, a.elsol->displ, rho, b.elsol->conn,
                                            mesh_.d_conn, mesh_.d_jacodet, mesh_.d_jacomat,
-                                           lam_g_, lam_H_, lam_P_, offset_el_, nspec_el_);
+                                           lam_g_, lam_H_, lam_P_, offset_el_, nspec_el_, gpu);
     kernels::gasi_reference_sensitivity_ac(w, b.acsol->ddchi, b_q_, a.acsol->chi, a.w, rho,
                                            mat.d_xkappa, b.A_, g, b.acsol->conn, mesh_.d_conn,
-                                           mesh_.d_jacodet, lam_g_, offset_, nspec_);
+                                           mesh_.d_jacodet, lam_g_, offset_, nspec_, gpu);
     kernels::gasi_reference_sensitivity_interface(w, coupl.d_face_ielem1, coupl.d_gll_nodes1,
                                                   coupl.d_norm, coupl.d_jacoSFw, mesh_.d_conn,
                                                   b.elsol->dof_lookup, b.elsol->displ,
-                                                  a.elsol->displ, rho, lam_g_, coupl.nfaces);
+                                                  a.elsol->displ, rho, lam_g_, coupl.nfaces, gpu);
     kernels::gasi_reference_sensitivity_receivers(w, a.adjoint_pressure_residual(),
                                                   b.acsol->recv_elemnts, b.acsol->recv_terms,
-                                                  b_q_, mesh_.d_conn, lam_g_, offset_);
+                                                  b_q_, mesh_.d_conn, lam_g_, offset_, gpu);
 }
 
 void GASIKernel::finalize(const Mesh &mesh, Real scale)
@@ -122,35 +124,52 @@ void GASIKernel::finalize(const Mesh &mesh, Real scale)
     using constants::NGLLEM;
     gpu::sync_compute_stream();
 
-    // stage 4: the reference fields' share of the density kernels
+    // stage 4: the reference fields' share of the density kernels, kr (mesh element
+    // order). The pull-back runs on host arrays (GravitySolver::reference_adjoint,
+    // .claude/plans/gasi-gpu-adjoint.md 2.3): without a GPU the accumulators are
+    // host arrays already, with one they are staged here, once.
+    std::vector<Real> kr_v;
+    View<Real,2> kr;
     if(total_) {
         using namespace constants;
+        View<Real,2> lam_g = lam_g_;
+        View<Real,4> lam_H = lam_H_;
+        View<Real,3> lam_P = lam_P_;
+        if(gpu::GPU_MODE) {
+            lam_g = pool_.addHost<Real>("GASIKernel/h_lam_g", mesh_.ndof, NDIM);
+            lam_H = pool_.addHost<Real>("GASIKernel/h_lam_H", nspec_el_, NDIM, NDIM, NGLLEM);
+            lam_P = pool_.addHost<Real>("GASIKernel/h_lam_P", nspec_el_, NDIM, NGLLEM);
+            detail::deep_copy(lam_g, lam_g_);
+            detail::deep_copy2D(lam_H, lam_H_);
+            detail::deep_copy2D(lam_P, lam_P_);
+        }
         std::vector<Real> lp0_v(mesh_.ndof, 0.0);
         View<Real,1> lam_p0(lp0_v.data(), mesh_.ndof);
-        kernels::gasi_reference_gradients_transpose(lam_H_, lam_P_, mesh_.d_conn, mesh_.d_jacomat,
-                                                    lam_g_, lam_p0, offset_el_, nspec_el_);
-        std::vector<Real> kr_v((size_t)mesh_.nelmnts * NGLLEM, 0.0);
-        View<Real,2> kr(kr_v.data(), mesh_.nelmnts, NGLLEM);
-        b.gravsol->reference_adjoint(lam_g_, lam_p0, kr);
-        for(int fs = 0; fs < nspec_; ++fs)
-            for(int q = 0; q < NGLLEM; ++q) rho_kl_(fs, q) += kr(offset_ + fs, q);
-        for(int is = 0; is < nspec_el_; ++is)
-            for(int q = 0; q < NGLLEM; ++q) rho_el_kl_(is, q) += kr(offset_el_ + is, q);
+        kernels::gasi_reference_gradients_transpose(lam_H, lam_P, mesh_.conn, mesh_.jacomat,
+                                                    lam_g, lam_p0, offset_el_, nspec_el_);
+        kr_v.assign((size_t)mesh_.nelmnts * NGLLEM, 0.0);
+        kr = View<Real,2>(kr_v.data(), mesh_.nelmnts, NGLLEM);
+        b.gravsol->reference_adjoint(lam_g, lam_p0, kr);
     }
 
-    auto to_host2 = [&](const char *name, View<Real,2> d, int nspec, int offset) {
+    // to the host, kr added (density kernels only), scaled, zero in absorbing elements
+    auto to_host2 = [&](const char *name, View<Real,2> d, int nspec, int offset, bool add_kr) {
         auto h = pool_.addHost<Real>(name, nspec, NGLLEM);
         detail::deep_copy2D(h, d);
+        if(add_kr && total_) {
+            for(int ispec = 0; ispec < nspec; ispec ++)
+                for(int q = 0; q < NGLLEM; q ++) h(ispec,q) += kr(offset + ispec, q);
+        }
         for(int ispec = 0; ispec < nspec; ispec ++) {
             const bool abs = mesh.is_abs[ispec + offset] != 0;
             for(int q = 0; q < NGLLEM; q ++) h(ispec,q) = abs ? Real(0) : h(ispec,q) * scale;
         }
         return h;
     };
-    h_kappa_kl_ = to_host2("GASIKernel/h_kappa_kl", kappa_kl_, nspec_, offset_);
-    h_hess_kl_ = to_host2("GASIKernel/h_hess_kl", hess_kl_, nspec_, offset_);
-    h_rho_kl_ = to_host2("GASIKernel/h_rho_kl", rho_kl_, nspec_, offset_);
-    h_rho_el_kl_ = to_host2("GASIKernel/h_rho_el_kl", rho_el_kl_, nspec_el_, offset_el_);
+    h_kappa_kl_ = to_host2("GASIKernel/h_kappa_kl", kappa_kl_, nspec_, offset_, false);
+    h_hess_kl_ = to_host2("GASIKernel/h_hess_kl", hess_kl_, nspec_, offset_, false);
+    h_rho_kl_ = to_host2("GASIKernel/h_rho_kl", rho_kl_, nspec_, offset_, true);
+    h_rho_el_kl_ = to_host2("GASIKernel/h_rho_el_kl", rho_el_kl_, nspec_el_, offset_el_, true);
 }
 
 void GASIKernel::write(HDF5File &fs) const

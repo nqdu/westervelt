@@ -156,7 +156,8 @@ public:
 
     // the transpose of solve_reference(): dJ/dg and dJ/dp0 (nodal, rank-local
     // partial sums, overwritten) -> the density kernel (mesh element order,
-    // accumulated). See adjoint.cpp; CPU only.
+    // accumulated). All three are HOST arrays in both builds; the two Krylov
+    // solves inside run on the device under GPU_MODE. See adjoint.cpp.
     void reference_adjoint(View<Real,2> lam_g, View<Real,1> lam_p0, View<Real,2> rho_kl);
 
     // reference file base name, from config.yaml [gravity].reference_file
@@ -232,6 +233,10 @@ private:
     bool verbose_cg_ = (std::getenv("WSEM_CG_VERBOSE") != nullptr);
 
     std::unique_ptr<SpMatOpGravity> kptr_;
+
+    // op x = b from host b and x, staged through the device under GPU_MODE
+    // (reference_adjoint's two solves); returns whether it converged
+    bool solve_staged_(SpMatOpGravity &op, View<Real,1> b, View<Real,1> x);
 
     // pressure operator: the same stiffness with NO far-field surface, pinned to
     // zero on the vacuum region, which removes the constant null space
