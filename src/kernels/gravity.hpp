@@ -18,8 +18,8 @@ namespace kernels
  *
  * The potential phi lives on the mesh-level node numbering (mesh.conn), so
  * every kernel scatters through conn directly; shared nodes across MPI ranks
- * are assembled afterwards with Mesh::synchronize(). All kernels are host-only
- * for now; they abort under gpu_mode rather than silently run the wrong thing.
+ * are assembled afterwards. Every kernel with a `gpu_mode` flag has a device
+ * variant in gpu/gravity.cu; Metal has abort stubs (gravity is refused there).
  */
 
 /**
@@ -513,7 +513,8 @@ void add_coriolis_force_el(
 //  Eqs. (144)-(146): the Euclidean transposes of the forward blocks above.
 //  Each is the exact transpose of its forward kernel (same quadrature, same
 //  discrete gradients), which tests/unit_tests/gravity_poisson.cpp checks with
-//  dot products. CPU only so far: they abort under gpu_mode.
+//  dot products. Every one has a device variant (gpu/gravity.cu), checked
+//  against this host code by tests/unit_tests/gasi_adjoint_device.cpp.
 // ===========================================================================
 
 /**
@@ -764,7 +765,7 @@ void gasi_reference_sensitivity_el(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
     View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
     View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
-    int solid_offset, int nspec_el);
+    int solid_offset, int nspec_el, bool gpu_mode = false);
 
 /**
  * @brief fluid: Lam_g from kappa^-1 q.g in the scalar equation and from
@@ -775,19 +776,24 @@ void gasi_reference_sensitivity_ac(
     View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
     View<const Real,3> A, View<const Real,2> g, View<const int,2> conn_ac,
     View<const int,2> mesh_conn, View<const Real,2> jacodet, View<Real,2> lam_g,
-    int fluid_offset, int nspec_ac);
+    int fluid_offset, int nspec_ac, bool gpu_mode = false);
 
 /// Sigma_FS: Lam_g from rho_F (n.s) g . lam
 void gasi_reference_sensitivity_interface(
     Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
     View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
     View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
-    View<Real,2> lam_g, int nfaces);
+    View<Real,2> lam_g, int nfaces, bool gpu_mode = false);
 
 /// the explicit d/dg of the q.g pressure misfit: Lam_g += w r l_q q_q
 void gasi_reference_sensitivity_receivers(
     Real w, View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
-    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g, int fluid_offset);
+    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g, int fluid_offset,
+    bool gpu_mode = false);
+
+// The two transposes below run once, in GASIKernel::finalize, on HOST arrays in
+// both builds (see .claude/plans/gasi-gpu-adjoint.md 2.3); they have no device
+// variant.
 
 /**
  * @brief pull Lam_H and Lam_P of the solid elements back to the nodes: the

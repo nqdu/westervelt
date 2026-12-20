@@ -11,10 +11,6 @@
 namespace WaveSem3D {
 namespace kernels {
 
-// The gravity kernels are host-only while the physics is brought up. Running
-// them under gpu_mode would silently do nothing (the field lives on the device),
-// so refuse instead.
-
 // ---------------------------------------------------------------------------
 //  Device counterparts. The real kernels live in gpu/gravity.cu; without
 //  WSEM_USE_GPU these are unreachable stubs so the dispatch below can be written
@@ -129,6 +125,94 @@ void gasi_fluid_observables_gpu(
     View<const Real,3> fluid_q, View<const Real,3> w, View<const Real,2> rho,
     View<const Real,2> g, View<const int,2> mesh_conn, View<Real,3> qg,
     View<Real,3> u_over_rho, int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
+
+// the reversed adjoint (Eqs. 144-146) and its kernel accumulators
+void add_prestress_force_el_adjoint_gpu(
+    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
+    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
+    int ispec_start, int nspec_used, int offset) WSEM_GRAV_GPU_DECL
+
+void add_interface_gravity_force_ac2el_adjoint_gpu(
+    View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> displ_el, View<const Real,2> rho, View<const Real,2> g,
+    View<Real,2> force_el, int nfaces) WSEM_GRAV_GPU_DECL
+
+void gasi_aux_adjoint_acceleration_gpu(
+    View<const Real,1> eta, View<const Real,3> mu_dot, View<const Real,3> mu,
+    View<const Real,3> kg, View<const Real,3> A, View<const Real,2> rho,
+    View<const Real,2> g, View<const Real,3> grad_psi, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,4> jacomat,
+    Real ox, Real oy, Real oz, Real dt, View<Real,3> mu_ddot,
+    int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
+
+void add_fluid_scalar_gravity_force_adjoint_gpu(
+    View<const Real,1> eta, View<const Real,3> mu, View<const Real,3> mu_dot,
+    View<const Real,3> mu_ddot, View<const Real,2> rho, View<const Real,3> kg,
+    View<const Real,3> A, View<const Real,2> g, View<const Real,3> grad_psi,
+    Real ox, Real oy, Real oz, View<const int,2> conn_ac, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,1> force,
+    int ispec_start, int nspec_used, int offset) WSEM_GRAV_GPU_DECL
+
+void gasi_adjoint_pressure_load_gpu(
+    View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
+    View<const Real,2> g, View<const int,2> conn_ac, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat,
+    Real ox, Real oy, Real oz, Real dt, View<Real,1> force, View<Real,3> mu_ddot,
+    int fluid_offset) WSEM_GRAV_GPU_DECL
+
+void gasi_kappa_kernel_ac_gpu(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
+    View<const Real,2> g, View<const int,2> conn_ac, View<const int,2> mesh_conn,
+    View<Real,2> kappa_kl, int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
+
+void gasi_rho_kernel_el_gpu(
+    Real w, View<const Real,2> b_displ, View<const Real,2> a_displ,
+    View<const Real,2> a_veloc, View<const Real,2> a_accel,
+    View<const Real,3> b_grad_phi, View<const Real,3> a_grad_psi,
+    View<const Real,2> rho, View<const Real,4> H, View<const Real,2> g,
+    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,4> jacomat,
+    Real ox, Real oy, Real oz, View<Real,2> rho_kl, int solid_offset, int nspec_el) WSEM_GRAV_GPU_DECL
+
+void gasi_rho_kernel_ac_gpu(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,3> b_grad_phi, View<const Real,2> rho,
+    View<const Real,2> kappa, View<const Real,2> g, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,2> jacodet, View<const Real,4> jacomat,
+    View<Real,2> rho_kl, int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
+
+void gasi_rho_kernel_interface_gpu(
+    Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
+    View<const Real,2> g, View<const Real,2> jacodet, View<Real,2> rho_kl,
+    int fluid_offset, int nfaces) WSEM_GRAV_GPU_DECL
+
+void gasi_reference_sensitivity_el_gpu(
+    Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
+    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
+    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
+    int solid_offset, int nspec_el) WSEM_GRAV_GPU_DECL
+
+void gasi_reference_sensitivity_ac_gpu(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
+    View<const Real,3> A, View<const Real,2> g, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,2> jacodet, View<Real,2> lam_g,
+    int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
+
+void gasi_reference_sensitivity_interface_gpu(
+    Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
+    View<Real,2> lam_g, int nfaces) WSEM_GRAV_GPU_DECL
+
+void gasi_reference_sensitivity_receivers_gpu(
+    Real w, View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
+    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g,
+    int fluid_offset) WSEM_GRAV_GPU_DECL
 
 #undef WSEM_GRAV_GPU_DECL
 
@@ -1216,13 +1300,6 @@ void gasi_fluid_observables(
 
 namespace {
 
-void adjoint_cpu_only_(bool gpu_mode, const char *name)
-{
-    if(gpu_mode) {
-        mpi::abort(std::string(name) + ": the GASI adjoint kernels are CPU only so far\n");
-    }
-}
-
 // (I + dt[O]x)^-1 v for the rotation O, Eq. (143) with the mass cancelled
 inline void coriolis_inverse_(const Real O[3], Real dt, Real v[3])
 {
@@ -1269,7 +1346,11 @@ void add_prestress_force_el_adjoint(
     int ispec_start, int nspec_used, int offset, bool gpu_mode)
 {
     if(nspec_used <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "add_prestress_force_el_adjoint");
+    if(gpu_mode) {
+        add_prestress_force_el_adjoint_gpu(displ, rho, grad_p0, g, conn, mesh_conn, jacodet,
+                                           jacomat, force, ispec_start, nspec_used, offset);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
@@ -1304,7 +1385,12 @@ void add_interface_gravity_force_ac2el_adjoint(
     View<Real,2> force_el, int nfaces, bool gpu_mode)
 {
     if(nfaces <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "add_interface_gravity_force_ac2el_adjoint");
+    if(gpu_mode) {
+        add_interface_gravity_force_ac2el_adjoint_gpu(faces, gll_nodes, norm, jacoSFw, ibool,
+                                                      ig2local_el, displ_el, rho, g,
+                                                      force_el, nfaces);
+        return;
+    }
 
     using namespace constants;
     for(int iface = 0; iface < nfaces; ++iface) {
@@ -1330,7 +1416,12 @@ void gasi_aux_adjoint_acceleration(
     int fluid_offset, int nspec_ac, bool gpu_mode)
 {
     if(nspec_ac <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "gasi_aux_adjoint_acceleration");
+    if(gpu_mode) {
+        gasi_aux_adjoint_acceleration_gpu(eta, mu_dot, mu, kg, A, rho, g, grad_psi, conn_ac,
+                                          mesh_conn, jacomat, omega[0], omega[1], omega[2],
+                                          dt, mu_ddot, fluid_offset, nspec_ac);
+        return;
+    }
 
     using namespace constants;
     // the reversed adjoint's Coriolis block is the forward one with -Omega
@@ -1374,7 +1465,13 @@ void add_fluid_scalar_gravity_force_adjoint(
     int ispec_start, int nspec_used, int offset, bool gpu_mode)
 {
     if(nspec_used <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "add_fluid_scalar_gravity_force_adjoint");
+    if(gpu_mode) {
+        add_fluid_scalar_gravity_force_adjoint_gpu(eta, mu, mu_dot, mu_ddot, rho, kg, A, g,
+                                                   grad_psi, omega[0], omega[1], omega[2],
+                                                   conn_ac, mesh_conn, jacodet, jacomat, force,
+                                                   ispec_start, nspec_used, offset);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
@@ -1416,7 +1513,12 @@ void gasi_adjoint_pressure_load(
 {
     const int nrecvs = static_cast<int>(r.extent(0));
     if(nrecvs <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "gasi_adjoint_pressure_load");
+    if(gpu_mode) {
+        gasi_adjoint_pressure_load_gpu(r, recv_elemnts, recv_terms, g, conn_ac, mesh_conn,
+                                       jacodet, jacomat, omega[0], omega[1], omega[2], dt,
+                                       force, mu_ddot, fluid_offset);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
@@ -1454,7 +1556,11 @@ void gasi_kappa_kernel_ac(
     View<Real,2> kappa_kl, int fluid_offset, int nspec_ac, bool gpu_mode)
 {
     if(nspec_ac <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "gasi_kappa_kernel_ac");
+    if(gpu_mode) {
+        gasi_kappa_kernel_ac_gpu(w, ddchi, fluid_q, eta, mu, rho, kappa, g, conn_ac,
+                                 mesh_conn, kappa_kl, fluid_offset, nspec_ac);
+        return;
+    }
 
     using namespace constants;
     for(int fs = 0; fs < nspec_ac; ++fs) {
@@ -1481,7 +1587,12 @@ void gasi_rho_kernel_el(
     const Real omega[3], View<Real,2> rho_kl, int solid_offset, int nspec_el, bool gpu_mode)
 {
     if(nspec_el <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "gasi_rho_kernel_el");
+    if(gpu_mode) {
+        gasi_rho_kernel_el_gpu(w, b_displ, a_displ, a_veloc, a_accel, b_grad_phi, a_grad_psi,
+                               rho, H, g, conn, mesh_conn, jacomat,
+                               omega[0], omega[1], omega[2], rho_kl, solid_offset, nspec_el);
+        return;
+    }
 
     using namespace constants;
     const Real ox = omega[0], oy = omega[1], oz = omega[2];
@@ -1524,7 +1635,12 @@ void gasi_rho_kernel_ac(
     View<Real,2> rho_kl, int fluid_offset, int nspec_ac, bool gpu_mode)
 {
     if(nspec_ac <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "gasi_rho_kernel_ac");
+    if(gpu_mode) {
+        gasi_rho_kernel_ac_gpu(w, ddchi, fluid_q, eta, mu, b_grad_phi, rho, kappa, g,
+                               conn_ac, mesh_conn, jacodet, jacomat, rho_kl,
+                               fluid_offset, nspec_ac);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
@@ -1572,7 +1688,12 @@ void gasi_rho_kernel_interface(
     int fluid_offset, int nfaces, bool gpu_mode)
 {
     if(nfaces <= 0) return;
-    adjoint_cpu_only_(gpu_mode, "gasi_rho_kernel_interface");
+    if(gpu_mode) {
+        gasi_rho_kernel_interface_gpu(w, faces, gll_nodes, norm, jacoSFw, ibool, ig2local_el,
+                                      b_displ_el, a_displ_el, rho, g, jacodet, rho_kl,
+                                      fluid_offset, nfaces);
+        return;
+    }
 
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
@@ -1602,8 +1723,14 @@ void gasi_reference_sensitivity_el(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
     View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
     View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
-    int solid_offset, int nspec_el)
+    int solid_offset, int nspec_el, bool gpu_mode)
 {
+    if(nspec_el <= 0) return;
+    if(gpu_mode) {
+        gasi_reference_sensitivity_el_gpu(w, b_displ, a_displ, rho, conn, mesh_conn, jacodet,
+                                          jacomat, lam_g, lam_H, lam_P, solid_offset, nspec_el);
+        return;
+    }
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
     alignas(32) Real f[NGLLEM];
@@ -1639,8 +1766,14 @@ void gasi_reference_sensitivity_ac(
     View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
     View<const Real,3> A, View<const Real,2> g, View<const int,2> conn_ac,
     View<const int,2> mesh_conn, View<const Real,2> jacodet, View<Real,2> lam_g,
-    int fluid_offset, int nspec_ac)
+    int fluid_offset, int nspec_ac, bool gpu_mode)
 {
+    if(nspec_ac <= 0) return;
+    if(gpu_mode) {
+        gasi_reference_sensitivity_ac_gpu(w, ddchi, fluid_q, eta, mu, rho, kappa, A, g, conn_ac,
+                                          mesh_conn, jacodet, lam_g, fluid_offset, nspec_ac);
+        return;
+    }
     using namespace constants;
     const Real* __restrict wgll3d = libgll::wgll_elem.data();
     for(int fs = 0; fs < nspec_ac; ++fs) {
@@ -1670,8 +1803,15 @@ void gasi_reference_sensitivity_interface(
     Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
     View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
     View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
-    View<Real,2> lam_g, int nfaces)
+    View<Real,2> lam_g, int nfaces, bool gpu_mode)
 {
+    if(nfaces <= 0) return;
+    if(gpu_mode) {
+        gasi_reference_sensitivity_interface_gpu(w, faces, gll_nodes, norm, jacoSFw, ibool,
+                                                 ig2local_el, b_displ_el, a_displ_el, rho,
+                                                 lam_g, nfaces);
+        return;
+    }
     using namespace constants;
     for(int iface = 0; iface < nfaces; ++iface) {
         const int ielem = faces(iface);
@@ -1689,8 +1829,15 @@ void gasi_reference_sensitivity_interface(
 
 void gasi_reference_sensitivity_receivers(
     Real w, View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
-    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g, int fluid_offset)
+    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g, int fluid_offset,
+    bool gpu_mode)
 {
+    if(r.extent(0) == 0) return;
+    if(gpu_mode) {
+        gasi_reference_sensitivity_receivers_gpu(w, r, recv_elemnts, recv_terms, fluid_q,
+                                                 mesh_conn, lam_g, fluid_offset);
+        return;
+    }
     using namespace constants;
     for(int ir = 0; ir < (int)r.extent(0); ++ir) {
         const int fs = recv_elemnts(ir);

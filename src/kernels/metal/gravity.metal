@@ -139,6 +139,106 @@ void gasi_fluid_observables_gpu(
     View<Real,3> u_over_rho, int fluid_offset, int nspec_ac)
 { mpi::abort("gasi_fluid_observables_gpu: not available on the Metal backend"); }
 
+void add_prestress_force_el_adjoint_gpu(
+    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
+    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
+    int ispec_start, int nspec_used, int offset)
+{ mpi::abort("add_prestress_force_el_adjoint_gpu: not available on the Metal backend"); }
+
+void add_interface_gravity_force_ac2el_adjoint_gpu(
+    View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> displ_el, View<const Real,2> rho, View<const Real,2> g,
+    View<Real,2> force_el, int nfaces)
+{ mpi::abort("add_interface_gravity_force_ac2el_adjoint_gpu: not available on the Metal backend"); }
+
+void gasi_aux_adjoint_acceleration_gpu(
+    View<const Real,1> eta, View<const Real,3> mu_dot, View<const Real,3> mu,
+    View<const Real,3> kg, View<const Real,3> A, View<const Real,2> rho,
+    View<const Real,2> g, View<const Real,3> grad_psi, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,4> jacomat,
+    Real ox, Real oy, Real oz, Real dt, View<Real,3> mu_ddot,
+    int fluid_offset, int nspec_ac)
+{ mpi::abort("gasi_aux_adjoint_acceleration_gpu: not available on the Metal backend"); }
+
+void add_fluid_scalar_gravity_force_adjoint_gpu(
+    View<const Real,1> eta, View<const Real,3> mu, View<const Real,3> mu_dot,
+    View<const Real,3> mu_ddot, View<const Real,2> rho, View<const Real,3> kg,
+    View<const Real,3> A, View<const Real,2> g, View<const Real,3> grad_psi,
+    Real ox, Real oy, Real oz, View<const int,2> conn_ac, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,1> force,
+    int ispec_start, int nspec_used, int offset)
+{ mpi::abort("add_fluid_scalar_gravity_force_adjoint_gpu: not available on the Metal backend"); }
+
+void gasi_adjoint_pressure_load_gpu(
+    View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
+    View<const Real,2> g, View<const int,2> conn_ac, View<const int,2> mesh_conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat,
+    Real ox, Real oy, Real oz, Real dt, View<Real,1> force, View<Real,3> mu_ddot,
+    int fluid_offset)
+{ mpi::abort("gasi_adjoint_pressure_load_gpu: not available on the Metal backend"); }
+
+void gasi_kappa_kernel_ac_gpu(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
+    View<const Real,2> g, View<const int,2> conn_ac, View<const int,2> mesh_conn,
+    View<Real,2> kappa_kl, int fluid_offset, int nspec_ac)
+{ mpi::abort("gasi_kappa_kernel_ac_gpu: not available on the Metal backend"); }
+
+void gasi_rho_kernel_el_gpu(
+    Real w, View<const Real,2> b_displ, View<const Real,2> a_displ,
+    View<const Real,2> a_veloc, View<const Real,2> a_accel,
+    View<const Real,3> b_grad_phi, View<const Real,3> a_grad_psi,
+    View<const Real,2> rho, View<const Real,4> H, View<const Real,2> g,
+    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,4> jacomat,
+    Real ox, Real oy, Real oz, View<Real,2> rho_kl, int solid_offset, int nspec_el)
+{ mpi::abort("gasi_rho_kernel_el_gpu: not available on the Metal backend"); }
+
+void gasi_rho_kernel_ac_gpu(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,3> b_grad_phi, View<const Real,2> rho,
+    View<const Real,2> kappa, View<const Real,2> g, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,2> jacodet, View<const Real,4> jacomat,
+    View<Real,2> rho_kl, int fluid_offset, int nspec_ac)
+{ mpi::abort("gasi_rho_kernel_ac_gpu: not available on the Metal backend"); }
+
+void gasi_rho_kernel_interface_gpu(
+    Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
+    View<const Real,2> g, View<const Real,2> jacodet, View<Real,2> rho_kl,
+    int fluid_offset, int nfaces)
+{ mpi::abort("gasi_rho_kernel_interface_gpu: not available on the Metal backend"); }
+
+void gasi_reference_sensitivity_el_gpu(
+    Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
+    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
+    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
+    int solid_offset, int nspec_el)
+{ mpi::abort("gasi_reference_sensitivity_el_gpu: not available on the Metal backend"); }
+
+void gasi_reference_sensitivity_ac_gpu(
+    Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
+    View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
+    View<const Real,3> A, View<const Real,2> g, View<const int,2> conn_ac,
+    View<const int,2> mesh_conn, View<const Real,2> jacodet, View<Real,2> lam_g,
+    int fluid_offset, int nspec_ac)
+{ mpi::abort("gasi_reference_sensitivity_ac_gpu: not available on the Metal backend"); }
+
+void gasi_reference_sensitivity_interface_gpu(
+    Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
+    View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
+    View<const Real,2> b_displ_el, View<const Real,2> a_displ_el, View<const Real,2> rho,
+    View<Real,2> lam_g, int nfaces)
+{ mpi::abort("gasi_reference_sensitivity_interface_gpu: not available on the Metal backend"); }
+
+void gasi_reference_sensitivity_receivers_gpu(
+    Real w, View<const Real,1> r, View<const int,1> recv_elemnts, View<const Real,2> recv_terms,
+    View<const Real,3> fluid_q, View<const int,2> mesh_conn, View<Real,2> lam_g,
+    int fluid_offset)
+{ mpi::abort("gasi_reference_sensitivity_receivers_gpu: not available on the Metal backend"); }
+
 } // namespace kernels
 } // namespace WaveSem3D
 
