@@ -84,8 +84,10 @@ the transposed kernels `*_adjoint`, `gasi_adjoint_pressure_load` (needs BXR = r 
 misfit.py), the kernels in `adjoint/GASIKernel` (+ ElasticKernel with `omit_rho`), and
 for `adjoint.reference_fields: total` the `gasi_reference_sensitivity_*` accumulators
 pulled back by `GravitySolver::reference_adjoint`. The adjoint fields are MINUS the
-PDF's multipliers. CPU only. Every block has a dot-product test (`GasiAdjoint`,
-`GasiReference` in tests/unit_tests/gravity_poisson.cpp).
+PDF's multipliers. CPU and GPU (CUDA/HIP; section 12, plan
+`.claude/plans/gasi-gpu-adjoint.md`). Every block has a dot-product test (`GasiAdjoint`,
+`GasiReference` in tests/unit_tests/gravity_poisson.cpp; on a two-element patch and on
+the device in tests/unit_tests/gasi_adjoint_device.cpp).
 
 Exterior domain (Section 6.4 option 3): a finite vacuum buffer capped by a single
 layer of mapped infinite elements (`is_inf_elem`, Gauss-Radau-Legendre radial
@@ -682,6 +684,44 @@ Speed, for the record: on one H100 MIG 1g.10gb slice the GPU adjoint is 15x the 
 NP=1 (0.18 vs 2.85 s per step), but at NP=4 the four ranks time-share the slice and it
 is 2.8 s per step, slower than 4 CPU ranks (1.05); the forward shows the same. One rank
 per GPU (or slice) is the configuration to use.
+
+### GASI adjoint on GPU (2026-12-17)
+
+`xgasi --adjoint --gpu_mode` runs (CUDA; HIP compiles; Metal refuses GASI as before).
+Plan and numbers: `.claude/plans/gasi-gpu-adjoint.md`.
+
+- Thirteen device kernels in `gpu/gravity.cu`, one per host routine of the adjoint
+  section of `kernels/gravity.cpp` (5 step kernels, 4 kernel accumulators, 4 stage-4
+  `gasi_reference_sensitivity_*`), dispatched by `if(gpu_mode){ .._gpu(); return; }`;
+  `adjoint_cpu_only_` is gone. Face and receiver kernels use `atomicAdd` even for
+  element-local outputs: two faces of one element share edge points, and two
+  receivers can sit in one element. Metal has the 13 one-line abort stubs.
+- The pressure residual is stored time-major on the device (`GASISolver::adj_r_`,
+  (nt, nrecvs)), so a step's `r` is a row view on either backend, no per-step copy.
+- `GravitySolver::reference_adjoint` (once per run, `reference_fields: total`): the
+  element loops stay on the HOST (host mesh arrays, `h_g_node`, `h_rho_elem_`; on a
+  CPU run those alias the device names, so the CPU path is the same arithmetic),
+  the two CG solves run on the device through `solve_staged_` because
+  `SpMatOpGravity` is a device operator under GPU_MODE (its `fixed_nodes_` and
+  preconditioner live in device memory). Mind the stream: `cg` queues on the
+  compute stream, the copy back is a default-stream memcpy, so
+  `sync_compute_stream()` goes BEFORE the copy.
+- `GASIKernel`: `lam_g_/lam_H_/lam_P_` are device arrays (element ones padded),
+  staged to host NGLLEM arrays in `finalize`; `kr` is added to the host copies of the
+  density kernels before scaling, i.e. the CPU order of operations.
+- Test: `unit_gasi_adjoint` (`tests/unit_tests/gasi_adjoint_device.cpp`, DEVICE label),
+  a two-element patch built to catch numbering mix-ups (mesh offset 1, local numbering
+  a permutation of the mesh one, shared face, two faces / two receivers per element).
+  All 13 kernels device vs host, and seven dot products on each backend.
+- Validated: CPU frechet.h5 and seismograms bit-identical to c019183; FD `gasi`
+  (checkpointing and subsample), `gasi_rho`, `gasi_rho_total` pass on GPU; GPU vs CPU
+  kernels ~1e-6 relative (max norm); compute-sanitizer clean. The forward GPU
+  seismograms differ from c019183 GPU by ~1e-6, the same as two c019183 GPU runs
+  differ from each other (atomics), so that is not a regression signal.
+- Speed, FD case (nt = 200), MIG 1g.10gb slice: at NP=1 the GPU forward takes 29 s
+  against 688 s on one CPU core, and the subsample adjoint 38 s against 1149 s. With
+  4 ranks sharing the slice the GPU forward is 243 s, no faster than 4 CPU cores. Use
+  one GPU (or slice) per rank when timing.
 
 ## 13. TASI with a fluid: EXAMPLES/thermo_acoustic_solid (2026-10-06)
 

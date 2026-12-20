@@ -203,6 +203,12 @@ any FD run.
 - Stage 5 (D4): gravity observations and the load j_phi.
 - Stage 6: GPU kernels with CPU/GPU agreement tests, docs/adjoint.md, and E1-E7 sent
   back for the PDF.
+  - GPU part DONE 2026-12-17 (not committed): plan and results in gasi-gpu-adjoint.md.
+    13 device kernels, device pressure residual, reference_adjoint with host element
+    loops and device CG; unit_gasi_adjoint (DEVICE). FD gasi / gasi_rho /
+    gasi_rho_total pass on GPU (jobs 29607525, 29607531, 29607528, 29607530); GPU vs
+    CPU kernels <= 1.6e-6 (max norm); CPU bit-identical to c019183. E1-E7 are still
+    only in section 1 here: sending them to the PDF's author is the user's step.
 
 ## 5. Verification
 

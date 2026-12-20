@@ -15,7 +15,7 @@ These solvers can compute kernels:
 | `xfwd_ac` | Fluid: density, bulk modulus, Q |
 | `xasi` | Fluid and solid, coupled; optional interface kernels |
 | `xtasi` | Fluid and solid, plus heat capacity, conductivity and thermal expansion ([TASI](#tasi-xtasi---adjoint)) |
-| `xgasi` | Fluid and solid with self-gravity, CPU only ([GASI](#gasi-xgasi---adjoint)) |
+| `xgasi` | Fluid and solid with self-gravity ([GASI](#gasi-xgasi---adjoint)) |
 | `xwestervelt` | Nonlinear fluid: density, bulk modulus, nonlinearity, power-law attenuation ([Westervelt](#westervelt-xwestervelt---adjoint)) |
 
 `xfwd_heat` and `xfwd_grav0` have no adjoint.
@@ -274,8 +274,12 @@ kernels:
   run.
 - `frozen`: holds the reference fields fixed.
 
-**Restrictions:** CPU only (`--gpu_mode` is refused), Newmark time stepping, the
-`checkpointing` or `subsample` save mode, no attenuating fluid, no density jump inside the
+**GPU:** `--gpu_mode` works with CUDA and HIP builds (not Metal, which refuses GASI). The
+time loop runs on the GPU. With `total`, the two gravity solves at the end of the run also
+run on the GPU, and the steps around them run once on the host. GPU and CPU kernels agree
+to rounding (see `.claude/plans/gasi-gpu-adjoint.md` for the measured differences).
+
+**Restrictions:** Newmark time stepping, the `checkpointing` or `subsample` save mode, no attenuating fluid, no density jump inside the
 fluid, and no fluid free surface (the forward run refuses the last two as well). No
 interface kernels.
 
@@ -462,8 +466,8 @@ solvers.
 
 ## Limitations
 
-- `xgasi --adjoint` runs on the CPU only, with Newmark, `checkpointing` or `subsample`, no
-  attenuating fluid, and no interface kernels.
+- `xgasi --adjoint` runs on the CPU or a CUDA/HIP GPU (not Metal), with Newmark,
+  `checkpointing` or `subsample`, no attenuating fluid, and no interface kernels.
 - `xwestervelt --adjoint` does not support a constant-Q fluid. A nonlinear fluid needs
   `checkpointing` and Newmark.
 - Kernels of a power-law fluid exist only for `xwestervelt`. `xfwd_ac` and `xasi` stop with
