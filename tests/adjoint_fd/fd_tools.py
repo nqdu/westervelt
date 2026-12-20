@@ -109,11 +109,13 @@ ADDITIVE_PARAMS = {('fluid', 'beta')}
 
 def powerlaw_factors(g, alpha0, rho, kappa):
     """scale_kappa, Dfactor_k and Qkinv of a power-law fluid, set_powerlaw_model()
-    (src/database/attenuation_model.cpp) in numpy: a_l = eps0 a_l^0, eps0 = alpha0 c0 / w0,
-    kappa_R from the untruncated spectrum at w_c. The database stores these factors and
-    the solvers read them as stored (they are not recomputed from rho, kappa and alpha0
-    at start-up), so a perturbation of any of the three has to rebuild them."""
+    (src/database/attenuation_model.cpp) in numpy: Westervelt.pdf (22), (23), (25), the
+    complex inverse modulus of the power law matched at w_c. The database stores these
+    factors and the solvers read them as stored (they are not recomputed from rho, kappa
+    and alpha0 at start-up), so a perturbation of any of the three has to rebuild them."""
     attr = lambda k: np.asarray(g.attrs[k], np.float64).ravel()
+    if int(attr('att_model')[0]) != 2:      # FluidAttModel::POWER_LAW
+        sys.exit('the power-law fluid was calibrated by another version: rerun xgen_database')
     a0, wl = attr('tau_ref_sls'), attr('w_sls')
     f_ref, fmin, fmax, y0 = (float(attr(k)[0]) for k in ('f_ref_att', 'fmin_att', 'fmax_att', 'y0_att'))
     w0 = 2 * np.pi * f_ref
@@ -125,11 +127,13 @@ def powerlaw_factors(g, alpha0, rho, kappa):
     sinc = 1.0 if t == 0 else np.sin(t) / t
     disp_c = -(2 / np.pi) * L * np.cos(t) * phi / sinc
     loss_c = np.exp(d * L)
-    k = wc ** 2 / (wl ** 2 + wc ** 2)
+    B = np.sum(a0 * wc * wl / (wl ** 2 + wc ** 2))
+    V = np.sum(a0 * wl ** 2 / (wl ** 2 + wc ** 2))
     eps = alpha0 * np.sqrt(kappa / rho) / w0
-    R = ((1 + eps * disp_c) ** 2 - (eps * loss_c) ** 2) / (1 - eps * np.sum(a0 * k))
-    scale = R * (1 - eps * np.sum(a0))
-    dfac = (R * eps)[:, None, :] * (a0 * wl)[None, :, None]
+    s_c, t_c = 1 + eps * disp_c, eps * loss_c
+    G = 2 * s_c * t_c / B
+    scale = s_c ** 2 - t_c ** 2 - G * V
+    dfac = G[:, None, :] * (a0 * wl)[None, :, None]
     z = scale + np.sum(dfac / (wl[None, :, None] + 1j * w0), axis=1)
     return scale, dfac, -z.imag / z.real
 

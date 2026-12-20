@@ -441,9 +441,15 @@ void MaterialFluid::read_gll()
             int model_id = -1;
             fs.get_attr("att_model", &model_id, 1, group_name);
             if(model_id != static_cast<int>(FluidAttModel::POWER_LAW)) {
+                // the stored factors belong to another calibration (see FluidAttModel),
+                // while the kernels differentiate the present one
                 throw std::runtime_error(
-                    "MaterialFluid::read_gll error: the fluid group has alpha0 but "
-                    "att_model = " + std::to_string(model_id) + " is not the power law");
+                    "MaterialFluid::read_gll error: the power-law fluid of " + filename +
+                    " has att_model = " + std::to_string(model_id) + ", this version needs " +
+                    std::to_string(static_cast<int>(FluidAttModel::POWER_LAW)) +
+                    ". The database was written by another version of the code, with another "
+                    "calibration of the power-law attenuation: rerun xgen_database (the mesh "
+                    "and DATA/config.yaml stay valid)");
             }
             fs.get_attr("y0_att", &y0_att, 1, group_name);
             fs.get_attr("SCALE_LENGTH", &SCALE_LENGTH, 1, group_name);

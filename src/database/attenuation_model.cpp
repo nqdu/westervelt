@@ -285,26 +285,35 @@ powerlaw_dispersion(double y0, double log_ratio)
 }
 
 /**
- * @brief per-point factors of a power-law fluid, Westervelt.pdf (15), (21), (22)
+ * @brief per-point factors of a power-law fluid, Westervelt.pdf (19)-(25)
  *
  * The poles w_l of (13) and the normalized strengths a_l^0(y0) of (18) come from
  * outside (tools/wsem/attenuation/fit_powerlaw.py, plan U7): nothing is fitted
- * here. Per GLL point, with c0 = sqrt(kappa0/rho) and eps0 = alpha0 c0 / w0 (7),
+ * here. The fit fixes the strengths up to a common factor, a_l = gamma eps0 a_l^0
+ * (19), with c0 = sqrt(kappa0/rho) and eps0 = alpha0 c0 / w0 (7). Per GLL point,
+ * gamma and kappa_R follow from matching the COMPLEX inverse modulus at the band
+ * centre w_c = 2 pi sqrt(fmin fmax), (20), so that alpha(w_c) and c_p(w_c) are
+ * those of the power law:
  *
- *     a_l = eps0 a_l^0                                                    (15)
+ *     kappa0 kappa_P^-1(w_c) = kappa0 kappa_PL^-1(w_c) = (s - i t)^2,
+ *     s = c0/c_p(w_c) = 1 + eps0 D_c,    t = alpha(w_c) c0/w_c = eps0 (w_c/w0)^(y0-1),
  *
- *     kappa0 / kappa_R = kappa0 Re kappa_PL^-1(w_c) / (1 - sum_l a_l k_l)  (21)
- *                      = [(1 + eps0 D_c)^2 - (eps0 (w_c/w0)^(y0-1))^2] / (1 - sum_l a_l k_l),
+ * with the UNTRUNCATED spectrum (9) and D_c the dispersion term of (8) (see
+ * powerlaw_dispersion). The imaginary part gives the products kappa_R^-1 a_l (22)
+ * without gamma, the real part then kappa_R^-1 (23). With
  *
- * k_l = w_c^2/(w_l^2 + w_c^2), using the UNTRUNCATED spectrum (9) at the band centre
- * w_c = 2 pi sqrt(fmin fmax): c0/c_p(w_c) = 1 + eps0 D_c from (8) (see
- * powerlaw_dispersion) and alpha(w_c) c0 / w_c = eps0 (w_c/w0)^(y0-1) from (7). Then
+ *     B = sum_l a_l^0 w_c w_l/(w_l^2 + w_c^2)  (21),   V = sum_l a_l^0 w_l^2/(w_l^2 + w_c^2),
  *
- *     scale     = kappa0 kappa_U^-1 = (kappa0/kappa_R)(1 - sum_l a_l)       (22)
- *     Dfactor_l = kappa0 kappa_R^-1 a_l w_l
+ *     kappa0 kappa_R^-1 a_l = G a_l^0,    G = 2 s t / B                     (22)
+ *     scale     = kappa0 kappa_U^-1 = s^2 - t^2 - G V                  (23), (25)
+ *     Dfactor_l = kappa0 kappa_R^-1 a_l w_l = G a_l^0 w_l                   (25)
  *
- * which is EXACTLY what set_sls_model(is_modulus = false) tabulates for the
- * constant-Q compliance (J_U/J_0 and (J_R/J_0) a_p w_p with J = kappa^-1), so the
+ * (V = sum a_l^0 - sum a_l^0 w_c^2/(w_l^2 + w_c^2): the second sum of (23) is already
+ * subtracted from that of (25)). The model is passive when scale > 0, which implies
+ * kappa_R > 0 and sum_l a_l < 1; it is checked at every point.
+ *
+ * scale and Dfactor are EXACTLY what set_sls_model(is_modulus = false) tabulates for
+ * the constant-Q compliance (J_U/J_0 and (J_R/J_0) a_p w_p with J = kappa^-1), so the
  * solvers, the source filter and the mass matrix need no change. Equivalently the
  * time-domain operator is
  *
@@ -312,9 +321,9 @@ powerlaw_dispersion(double y0, double log_ratio)
  *
  * which is what the unit test re-derives alpha(w) and c_p(w) from via (6).
  *
- * The kernels need only kappa0 kappa_R^-1, which depends on the material through
- * eps0 alone: rho and kappa0 enter through c0. alpha0 = 0 gives scale = 1 and
- * Dfactor = 0 exactly.
+ * The factors depend on the material through eps0 alone: rho and kappa0 enter
+ * through c0. alpha0 = 0 gives scale = 1 and Dfactor = 0 exactly (gamma is then
+ * undetermined, and not needed).
  *
  * Units: alpha0, rho and kappa0 are in the solver's units, and so is w0 = 2 pi f_ref
  * in rad/s -- correct only for a time unit of 1 s, the same convention w_sls and
@@ -332,8 +341,7 @@ powerlaw_dispersion(double y0, double log_ratio)
  * @param Qkinv (out, may be null) Q^-1 = -Im kappa_P^-1 / Re kappa_P^-1 of the restored
  *              model at w0, shape(nelmnts*NGLLEM); a diagnostic, nothing solves with it
  * @return the largest weak-loss parameter alpha c0 / w = eps0 (w/w0)^(y0-1) over
- *         the band edges and the points; the first-order normalization of (15)-(18)
- *         drops terms of its square
+ *         the band edges and the points; the fit (15)-(18) is first order in it
  */
 double set_powerlaw_model(
     const Real *a0_ref,
@@ -383,14 +391,14 @@ double set_powerlaw_model(
     const double d = static_cast<double>(y0) - 1.;
     const double log_c = std::log(om_c / om_0);
 
-    // eps0-free parts of (21): D_c, (w_c/w0)^(y0-1), sum a_l^0 and sum a_l^0 k_l
+    // eps0-free parts of (20): D_c, (w_c/w0)^(y0-1), and the sums B (21) and V
     const double disp_c = powerlaw_dispersion(y0, log_c);
     const double loss_c = std::exp(d * log_c);
-    double sum_a0 = 0., band_a0 = 0.;
+    double B = 0., V = 0.;
     for(int l = 0; l < nsls; l ++) {
         const double x = om_c / static_cast<double>(om_ref[l]);
-        sum_a0 += a0_ref[l];
-        band_a0 += a0_ref[l] * x * x / (1. + x * x);
+        B += a0_ref[l] * x / (1. + x * x);
+        V += a0_ref[l] / (1. + x * x);
     }
 
     // alpha c0 / w at the band edges, per unit eps0, for the weak-loss report
@@ -413,48 +421,53 @@ double set_powerlaw_model(
             );
         }
 
-        // (22) needs kappa_U^-1 = kappa_R^-1 (1 - sum a_l) > 0
-        const double sum_a = eps0 * sum_a0;
-        if(!(sum_a < 1.)) {
+        if(eps0 > 0. && !(B > 0.)) {
             throw std::runtime_error(
-                "set_powerlaw_model error: sum_l a_l = eps0 sum_l a_l^0 = " +
-                std::to_string(sum_a) + " >= 1 at element " + std::to_string(ielem) +
+                "set_powerlaw_model error: alpha0 > 0 at element " + std::to_string(ielem) +
+                ", point " + std::to_string(i) + ", but every fitted strength a_l^0 (tau_sls) "
+                "is zero: the loss cannot be matched, Westervelt.pdf (21)-(22). Re-run "
+                "fit_powerlaw.py with other poles"
+            );
+        }
+
+        const double slow_c = 1. + eps0 * disp_c;      // s = c0 / c_p(w_c)
+        const double att_c = eps0 * loss_c;            // t = alpha(w_c) c0 / w_c
+        if(!(slow_c > 0.)) {
+            throw std::runtime_error(
+                "set_powerlaw_model error: the power law has c0/c_p(w_c) = " +
+                std::to_string(slow_c) + " <= 0 at element " + std::to_string(ielem) +
                 ", point " + std::to_string(i) + " (eps0 = " + std::to_string(eps0) +
-                "): kappa_U^-1 = kappa_R^-1 (1 - sum a_l) would not be positive. The "
-                "loss is too strong for this Prony model; eps0 must stay below 1/sum a_l^0 = " +
-                std::to_string(1. / sum_a0)
+                "): it is not a weak loss at the band centre"
             );
         }
 
-        // (21) with the untruncated (9): kappa0 Re kappa_PL^-1(w_c) over Re of the
-        // Prony bracket
-        const double slow_c = 1. + eps0 * disp_c;      // c0 / c_p(w_c)
-        const double att_c = eps0 * loss_c;            // alpha(w_c) c0 / w_c
-        const double num = slow_c * slow_c - att_c * att_c;
-        const double band = 1. - eps0 * band_a0;
-        if(!(slow_c > 0.) || !(num > 0.)) {
+        // (22), then (23) and (25). Without loss G = 0: B may be zero then
+        const double G = (att_c > 0.) ? 2. * slow_c * att_c / B : 0.;
+        const double unrelaxed = slow_c * slow_c - att_c * att_c - G * V;
+        if(!(unrelaxed > 0.)) {
             throw std::runtime_error(
-                "set_powerlaw_model error: Re kappa_PL^-1(w_c) <= 0 at element " +
-                std::to_string(ielem) + ", point " + std::to_string(i) + " (eps0 = " +
-                std::to_string(eps0) + "): the power law is not a weak loss at the band "
-                "centre, kappa_R of (21) would not be positive"
+                "set_powerlaw_model error: kappa0/kappa_U = " + std::to_string(unrelaxed) +
+                " <= 0 at element " + std::to_string(ielem) + ", point " + std::to_string(i) +
+                " (eps0 = " + std::to_string(eps0) + "): the Prony model calibrated with "
+                "Westervelt.pdf (22)-(25) is not passive. The loss is too strong for these "
+                "poles: lower alpha0, or fit again with other poles or another band. "
+                "fit_powerlaw.py prints the largest eps0 = alpha0 c0 / w0 they allow"
             );
         }
-        const double relaxed = num / band;             // kappa0 / kappa_R
 
-        scale[ielem * NGLLEM + i] = static_cast<Real>(relaxed * (1. - sum_a));
+        scale[ielem * NGLLEM + i] = static_cast<Real>(unrelaxed);
         for(int l = 0; l < nsls; l ++) {
             const size_t idx = ((size_t)ielem * nsls + l) * NGLLEM + i;
-            Dfactor[idx] = static_cast<Real>(relaxed * eps0 * a0_ref[l] * om_ref[l]);
+            Dfactor[idx] = static_cast<Real>(G * a0_ref[l] * om_ref[l]);
         }
 
         // Q^-1(w0) of what is actually simulated: kappa0 kappa_P^-1(w0) =
         // scale + sum_l Dfactor_l/(w_l + i w0)
         if(Qkinv != nullptr) {
-            double re = relaxed * (1. - sum_a), im = 0.;
+            double re = unrelaxed, im = 0.;
             for(int l = 0; l < nsls; l ++) {
                 const double wl = om_ref[l];
-                const double Dl = relaxed * eps0 * a0_ref[l] * wl;
+                const double Dl = G * a0_ref[l] * wl;
                 re += Dl * wl / (wl * wl + om_0 * om_0);
                 im -= Dl * om_0 / (wl * wl + om_0 * om_0);
             }
@@ -471,30 +484,29 @@ double set_powerlaw_model(
  * @brief derivatives of set_powerlaw_model()'s factors, for the kernels
  *
  * set_powerlaw_model() depends on the material through eps0 = alpha0 c0 / w0 ALONE
- * (c0 = sqrt(kappa0/rho)): with S0 = sum a_l^0, B0 = sum a_l^0 k_l, D_c and
- * L_c = (w_c/w0)^(y0-1) the eps0-free constants there,
+ * (c0 = sqrt(kappa0/rho)): with B, V, D_c and L_c = (w_c/w0)^(y0-1) the eps0-free
+ * constants there, s = 1 + eps0 D_c and t = eps0 L_c,
  *
- *     R(eps0)   = kappa0/kappa_R = [(1 + eps0 D_c)^2 - (eps0 L_c)^2] / (1 - eps0 B0),
- *     scale     = R (1 - eps0 S0),          Dfactor_l = R eps0 a_l^0 w_l,
+ *     scale = s^2 - t^2 - G V,    Dfactor_l = G a_l^0 w_l,    G = 2 s t / B,
  *
- * which is Westervelt.pdf (15), (21), (22) with a_l = eps0 a_l^0 (plan O1). So for
- * m in {ln kappa0, ln rho, ln alpha0}
+ * Westervelt.pdf (22), (23), (25). So for m in {ln kappa0, ln rho, ln alpha0}
  *
  *     d/dm = (d eps0/dm) d/d eps0,   d ln eps0 / dm = +1/2, -1/2, +1,
  *
  * and
  *
- *     dR/d eps0     = [2 (1 + eps0 D_c) D_c - 2 eps0 L_c^2 + R B0] / (1 - eps0 B0),
- *     dscale/d eps0 = dR/d eps0 (1 - eps0 S0) - R S0,
- *     dD_l/d eps0   = (dR/d eps0 eps0 + R) a_l^0 w_l.
+ *     dG/d eps0     = 2 L_c (1 + 2 eps0 D_c) / B,
+ *     dscale/d eps0 = 2 s D_c - 2 t L_c - dG/d eps0 V,
+ *     dD_l/d eps0   = dG/d eps0 a_l^0 w_l.
  *
- * This is the content of (70)-(72), (75)-(83) restricted to these three parameters
- * (y0 is not one, plan U5/D7): (77) and (79) differentiate the same ratio, (75) and
- * (81) are d eps0/dm in another guise, and (80) d alpha/d alpha0 = (w/w0)^y0 is
- * d(eps0 L_c)/d eps0 times d eps0/d alpha0. They are written per GLL point as
+ * This is the content of (73), (75)-(78) restricted to these three parameters (y0 is
+ * not one, plan U5/D7), the variation of gamma included: (73) and (75) differentiate
+ * the same products, (78) is d eps0/dm in another guise, and d alpha/d ln alpha0 =
+ * alpha (77) is d(eps0 L_c)/d ln eps0. They are written per GLL point as
  * derivatives of the factors themselves, the form the kernels pair with the forward
  * and adjoint fields (kernels::compute_att_kl_ac). The modulus kappa0 that divides
  * both factors in the PDE is NOT included here: the caller adds its -1 for ln kappa0.
+ * (The explicit 1/rho of (76) needs no term: kappa0/rho = c0^2 is inside s and t.)
  * At alpha0 = 0 every derivative vanishes, those with respect to ln(alpha0) because
  * they carry eps0 itself.
  *
@@ -531,11 +543,11 @@ void set_powerlaw_model_dm(
     const double log_c = std::log(om_c / om_0);
     const double disp_c = powerlaw_dispersion(y0, log_c);
     const double loss_c = std::exp(d * log_c);
-    double sum_a0 = 0., band_a0 = 0.;
+    double B = 0., V = 0.;
     for(int l = 0; l < nsls; l ++) {
         const double x = om_c / static_cast<double>(om_ref[l]);
-        sum_a0 += a0_ref[l];
-        band_a0 += a0_ref[l] * x * x / (1. + x * x);
+        B += a0_ref[l] * x / (1. + x * x);
+        V += a0_ref[l] / (1. + x * x);
     }
 
     // d ln(eps0) / dm
@@ -548,18 +560,19 @@ void set_powerlaw_model_dm(
                                     static_cast<double>(rho(ielem,i)));
         const double eps0 = static_cast<double>(alpha0(ielem,i)) * c0 / om_0;
 
-        const double slow_c = 1. + eps0 * disp_c;
-        const double att_c = eps0 * loss_c;
-        const double band = 1. - eps0 * band_a0;
-        const double R = (slow_c * slow_c - att_c * att_c) / band;
-        const double dR = (2. * slow_c * disp_c - 2. * att_c * loss_c + R * band_a0) / band;
-
-        // d/dm = eps0 * dlneps * d/d eps0
+        // d/dm = f d/d eps0, f = eps0 dlneps. No loss: f = 0, and B may be zero
         const double f = eps0 * dlneps;
-        scale_dm[ielem * NGLLEM + i] = static_cast<Real>(f * (dR * (1. - eps0 * sum_a0) - R * sum_a0));
+        if(eps0 > 0. && !(B > 0.)) {
+            throw std::runtime_error(
+                "set_powerlaw_model_dm error: alpha0 > 0, but every a_l^0 is zero"
+            );
+        }
+        const double dG = (eps0 > 0.) ? 2. * loss_c * (1. + 2. * eps0 * disp_c) / B : 0.;
+        const double dscale = 2. * (1. + eps0 * disp_c) * disp_c - 2. * eps0 * loss_c * loss_c - dG * V;
+        scale_dm[ielem * NGLLEM + i] = static_cast<Real>(f * dscale);
         for(int l = 0; l < nsls; l ++) {
             const size_t idx = ((size_t)ielem * nsls + l) * NGLLEM + i;
-            Dfactor_dm[idx] = static_cast<Real>(f * (dR * eps0 + R) * a0_ref[l] * om_ref[l]);
+            Dfactor_dm[idx] = static_cast<Real>(f * dG * a0_ref[l] * om_ref[l]);
         }
     }}
 }
@@ -630,8 +643,9 @@ compute_att_model()
         double loss_max = 0.;
         mpi::allreduce(&loss, &loss_max, 1, MPI_MAX);
 
-        // the first-order normalization (15)-(18) drops terms quadratic in the
-        // dimensionless loss, Westervelt.pdf (10): 0.1 means errors of ~1 %
+        // the fit (15)-(18) is first order in the dimensionless loss, Westervelt.pdf
+        // (10), and the calibration is exact at the band centre only: elsewhere in the
+        // band alpha errs by about half of this loss (0.1: ~5 %), c_p by about its square
         const double WEAK_LOSS_TOL = 0.1;
         if(mpi::rank() == 0) {
             fmt::print("\nMaterialFluid::compute_att_model info: power law, y0 = {:g}, "
@@ -640,9 +654,10 @@ compute_att_model()
             if(loss_max > WEAK_LOSS_TOL) {
                 fmt::print(
                     "\nWARNING: the power-law loss is not weak: alpha c0 / omega reaches {:.3g} "
-                    "at a band edge (> {:g}).\n  The Prony strengths were normalized to first "
-                    "order in it, Westervelt.pdf (15)-(18),\n  so alpha(w) and c_p(w) of the "
-                    "restored model err by about its square.\n  Check the model with "
+                    "at a band edge (> {:g}).\n  The Prony strengths were fitted to first order in "
+                    "it, Westervelt.pdf (15)-(18), and\n  are calibrated at the band centre "
+                    "only, (19)-(25): towards the band edges alpha(w)\n  errs by a relative "
+                    "amount of its order, c_p(w) by about its square.\n  Check the model with "
                     "fit_powerlaw.py --alpha0 ... --c0 ... before using it.\n\n",
                     loss_max, WEAK_LOSS_TOL);
             }

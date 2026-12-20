@@ -130,7 +130,10 @@ public:
 //   CONSTANT_Q : constant Q_kappa, CPML.pdf sec. 7, tau_ref_sls = a_p at Q = 1
 //   POWER_LAW  : alpha(w) = alpha0 |w/w0|^y0, Westervelt.pdf sec. 2-3,
 //                tau_ref_sls = the normalized strengths a_l^0(y0) of (18)
-enum class FluidAttModel : int { CONSTANT_Q = 0, POWER_LAW = 1 };
+// The value of POWER_LAW is the att_model attribute of database.h5 and names the
+// calibration its factors were made with: 2 is (19)-(25), real and imaginary part
+// matched at w_c. 1 was the real part only, a_l = eps0 a_l^0; read_gll() refuses it.
+enum class FluidAttModel : int { CONSTANT_Q = 0, POWER_LAW = 2 };
 
 struct MaterialFluid : public MaterialBase {
 
@@ -149,7 +152,7 @@ public:
 
     // power-law attenuation (att_model == POWER_LAW only). y0_att is the global
     // exponent y0 of Westervelt.pdf (7) (plan U5: one constant, from config.yaml);
-    // f_ref_att above is its omega_0 and fmin/fmax_att give omega_c of (21).
+    // f_ref_att above is its omega_0 and fmin/fmax_att give omega_c of (20).
     FluidAttModel att_model{FluidAttModel::CONSTANT_Q};
     Real y0_att{0};
 

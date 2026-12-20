@@ -373,6 +373,7 @@ struct PowerLawCase {
     std::vector<double> D;         // reference Dfactor_k
     double qkinv;                  // reference Q^-1(w0)
     double err_alpha, err_cp;      // fit_powerlaw.py: max |alpha/alpha_t - 1|, |c/c_t - 1|
+    double eps0_max;               // fit_powerlaw.py: largest_eps0(), where scale = 0
 };
 
 const PowerLawCase PL_CASES[] = {
@@ -380,20 +381,20 @@ const PowerLawCase PL_CASES[] = {
     {2., 40., 10., 1.5, 2.0e-4, 1500., 1000.,
      {3.722078923, 11.02456066, 32.65404636, 96.71920513, 286.4761242, 848.5240301, 2513.274123},
      {0.3336471338, 0.3784610824, 0.721925113, 1.182438323, 2.278234338, 1.208646165, 20.50181469},
-     0.88027505793226524,
-     {0.0059790695508800448, 0.020088298779464064, 0.11349840853645091, 0.55061985046067174,
-      3.1422985330229061, 4.9376915466894165, 248.0805824045388},
-     0.0096182641679229096, 1.284746e-02, 1.527112e-05},
+     0.88108511182462834,
+     {0.0059387829263431446, 0.019952944985094132, 0.11273366282955898, 0.54690980578075854,
+      3.1211259073985542, 4.9044216668648506, 246.40902980037882},
+     0.0095534233320288212, 5.988923e-03, 1.866742e-05, 0.040024458},
     // soft tissue at ultrasound frequencies, 0.5 dB/cm/MHz
     {2.0e5, 5.0e6, 1.0e6, 1.1, 5.76, 1540., 1050.,
      {125663.7061, 384264.1469, 1175032.467, 3593104.662, 10987271.82, 33597724.94,
       102737707.7, 314159265.4},
      {0.9120252705, 1.267539617, 1.149504742, 1.336541254, 1.480131981, 1.672397567,
       1.712097481, 3.61969686},
-     0.98801905604974938,
-     {162.88597440889134, 692.24269682483282, 1919.6746247512071, 6825.2603717218808,
-      23113.051277773069, 79857.619638196353, 249991.54405302927, 1616177.4200418666},
-     0.0028365775407700597, 6.765226e-03, 1.224299e-05},
+     0.98807410633207948,
+     {162.1374181270528, 689.06143692111459, 1910.8525975345708, 6793.8943100030792,
+      23006.833294369524, 79490.627188111073, 248842.68675339667, 1608750.1399170537},
+     0.0028235418085981331, 2.131223e-03, 5.027785e-06, 0.11678342},
 };
 
 // the factors at NGLLEM points of one element; point 0 has alpha0 = 0
@@ -433,6 +434,46 @@ double
 rel_diff(double x, double ref)
 {
     return std::abs(x - ref) / std::abs(ref);
+}
+
+// c0/c_p(w) - i alpha(w) c0/w of the power law, from (7)-(8) as they are printed: the
+// tan form, and the logarithm at y0 = 1. long double, because tan and the bracket
+// cancel next to y0 = 1. Its square is kappa0 kappa_PL^-1, (9)
+std::complex<double>
+target_slowness(double w, double w0, double y0, double eps0)
+{
+    const long double ratio = (long double)w / w0;
+    const long double disp = (y0 == 1.)
+        ? -2.L / M_PI * std::log(ratio)
+        : std::tan(0.5L * M_PI * y0) * (std::pow(ratio, (long double)y0 - 1.L) - 1.L);
+    return {(double)(1.L + eps0 * disp), (double)(-eps0 * std::pow(ratio, (long double)y0 - 1.L))};
+}
+
+// strengths of no particular fit: the calibration must hold for any a_l^0 >= 0
+const std::vector<double> ANY_W = {3.7, 11., 32., 97., 290., 850., 2500.};
+const std::vector<double> ANY_A = {1.9, 0., 1.3, 1.4, 1.5, 0.7, 1.9};
+
+// scale and Dfactor_l of (20), solved as the two real linear equations it is in
+// x = kappa0/kappa_R and u = kappa0/kappa_R gamma eps0, with none of the code's algebra:
+//     x - u Re b = Re T,   -u Im b = Im T,    b = sum_l a_l^0 i w_c/(w_l + i w_c)
+std::vector<double>
+calibrate(const std::vector<double> &w, const std::vector<double> &a,
+          double f_ref, double fmin, double fmax, double y0, double alpha0, double rho, double kappa0)
+{
+    const double w0 = 2. * M_PI * f_ref, wc = 2. * M_PI * std::sqrt(fmin * fmax);
+    const auto k = target_slowness(wc, w0, y0, alpha0 * std::sqrt(kappa0 / rho) / w0);
+    const auto T = k * k;
+    std::complex<double> b = 0.;
+    for(size_t l = 0; l < w.size(); l ++) {
+        b += a[l] * std::complex<double>(0., wc) / std::complex<double>(w[l], wc);
+    }
+    const double u = -T.imag() / b.imag(), x = T.real() + u * b.real();
+    std::vector<double> out(1, x);
+    for(size_t l = 0; l < w.size(); l ++) {
+        out[0] -= u * a[l];                     // scale = kappa0/kappa_R - sum of the products
+        out.push_back(u * a[l] * w[l]);
+    }
+    return out;
 }
 
 }  // namespace
@@ -496,8 +537,8 @@ TEST(AttenuationPowerLaw, RestoredModelReproducesAlphaAndPhaseSpeed)
         EXPECT_NEAR(ea, c.err_alpha, 1e-3 * c.err_alpha + 1e-6) << "f_ref = " << c.fref;
         EXPECT_NEAR(ec, c.err_cp, 1e-6) << "f_ref = " << c.fref;
 
-        // and what that means physically: ~1 % in alpha, ~1e-5 in c_p
-        EXPECT_LT(ea, 0.015) << "f_ref = " << c.fref;
+        // and what that means physically: below 1 % in alpha, ~1e-5 in c_p
+        EXPECT_LT(ea, 0.007) << "f_ref = " << c.fref;
         EXPECT_LT(ec, 2.0e-5) << "f_ref = " << c.fref;
 
         // weak-loss parameter alpha c0/w at the band edges
@@ -505,6 +546,38 @@ TEST(AttenuationPowerLaw, RestoredModelReproducesAlphaAndPhaseSpeed)
                                             std::pow(c.fmax / c.fref, c.y0 - 1.));
         EXPECT_NEAR(f.loss, loss, 1e-6 * loss);
     }
+}
+
+TEST(AttenuationPowerLaw, ComplexModulusMatchesThePowerLawAtTheBandCentre)
+{
+    // the defining property (20) of the calibration, real AND imaginary part: alpha(w_c)
+    // and c_p(w_c) are the power law's, whatever the strengths. f_ref away from the band
+    // centre, so that the dispersion term and (w_c/w0)^(y0-1) both count
+    using constants::NGLLEM;
+    const double tol = 8. * std::numeric_limits<Real>::epsilon() + 1e-10;   // + the tan form at 1 +- 1e-5
+    for(double fref : {3., 10., 30.}) {
+    for(double y0 : {0.4, 0.8, 1. - 1e-5, 1., 1. + 1e-5, 1.5, 2.}) {
+    for(double eps : {1e-4, 5e-3, 3e-2}) {
+        PowerLawCase c{};
+        c.fmin = 2.; c.fmax = 40.; c.fref = fref; c.c0 = 1500.; c.rho = 1000.;
+        c.w = ANY_W; c.a = ANY_A;
+        const double w0 = 2. * M_PI * fref, wc = 2. * M_PI * std::sqrt(c.fmin * c.fmax);
+        const auto f = run_powerlaw(c, y0, eps * w0 / c.c0);
+
+        const int ip = NGLLEM / 2;
+        std::complex<double> z = f.scale[ip];
+        for(size_t l = 0; l < c.w.size(); l ++) {
+            z += (double)f.D[l * NGLLEM + ip] / std::complex<double>(static_cast<Real>(c.w[l]), wc);
+        }
+        // the inputs as the function sees them, in Real
+        const double kap = static_cast<Real>(c.rho * c.c0 * c.c0);
+        const double eps0 = static_cast<Real>(eps * w0 / c.c0) * std::sqrt(kap / c.rho) / w0;
+        const auto k = target_slowness(wc, w0, static_cast<Real>(y0), eps0);
+        const auto t = k * k;
+        EXPECT_NEAR(z.real(), t.real(), tol) << "f_ref " << fref << ", y0 " << y0 << ", eps0 " << eps;
+        EXPECT_NEAR(z.imag(), t.imag(), tol * std::abs(t.imag()))
+            << "f_ref " << fref << ", y0 " << y0 << ", eps0 " << eps;
+    }}}
 }
 
 TEST(AttenuationPowerLaw, ZeroAlphaIsLossless)
@@ -564,18 +637,20 @@ TEST(AttenuationPowerLaw, DispersionIsSmoothThroughYEqualsOne)
 TEST(AttenuationPowerLaw, FactorsAreContinuousAtYEqualsOne)
 {
     // the same strengths at y0 = 1 - 1e-6, 1, 1 + 1e-6: the factors change by O(1e-6)
-    // relative, below what float can resolve, so they must agree to float rounding
+    // relative, below what float can resolve, so they must agree to float rounding.
+    // (PL_CASES[1] alone would show nothing: its w_c is w0, where y0 drops out.)
     using constants::NGLLEM;
-    const auto &c = PL_CASES[1];
-    const auto f1 = run_powerlaw(c, 1.0, c.alpha0);
     const double tol = 8.0 * std::numeric_limits<Real>::epsilon() + 1e-5;
-    for(double y : {1. - 1e-6, 1. + 1e-6}) {
-        const auto f = run_powerlaw(c, y, c.alpha0);
-        for(int i = 1; i < NGLLEM; i ++) {
-            EXPECT_LT(rel_diff(f.scale[i], f1.scale[i]), tol) << "y0 = " << y;
-            for(size_t l = 0; l < c.w.size(); l ++) {
-                EXPECT_LT(rel_diff(f.D[l * NGLLEM + i], f1.D[l * NGLLEM + i]), tol)
-                    << "y0 = " << y << ", l = " << l;
+    for(const auto &c : PL_CASES) {
+        const auto f1 = run_powerlaw(c, 1.0, c.alpha0);
+        for(double y : {1. - 1e-6, 1. + 1e-6}) {
+            const auto f = run_powerlaw(c, y, c.alpha0);
+            for(int i = 1; i < NGLLEM; i ++) {
+                EXPECT_LT(rel_diff(f.scale[i], f1.scale[i]), tol) << "y0 = " << y;
+                for(size_t l = 0; l < c.w.size(); l ++) {
+                    EXPECT_LT(rel_diff(f.D[l * NGLLEM + i], f1.D[l * NGLLEM + i]), tol)
+                        << "y0 = " << y << ", l = " << l;
+                }
             }
         }
     }
@@ -583,15 +658,31 @@ TEST(AttenuationPowerLaw, FactorsAreContinuousAtYEqualsOne)
 
 TEST(AttenuationPowerLaw, RejectsWhatIsNotAPassiveModel)
 {
-    const auto &c = PL_CASES[0];
-    double sum_a0 = 0.;
-    for(double a : c.a) sum_a0 += a;
+    // too strong a loss: scale = kappa0/kappa_U <= 0. The limit is that of the calibrated
+    // strengths, gamma eps0 a_l^0 with gamma < 1 here, so it lies above eps0 = 1/sum a_l^0
+    for(const auto &c : PL_CASES) {
+        double sum_a0 = 0.;
+        for(double a : c.a) sum_a0 += a;
+        const double alpha_of_eps0 = 2. * M_PI * c.fref / c.c0;
+        EXPECT_GT(c.eps0_max, 1. / sum_a0);
+        EXPECT_NO_THROW(run_powerlaw(c, c.y0, 0.999 * c.eps0_max * alpha_of_eps0));
+        EXPECT_THROW(run_powerlaw(c, c.y0, 1.001 * c.eps0_max * alpha_of_eps0), std::runtime_error);
+    }
+    auto c = PL_CASES[0];
 
-    // sum a_l = eps0 sum a_l^0 >= 1: kappa_U^-1 <= 0
-    const double w0 = 2. * M_PI * c.fref;
-    const double alpha_big = 1.01 / sum_a0 * w0 / c.c0;
-    EXPECT_THROW(run_powerlaw(c, c.y0, alpha_big), std::runtime_error);
-    EXPECT_NO_THROW(run_powerlaw(c, c.y0, 0.9 / sum_a0 * w0 / c.c0));
+    // c0/c_p(w_c) = 1 + eps0 D_c < 0, far outside any weak loss. Both factors of G = 2 s t/B
+    // then change the sign of the loss, and scale alone (47 > 0 here) would not tell
+    c.fref = 2.;
+    EXPECT_THROW(run_powerlaw(c, 1.5, 1.5 * 2. * M_PI * c.fref / c.c0), std::runtime_error);
+    c.fref = PL_CASES[0].fref;
+
+    // B = 0: no strength to match the loss with. Without loss there is nothing to match
+    c.a.assign(c.a.size(), 0.);
+    EXPECT_THROW(run_powerlaw(c, c.y0, c.alpha0), std::runtime_error);
+    const auto f0 = run_powerlaw(c, c.y0, 0.);
+    EXPECT_EQ(f0.scale[1], (Real)1.);
+    EXPECT_EQ(f0.D[1], (Real)0.);
+    c.a = PL_CASES[0].a;
 
     // y0 outside (0, 2]
     EXPECT_THROW(run_powerlaw(c, 0., c.alpha0), std::runtime_error);
@@ -606,7 +697,7 @@ TEST(AttenuationPowerLaw, DerivativesMatchCentralDifferences)
 {
     // set_powerlaw_model_dm() against central differences of set_powerlaw_model() in
     // ln(kappa0), ln(rho), ln(alpha0), at two loss levels (the second near the
-    // sum a_l < 1 limit of the PL_CASES[0] strengths), and zero at alpha0 = 0
+    // passivity limit of the PL_CASES[0] strengths), and zero at alpha0 = 0
     using constants::NGLLEM;
     const double h = 1e-2;
     for(const auto &c : PL_CASES) {
@@ -653,6 +744,60 @@ TEST(AttenuationPowerLaw, DerivativesMatchCentralDifferences)
                 const double fd = ((double)Dp[idx] - Dm[idx]) / (2. * h);
                 EXPECT_NEAR(Ddm[idx], fd, 2e-3 * std::abs(fd) + 1e-6 * std::abs((double)Dp[idx]))
                     << "Dfactor " << l << ", m = " << static_cast<int>(m) << ", f_ref " << c.fref;
+            }
+        }
+    }}
+}
+
+TEST(AttenuationPowerLaw, DerivativesMatchAnIndependentCalibrationInDouble)
+{
+    // the same derivatives against central differences of calibrate() above, in double and
+    // with a small step, so to the rounding of the Real output; and the factors
+    // themselves against it. f_ref off the band centre, y0 on both sides of 1
+    using constants::NGLLEM;
+    const double fmin = 2., fmax = 40., fref = 3., h = 1e-5;
+    const double tol = 8. * std::numeric_limits<Real>::epsilon() + 1e-8;
+    const int nsls = static_cast<int>(ANY_W.size()), i = NGLLEM / 2;
+    std::vector<Real> w(nsls), a(nsls);
+    std::vector<double> wd(nsls), ad(nsls);
+    for(int l = 0; l < nsls; l ++) {
+        w[l] = (Real)ANY_W[l]; a[l] = (Real)ANY_A[l];
+        wd[l] = w[l]; ad[l] = a[l];
+    }
+    for(double y0 : {0.4, 0.8, 1. - 1e-5, 1., 1. + 1e-5, 1.5, 2.}) {
+    for(double eps : {1e-4, 5e-3, 3e-2}) {
+        const Real y = (Real)y0, rho = 1000., kappa = 2.25e9, alpha0 = (Real)(eps * 2. * M_PI * fref / 1500.);
+        std::vector<Real> va(NGLLEM, alpha0), vr(NGLLEM, rho), vk(NGLLEM, kappa);
+        View<const Real,2> al(va.data(), 1, NGLLEM), rh(vr.data(), 1, NGLLEM), ka(vk.data(), 1, NGLLEM);
+        std::vector<Real> s(NGLLEM), D((size_t)nsls * NGLLEM);
+        set_powerlaw_model(a.data(), w.data(), nsls, (Real)fref, (Real)fmin, (Real)fmax, y,
+                           al, rh, ka, s.data(), D.data());
+        const auto ref = calibrate(wd, ad, fref, fmin, fmax, y, alpha0, rho, kappa);
+        EXPECT_NEAR(s[i], ref[0], tol) << "y0 " << y0 << ", eps0 " << eps;
+        for(int l = 0; l < nsls; l ++) {
+            EXPECT_NEAR(D[(size_t)l * NGLLEM + i], ref[l + 1], tol * ref[l + 1]) << "y0 " << y0 << ", eps0 " << eps;
+        }
+
+        for(PowerLawParam m : {PowerLawParam::LN_KAPPA0, PowerLawParam::LN_RHO, PowerLawParam::LN_ALPHA0}) {
+            std::vector<Real> sdm(NGLLEM), Ddm((size_t)nsls * NGLLEM);
+            set_powerlaw_model_dm(a.data(), w.data(), nsls, (Real)fref, (Real)fmin, (Real)fmax, y,
+                                  al, rh, ka, m, sdm.data(), Ddm.data());
+            const double ek = (m == PowerLawParam::LN_KAPPA0) ? h : 0.;
+            const double er = (m == PowerLawParam::LN_RHO) ? h : 0.;
+            const double ea = (m == PowerLawParam::LN_ALPHA0) ? h : 0.;
+            const auto p = calibrate(wd, ad, fref, fmin, fmax, y, alpha0 * std::exp(ea),
+                                     rho * std::exp(er), kappa * std::exp(ek));
+            const auto q = calibrate(wd, ad, fref, fmin, fmax, y, alpha0 * std::exp(-ea),
+                                     rho * std::exp(-er), kappa * std::exp(-ek));
+            // rounding of the difference quotient: eps(double) |factor| / h
+            const double rnd = 4e-16 / h;
+            const double ds = (p[0] - q[0]) / (2. * h);
+            EXPECT_NEAR(sdm[i], ds, tol * std::abs(ds) + rnd)
+                << "scale, m " << static_cast<int>(m) << ", y0 " << y0 << ", eps0 " << eps;
+            for(int l = 0; l < nsls; l ++) {
+                const double dD = (p[l + 1] - q[l + 1]) / (2. * h);
+                EXPECT_NEAR(Ddm[(size_t)l * NGLLEM + i], dD, tol * std::abs(dD) + rnd * ref[l + 1])
+                    << "Dfactor " << l << ", m " << static_cast<int>(m) << ", y0 " << y0 << ", eps0 " << eps;
             }
         }
     }}
