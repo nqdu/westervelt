@@ -181,6 +181,13 @@ add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
 target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)
 wsem_add_test(unit_gravity_poisson unit_gravity_poisson)
 
+# unit_gasi_adjoint : the GASI adjoint kernels on a two-element patch: the dot-product
+# identities on the host; on the device, every kernel against the host and the same
+# identities (.claude/plans/gasi-gpu-adjoint.md). Own main + MPI (gpu::initialize).
+add_executable(unit_gasi_adjoint unit_tests/gasi_adjoint_device.cpp)
+target_link_libraries(unit_gasi_adjoint kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
+wsem_add_test(unit_gasi_adjoint unit_gasi_adjoint DEVICE)
+
 # unit_thermoelastic : TASI coupling operators of heat.pdf (32)-(34), host and device.
 # Own main (GTest::gtest, not gtest_main) + MPI: the device cases call
 # gpu::initialize(), which picks a device by mpi::rank().
