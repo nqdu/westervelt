@@ -295,7 +295,7 @@ Pick the solver that matches the materials in `DATA/mesh.yaml`.
 | `xfwd_ac` | Acoustic fluid: optionally viscoacoustic, with constant Q or a power-law attenuation | yes |
 | `xwestervelt` | Nonlinear acoustics: the Westervelt equation in pressure form ([theory](docs/theory/Westervelt.pdf)) | yes |
 | `xasi` | Acoustic-solid interaction (ASI): coupled fluid and solid | yes |
-| `xgasi` | ASI with self-gravity and rotation (GASI, [theory](docs/theory/Elasto_Gravity.pdf)) | yes, CPU only |
+| `xgasi` | ASI with self-gravity and rotation (GASI, [theory](docs/theory/Elasto_Gravity.pdf)) | yes |
 | `xtasi` | Thermo-acoustic-solid interaction (TASI, [theory](docs/theory/heat.pdf)), implicit time stepping | yes |
 | `xfwd_heat` | Heat conduction | no |
 | `xfwd_grav0` | Reference gravity field only: one Poisson solve, whose result `xgasi` reads | no |
@@ -373,7 +373,7 @@ The most-used keys:
 | `gravity.enabled` | Turn on self-gravity (default `false`). |
 | `gravity.solve_tolerance`, `gravity.max_iterations` | Convergence controls of the gravity solve (defaults `1e-8` and the number of unknowns). |
 | `gravity.fixed_surface` | Boundary surface where the gravity potential is set to zero (default `fixed_gravity`). |
-| `gravity.reference_file` | Base name of the reference gravity field that `xfwd_grav0` writes and `xgasi` reads (default `gravity_field`). |
+| `gravity.reference_file` | Base name of the reference gravity field that `xfwd_grav0` writes and `xgasi` reads (default `gravity_field`). `xgasi` refuses a file written by a version before 2026-12-20, whose reference pressure was computed differently: rerun `xfwd_grav0`. |
 
 Some example decks also contain `green_db`, `node_local_io`, `adjoint.adj_sources` or
 `cube2sph.enabled`. The code does not read these keys.
@@ -517,8 +517,8 @@ project's own sources.
 - **Boundary conditions:** a `robin` surface is accepted by the mesher, but no solver
   applies a condition on it.
 - **Adjoint restrictions:**
-  - `xgasi --adjoint` runs on the CPU only, with Newmark time stepping, the
-    `checkpointing` or `subsample` save mode, and no fluid attenuation.
+  - `xgasi --adjoint` needs Newmark time stepping, the `checkpointing` or `subsample`
+    save mode, and a fluid without attenuation.
   - The `backward` save mode needs Newmark and no attenuation, and is not available for
     `xtasi`, `xgasi` or `xwestervelt`.
   - `xwestervelt --adjoint` does not support a constant-Q fluid.

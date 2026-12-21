@@ -19,7 +19,7 @@
 # agree bit-for-bit. tools/wsem/compare_gravity_ref.py carries the per-field
 # budgets and the reasoning behind them.
 #
-#   A. reference stage, CPU vs GPU at 1 rank   -- do the kernels compute Eq. 66-76
+#   A. reference stage, CPU vs GPU at 1 rank   -- do the kernels compute Eqs. 74-91
 #   B. reference stage, GPU at 2 and 4 ranks   -- halo + multi-GPU
 #   C. check_gravity.py on the GPU run         -- the physics thresholds still hold
 #   D. GASI Omega=0,G=0 == ASI on GPU          -- the coupling forces

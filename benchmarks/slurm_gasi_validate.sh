@@ -10,7 +10,7 @@
 #SBATCH --output=%x-%j.out
 #
 # Validation for the GASI equation completion: the explicit Coriolis pair
-# (Eqs. 114/115), the auxiliary interface trace (Eq. 96), and the non-symmetric
+# (Eqs. 170/171), the auxiliary interface trace (Eq. 106), and the non-symmetric
 # GammaF/Gamma^{p,S} contraction fix.
 #
 # Two parts:

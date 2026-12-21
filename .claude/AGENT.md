@@ -4,7 +4,7 @@
 
 `westervelt-global` is a fork of `westervelt` implementing the linearised
 elasto-gravity equations of `docs/theory/Elasto_Gravity.pdf` (N. Du, 2026),
-**based directly on the final coupled weak form, Eq. (119)**, and the Newmark
+**based directly on the final coupled weak form, Eqs. (104)-(107)**, and the Newmark
 scheme of Section 7. It adds self-gravitation, rotation (Coriolis + centrifugal)
 and a fluid–solid coupled global domain to the existing SEM infrastructure.
 
@@ -55,39 +55,50 @@ Planning and execution are done by different models.
 The planner does not write the implementation itself, and the implementer does not
 change the plan's decisions: it reports what it found and what it could not check.
 
-## 3. Theory → code map (Elasto_Gravity.pdf of 2026-11-11, Eqs. 90-93)
+## 3. Theory → code map (Elasto_Gravity.pdf of 2026-12-20, Eqs. 104-107)
 
 Unknowns: `s` (solid), `chi,u` (fluid, `q := grad(chi)+u = rho*s`), `phi`
 (all domains). The fluid potential is the Eulerian-pressure one,
-`chi.. = -p_E = -p + q.g` (Eq. 59); `u` is ELEMENT-LOCAL (`GASISolver::w`,
-shape (nspec_ac,NDIM,N)), because its equation (85) has no spatial derivative of
-`u`. Reference fields: `g := -grad(Phi+Psi)` (nodal), `H := grad(g)`,
-`p0` (solid), and in the fluid `kg = kappa^-1 g`, `A = grad(ln rho) - rho kg`.
+`chi.. = -p_E = -p + q.g` (Eq. 64); `u` is ELEMENT-LOCAL (`GASISolver::w`,
+shape (nspec_ac,NDIM,N)), because its equation (99) has no spatial derivative of
+`u`. Reference fields: `g := -grad(Phi+Psi)` (nodal), `H` = the symmetric part of
+`grad(g)` (79), `p0` (the fluid first, then the solid, 82-90), and in the fluid `kg = kappa^-1 g`, `A = grad(ln rho) - rho kg`.
 
 | Eq. term | where |
 |---|---|
 | `rho[s.. + 2 Omega x s.]` | mass (exists) + `add_coriolis_force_el` + `apply_coriolis_block_inverse` |
-| `(T^L1_ji + Gamma^p,S_ji) d_j psi`, `- rho s_j H_ji psi`, `+ rho d_i phi psi` | `compute_internal_force_el` + `add_prestress_force_el` + `add_gravity_force_el` |
-| `Sigma_FS <chi.. n - rho_F s_n g, psi_s>` (90) | `add_coupling_forces_ac2el` (chi.. n) + `add_interface_gravity_force_ac2el` (rho_F s_n g) |
-| `kappa^-1 chi.. psi + rho^-1 q.grad psi - kappa^-1 (q.g) psi - <s_n,psi>` (91) | `AcousticSolver` (chi, s_n) + `add_fluid_scalar_gravity_force` (u half, q.g) |
-| `u.. + 2 Omega x u. + 2 Omega x grad chi. + b g chi.. + g(A.q) + rho grad phi` (92) | `gasi_aux_acceleration` (node-local, Coriolis inverse inside) |
-| `grad phi . grad psi + 4 pi G rho s.grad psi + 4 pi G q.grad psi` (93) | `GravitySolver` + `assemble_poisson_{solid,grad}_source` |
+| `(T^L1_ji + Gamma^p,S_ji) d_j psi`, `- rho s_j H_ji psi`, `+ rho d_i phi psi` | `compute_internal_force_el` + `add_prestress_force_el` (`Gamma^p,S_ji = (s.P) d_ji - s_j P_i`, `P = grad p0`, Eq. 55; no `rho g` in it) + `add_gravity_force_el` |
+| `Sigma_FS <chi.. n - rho_F s_n g, psi_s>` (104) | `add_coupling_forces_ac2el` (chi.. n) + `add_interface_gravity_force_ac2el` (rho_F s_n g) |
+| `kappa^-1 chi.. psi + rho^-1 q.grad psi - kappa^-1 (q.g) psi - <s_n,psi>` (105) | `AcousticSolver` (chi, s_n) + `add_fluid_scalar_gravity_force` (u half, q.g) |
+| `u.. + 2 Omega x u. + 2 Omega x grad chi. + b g chi.. + g(A.q) + rho grad phi` (106) | `gasi_aux_acceleration` (node-local, Coriolis inverse inside) |
+| `grad phi . grad psi + 4 pi G rho s.grad psi + 4 pi G q.grad psi` (107) | `GravitySolver` + `assemble_poisson_{solid,grad}_source` |
 | receivers: `p = q.g - chi..`, `s_F = rho^-1 q` | `GASISolver::compute_seismograms` + `gasi_fluid_observables` |
 
 No fluid density jump between fluid elements and no fluid surface on the vacuum:
-both need duplicated chi traces (Eqs. 65, 137), not implemented;
+both need duplicated chi traces (Eqs. 72, 165), not implemented;
 `GASISolver::check_fluid_model_` aborts on them.
 
-Adjoint (`xgasi --adjoint`, Eqs. 124-131, 144-146; plan `.claude/plans/gasi-adjoint.md`,
+Adjoint (`xgasi --adjoint`, Eqs. 138-158, 172-174; plan `.claude/plans/gasi-adjoint.md`, whose own equation
+numbers are the 2026-11-11 PDF's,
 user doc `docs/adjoint.md`): `GASISolver::advance_adjoint_step_` (SIMU_TYPE 'A'),
 the transposed kernels `*_adjoint`, `gasi_adjoint_pressure_load` (needs BXR = r from
 misfit.py), the kernels in `adjoint/GASIKernel` (+ ElasticKernel with `omit_rho`), and
 for `adjoint.reference_fields: total` the `gasi_reference_sensitivity_*` accumulators
-pulled back by `GravitySolver::reference_adjoint`. The adjoint fields are MINUS the
+pulled back by `GravitySolver::reference_adjoint` (pressure 156-157, average 150,
+potential 158). The adjoint fields are MINUS the
 PDF's multipliers. CPU and GPU (CUDA/HIP; section 12, plan
 `.claude/plans/gasi-gpu-adjoint.md`). Every block has a dot-product test (`GasiAdjoint`,
 `GasiReference` in tests/unit_tests/gravity_poisson.cpp; on a two-element patch and on
-the device in tests/unit_tests/gasi_adjoint_device.cpp).
+the device in tests/unit_tests/gasi_adjoint_device.cpp; the pressure stage on a box, one
+and three ranks, in tests/unit_tests/gravity_pressure.cpp).
+
+Reference pressure (`GravitySolver::solve_pressure`, its transpose `pressure_adjoint`):
+two operators built on first use, so a time loop never pays for them. `SpMatOpGravity`
+takes the materials it assembles, pinned nodes, tied groups (one unknown offset per
+closed fluid system on all its contact nodes) and floating groups (constant null
+vectors); the groups are `NodeGroups`, the systems come from `label_components`
+(union-find merged across ranks). `gravity_field*.h5` carries `reference_scheme = 2`;
+`read_reference` refuses a file without it.
 
 Exterior domain (Section 6.4 option 3): a finite vacuum buffer capped by a single
 layer of mapped infinite elements (`is_inf_elem`, Gauss-Radau-Legendre radial
@@ -106,7 +117,7 @@ intermediate radial plane is given zero weight; the lateral directions keep the
 full `NCTRL` basis.
 
 Time integration: Section 7.3, steps 1–6. Only the Poisson solve is global per
-step; Coriolis correctors are exact local 3×3 blocks, Eq. (136).
+step; Coriolis correctors are exact local 3×3 blocks, Eq. (171).
 
 ## 4. Design decisions
 
@@ -123,8 +134,9 @@ step; Coriolis correctors are exact local 3×3 blocks, Eq. (136).
    with GRL infinite elements (`mesh.is_inf_elem`).
 3. **Reference gravity by Poisson solve, as a separate stage** (chosen):
    `K_phiphi phi0 = -4 pi G int rho0 psi`, then `g = -grad(phi0 + Psi)` and
-   `H = grad g` per GLL point, with `Psi = -1/2[Omega^2|x|^2 - (Omega.x)^2]`
-   (Eq. 89 check `trace(H) = -4 pi G rho0 + 2 Omega^2`). This is NOT run by
+   `H = sym(grad g)` per GLL point, with `Psi = -1/2[Omega^2|x|^2 - (Omega.x)^2]`
+   (Eq. 77 check `trace(H) = -4 pi G rho0 + 2 Omega^2`, printed per region by
+   `solve_reference`). This is NOT run by
    `GravitySolver::initialize()`: `xfwd_grav0` solves it and `write_reference()`
    saves `phi0/g/H` to `OUTPUT_FILES/<reference_file>.h5` (one file, ranks
    concatenated along axis 0 by HDF5File); the coupled
@@ -151,7 +163,7 @@ step; Coriolis correctors are exact local 3×3 blocks, Eq. (136).
 ## 5. Layout
 
     src/kernels/gravity.{hpp,cpp}        Gamma/H/phi/Poisson-RHS/Robin kernels
-    src/kernels/rotation.{hpp,cpp}       Coriolis blocks + Eq.136 inverse
+    src/kernels/rotation.{hpp,cpp}       Coriolis blocks + Eq.171 inverse
     src/solver/gravity/                  GravitySolver, K_phiphi, reference g/H
     src/solver/GASI/                     GASISolver (init, time_evolution, io, interface)
     app/xgasi.cpp                        executable (mirror app/xasi.cpp)
@@ -180,13 +192,13 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   Acceptance: watertight mesh, uniform outer radius, positive Jacobians.
 - **P3 Gravity Poisson & reference gravity.** GravitySolver + K_phiphi + CG +
   Robin; solve phi0, build g,H; tests vs uniform sphere.
-- **P4 Solid kernels (Eq. 115).** GammaS, `rho s.H`, `rho grad(phi)` terms;
+- **P4 Solid kernels (Eq. 104).** GammaS, `rho s.H`, `rho grad(phi)` terms;
   EgContext plumbing into ElasticSolver; kernel tests.
-- **P5 Fluid kernels (Eq. 116/117).** `u` field (ndof×3, lumped mass, gauge
-  fixing Eq. 107), `grad(chi)+u` in `compute_displ_ac`, GammaF/H/phi terms.
-- **P6 Rotation (Eq. 132–137).** Css, Cuu, Cchiu; exact local 3×3 corrector;
+- **P5 Fluid kernels (Eq. 105/106).** `u` field (ndof×3, lumped mass, gauge
+  fixing Eqs. 100-101), `grad(chi)+u` in `compute_displ_ac`, GammaF/H/phi terms.
+- **P6 Rotation (Eq. 164, 169–171).** Css, Cuu, Cchiu; exact local 3×3 corrector;
   unit test vs dense inverse; stability check.
-- **P7 Fluid–solid interface (Eq. 115h/116/117).** Coupling-surface kernels on
+- **P7 Fluid–solid interface (Eq. 104-106).** Coupling-surface kernels on
   the existing `coupling_surfaces` map; transpose consistency test.
 - **P8 GASI + xgasi.** Six-step loop, boundary conditions, sources/receivers,
   snapshots (new fields: `phi`, `g_r`, `H_trace`), finalize; CMake.
@@ -199,9 +211,9 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
 | test | reference |
 |---|---|
 | `K_phiphi phi = source`, uniform sphere | analytic interior/exterior phi |
-| `g0(r)`, 1D profile | `g = GM(<r)/r^2`, Eq. 85 residual |
-| `H` trace | `-4 pi G rho + 2 Omega^2` (Eq. 89) |
-| Coriolis corrector | dense `(I + dt[Omega]x)^-1`, Eq. 136 |
+| `g0(r)`, 1D profile | `g = GM(<r)/r^2`, Eq. 82 residual |
+| `H` trace | `-4 pi G rho + 2 Omega^2` (Eq. 77) |
+| Coriolis corrector | dense `(I + dt[Omega]x)^-1`, Eq. 171 |
 | solid/fluid gravity kernels | manufactured constant-field patch tests |
 | `Omega=0, G=0` regression | original EXAMPLES seismograms, bitwise |
 | long run | discrete energy drift < tolerance |
@@ -301,11 +313,11 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
      `add_coupling_forces_ac2el` writes `-chi_ddot n jacow`;
      `add_interface_gravity_force_ac2el` wrote `+chi_ddot n jacow` on the same
      faces with the same weight, so enabling gravity deleted the acoustic
-     traction entirely. Eq. (94)'s `chi_ddot n` half belongs to the ASI kernel;
+     traction entirely. Eq. (68)'s `chi_ddot n` half belongs to the ASI kernel;
      the gravity kernel now adds only `-(n_j GammaF_ji)`, and its `ddchi` /
      `ig2local_ac` arguments are gone so it cannot be reintroduced. Measured
      weight of the deleted term: 8.0e-3 of peak amplitude.
-  3. **The fluid scalar equation had no `u` coupling.** Eq. (95)'s
+  3. **The fluid scalar equation had no `u` coupling.** Eq. (105)'s
      `int rho^-1 u_j d_j psi` term was never implemented -- `add_fluid_chi_u_force`
      existed only as a name in the table above -- so `w` fed `phi` and the
      interface but never `chi`, and the coupling was one-way. Implemented in
@@ -391,7 +403,7 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   The solver is not yet called by an executable, so the analytic `g`/`H`
   comparison is deferred to P8.
 - **P4 done (kernels + ElasticSolver plumbing; Coriolis/interfaces still P6/P7)**:
-  `kernels::add_gravity_force_el` implements the Eq. (115) volume terms —
+  `kernels::add_gravity_force_el` implements the Eq. (104) volume terms —
   the `GammaS = rho[(s.g)I - s(x)g]` divergence (assembled through the elastic
   stress-divergence contraction with `sigma = Gamma^T`), the diagonal
   `rho s_j H_ji` load and the `-rho d_i phi` load. `solver/utils/EgContext.hpp`
@@ -402,8 +414,8 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   ctest 18/18; all three regressions (fluid digest, gravity material, global
   shell) pass.
 - **P5/P6 done (kernels + tests)**: `add_gravity_force_fluid_u` implements the
-  Eq. (117) terms with `q = grad(chi)+u` (GammaF divergence, `-q.H`, `+rho
-  grad(phi)`); `apply_coriolis_block_inverse` is the exact Eq. (136) mass-lumped
+  Eq. (106) terms with `q = grad(chi)+u` (GammaF divergence, `-q.H`, `+rho
+  grad(phi)`); `apply_coriolis_block_inverse` is the exact Eq. (171) mass-lumped
   3x3 inverse (no-op at Omega=0) and `add_coriolis_force_el` is the explicit
   `-2 weight Omega x v` load. Unit tests cover the fluid diagonal load, fluid
   Gamma conservation, and the Coriolis inverse.
@@ -425,7 +437,7 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   integrates the same profile to `M(<r)` and asserts `g_r = -G M(<r)/r^2`.
   Slurm result: radial error p50 1.8%, p90 2.4%, max 2.9%; all 18 ctest and
   all three regressions OK.
-- **P7 note**: the Sigma_FS terms of Eq. (115h)/(116) are the fluid pressure
+- **P7 note**: the Sigma_FS terms of Eq. (104)/(105) are the fluid pressure
   traction and the solid normal-velocity flux, which the existing ASI kernels
   `add_coupling_forces_ac2el` / `add_coupling_forces_el2ac` already assemble.
   The extra `Gamma` interface tractions vanish for the equipotential reference
@@ -437,6 +449,8 @@ Modified in place: `MaterialType.hpp`, `IO.hpp`, `database/*`, `generate_mesh/*`
   fluid-`u` end-to-end validation and the inner-core topology.
 
 ## 10. Revised GASI design (2026-09-16, after theory rewrite)
+
+(History; equation numbers are those of the PDF of that date, superseded by section 3.)
 
 The theory PDF was rewritten (now 20 pp): the reference stress is general with a
 hydrostatic part `T0 ≈ -p0 I`, the solid reference pressure `p0S` is a
@@ -845,8 +859,8 @@ What it changed in the code:
 
 1. **The solid step applied the gravity-prestress divergence twice.**
    `add_gravity_force_el` added div(rho[(s.g)I - s(x)g]) and
-   `add_prestress_force_el` added div(Gamma_p,S), Eq. (51); with
-   grad(p0) = rho g these are the same tensor. Eq. (93) has one. The gravity
+   `add_prestress_force_el` added div(Gamma_p,S), Eq. (55); with
+   grad(p0) = rho g these are the same tensor. Eq. (107) has one. The gravity
    correction was twice SPECFEM's. `add_gravity_force_el` now adds only the
    rho s.H and -rho grad(phi) loads (and lost its `g`/`jacomat` arguments);
    `GravityForceKernel.GravityLoadsCarryNoGammaDivergence` pins it. Nothing in

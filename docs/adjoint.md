@@ -250,7 +250,7 @@ an AMD GPU.
 ## GASI (`xgasi --adjoint`)
 
 The adjoint of the elasto-gravity equations of
-[Elasto_Gravity.pdf](theory/Elasto_Gravity.pdf), Eqs. (124)-(127), stepped backward in
+[Elasto_Gravity.pdf](theory/Elasto_Gravity.pdf), Eqs. (138)-(141), stepped backward in
 time with the forward Newmark scheme.
 
 **Fluid receivers.** With gravity, a fluid receiver records the Lagrangian pressure
@@ -259,7 +259,7 @@ reference gravity. Its adjoint source needs the residual `r` itself as well as i
 derivative, so `misfit.py` writes `r` as component `BXR` next to `BXP`. `xgasi --adjoint`
 stops if `BXR` is missing.
 
-**Kernels** (Eq. 131 with Eq. 129) are with respect to ln(rho), ln(kappa) and ln(mu):
+**Kernels** (Eq. 155 with Eq. 143) are with respect to ln(rho), ln(kappa) and ln(mu):
 
 - solid `kappa`, `mu`: as for `xasi`;
 - fluid `kappa`: includes the gravity term of the Lagrangian pressure;
@@ -270,12 +270,12 @@ stops if `BXR` is missing.
 kernels:
 
 - `total` (default): includes the change of the reference fields (gravity, its gradient,
-  and the reference pressure) with density. This adds two gravity solves at the end of the
-  run.
+  and the reference pressure) with density. This adds three solves at the end of the run:
+  one for the potential, and one each for the fluid and the solid reference pressure.
 - `frozen`: holds the reference fields fixed.
 
 **GPU:** `--gpu_mode` works with CUDA and HIP builds (not Metal, which refuses GASI). The
-time loop runs on the GPU. With `total`, the two gravity solves at the end of the run also
+time loop runs on the GPU. With `total`, the solves at the end of the run also
 run on the GPU, and the steps around them run once on the host. GPU and CPU kernels agree
 to rounding (see `.claude/plans/gasi-gpu-adjoint.md` for the measured differences).
 
@@ -436,6 +436,7 @@ bash tests/adjoint_fd/run.sh <case> <work_dir>
 | `tasi_layered` | Thermo-acoustic-solid with density and expansion jumps inside the water and the solid |
 | `tasi_semv`, `tasi_sema` | Thermo-acoustic-solid, velocity and acceleration misfits |
 | `gasi`, `gasi_rho`, `gasi_rho_total` | Elasto-gravity: kappa and mu; rho with frozen and total reference fields |
+| `gasi_rho_3d` | Elasto-gravity, rho in a model with a lateral density anomaly (`REFERENCE_FIELDS=total` or `frozen`) |
 | `westervelt`, `westervelt_scaled`, `westervelt_linear` | Westervelt: nonlinear (beta = 3.5), scaled units, linear (also runs `subsample`) |
 | `westervelt_att`, `westervelt_att_linear` | Westervelt with a power-law fluid, nonlinear and linear |
 
