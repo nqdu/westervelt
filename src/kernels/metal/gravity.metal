@@ -87,10 +87,8 @@ void add_gravity_force_el_gpu(
 { mpi::abort("add_gravity_force_el_gpu: not available on the Metal backend"); }
 
 void add_prestress_force_el_gpu(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
-    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat, View<Real,2> force,
+    View<const Real,2> displ, View<const Real,3> grad_p0, View<const int,2> conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
     int ispec_start, int nspec_used, int offset)
 { mpi::abort("add_prestress_force_el_gpu: not available on the Metal backend"); }
 
@@ -140,8 +138,7 @@ void gasi_fluid_observables_gpu(
 { mpi::abort("gasi_fluid_observables_gpu: not available on the Metal backend"); }
 
 void add_prestress_force_el_adjoint_gpu(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
-    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
+    View<const Real,2> displ, View<const Real,3> grad_p0, View<const int,2> conn,
     View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
     int ispec_start, int nspec_used, int offset)
 { mpi::abort("add_prestress_force_el_adjoint_gpu: not available on the Metal backend"); }
@@ -190,8 +187,7 @@ void gasi_rho_kernel_el_gpu(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ,
     View<const Real,2> a_veloc, View<const Real,2> a_accel,
     View<const Real,3> b_grad_phi, View<const Real,3> a_grad_psi,
-    View<const Real,2> rho, View<const Real,4> H, View<const Real,2> g,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,4> jacomat,
+    View<const Real,2> rho, View<const Real,4> H, View<const int,2> conn,
     Real ox, Real oy, Real oz, View<Real,2> rho_kl, int solid_offset, int nspec_el)
 { mpi::abort("gasi_rho_kernel_el_gpu: not available on the Metal backend"); }
 
@@ -213,9 +209,8 @@ void gasi_rho_kernel_interface_gpu(
 
 void gasi_reference_sensitivity_el_gpu(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
-    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
-    int solid_offset, int nspec_el)
+    View<const int,2> conn, View<const Real,2> jacodet, View<const Real,4> jacomat,
+    View<Real,4> lam_H, View<Real,3> lam_P, int solid_offset, int nspec_el)
 { mpi::abort("gasi_reference_sensitivity_el_gpu: not available on the Metal backend"); }
 
 void gasi_reference_sensitivity_ac_gpu(

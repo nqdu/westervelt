@@ -285,10 +285,7 @@ TEST(GravityForceKernel, GammaDivergenceConservesTotalForce)
     const auto grad_p0 = hydrostatic_grad_p0(f);
     kernels::add_prestress_force_el(
         View<const Real,2>(displ.data(), NGLLEM, NDIM),
-        View<const Real,2>(f.rho.data(), 1, NGLLEM),
         View<const Real,3>(grad_p0.data(), 1, NDIM, NGLLEM),
-        View<const Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<const int,2>(e.conn.data(), 1, NGLLEM),
         View<const int,2>(e.conn.data(), 1, NGLLEM),
         View<const Real,2>(e.jacodet.data(), 1, NGLLEM),
         View<const Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
@@ -421,10 +418,7 @@ TEST(GravityForceKernel, SolidGammaDivergenceUsesTheFullNonSymmetricTensor)
     const auto grad_p0 = hydrostatic_grad_p0(f);
     kernels::add_prestress_force_el(
         View<const Real,2>(displ.data(), NGLLEM, NDIM),
-        View<const Real,2>(f.rho.data(), 1, NGLLEM),
         View<const Real,3>(grad_p0.data(), 1, NDIM, NGLLEM),
-        View<const Real,2>(f.g.data(), NGLLEM, NDIM),
-        View<const int,2>(e.conn.data(), 1, NGLLEM),
         View<const int,2>(e.conn.data(), 1, NGLLEM),
         View<const Real,2>(e.jacodet.data(), 1, NGLLEM),
         View<const Real,4>(e.jacomat.data(), 1, NDIM, NDIM, NGLLEM),
@@ -910,17 +904,204 @@ TEST(GasiAdjoint, PrestressTranspose)
 {
     libgll::initialize();
     ShearedElement e;
-    const auto rho = rnd(NGLLEM, 18, 0.5, 2.0), gp0 = rnd(NDIM*NGLLEM, 19), g = rnd(NGLLEM*NDIM, 20);
+    const auto gp0 = rnd(NDIM*NGLLEM, 19);
     const auto x = rnd(NGLLEM*NDIM, 21), y = rnd(NGLLEM*NDIM, 22);
     auto run = [&](const std::vector<Real> &s, bool adjoint) {
         std::vector<Real> force(NGLLEM*NDIM, 0.0);
         (adjoint ? kernels::add_prestress_force_el_adjoint : kernels::add_prestress_force_el)(
-            View<const Real,2>(s.data(), NGLLEM, NDIM), View<const Real,2>(rho.data(), 1, NGLLEM),
-            v3(gp0), View<const Real,2>(g.data(), NGLLEM, NDIM),
-            e.c(), e.c(), e.jd(), e.jm(), View<Real,2>(force.data(), NGLLEM, NDIM), 0, 1, 0, false);
+            View<const Real,2>(s.data(), NGLLEM, NDIM), v3(gp0), e.c(), e.jd(), e.jm(),
+            View<Real,2>(force.data(), NGLLEM, NDIM), 0, 1, 0, false);
         return force;
     };
     expect_equal_dots(dot(y, run(x, false)), dot(run(y, true), x), "Gamma_p,S");
+}
+
+// ---------------------------------------------------------------------------
+//  Gamma_p,S = (s.P) I - s(x)P with P = grad(p0) (Eq. 55), for a p0 that is not
+//  hydrostatic. On a block of affine (sheared) elements with low-degree
+//  polynomials every integrand is integrated exactly by the GLL rule, so the
+//  continuous identities of Eq. (54) hold to round-off.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// nb^3 sheared elements on [0,nb]^3 in xi: x = B xi
+struct AffineBlock {
+    static constexpr int nb = 2;
+    static constexpr int NE = nb * nb * nb, NN = nb * (NGLLX - 1) + 1, ND = NN * NN * NN;
+    std::vector<int>  conn;
+    std::vector<Real> jacodet, jacomat, x;   // x(node, i), physical
+    std::vector<uint8_t> finite, inner;      // inner(node): off the block's boundary
+
+    AffineBlock() : conn(NE*NGLLEM), jacodet(NE*NGLLEM), jacomat(NE*NDIM*NDIM*NGLLEM),
+                    x(ND*NDIM), finite(NE, 0), inner(ND, 0)
+    {
+        // dxi_a/dx_i of the reference element [-1,1]^3
+        const double A[NDIM][NDIM] = {{1.1, 0.3, -0.2}, {0.15, 0.9, 0.25}, {-0.1, 0.2, 1.3}};
+        double B[NDIM][NDIM];                 // its inverse
+        const double det = A[0][0]*(A[1][1]*A[2][2] - A[1][2]*A[2][1])
+                         - A[0][1]*(A[1][0]*A[2][2] - A[1][2]*A[2][0])
+                         + A[0][2]*(A[1][0]*A[2][1] - A[1][1]*A[2][0]);
+        for(int a = 0; a < NDIM; ++a)
+            for(int i = 0; i < NDIM; ++i) {
+                const int a1 = (a+1)%3, a2 = (a+2)%3, i1 = (i+1)%3, i2 = (i+2)%3;
+                B[i][a] = (A[a1][i1]*A[a2][i2] - A[a1][i2]*A[a2][i1]) / det;
+            }
+        for(int ez = 0; ez < nb; ++ez) for(int ey = 0; ey < nb; ++ey) for(int ex = 0; ex < nb; ++ex) {
+            const int e = ex + nb * (ey + nb * ez);
+            for(int q = 0; q < NGLLEM; ++q) {
+                const int k = q / (NGLLX*NGLLY), j = (q / NGLLX) % NGLLY, i = q % NGLLX;
+                const int n[3] = {ex*(NGLLX-1) + i, ey*(NGLLX-1) + j, ez*(NGLLX-1) + k};
+                const int node = n[0] + NN * (n[1] + NN * n[2]);
+                conn[e*NGLLEM + q] = node;
+                inner[node] = n[0] > 0 && n[0] < NN-1 && n[1] > 0 && n[1] < NN-1
+                           && n[2] > 0 && n[2] < NN-1;
+                const double xi[3] = {2.0*ex + libgll::knots[i], 2.0*ey + libgll::knots[j],
+                                      2.0*ez + libgll::knots[k]};
+                for(int c = 0; c < NDIM; ++c)
+                    x[node*NDIM + c] = B[c][0]*xi[0] + B[c][1]*xi[1] + B[c][2]*xi[2];
+                jacodet[e*NGLLEM + q] = 1.0 / det;
+                for(int a = 0; a < NDIM; ++a)
+                    for(int c = 0; c < NDIM; ++c)
+                        jacomat[((e*NDIM + a)*NDIM + c)*NGLLEM + q] = A[a][c];
+            }
+        }
+    }
+    View<const int,2>  c() const { return View<const int,2>(conn.data(), NE, NGLLEM); }
+    View<const Real,2> jd() const { return View<const Real,2>(jacodet.data(), NE, NGLLEM); }
+    View<const Real,4> jm() const { return View<const Real,4>(jacomat.data(), NE, NDIM, NDIM, NGLLEM); }
+
+    /// the prestress force of the nodal displacement s in the nodal pressure p0
+    std::vector<Real> force(const std::vector<Real> &s, const std::vector<Real> &p0) const
+    {
+        std::vector<Real> gp(NE*NDIM*NGLLEM, 0.0), f(ND*NDIM, 0.0);
+        kernels::compute_scalar_gradient(View<const Real,1>(p0.data(), ND), c(), jm(),
+            View<const uint8_t,1>(finite.data(), NE), View<Real,3>(gp.data(), NE, NDIM, NGLLEM),
+            0, NE, false);
+        kernels::add_prestress_force_el(View<const Real,2>(s.data(), ND, NDIM),
+            View<const Real,3>(gp.data(), NE, NDIM, NGLLEM), c(), jd(), jm(),
+            View<Real,2>(f.data(), ND, NDIM), 0, NE, 0, false);
+        return f;
+    }
+    /// assembled J w at the nodes
+    std::vector<double> mass() const
+    {
+        std::vector<double> m(ND, 0.0);
+        for(int e = 0; e < NE; ++e)
+            for(int q = 0; q < NGLLEM; ++q)
+                m[conn[e*NGLLEM + q]] += double(jacodet[e*NGLLEM + q]) * libgll::wgll_elem[q];
+        return m;
+    }
+};
+
+// p0 = b.x + x.C.x/2 with a full symmetric C, so grad(p0) = b + C x
+struct QuadraticPressure {
+    double b[NDIM] = {0.7, -1.2, 0.4};
+    double C[NDIM][NDIM] = {{0.5, 0.2, -0.3}, {0.2, -0.4, 0.1}, {-0.3, 0.1, 0.6}};
+    double grad(const Real *x, int i) const
+    { return b[i] + C[i][0]*x[0] + C[i][1]*x[1] + C[i][2]*x[2]; }
+    std::vector<Real> nodal(const AffineBlock &B) const
+    {
+        std::vector<Real> p(AffineBlock::ND);
+        for(int n = 0; n < AffineBlock::ND; ++n) {
+            const Real *x = &B.x[n*NDIM];
+            p[n] = 0;
+            for(int i = 0; i < NDIM; ++i) p[n] += x[i] * (b[i] + 0.5*(grad(x, i) - b[i]));
+        }
+        return p;
+    }
+};
+
+} // namespace
+
+// T1: against the closed form of Eq. (54), div(Gamma)_i = P_k d_i s_k - P_i div(s),
+// which has no second derivative of p0
+TEST(SolidPrestress, ClosedFormWithANonHydrostaticPressure)
+{
+    libgll::initialize();
+    AffineBlock B;
+    QuadraticPressure P;
+    // s_k = a_k + D_ki x_i + e_k x_0 x_2
+    const double a[NDIM] = {0.3, -0.8, 0.5}, ek[NDIM] = {0.25, -0.15, 0.35};
+    const double D[NDIM][NDIM] = {{0.4, -0.2, 0.1}, {0.3, 0.5, -0.6}, {-0.1, 0.2, 0.7}};
+    std::vector<Real> s(B.ND*NDIM);
+    for(int n = 0; n < B.ND; ++n) {
+        const Real *x = &B.x[n*NDIM];
+        for(int k = 0; k < NDIM; ++k)
+            s[n*NDIM + k] = a[k] + D[k][0]*x[0] + D[k][1]*x[1] + D[k][2]*x[2] + ek[k]*x[0]*x[2];
+    }
+    const auto f = B.force(s, P.nodal(B));
+    const auto m = B.mass();
+    double err = 0, ref = 0;
+    for(int n = 0; n < B.ND; ++n) {
+        if(!B.inner[n]) continue;
+        const Real *x = &B.x[n*NDIM];
+        double ds[NDIM][NDIM];   // d_i s_k
+        for(int k = 0; k < NDIM; ++k)
+            for(int i = 0; i < NDIM; ++i)
+                ds[k][i] = D[k][i] + (i == 0 ? ek[k]*x[2] : 0.0) + (i == 2 ? ek[k]*x[0] : 0.0);
+        const double div = ds[0][0] + ds[1][1] + ds[2][2];
+        for(int i = 0; i < NDIM; ++i) {
+            double e = -P.grad(x, i) * div;
+            for(int k = 0; k < NDIM; ++k) e += P.grad(x, k) * ds[k][i];
+            err = std::max(err, std::abs(f[n*NDIM + i] - m[n] * e));
+            ref = std::max(ref, std::abs(m[n] * e));
+        }
+    }
+    printf("  closed form: max error / max force = %.2e\n", err / ref);
+    EXPECT_LT(err, (sizeof(Real) == 4 ? 1e-4 : 1e-12) * ref);
+}
+
+// T2: a rigid translation carries no prestress force, whatever p0 is
+TEST(SolidPrestress, RigidTranslationFeelsNoForce)
+{
+    libgll::initialize();
+    AffineBlock B;
+    QuadraticPressure P;
+    std::vector<Real> s(B.ND*NDIM);
+    for(int n = 0; n < B.ND; ++n) { s[n*NDIM] = 0.6; s[n*NDIM+1] = -1.1; s[n*NDIM+2] = 0.9; }
+    const auto f = B.force(s, P.nodal(B));
+    const auto m = B.mass();
+    double err = 0, ref = 0;
+    for(int n = 0; n < B.ND; ++n) {
+        if(!B.inner[n]) continue;
+        // the size of the two terms that cancel: |s| |grad P| J w
+        ref = std::max(ref, m[n] * 1.5 * 1.0);
+        for(int i = 0; i < NDIM; ++i) err = std::max(err, std::abs(double(f[n*NDIM + i])));
+    }
+    printf("  rigid translation: max force / (|s| |grad grad p0| J w) = %.2e\n", err / ref);
+    EXPECT_LT(err, (sizeof(Real) == 4 ? 1e-4 : 1e-12) * ref);
+}
+
+// T3: <lam, K s> = <s, K lam> for fields that vanish on the block's boundary
+TEST(SolidPrestress, SymmetricOperator)
+{
+    libgll::initialize();
+    AffineBlock B;
+    QuadraticPressure P;
+    // bubble * linear, cubic per direction in xi: s lam' P is of degree 7
+    auto field = [&](unsigned seed) {
+        const auto c = rnd(NDIM * 4, seed);
+        std::vector<Real> s(B.ND*NDIM);
+        for(int n = 0; n < B.ND; ++n) {
+            const double L = 2.0 * B.nb;
+            const double A[NDIM][NDIM] = {{1.1, 0.3, -0.2}, {0.15, 0.9, 0.25}, {-0.1, 0.2, 1.3}};
+            double xi[NDIM], b = 1;
+            for(int a = 0; a < NDIM; ++a) {
+                xi[a] = A[a][0]*B.x[n*NDIM] + A[a][1]*B.x[n*NDIM+1] + A[a][2]*B.x[n*NDIM+2];
+                b *= (xi[a] + 1) * (L - 1 - xi[a]) / 4;
+            }
+            for(int k = 0; k < NDIM; ++k)
+                s[n*NDIM + k] = b * (c[4*k] + 0.5*(c[4*k+1]*xi[0] + c[4*k+2]*xi[1] + c[4*k+3]*xi[2]));
+        }
+        return s;
+    };
+    const auto s = field(301), lam = field(302), p0 = P.nodal(B);
+    const auto Ks = B.force(s, p0), Kl = B.force(lam, p0);
+    const Dot l = dot(lam, Ks), r = dot(s, Kl);
+    printf("  symmetry: <lam,K s> = %.8e, <s,K lam> = %.8e\n", l.v, r.v);
+    EXPECT_NEAR(l.v, r.v, (sizeof(Real) == 4 ? 2e-5 : 1e-13) * (l.s + r.s));
+    EXPECT_GT(std::abs(l.v), 1e-3 * l.s);
 }
 
 // the Sigma_FS gravity traction rho_F (n.s) g and its transpose rho_F (g.lam) n
@@ -1109,32 +1290,31 @@ TEST(GasiReference, GradientsTranspose)
     EXPECT_NEAR(plain_dot(lP, gp), plain_dot(lp, p0), 2e-5 * (abs_scale(lP, gp) + abs_scale(lp, p0)));
 }
 
-// solid: <lam, force(g, H, grad p0)> is linear in each, and its increment is
-// Lam_g.dg + Lam_H.dH + Lam_P.dP
+// solid: <lam, force(H, grad p0)> is linear in each, and its increment is
+// Lam_H.dH + Lam_P.dP
 TEST(GasiReference, SolidSensitivities)
 {
     libgll::initialize();
     ShearedElement e;
     const auto rho = rnd(NGLLEM, 57, 0.5, 2.0), s = rnd(NGLLEM*NDIM, 58), lam = rnd(NGLLEM*NDIM, 59);
-    const auto g = rnd(NGLLEM*NDIM, 60), H = rnd(NDIM*NDIM*NGLLEM, 61), P = rnd(NDIM*NGLLEM, 62);
-    const auto dg = rnd(NGLLEM*NDIM, 63), dH = rnd(NDIM*NDIM*NGLLEM, 64), dP = rnd(NDIM*NGLLEM, 65);
-    auto pair = [&](const std::vector<Real> &gg, const std::vector<Real> &HH, const std::vector<Real> &PP) {
+    const auto H = rnd(NDIM*NDIM*NGLLEM, 61), P = rnd(NDIM*NGLLEM, 62);
+    const auto dH = rnd(NDIM*NDIM*NGLLEM, 64), dP = rnd(NDIM*NGLLEM, 65);
+    auto pair = [&](const std::vector<Real> &HH, const std::vector<Real> &PP) {
         std::vector<Real> force(NGLLEM*NDIM, 0.0);
         const View<const Real,2> sv(s.data(), NGLLEM, NDIM), rv(rho.data(), 1, NGLLEM);
         kernels::add_gravity_force_el(sv, rv, View<const Real,4>(HH.data(), 1, NDIM, NDIM, NGLLEM),
             v3(zeros3()), e.c(), e.jd(), View<Real,2>(force.data(), NGLLEM, NDIM), 0, 1, 0, false);
-        kernels::add_prestress_force_el(sv, rv, v3(PP), View<const Real,2>(gg.data(), NGLLEM, NDIM),
-            e.c(), e.c(), e.jd(), e.jm(), View<Real,2>(force.data(), NGLLEM, NDIM), 0, 1, 0, false);
+        kernels::add_prestress_force_el(sv, v3(PP), e.c(), e.jd(), e.jm(),
+            View<Real,2>(force.data(), NGLLEM, NDIM), 0, 1, 0, false);
         return plain_dot(lam, force);
     };
-    const double inc = pair(plus(g, dg), plus(H, dH), plus(P, dP)) - pair(g, H, P);
-    std::vector<Real> lg(NGLLEM*NDIM, 0.0), lH(NDIM*NDIM*NGLLEM, 0.0), lP(NDIM*NGLLEM, 0.0);
+    const double inc = pair(plus(H, dH), plus(P, dP)) - pair(H, P);
+    std::vector<Real> lH(NDIM*NDIM*NGLLEM, 0.0), lP(NDIM*NGLLEM, 0.0);
     kernels::gasi_reference_sensitivity_el(1.0, View<const Real,2>(s.data(), NGLLEM, NDIM),
         View<const Real,2>(lam.data(), NGLLEM, NDIM), View<const Real,2>(rho.data(), 1, NGLLEM),
-        e.c(), e.c(), e.jd(), e.jm(), View<Real,2>(lg.data(), NGLLEM, NDIM),
-        View<Real,4>(lH.data(), 1, NDIM, NDIM, NGLLEM), v3m(lP), 0, 1);
-    const double pred = plain_dot(lg, dg) + plain_dot(lH, dH) + plain_dot(lP, dP);
-    const double sc = abs_scale(lg, dg) + abs_scale(lH, dH) + abs_scale(lP, dP);
+        e.c(), e.jd(), e.jm(), View<Real,4>(lH.data(), 1, NDIM, NDIM, NGLLEM), v3m(lP), 0, 1);
+    const double pred = plain_dot(lH, dH) + plain_dot(lP, dP);
+    const double sc = abs_scale(lH, dH) + abs_scale(lP, dP);
     EXPECT_NEAR(pred, inc, 2e-4 * sc) << pred << " vs " << inc;
 }
 

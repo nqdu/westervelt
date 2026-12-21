@@ -266,9 +266,15 @@ struct Outputs {
     // adjoint step kernels
     {
         auto force = R.flat(rnd(NDOF*NDIM, 100), NDOF, NDIM);
-        kernels::add_prestress_force_el_adjoint(F.lam, F.rho, F.grad_p0, F.g, R.lc, R.mc,
-            R.jd, R.jm, force, 0, NF, OFF, gpu);
+        kernels::add_prestress_force_el_adjoint(F.lam, F.grad_p0, R.lc, R.jd, R.jm, force,
+            0, NF, OFF, gpu);
         out.add("add_prestress_force_el_adjoint", R.get_flat(force));
+    }
+    {
+        auto force = R.flat(rnd(NDOF*NDIM, 99), NDOF, NDIM);
+        kernels::add_prestress_force_el(F.s, F.grad_p0, R.lc, R.jd, R.jm, force,
+            0, NF, OFF, gpu);
+        out.add("add_prestress_force_el", R.get_flat(force));
     }
     {
         auto force = R.flat(rnd(NDOF*NDIM, 101), NDOF, NDIM);
@@ -310,7 +316,7 @@ struct Outputs {
     {
         auto kl = R.elem(rnd(NF*NGLLEM, 107), NF);
         kernels::gasi_rho_kernel_el(w, F.s, F.lam, F.veloc, F.accel, F.grad_phi, F.grad_psi,
-            F.rho, F.H, F.g, R.lc, R.mc, R.jm, kOmega, kl, OFF, NF, gpu);
+            F.rho, F.H, R.lc, kOmega, kl, OFF, NF, gpu);
         out.add("gasi_rho_kernel_el", R.get_elem(kl));
     }
     {
@@ -327,12 +333,10 @@ struct Outputs {
     }
     // stage 4 sensitivities
     {
-        auto lg = R.flat(rnd(NDOF*NDIM, 110), NDOF, NDIM);
         auto lH = R.elem(rnd(NF*NDIM*NDIM*NGLLEM, 111), NF, NDIM, NDIM);
         auto lP = R.elem(rnd(NF*NDIM*NGLLEM, 112), NF, NDIM);
-        kernels::gasi_reference_sensitivity_el(w, F.s, F.lam, F.rho, R.lc, R.mc, R.jd, R.jm,
-            lg, lH, lP, OFF, NF, gpu);
-        out.add("gasi_reference_sensitivity_el (lam_g)", R.get_flat(lg));
+        kernels::gasi_reference_sensitivity_el(w, F.s, F.lam, F.rho, R.lc, R.jd, R.jm,
+            lH, lP, OFF, NF, gpu);
         out.add("gasi_reference_sensitivity_el (lam_H)", R.get_elem(lH));
         out.add("gasi_reference_sensitivity_el (lam_P)", R.get_elem(lP));
     }
@@ -411,13 +415,12 @@ std::vector<Dot> run_dots(const Patch &p)
 
     // Gamma_p,S against b_S
     {
-        const auto rho = rnd(NM*NGLLEM, 200, 0.5, 2.0), gp0 = rnd(NM*NDIM*NGLLEM, 201),
-                   g = rnd(NDOF*NDIM, 202), x = rnd(NDOF*NDIM, 203), y = rnd(NDOF*NDIM, 204);
+        const auto gp0 = rnd(NM*NDIM*NGLLEM, 201), x = rnd(NDOF*NDIM, 203), y = rnd(NDOF*NDIM, 204);
         auto apply = [&](const std::vector<Real> &in, bool adjoint) {
             auto force = R.flat(std::vector<Real>(NDOF*NDIM, 0.0), NDOF, NDIM);
             (adjoint ? kernels::add_prestress_force_el_adjoint : kernels::add_prestress_force_el)(
-                R.flat(in, NDOF, NDIM), R.elem(rho, NM), R.elem(gp0, NM, NDIM),
-                R.flat(g, NDOF, NDIM), R.lc, R.mc, R.jd, R.jm, force, 0, NF, OFF, gpu);
+                R.flat(in, NDOF, NDIM), R.elem(gp0, NM, NDIM), R.lc, R.jd, R.jm, force,
+                0, NF, OFF, gpu);
             return R.get_flat(force);
         };
         Dot d;

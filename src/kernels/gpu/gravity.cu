@@ -744,14 +744,11 @@ __global__ void gravity_load_el_kernel(
     }
 }
 
-/** @brief Eq. 55 gravity-prestress divergence: Gamma_p,S = (s.grad p0) I - rho s(x)g */
+/** @brief Eq. 55 gravity-prestress divergence: Gamma_p,S = (s.grad p0) I - s(x)grad p0 */
 __global__ void prestress_force_el_kernel(
     View<const Real,2> displ,
-    View<const Real,2> rho,
-    View<const Real,2> g,
     View<const Real,3> grad_p0,
     View<const int,2>  conn,
-    View<const int,2>  mesh_conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     const Real* __restrict hpT,
@@ -774,21 +771,14 @@ __global__ void prestress_force_el_kernel(
     const int j  = ij / NGLL;
     const int i  = ij - j * NGLL;
 
-    // g is in the mesh numbering, displ in the solver's
-    const int gnode = mesh_conn(ielem, igll3);
-    const Real gx = g(gnode,0), gy = g(gnode,1), gz = g(gnode,2);
-    const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
-    const Real r  = rho(ielem, igll3);
-
-    const Real dg = sx*grad_p0(ielem,0,igll3) + sy*grad_p0(ielem,1,igll3)
-                                              + sz*grad_p0(ielem,2,igll3);
-
-    const Real gv[NDIM] = {gx, gy, gz};
-    const Real sv[NDIM] = {sx, sy, sz};
+    const Real sv[NDIM] = {displ(inode,0), displ(inode,1), displ(inode,2)};
+    const Real pv[NDIM] = {grad_p0(ielem,0,igll3), grad_p0(ielem,1,igll3),
+                           grad_p0(ielem,2,igll3)};
+    const Real sp = sv[0]*pv[0] + sv[1]*pv[1] + sv[2]*pv[2];
     Real Gam[NDIM][NDIM];
     for(int a = 0; a < NDIM; ++a)
         for(int b = 0; b < NDIM; ++b)
-            Gam[a][b] = (a == b ? dg : Real(0)) - r * sv[b] * gv[a];
+            Gam[a][b] = (a == b ? sp : Real(0)) - sv[b] * pv[a];
 
     const Real Jw = jacodet(ielem, igll3) * wgll3d[igll3];
     Real fx, fy, fz;
@@ -839,17 +829,14 @@ void add_gravity_force_el_gpu(
 }
 
 void add_prestress_force_el_gpu(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
-    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
-    View<const Real,2> jacodet,
-    View<const Real,4> jacomat, View<Real,2> force,
+    View<const Real,2> displ, View<const Real,3> grad_p0, View<const int,2> conn,
+    View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
     auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     prestress_force_el_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
-        displ, rho, g, grad_p0,
-        conn, mesh_conn, jacodet, jacomat,
+        displ, grad_p0, conn, jacodet, jacomat,
         libgll::d_hprimeT.data_handle(), libgll::d_wgll_elem.data_handle(),
         force, ispec_start, offset);
 }
@@ -1209,10 +1196,9 @@ __device__ __forceinline__ void vec_point_gradient(
     fluid_point_gradient(sh2, jacomat, ielem, q, i, j, k, hp, dl[2]);
 }
 
-/** @brief b_S: force -= Jw [grad(p0) div(lam) - rho (grad lam)^T g] */
+/** @brief b_S, Eq. (118): force_l -= Jw [d_l p0 div(lam) - d_i p0 d_l lam_i] */
 __global__ void prestress_force_el_adjoint_kernel(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
-    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
+    View<const Real,2> displ, View<const Real,3> grad_p0, View<const int,2> conn,
     View<const Real,2> jacodet, View<const Real,4> jacomat,
     const Real* __restrict hp, const Real* __restrict wgll3d,
     View<Real,2> force, int ispec_start, int offset)
@@ -1241,14 +1227,13 @@ __global__ void prestress_force_el_adjoint_kernel(
     vec_point_gradient(sh0, sh1, sh2, jacomat, ielem, q, i, j, k, hp, dl);
     if(!real_pt) return;
 
-    const int gnode = mesh_conn(ielem, q);
     const Real Jw = jacodet(ielem, q) * wgll3d[q];
-    const Real r = rho(ielem, q);
+    const Real P[NDIM] = {grad_p0(ielem,0,q), grad_p0(ielem,1,q), grad_p0(ielem,2,q)};
     const Real div = dl[0][0] + dl[1][1] + dl[2][2];
     const bool shared_node = on_edge(i,j,k);
     for(int l = 0; l < NDIM; ++l) {
-        const Real gdl = g(gnode,0) * dl[0][l] + g(gnode,1) * dl[1][l] + g(gnode,2) * dl[2][l];
-        accum(&force(inode,l), -(Jw * (grad_p0(ielem,l,q) * div - r * gdl)), shared_node);
+        const Real Pdl = P[0] * dl[0][l] + P[1] * dl[1][l] + P[2] * dl[2][l];
+        accum(&force(inode,l), -(Jw * (P[l] * div - Pdl)), shared_node);
     }
 }
 
@@ -1423,54 +1408,30 @@ __global__ void gasi_kappa_kernel_ac_kernel(
     kappa_kl(fs, q) += w / kappa(fs, q) * (ddchi(adof) - qg) * (eta(adof) + rho(ielem, q) * gm);
 }
 
-/** @brief Eq. (155) solid rho at frozen reference fields */
+/** @brief Eq. (155) solid rho at frozen reference fields; all terms are nodal */
 __global__ void gasi_rho_kernel_el_kernel(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ,
     View<const Real,2> a_veloc, View<const Real,2> a_accel,
     View<const Real,3> b_grad_phi, View<const Real,3> a_grad_psi,
-    View<const Real,2> rho, View<const Real,4> H, View<const Real,2> g,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,4> jacomat,
-    const Real* __restrict hp, Real ox, Real oy, Real oz,
-    View<Real,2> rho_kl, int solid_offset)
+    View<const Real,2> rho, View<const Real,4> H, View<const int,2> conn,
+    Real ox, Real oy, Real oz, View<Real,2> rho_kl, int solid_offset)
 {
-    extern __shared__ Real shmem[];
-    Real *sh0 = shmem;
-    Real *sh1 = shmem + NGLL3PAD;
-    Real *sh2 = shmem + 2 * NGLL3PAD;
-
     const int ispec = blockIdx.x;
     const int ielem = solid_offset + ispec;
     const int q = threadIdx.x;
-    const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
-    const int n = conn(ispec, igll3);
-    const int k  = igll3 / NGLL2;
-    const int ij = igll3 - k * NGLL2;
-    const int j  = ij / NGLL;
-    const int i  = ij - j * NGLL;
+    if(q >= NGLLEM) return;
 
-    const bool real_pt = q < NGLLEM;
-    sh0[q] = real_pt ? a_displ(n,0) : Real(0);
-    sh1[q] = real_pt ? a_displ(n,1) : Real(0);
-    sh2[q] = real_pt ? a_displ(n,2) : Real(0);
-    __syncthreads();
-    Real dl[NDIM][NDIM];   // dl[c][l] = d_l lam_c
-    vec_point_gradient(sh0, sh1, sh2, jacomat, ielem, q, i, j, k, hp, dl);
-    if(!real_pt) return;
-
-    const int gn = mesh_conn(ielem, q);
+    const int n = conn(ispec, q);
     const Real s[NDIM] = {b_displ(n,0), b_displ(n,1), b_displ(n,2)};
     const Real l[NDIM] = {a_displ(n,0), a_displ(n,1), a_displ(n,2)};
     const Real oxs[NDIM] = {oy*s[2] - oz*s[1], oz*s[0] - ox*s[2], ox*s[1] - oy*s[0]};
     Real sum = 0;
     for(int c = 0; c < NDIM; ++c) {
-        Real sH = 0, sgd = 0;
-        for(int d = 0; d < NDIM; ++d) {
-            sH += s[d] * H(ielem, d, c, q);
-            sgd += s[d] * dl[c][d];
-        }
+        Real sH = 0;
+        for(int d = 0; d < NDIM; ++d) sH += s[d] * H(ielem, d, c, q);
         sum += s[c] * a_accel(n,c) + Real(2) * oxs[c] * a_veloc(n,c)
              - sH * l[c] + b_grad_phi(ielem,c,q) * l[c]
-             - g(gn,c) * sgd + s[c] * a_grad_psi(ielem,c,q);
+             + s[c] * a_grad_psi(ielem,c,q);
     }
     rho_kl(ispec, q) -= w * rho(ielem, q) * sum;
 }
@@ -1558,12 +1519,12 @@ __global__ void gasi_rho_kernel_interface_kernel(
     atomicAdd(&rho_kl(fs, igll3), w * rho(ielem, igll3) * ns * gl * jacoSFw(iface, igll2) / Jw);
 }
 
-/** @brief stage 4, solid: Lam_g (mesh nodes), Lam_H, Lam_P (element-local) */
+/** @brief stage 4, solid: Lam_H, Lam_P (element-local) */
 __global__ void gasi_reference_sensitivity_el_kernel(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
-    View<const Real,4> jacomat, const Real* __restrict hp, const Real* __restrict wgll3d,
-    View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P, int solid_offset)
+    View<const int,2> conn, View<const Real,2> jacodet, View<const Real,4> jacomat,
+    const Real* __restrict hp, const Real* __restrict wgll3d,
+    View<Real,4> lam_H, View<Real,3> lam_P, int solid_offset)
 {
     extern __shared__ Real shmem[];
     Real *sh0 = shmem;
@@ -1589,18 +1550,16 @@ __global__ void gasi_reference_sensitivity_el_kernel(
     vec_point_gradient(sh0, sh1, sh2, jacomat, ielem, q, i, j, k, hp, dl);
     if(!real_pt) return;
 
-    const int gn = mesh_conn(ielem, q);
     const Real Jw = jacodet(ielem, q) * wgll3d[q];
     const Real r = rho(ielem, q);
     const Real s[NDIM] = {b_displ(n,0), b_displ(n,1), b_displ(n,2)};
     const Real l[NDIM] = {a_displ(n,0), a_displ(n,1), a_displ(n,2)};
     const Real div = dl[0][0] + dl[1][1] + dl[2][2];
-    const bool shared_node = on_edge(i,j,k);
     for(int c = 0; c < NDIM; ++c) {
+        // force -= Jw[(s.P) div - s_j P_i d_j lam_i]
         Real sd = 0;
         for(int d = 0; d < NDIM; ++d) sd += s[d] * dl[c][d];
-        accum(&lam_g(gn, c), w * Jw * r * sd, shared_node);
-        lam_P(ispec, c, q) -= w * Jw * s[c] * div;
+        lam_P(ispec, c, q) -= w * Jw * (s[c] * div - sd);
         for(int d = 0; d < NDIM; ++d) lam_H(ispec, d, c, q) += w * Jw * r * s[d] * l[c];
     }
 }
@@ -1678,15 +1637,14 @@ __global__ void gasi_reference_sensitivity_receivers_kernel(
 } // namespace
 
 void add_prestress_force_el_adjoint_gpu(
-    View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
-    View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
+    View<const Real,2> displ, View<const Real,3> grad_p0, View<const int,2> conn,
     View<const Real,2> jacodet, View<const Real,4> jacomat, View<Real,2> force,
     int ispec_start, int nspec_used, int offset)
 {
     if(nspec_used <= 0) return;
     auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     prestress_force_el_adjoint_kernel<<<nspec_used, NGLL3PAD, shmem_vec(), stream>>>(
-        displ, rho, grad_p0, g, conn, mesh_conn, jacodet, jacomat,
+        displ, grad_p0, conn, jacodet, jacomat,
         libgll::d_hprime.data_handle(), libgll::d_wgll_elem.data_handle(),
         force, ispec_start, offset);
 }
@@ -1773,16 +1731,14 @@ void gasi_rho_kernel_el_gpu(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ,
     View<const Real,2> a_veloc, View<const Real,2> a_accel,
     View<const Real,3> b_grad_phi, View<const Real,3> a_grad_psi,
-    View<const Real,2> rho, View<const Real,4> H, View<const Real,2> g,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,4> jacomat,
+    View<const Real,2> rho, View<const Real,4> H, View<const int,2> conn,
     Real ox, Real oy, Real oz, View<Real,2> rho_kl, int solid_offset, int nspec_el)
 {
     if(nspec_el <= 0) return;
     auto stream = (gpu::gpuStream_t)gpu::stream_compute;
-    gasi_rho_kernel_el_kernel<<<nspec_el, NGLL3PAD, shmem_vec(), stream>>>(
-        w, b_displ, a_displ, a_veloc, a_accel, b_grad_phi, a_grad_psi, rho, H, g,
-        conn, mesh_conn, jacomat, libgll::d_hprime.data_handle(), ox, oy, oz,
-        rho_kl, solid_offset);
+    gasi_rho_kernel_el_kernel<<<nspec_el, NGLL3PAD, 0, stream>>>(
+        w, b_displ, a_displ, a_veloc, a_accel, b_grad_phi, a_grad_psi, rho, H,
+        conn, ox, oy, oz, rho_kl, solid_offset);
 }
 
 void gasi_rho_kernel_ac_gpu(
@@ -1818,16 +1774,15 @@ void gasi_rho_kernel_interface_gpu(
 
 void gasi_reference_sensitivity_el_gpu(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
-    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
-    int solid_offset, int nspec_el)
+    View<const int,2> conn, View<const Real,2> jacodet, View<const Real,4> jacomat,
+    View<Real,4> lam_H, View<Real,3> lam_P, int solid_offset, int nspec_el)
 {
     if(nspec_el <= 0) return;
     auto stream = (gpu::gpuStream_t)gpu::stream_compute;
     gasi_reference_sensitivity_el_kernel<<<nspec_el, NGLL3PAD, shmem_vec(), stream>>>(
-        w, b_displ, a_displ, rho, conn, mesh_conn, jacodet, jacomat,
+        w, b_displ, a_displ, rho, conn, jacodet, jacomat,
         libgll::d_hprime.data_handle(), libgll::d_wgll_elem.data_handle(),
-        lam_g, lam_H, lam_P, solid_offset);
+        lam_H, lam_P, solid_offset);
 }
 
 void gasi_reference_sensitivity_ac_gpu(

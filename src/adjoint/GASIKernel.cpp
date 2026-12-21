@@ -91,9 +91,8 @@ void GASIKernel::accumulate(Real w)
     const auto g = b.gravsol->gravity();
     kernels::gasi_rho_kernel_el(w, b.elsol->displ, a.elsol->displ, a.elsol->veloc,
                                 a.elsol->accel, b.grad_phi(), a.grad_phi(), rho,
-                                b.gravsol->gravity_gradient(), g, b.elsol->conn, mesh_.d_conn,
-                                mesh_.d_jacomat, b.gravsol->omega(), rho_el_kl_,
-                                offset_el_, nspec_el_, gpu);
+                                b.gravsol->gravity_gradient(), b.elsol->conn,
+                                b.gravsol->omega(), rho_el_kl_, offset_el_, nspec_el_, gpu);
     kernels::gasi_rho_kernel_ac(w, b.acsol->ddchi, b_q_, a.acsol->chi, a.w, b.grad_phi(),
                                 rho, mat.d_xkappa, g, b.acsol->conn, mesh_.d_conn,
                                 mesh_.d_jacodet, mesh_.d_jacomat, rho_kl_, offset_, nspec_, gpu);
@@ -105,8 +104,8 @@ void GASIKernel::accumulate(Real w)
 
     if(!total_) return;
     kernels::gasi_reference_sensitivity_el(w, b.elsol->displ, a.elsol->displ, rho, b.elsol->conn,
-                                           mesh_.d_conn, mesh_.d_jacodet, mesh_.d_jacomat,
-                                           lam_g_, lam_H_, lam_P_, offset_el_, nspec_el_, gpu);
+                                           mesh_.d_jacodet, mesh_.d_jacomat,
+                                           lam_H_, lam_P_, offset_el_, nspec_el_, gpu);
     kernels::gasi_reference_sensitivity_ac(w, b.acsol->ddchi, b_q_, a.acsol->chi, a.w, rho,
                                            mat.d_xkappa, b.A_, g, b.acsol->conn, mesh_.d_conn,
                                            mesh_.d_jacodet, lam_g_, offset_, nspec_, gpu);

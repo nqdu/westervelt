@@ -443,30 +443,25 @@ void add_gravity_force_el(
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
 
 /**
- * @brief Reference-pressure prestress force, Elasto_Gravity.pdf Eq. (91)/(92):
+ * @brief Reference-pressure prestress force, Elasto_Gravity.pdf Eqs. (55), (104):
  *
- *   Gamma_p,S_ji = (s . grad p0S) delta_ji - rhoS s_j g_i,
+ *   Gamma_p,S_ji = (s . grad p0S) delta_ji - s_j d_i p0S,
  *
  * whose weak divergence `-int Gamma_p,S_ji d_j psi_i dV` is added to the solid
  * force. It reuses the stress-divergence contraction of
  * compute_internal_force_from_strain_el with sigma = Gamma^T, and is the only solid
- * Gamma term: where grad(p0S) = rhoS g it is the hydrostatic
- * rho[(s.g)I - s(x)g]. The rho s.H load is add_gravity_force_el's.
+ * Gamma term. Neither part is rhoS g: that equals grad(p0S) only where the solid is
+ * hydrostatic. The rho s.H load is add_gravity_force_el's.
  *
  * @param displ    nodal displacement, shape(ndof,NDIM)
- * @param rho      density, shape(nspec,NGLLEM) in mesh element order
- * @param grad_p0  element-wise grad(p0S), shape(nspec,NDIM,NGLLEM)
- * @param g        NODAL reference gravity in the MESH numbering, shape(mesh ndof,NDIM)
+ * @param grad_p0  element-wise grad(p0S), shape(nspec,NDIM,NGLLEM) in mesh element
+ *                 order
  * @param conn     solver connectivity of displ/force, shape(nspec,NGLLEM)
- * @param mesh_conn mesh connectivity, for g: shape(nelmnts,NGLLEM)
  */
 void add_prestress_force_el(
     View<const Real,2> displ,
-    View<const Real,2> rho,
     View<const Real,3> grad_p0,
-    View<const Real,2> g,
     View<const int,2>  conn,
-    View<const int,2>  mesh_conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<Real,2>       force,
@@ -519,16 +514,13 @@ void add_coriolis_force_el(
 
 /**
  * @brief transpose of add_prestress_force_el: for the adjoint displacement lam,
- *        force_l -= int [ d_l p0 div(lam) - rho g_i d_l lam_i ] psi_l dV
+ *        force_l -= int [ d_l p0 div(lam) - d_i p0 d_l lam_i ] psi_l dV
  *        (the Gamma part of b_S, Eq. 118). Arguments as add_prestress_force_el.
  */
 void add_prestress_force_el_adjoint(
     View<const Real,2> displ,
-    View<const Real,2> rho,
     View<const Real,3> grad_p0,
-    View<const Real,2> g,
     View<const int,2>  conn,
-    View<const int,2>  mesh_conn,
     View<const Real,2> jacodet,
     View<const Real,4> jacomat,
     View<Real,2>       force,
@@ -672,12 +664,14 @@ void gasi_kappa_kernel_ac(
  *        (Elasto_Gravity.pdf Eq. 155 without delta g, delta H, delta p0):
  *
  *   rho_kl -= w rho [ s.lam_ddot + (2 Omega x s).lam_dot - s_j H_ji lam_i
- *                     + grad(phi).lam - s_j g_i d_j lam_i + s.grad(psi~) ]
+ *                     + grad(phi).lam + s.grad(psi~) ]
  *
  * s, grad(phi) of the reconstruction, lam = a_displ (and its velocity and
  * acceleration in the adjoint run's own time), psi~ = 4 pi G psi of the adjoint
  * run. The first term is ElasticKernel's -rho s.lam_ddot; the Coriolis one is
  * (2 Omega x s_dot, lam) integrated by parts in time and taken to reversed time.
+ * Gamma_p,S (Eq. 55) has no explicit density: it depends on rho through grad(p0)
+ * alone, i.e. through gasi_reference_sensitivity_el's lam_P.
  */
 void gasi_rho_kernel_el(
     Real w,
@@ -689,10 +683,7 @@ void gasi_rho_kernel_el(
     View<const Real,3> a_grad_psi,
     View<const Real,2> rho,
     View<const Real,4> H,
-    View<const Real,2> g,
     View<const int,2>  conn,
-    View<const int,2>  mesh_conn,
-    View<const Real,4> jacomat,
     const Real omega[3],
     View<Real,2>       rho_kl,
     int solid_offset, int nspec_el, bool gpu_mode = false);
@@ -757,15 +748,14 @@ void gasi_rho_kernel_interface(
 // ---------------------------------------------------------------------------
 
 /**
- * @brief solid: Lam_g (mesh nodes) from rho s_j g_i of Gamma_p,S, Lam_H(ispec,j,i,q)
- *        from the rho s_j H_ji lam_i load (H in its storage order H(e,j,i,q)), and
- *        Lam_P(ispec,c,q) from the s.grad(p0) of Gamma_p,S.
+ * @brief solid: Lam_H(ispec,j,i,q) from the rho s_j H_ji lam_i load (H in its
+ *        storage order H(e,j,i,q)) and Lam_P(ispec,i,q), the sensitivity to
+ *        d_i p0, from Gamma_p,S: -(s_i div(lam) - s_j d_j lam_i).
  */
 void gasi_reference_sensitivity_el(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ, View<const Real,2> rho,
-    View<const int,2> conn, View<const int,2> mesh_conn, View<const Real,2> jacodet,
-    View<const Real,4> jacomat, View<Real,2> lam_g, View<Real,4> lam_H, View<Real,3> lam_P,
-    int solid_offset, int nspec_el, bool gpu_mode = false);
+    View<const int,2> conn, View<const Real,2> jacodet, View<const Real,4> jacomat,
+    View<Real,4> lam_H, View<Real,3> lam_P, int solid_offset, int nspec_el, bool gpu_mode = false);
 
 /**
  * @brief fluid: Lam_g from kappa^-1 q.g in the scalar equation and from

@@ -319,8 +319,7 @@ void GASISolver::advance_step(int it)
             elsol->conn, mesh_->d_jacodet, elsol->accel,
             istart, nused, solid_offset, gpu::GPU_MODE);
         kernels::add_prestress_force_el(
-            elsol->displ, gravsol->rho_elements(), grad_p0_, gravsol->gravity(),
-            elsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
+            elsol->displ, grad_p0_, elsol->conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
             istart, nused, solid_offset, gpu::GPU_MODE);
 
         // explicit Coriolis -2 rho (Omega x s_dot) on the predictor velocity:
@@ -457,8 +456,7 @@ void GASISolver::advance_adjoint_step_(int it)
             elsol->conn, mesh_->d_jacodet, elsol->accel,
             istart, nused, solid_offset, gpu::GPU_MODE);
         kernels::add_prestress_force_el_adjoint(
-            elsol->displ, rho, grad_p0_, gravsol->gravity(),
-            elsol->conn, mesh_->d_conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
+            elsol->displ, grad_p0_, elsol->conn, mesh_->d_jacodet, mesh_->d_jacomat, elsol->accel,
             istart, nused, solid_offset, gpu::GPU_MODE);
         // -C_ss^T v* = the forward load with -Omega
         kernels::add_coriolis_force_el(
