@@ -352,6 +352,14 @@ The mesh generators in `tools/wsem/` (`global_mesh.py`, `global_mesh_cube.py`,
 `specfem_globe_mesh.py`) write to `MESH/` by default (option `--out`). Run them with
 `--help` for their options.
 
+With `--inf-inner-radius` they add a vacuum region of `--vacuum-elements` layers above the
+free surface. Its first layer is as thick as the top layer of the body, and each further
+one thicker by a constant ratio. If you build such a mesh yourself, do the same: gravity at
+the surface is an average over the elements on both sides, weighted by their volume, so a
+first vacuum layer much thicker than the top layer of the body spoils the gravity gradient
+in that layer. `xfwd_grav0` prints a check of it (`tr(H) + 4 pi G rho`).
+`--vacuum-grading equal` gives the equal spacing of earlier versions.
+
 ### `external_mesh.dat` (required)
 
 Element geometry and connectivity:

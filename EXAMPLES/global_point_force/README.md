@@ -39,11 +39,16 @@ cmake -S . -B build_gpu_quad -DWSEM_USE_LINEAR_ELEMENT=OFF -DWSEM_ENABLE_GPU=ON 
 
    ```bash
    python3 ../../tools/wsem/specfem_globe_mesh.py --databases <run>/DATABASES_MPI \
-       --out MESH --order 2 --inf-inner-radius 12742 --vacuum-elements 4
+       --out MESH --order 2 --inf-inner-radius 12742 --vacuum-elements 4 \
+       --vacuum-grading equal
    python3 ../../tools/wsem/iasp91_profile.py DATA/iasp91.dat
    python3 ../../tools/wsem/iasp91_profile.py DATA/iasp91_elastic.dat --elastic
    ln -s <specfem3d_globe>/EXAMPLES/point_force/REF_SEIS REF_SEIS
    ```
+
+   The tracked mesh, and the numbers below, have the equally thick vacuum layers of
+   `--vacuum-grading equal`. Leave the option out for a more accurate gravity gradient
+   in the crust.
 
    `DATA/FORCESOLUTION` and `DATA/STATIONS` are SPECFEM's files, unchanged;
    `prepare.py` turns them into this code's deck and documents each convention.

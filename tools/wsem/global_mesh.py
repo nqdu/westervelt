@@ -48,6 +48,8 @@ from pathlib import Path
 
 import numpy as np
 
+from vacuum_grading import add_grading_argument, describe, vacuum_fractions
+
 # material type ids, mirroring src/mesh/MaterialType.hpp
 FLUID, SOLID, POROUS, GRAVITY = 0, 1, 2, 3
 
@@ -140,6 +142,7 @@ def main() -> int:
                     help="thickness of the vacuum gravity cap (0 = none)")
     ap.add_argument("--vacuum-elements", type=int, default=2,
                     help="radial elements in the vacuum cap")
+    add_grading_argument(ap)
     ap.add_argument("--robin-surface", default="robin",
                     help="name of the outer truncation surface (default: robin)")
     ap.add_argument("--inf-inner-radius", type=float, default=0.0,
@@ -158,16 +161,24 @@ def main() -> int:
         raise SystemExit("--inf-outer-factor must be > 1")
 
     layers = list(args.layers)
+    h_top = (layers[-1][1] - layers[-1][0]) / layers[-1][3]   # top element of the body
+    vac_index = -1          # index of the finite vacuum layer, and its radial nodes
+    vac_frac = []
     R_in = 0.0
     R_out = 0.0
     if inf_mode:
         R_in = args.inf_inner_radius
         R_out = args.inf_outer_factor * R_in
+        vac_index = len(layers)
         layers.append((args.radius, R_in, GRAVITY, args.vacuum_elements))
         layers.append((R_in, R_out, GRAVITY, 1))
     elif args.vacuum_height > 0.0:
+        vac_index = len(layers)
         layers.append((args.radius, args.radius + args.vacuum_height,
                        GRAVITY, args.vacuum_elements))
+    if vac_index >= 0:
+        vac_frac = vacuum_fractions(layers[vac_index][1] - args.radius, args.vacuum_elements,
+                                    h_top, args.vacuum_grading)
 
     ne = args.lateral_elements
     if ne < 1:
@@ -195,6 +206,9 @@ def main() -> int:
                 is_vacuum_top = is_top_layer and (k == nz - 1)
                 r0 = r_lo + (r_hi - r_lo) * k / nz
                 r1 = r_lo + (r_hi - r_lo) * (k + 1) / nz
+                if layer_idx == vac_index:
+                    r0 = r_lo + (r_hi - r_lo) * vac_frac[k]
+                    r1 = r_lo + (r_hi - r_lo) * vac_frac[k + 1]
                 for j in range(ne):
                     v0 = -a + 2 * a * j / ne
                     v1 = -a + 2 * a * (j + 1) / ne
@@ -252,6 +266,8 @@ def main() -> int:
     if inf_mode:
         print(f"global_mesh: infinite element layer [{R_in}, {R_out}], "
               f"surface '{surface_kind}'")
+    if vac_frac:
+        print("global_mesh: " + describe(vac_frac, layers[vac_index][1] - args.radius))
     print(f"global_mesh: wrote external_*.dat to {out}")
     return 0
 

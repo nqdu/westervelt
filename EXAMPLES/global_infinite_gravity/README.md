@@ -55,7 +55,7 @@ Environment overrides:
 |-----------------|---------|-------------------------------------------|
 | `R_IN`          | 12742   | top of the vacuum buffer, above the free surface (km) |
 | `R_OUT_FACTOR`  | 2       | `R_out = R_OUT_FACTOR * R_IN`, the `zeta = 0` node |
-| `VAC_ELEMS`     | 4       | finite vacuum elements in `[6371, R_IN]`  |
+| `VAC_ELEMS`     | 4       | finite vacuum elements in `[6371, R_IN]`, the first as thick as the top mantle layer, the others growing by a constant ratio |
 | `NE`            | 6       | lateral elements per chunk edge           |
 
 The rank count must be the same for `xmesh3D`, `xgen_database` and `xfwd_grav0`,

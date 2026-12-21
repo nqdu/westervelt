@@ -42,6 +42,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from vacuum_grading import add_grading_argument, describe, vacuum_fractions
+
 FLUID, SOLID, POROUS, GRAVITY = 0, 1, 2, 3
 
 # setup/constants.h
@@ -109,6 +111,7 @@ def main():
                          "infinite element begins; 0 writes no exterior at all")
     ap.add_argument("--inf-outer-factor", type=float, default=2.0)
     ap.add_argument("--vacuum-elements", type=int, default=4)
+    add_grading_argument(ap)
     ap.add_argument("--fixed-surface", default="fixed_gravity")
     ap.add_argument("--merge-tolerance", type=float, default=2.0e-2,
                     help="km; SPECFEM stores single-precision coordinates")
@@ -197,7 +200,11 @@ def main():
         if R_in <= R or args.inf_outer_factor <= 1.0:
             raise SystemExit("need --inf-inner-radius > --radius and --inf-outer-factor > 1")
         nvac = args.vacuum_elements
-        shells = list(R + (R_in - R) * np.arange(nvac + 1) / nvac) + [R_out]
+        # thickness of the top elements: the faces opposite to the free-surface ones
+        r_elem = np.linalg.norm(coords[conn[bnd_elem][:, corner]], axis=2)
+        h_top = float(np.median(R - r_elem.min(axis=1)))
+        frac = vacuum_fractions(R_in - R, nvac, h_top, args.vacuum_grading)
+        shells = [R + (R_in - R) * f for f in frac] + [R_out]
         # radii of every control-node plane above the surface, bottom plane excluded
         planes = []
         for a, b in zip(shells[:-1], shells[1:]):
@@ -232,7 +239,8 @@ def main():
             [elem_mat_idx, np.full(nshell * len(bnd), len(mat_types) - 1)])
         first_outer = nearth + (nshell - 1) * len(bnd)
         outer = [(first_outer + i, 5) for i in range(len(bnd))]   # +radial side
-        print(f"specfem_globe_mesh: vacuum buffer [{R}, {R_in}] in {nvac} layers, "
+        print(f"specfem_globe_mesh: vacuum buffer [{R}, {R_in}] in {nvac} layers ("
+              f"{describe(frac, R_in - R)}), "
               f"infinite element skeleton [{R_in}, {R_out}], "
               f"{nshell * len(bnd)} exterior elements, surface '{args.fixed_surface}'")
 

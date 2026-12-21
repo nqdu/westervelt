@@ -47,6 +47,8 @@ from pathlib import Path
 
 import numpy as np
 
+from vacuum_grading import add_grading_argument, describe, vacuum_fractions
+
 FLUID, SOLID, POROUS, GRAVITY = 0, 1, 2, 3
 
 # SPECFEM3D_GLOBE central-cube face-inflation factor (setup/constants.h.in); a
@@ -117,6 +119,7 @@ def main():
                          "first layer spans [cube face, first r_outer]")
     ap.add_argument("--vacuum-height", type=float, default=0.0)
     ap.add_argument("--vacuum-elements", type=int, default=2)
+    add_grading_argument(ap)
     ap.add_argument("--robin-surface", default="robin")
     ap.add_argument("--inf-inner-radius", type=float, default=0.0,
                     help="radius R_in at which the finite vacuum buffer ends and the "
@@ -147,6 +150,12 @@ def main():
         raise SystemExit("--inf-outer-factor must be > 1")
 
     layers = list(args.layers)
+    # thickness of the top element of the body (above the cube's corners if the
+    # body has a single layer)
+    r_below = layers[-2][0] if len(layers) > 1 else c * math.sqrt(3.0)
+    h_top = (layers[-1][0] - r_below) / layers[-1][2]
+    vac_index = -1          # index of the finite vacuum layer, and its radial nodes
+    vac_frac = []
     R_in = 0.0
     R_out = 0.0
     if inf_mode:
@@ -155,9 +164,15 @@ def main():
         # the cell itself reaches r = infinity at zeta = 1.
         R_in = args.inf_inner_radius
         R_out = args.inf_outer_factor * R_in
+        vac_index = len(layers)
+        vac_frac = vacuum_fractions(R_in - layers[-1][0], args.vacuum_elements, h_top,
+                                    args.vacuum_grading)
         layers.append((R_in, GRAVITY, args.vacuum_elements))
         layers.append((R_out, GRAVITY, 1))
     elif args.vacuum_height > 0.0:
+        vac_index = len(layers)
+        vac_frac = vacuum_fractions(args.vacuum_height, args.vacuum_elements, h_top,
+                                    args.vacuum_grading)
         layers.append((layers[-1][0] + args.vacuum_height, GRAVITY, args.vacuum_elements))
 
     nodes = NodeTable()
@@ -215,10 +230,13 @@ def main():
                 direc = C / r_cube
 
                 radii = [r_cube]
-                for (r_hi, mat, nz) in layers:
+                for il, (r_hi, mat, nz) in enumerate(layers):
                     r_in = radii[-1]
                     for m in range(1, nz + 1):
-                        radii.append(r_in + (r_hi - r_in) * m / nz)
+                        if il == vac_index:
+                            radii.append(r_in + (r_hi - r_in) * vac_frac[m])
+                        else:
+                            radii.append(r_in + (r_hi - r_in) * m / nz)
 
                 cols[i][j] = [nodes.get(r * direc) for r in radii]
 
@@ -241,7 +259,9 @@ def main():
     with open(out / "external_mesh.dat", "w") as f:
         f.write(f"{nelmnts} {npts}\n")
         for x in nodes.coords:
-            f.write("%lg %lg %lg\n" % (x[0], x[1], x[2]))
+            # ten digits: with fewer, an interface node is off its sphere by more than
+            # the 1e-6 the 1-D model reader allows to pick the side of a density jump
+            f.write("%.10g %.10g %.10g\n" % (x[0], x[1], x[2]))
         for cc in conn:
             f.write(" ".join(str(i) for i in cc) + "\n")
 
@@ -269,6 +289,9 @@ def main():
               f"surface, infinite element skeleton [{R_in}, {R_out}] "
               f"(= {args.inf_outer_factor} R_in) reaching r = inf, "
               f"surface '{surface_kind}'")
+    if vac_frac:
+        print("global_mesh_cube: " + describe(
+            vac_frac, layers[vac_index][0] - layers[vac_index - 1][0]))
     print(f"global_mesh_cube: cube material {args.cube_material}, c={c}, "
           f"wrote external_*.dat to {out}")
     return 0
