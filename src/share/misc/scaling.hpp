@@ -3,6 +3,8 @@
 
 #include "numerical.hpp"
 
+#include <string>
+
 namespace WaveSem3D
 {
 
@@ -59,6 +61,18 @@ struct HeatScaling {
 // @param scale_length mesh.SCALE_LENGTH; it can be *derived* from the mesh
 //        extent, so it must be passed in rather than re-read from mesh.yaml
 HeatScaling heat_scales(const MaterialScaling &s, Real scale_length);
+
+// Stops (std::runtime_error) unless the units are ones the heat equation is solved
+// correctly in; `who` names the program in the message.
+//
+// The heat solver keeps dt, t0 and the source times in seconds, so the time unit
+//     T = L sqrt(density/modulus)   must be 1.
+// With `coupled`, the momentum and the heat equation exchange energy, which must be
+// the same unit in both, and the temperature is not rescaled on input or output:
+//     force L = modulus,   density cv temperature^2 = modulus,   temperature = 1.
+// Each to 1e-5 relative, so that single-precision factors pass.
+void check_heat_units(const MaterialScaling &s, Real scale_length, bool coupled,
+                      const std::string &who);
 
 } // namespace WaveSem3D
 

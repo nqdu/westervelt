@@ -1,6 +1,7 @@
 #include "share/misc/scaling.hpp"
 #include "share/io/IO.hpp"
 
+#include <fmt/format.h>
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
@@ -81,6 +82,40 @@ HeatScaling heat_scales(const MaterialScaling &s, Real scale_length)
     h.alpha = 1 / s.temperature;
 
     return h;
+}
+
+/**
+ * @brief stop unless the units suit the heat equation; see scaling.hpp for the rule
+ *
+ * @param s            the factors of the run (the database's density and modulus)
+ * @param scale_length mesh.SCALE_LENGTH
+ * @param coupled      also check what the thermo-mechanical coupling needs
+ * @param who          name of the program, for the message
+ */
+void check_heat_units(const MaterialScaling &s, Real scale_length, bool coupled,
+                      const std::string &who)
+{
+    const double time = scale_length * std::sqrt((double)s.density / s.modulus);
+    const double force = (double)s.force * scale_length / s.modulus;
+    const double energy = (double)s.density * s.cv * s.temperature * s.temperature / s.modulus;
+    const double theta = s.temperature;
+    auto off = [](double x) { return !(std::fabs(x - 1) <= 1e-5); };
+
+    if(!off(time) && !(coupled && (off(force) || off(energy) || off(theta)))) return;
+
+    std::string msg = fmt::format(
+        "{}: the scaling factors of mesh.yaml and config.yaml are not consistent, and would "
+        "give wrong results. Each of these must be 1 (to 1e-5):\n"
+        "  time unit, scaling_length * sqrt(density / modulus)  = {:.6g}\n", who, time);
+    if(coupled) {
+        msg += fmt::format(
+            "  force * scaling_length / modulus                     = {:.6g}\n"
+            "  density * cv * temperature^2 / modulus               = {:.6g}\n"
+            "  temperature                                          = {:.6g}\n",
+            force, energy, theta);
+    }
+    throw std::runtime_error(msg + "See \"Units and scaling\" in docs/mesh.md; all factors "
+                                   "equal to 1 always works.");
 }
 
 } // namespace WaveSem3D

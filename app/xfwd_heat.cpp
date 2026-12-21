@@ -1,5 +1,6 @@
 #include "solver/heat/HeatSolver.hpp"
 #include "share/io/IO.hpp"
+#include "share/misc/scaling.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/gpu/gpu.hpp"
 
@@ -69,6 +70,12 @@ int main(int argc, char **argv) {
         wsem::SolverConfig param;
         param.read();
         mpi::barrier_all();
+
+        // here and not in HeatSolver, which xpde_smooth drives in units of its own
+        wsem::MaterialScaling units = wsem::read_scaling_from_config();
+        units.density = matdb.SCALE_RHO;
+        units.modulus = matdb.SCALE_MODULUS;
+        wsem::check_heat_units(units, mesh.SCALE_LENGTH, false, "xfwd_heat");
 
         // copy pointers and build solver. The regions the heat operator runs
         // over come from the database (config.yaml heat.materials), not from here.

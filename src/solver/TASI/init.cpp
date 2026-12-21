@@ -2,6 +2,7 @@
 
 #include "kernels/spmat_blas.hpp"
 #include "share/gpu/gpu.hpp"
+#include "share/misc/scaling.hpp"
 #include "share/mpi/mpi.hpp"
 #include "share/quadrature/libgll.hpp"
 
@@ -116,6 +117,12 @@ void TASISolver::build(
                 "TASISolver error: the fluid attenuates; same restriction as the solid.");
         }
     }
+
+    MaterialScaling units = read_scaling_from_config();
+    units.density = mat_db_->SCALE_RHO;
+    units.modulus = mat_db_->SCALE_MODULUS;
+    units.force = param_in.SCALE_FORCE;
+    check_heat_units(units, mesh_->SCALE_LENGTH, true, "TASISolver");
 
     // ---- sub-solvers --------------------------------------------------------
     elsol = std::make_unique<ElasticSolver>();
