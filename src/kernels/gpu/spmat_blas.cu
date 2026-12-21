@@ -50,6 +50,24 @@ __global__ void xpby_kernel(const Real* __restrict__ x, Real b,
         y[i] = x[i] + b * y[i];
 }
 
+/** @brief y(i) = x(nodes(i)), grid-stride over n */
+__global__ void gather_kernel(const Real* __restrict__ x, const int* __restrict__ nodes,
+                              Real* __restrict__ y, int64_t n) {
+    for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
+        i < n; i += (int64_t)blockDim.x * gridDim.x)
+        y[i] = x[nodes[i]];
+}
+
+/** @brief x(nodes(i)) = a x(nodes(i)) + b, grid-stride over n; the nodes are distinct */
+__global__ void shift_nodes_kernel(const int* __restrict__ nodes, double a, double b,
+                                   Real* __restrict__ x, int64_t n) {
+    for(int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
+        i < n; i += (int64_t)blockDim.x * gridDim.x) {
+        const int in = nodes[i];
+        x[in] = (Real)(a == 0.0 ? b : a * (double)x[in] + b);
+    }
+}
+
 // The dot product is reduced in TWO launches, with no atomics.
 //
 // It used to be one: every block finished by adding its partial sum into a
@@ -259,6 +277,26 @@ void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y) {
     if (blocks <= 0) return;
 
     xpby_kernel<<<blocks, threads, 0, stream>>>(x.data_handle(), b, y.data_handle(), n);
+}
+
+/** @brief launch gather_kernel: y(i) = x(nodes(i)) */
+void spmat_gather_gpu(View<const Real,1> x, View<const int,1> nodes, View<Real,1> y) {
+    const int64_t n = nodes.extent(0);
+    if(n == 0) return;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
+    int blocks, threads; launch_config(n, blocks, threads);
+    gather_kernel<<<blocks, threads, 0, stream>>>(x.data_handle(), nodes.data_handle(),
+                                                  y.data_handle(), n);
+}
+
+/** @brief launch shift_nodes_kernel: x(nodes(i)) = a x(nodes(i)) + b */
+void spmat_shift_nodes_gpu(View<const int,1> nodes, double a, double b, View<Real,1> x) {
+    const int64_t n = nodes.extent(0);
+    if(n == 0) return;
+    gpu::gpuStream_t stream = (gpu::gpuStream_t)gpu::stream_compute;
+    int blocks, threads; launch_config(n, blocks, threads);
+    shift_nodes_kernel<<<blocks, threads, 0, stream>>>(nodes.data_handle(), a, b,
+                                                       x.data_handle(), n);
 }
 
 /** @brief weighted dot product sum(w_i * x_i * y_i); w may be empty for an unweighted dot */

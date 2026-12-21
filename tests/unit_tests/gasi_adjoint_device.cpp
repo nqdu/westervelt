@@ -331,6 +331,13 @@ struct Outputs {
             F.s, F.lam, F.rho, F.g, R.jd, kl, OFF, NFACE, gpu);
         out.add("gasi_rho_kernel_interface", R.get_elem(kl));
     }
+    // the reference gravity gradient
+    {
+        auto HH = R.elem(rnd(NM*NDIM*NDIM*NGLLEM, 110), NM, NDIM, NDIM);
+        auto inf = R.flat(std::vector<uint8_t>(NM, 0), NM);
+        kernels::compute_gravity_gradient(F.g, R.mc, R.jm, inf, HH, OFF, NF, gpu);
+        out.add("compute_gravity_gradient", R.get_elem(HH));
+    }
     // stage 4 sensitivities
     {
         auto lH = R.elem(rnd(NF*NDIM*NDIM*NGLLEM, 111), NF, NDIM, NDIM);

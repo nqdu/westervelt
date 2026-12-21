@@ -3,6 +3,7 @@
 #include "share/mpi/mpi.hpp"
 #include "share/gpu/gpu.hpp"
 #include "kernels/spmat_blas.hpp"
+#include "kernels/bc_impl.hpp"
 #include "share/io/IO.hpp"
 #include "share/quadrature/libgll.hpp"
 #include "share/quadrature/libgrl.hpp"
@@ -12,6 +13,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace WaveSem3D
@@ -96,9 +99,7 @@ initialize(const Mesh &mesh, const std::string &fixed_surface, PhysicsHalo *halo
         const Real* wg = libgll::wgll_elem.data();
         std::vector<Real> diag(mesh.ndof, 0.0);
         for(int e = 0; e < mesh.nelmnts; e ++) {
-            // the pressure operator is posed on the material domain only
-            if(material_only_ &&
-               mesh.elem_mat_type[e] == static_cast<int>(MaterialType::GRAVITY)) continue;
+            if(!use_material_[mesh.elem_mat_type[e]]) continue;
             // infinite elements use the GRL radial basis and weights; jacomat is
             // already expressed w.r.t. the GRL radial coordinate by the mesher
             const bool inf = e < static_cast<int>(mesh.is_inf_elem.size())
@@ -149,8 +150,8 @@ initialize(const Mesh &mesh, const std::string &fixed_surface, PhysicsHalo *halo
             }
         }
         mesh.synchronize(diag.data(), 1);
-        // Identity rows (Dirichlet far-field, or the pinned vacuum region of the
-        // pressure operator) have Jacobi diagonal 1; this also keeps
+        // Identity rows (Dirichlet far-field, or the nodes off the domain of the
+        // pressure operators) have Jacobi diagonal 1; this also keeps
         // precondition() from dividing by zero.
         for(int i = 0; i < mesh.ndof; i ++) {
             diag[i] = (diag[i] > 0.0) ? 1.0 / diag[i] : 0.0;
@@ -170,6 +171,47 @@ precondition(View<const Real,1> r, View<Real,1> z) const
     // z_i = r_i / diag_i, with inv_diag_ holding the reciprocal. Runs once per
     // CG iteration on whichever memory space the vectors live in.
     kernels::spmat_hadamard(r, inv_diag_, z, gpu_mode_);
+}
+
+void SpMatOpGravity::
+project(View<Real,1> b) const
+{
+    kernels::apply_dirichlet_zero(fixed_nodes_, View<Real,2>(b.data_handle(), nrows, 1),
+                                  gpu::GPU_MODE);
+    if(tied_) tied_->average(b);
+    if(floating_) floating_->remove_mean(b);
+}
+
+void SpMatOpGravity::
+set_tied(std::unique_ptr<NodeGroups> tied)
+{
+    tied_ = std::move(tied);
+    if(!tied_->active()) return;
+
+    // the common unknown of group k, in the direction e_k = 1 on its n_k nodes, has
+    // the diagonal e_k.K e_k / e_k.e_k = the mean of K e_k over the group
+    MemoryPool pool;
+    auto e  = pool.addDevice<Real>("SpMatOpGravity/e", nrows);
+    auto ke = pool.addDevice<Real>("SpMatOpGravity/ke", nrows);
+    const int ng = tied_->ngroup();
+    std::vector<double> val(ng), m, inv(ng, 0.0);
+    detail::fill(e, 0.0, gpu::stream_compute);
+    for(int k = 0; k < ng; k ++) {
+        std::fill(val.begin(), val.end(), 0.0);
+        val[k] = 1.0;
+        tied_->assign(e, val);
+        stiffness(e, ke);
+        tied_->means(ke, m);
+        if(m[k] > 0.0) inv[k] = 1.0 / m[k];
+    }
+    tied_->assign(inv_diag_, inv);
+    gpu::sync_compute_stream();
+}
+
+void SpMatOpGravity::
+set_floating(std::unique_ptr<NodeGroups> floating)
+{
+    floating_ = std::move(floating);
 }
 
 void GravitySolver::
@@ -312,72 +354,115 @@ initialize()
     }
     kptr_->initialize(*mesh_, fixed_surface_, halo_ptr_.get(), fixed_nodes);
 
-    // Pressure operator, Elasto_Gravity.pdf Section 5.2. Eq. 86 is posed on the
-    // material domain, so the vacuum batch is excluded (material_only_), and its
-    // trial space pins p0 = 0 on the pressure-free exterior surface. That surface
-    // is found by region: every node of the vacuum batch is pinned, which covers
-    // the material/vacuum interface and leaves the rest of the vacuum, whose rows
-    // this operator never assembles, as harmless identity rows. It carries no
-    // "fixed_gravity" far-field, hence the dummy surface name; a model with no
-    // vacuum at all leaves the problem pure Neumann.
-    kp_ptr_ = std::make_unique<SpMatOpGravity>();
-    kp_ptr_->material_only_ = true;
-    const std::vector<int> free_nodes = free_surface_nodes_();
-
-    int nfree_loc = static_cast<int>(free_nodes.size()), nfree = 0;
-    mpi::sum_all(&nfree_loc, &nfree, 1);
-    has_free_surface_ = (nfree > 0);
-    kp_ptr_->initialize(*mesh_, "__pressure_no_fixed__", halo_ptr_.get(), free_nodes);
-    if(mpi::rank() == 0) {
-        if(nfree > 0) {
-            fmt::print("GravitySolver: reference pressure pinned to 0 on the "
-                       "vacuum region ({} node slots)\n", nfree);
-        }
-        else {
-            fmt::print("GravitySolver: WARNING no vacuum region: the reference "
-                       "pressure problem is pure Neumann and is defined only up "
-                       "to a constant\n");
-        }
-    }
-
     // The reference field is NOT solved here: it is produced by the dedicated
     // reference stage (xfwd_grav0) and read back with read_reference().
 }
 
 /**
- * @brief Mesh nodes of the pressure-free exterior surface of Eq. 86's trial
- *        space, found by looping the vacuum region.
+ * @brief The operators of the two-stage reference pressure, Eqs. (82)-(90).
  *
- * Eq. 86 is posed on the material domain only (material_only_), so every node of
- * a MaterialType::GRAVITY element lies outside it. The ones shared with a
- * material element ARE the pressure-free surface; the rest carry no assembled
- * row at all, so pinning them to the identity is a no-op that also keeps the
- * operator non-singular there.
+ * Three facts about the mesh decide them, all found by region and node sharing, so
+ * they are exact and do not depend on the partition:
  *
- * Region membership is exact and partition-independent, so every rank owning a
- * node agrees on it without any coordinate comparison -- unlike a radius scan,
- * whose tie-break tolerance has to sit below the float ULP at r ~ 2e5 km.
+ *   - which nodes belong to a vacuum (MaterialType::GRAVITY) element. A material node
+ *     among them lies on the pressure-free exterior: p0 = 0;
+ *   - the connected systems of the fluid. The pressure in one that touches the vacuum
+ *     is fixed by it. In any other, hydrostatic balance gives the pressure up to one
+ *     constant (85), so its stage-1 problem is pure Neumann (a floating group), and
+ *     the solid stage carries that constant as a single unknown on all the contact
+ *     nodes of the system (86)-(87) (a tied group): an outer core has one offset for
+ *     both of its boundaries;
+ *   - the connected parts of the body. One that touches no vacuum has no pressure
+ *     reference at all, and p0 is defined only up to a constant there (a floating
+ *     group of the solid stage). Only grad(p0) enters the wave equations.
  *
- * Returns an empty list when the model has no vacuum, which leaves the pressure
- * problem pure Neumann.
+ * Any non-fluid, non-vacuum material counts as solid.
  */
-std::vector<int> GravitySolver::
-free_surface_nodes_() const
+void GravitySolver::
+build_pressure_operators_()
 {
     using namespace constants;
-    std::vector<int> nodes;
+    if(kf_ptr_) return;
 
-    const int vac = static_cast<int>(MaterialType::GRAVITY);
-    for(int ielem = 0; ielem < mesh_->nelmnts; ielem ++) {
-        if(mesh_->elem_mat_type[ielem] != vac) continue;
-        for(int q = 0; q < NGLLEM; q ++) {
-            nodes.push_back(mesh_->conn(ielem, q));
+    const int nmat = static_cast<int>(MaterialType::SIZE);
+    const int iflu = static_cast<int>(MaterialType::FLUID);
+    const int ivac = static_cast<int>(MaterialType::GRAVITY);
+    std::vector<uint8_t> use_fluid(nmat, 0), use_solid(nmat, 1), use_body(nmat, 1);
+    use_fluid[iflu] = 1;
+    use_solid[iflu] = use_solid[ivac] = 0;
+    use_body[ivac] = 0;
+
+    // which nodes touch the vacuum and the solid, on any rank
+    std::vector<Real> in_vac(ndof_, 0.0), in_sol(ndof_, 0.0);
+    for(int e = 0; e < nspec_; e ++) {
+        const int m = mesh_->elem_mat_type[e];
+        if(m == iflu) continue;
+        std::vector<Real> &mark = (m == ivac) ? in_vac : in_sol;
+        for(int q = 0; q < NGLLEM; q ++) mark[mesh_->conn(e, q)] = 1.0;
+    }
+    mesh_->synchronize(in_vac.data(), 1);
+    mesh_->synchronize(in_sol.data(), 1);
+
+    // the components of `use` that touch no vacuum, renumbered 0..n-1: label[n] is
+    // that number, or -1; returns (n, number of components)
+    auto floating_parts = [&](const std::vector<uint8_t> &use, std::vector<int> &all,
+                              std::vector<int> &label) {
+        const int ncomp = label_components(*mesh_, use, all);
+        std::vector<int> touch(ncomp, 0);
+        for(int n = 0; n < ndof_; n ++) if(all[n] >= 0 && in_vac[n] > 0) touch[all[n]] = 1;
+        if(ncomp > 0) mpi::max_all(touch.data(), touch.data(), ncomp);
+        int nfloat = 0;
+        std::vector<int> num(ncomp, -1);
+        for(int k = 0; k < ncomp; k ++) if(!touch[k]) num[k] = nfloat ++;
+        label.assign(ndof_, -1);
+        for(int n = 0; n < ndof_; n ++) if(all[n] >= 0) label[n] = num[all[n]];
+        return std::pair<int,int>(nfloat, ncomp);
+    };
+
+    std::vector<int> fluid, fluid_float;       // fluid system of a node
+    std::tie(nfluid_float_, nfluid_sys_) = floating_parts(use_fluid, fluid, fluid_float);
+    std::vector<int> body, body_float;         // part of the body of a node
+    const auto [nbody_float, nbody] = floating_parts(use_body, body, body_float);
+
+    std::vector<int> contact(ndof_, -1), interior(ndof_, -1), solid_float(ndof_, -1);
+    std::vector<int> fix_f, fix_s;
+    for(int n = 0; n < ndof_; n ++) {
+        const bool sol = in_sol[n] > 0, vac = in_vac[n] > 0;
+        if(sol) { contact[n] = fluid_float[n]; solid_float[n] = body_float[n]; }
+        else    { interior[n] = fluid_float[n]; }
+        if(fluid[n] < 0 || vac) fix_f.push_back(n);
+        // off the solid, on the free surface, or on a fluid whose pressure is known
+        if(!sol || vac || (fluid[n] >= 0 && fluid_float[n] < 0)) fix_s.push_back(n);
+    }
+    fluid_system_.build(*mesh_, fluid_float, nfluid_float_);
+    fluid_interior_.build(*mesh_, interior, nfluid_float_);
+
+    auto groups = [&](const std::vector<int> &label, int ng) {
+        auto g = std::make_unique<NodeGroups>();
+        g->build(*mesh_, label, ng);
+        return g;
+    };
+    kf_ptr_ = std::make_unique<SpMatOpGravity>();
+    kf_ptr_->use_material_ = use_fluid;
+    kf_ptr_->initialize(*mesh_, "__pressure_no_fixed__", halo_ptr_.get(), fix_f);
+    kf_ptr_->set_floating(groups(fluid_float, nfluid_float_));
+
+    ks_ptr_ = std::make_unique<SpMatOpGravity>();
+    ks_ptr_->use_material_ = use_solid;
+    ks_ptr_->initialize(*mesh_, "__pressure_no_fixed__", halo_ptr_.get(), fix_s);
+    ks_ptr_->set_tied(groups(contact, nfluid_float_));
+    ks_ptr_->set_floating(groups(solid_float, nbody_float));
+
+    if(mpi::rank() == 0) {
+        fmt::print("GravitySolver: reference pressure: {} fluid system(s), {} with an "
+                   "unknown offset\n", nfluid_sys_, nfluid_float_);
+        if(nbody_float > 0) {
+            fmt::print("GravitySolver: WARNING {} of {} connected part(s) of the body "
+                       "touch no vacuum, so there is no pressure-free surface: the "
+                       "reference pressure there is defined only up to a constant\n",
+                       nbody_float, nbody);
         }
     }
-
-    std::sort(nodes.begin(), nodes.end());
-    nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
-    return nodes;
 }
 
 } // namespace WaveSem3D

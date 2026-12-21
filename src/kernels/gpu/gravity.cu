@@ -359,7 +359,8 @@ __global__ void project_reference_gravity_kernel(
 }
 
 // ---------------------------------------------------------------------------
-//  H_ij = d_j g_i from the nodal g. Element-wise output, no atomics.
+//  H_ij = (d_j g_i + d_i g_j)/2 from the nodal g, Eq. (79). Element-wise output,
+//  no atomics.
 // ---------------------------------------------------------------------------
 __global__ void gravity_gradient_kernel(
     View<const Real,2> g_node,
@@ -384,6 +385,7 @@ __global__ void gravity_gradient_kernel(
 
     const Real* __restrict hp_z = (is_inf_elem(ispec) != 0) ? hp_grl : hp;
 
+    Real dg[NDIM][NDIM];   // dg[c][jj] = d_jj g_c
     for(int c = 0; c < NDIM; ++c) {
         __syncthreads();
         sh_u[q] = (q < NGLLEM) ? g_node(inode, c) : Real(0);
@@ -396,10 +398,17 @@ __global__ void gravity_gradient_kernel(
 
         if(q < NGLLEM) {
             for(int jj = 0; jj < NDIM; ++jj) {
-                H(ispec,c,jj,q) = d1 * jacomat(ispec,0,jj,q)
-                                + d2 * jacomat(ispec,1,jj,q)
-                                + d3 * jacomat(ispec,2,jj,q);
+                dg[c][jj] = d1 * jacomat(ispec,0,jj,q)
+                          + d2 * jacomat(ispec,1,jj,q)
+                          + d3 * jacomat(ispec,2,jj,q);
             }
+        }
+    }
+
+    if(q >= NGLLEM) return;
+    for(int c = 0; c < NDIM; ++c) {
+        for(int jj = 0; jj < NDIM; ++jj) {
+            H(ispec,c,jj,q) = Real(0.5) * (dg[c][jj] + dg[jj][c]);
         }
     }
 }
@@ -906,8 +915,8 @@ void add_coriolis_force_el_gpu(
 }
 
 // ===========================================================================
-//  GASI fluid kernels for the Eulerian-pressure potential (Elasto_Gravity.pdf
-//  of 2026-11-11): chi_ddot = -p_E and an element-local auxiliary field u.
+//  GASI fluid kernels for the Eulerian-pressure potential of
+//  Elasto_Gravity.pdf: chi_ddot = -p_E and an element-local auxiliary field u.
 //  One block per fluid element, NGLL3PAD threads; fluid elements are finite,
 //  so the plain GLL basis is used throughout.
 // ===========================================================================

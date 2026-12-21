@@ -53,6 +53,20 @@ void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y)
 ;
 #endif
 
+void spmat_gather_gpu(View<const Real,1> x, View<const int,1> nodes, View<Real,1> y)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
+void spmat_shift_nodes_gpu(View<const int,1> nodes, double a, double b, View<Real,1> x)
+#ifndef WSEM_USE_GPU
+{}
+#else
+;
+#endif
+
 // y += a * x
 /**
  * @brief y += a*x, the Krylov solvers' vector update (CG/GMRES on SpMatOpBase).
@@ -136,6 +150,43 @@ void spmat_xpby(View<const Real,1> x, Real b, View<Real,1> y, bool gpu_mode) {
     if(gpu_mode) { spmat_xpby_gpu(x, b, y); return; }
     const int64_t n = x.extent(0);
     for(int64_t i = 0; i < n; ++i) y(i) = x(i) + b * y(i);
+}
+
+// y(i) = x(nodes(i))
+/**
+ * @brief y(i) = x(nodes(i)), the packed values of a nodal vector on a node list.
+ *
+ * @param x        nodal vector, shape(ndof)
+ * @param nodes    node list, shape(n)
+ * @param y        packed output, shape(n)
+ * @param gpu_mode run on the device; all Views must then be device memory
+ */
+void spmat_gather(View<const Real,1> x, View<const int,1> nodes, View<Real,1> y,
+                  bool gpu_mode) {
+    if(gpu_mode) { spmat_gather_gpu(x, nodes, y); return; }
+    const int64_t n = nodes.extent(0);
+    for(int64_t i = 0; i < n; ++i) y(i) = x(nodes(i));
+}
+
+// x(nodes(i)) = a * x(nodes(i)) + b
+/**
+ * @brief x(nodes(i)) = a x(nodes(i)) + b, formed in double. a = 0 writes b whatever
+ *        x held. Each node must appear once in the list.
+ *
+ * @param nodes    node list, shape(n)
+ * @param a        factor of the present value
+ * @param b        constant added
+ * @param x        nodal vector, updated in place, shape(ndof)
+ * @param gpu_mode run on the device; all Views must then be device memory
+ */
+void spmat_shift_nodes(View<const int,1> nodes, double a, double b, View<Real,1> x,
+                       bool gpu_mode) {
+    if(gpu_mode) { spmat_shift_nodes_gpu(nodes, a, b, x); return; }
+    const int64_t n = nodes.extent(0);
+    for(int64_t i = 0; i < n; ++i) {
+        const int in = nodes(i);
+        x(in) = (Real)(a == 0.0 ? b : a * (double)x(in) + b);
+    }
 }
 
 // weighted local dot product:  sum_i x_i * y_i * w_i  (w may be empty -> w_i = 1)

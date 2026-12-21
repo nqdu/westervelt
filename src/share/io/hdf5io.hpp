@@ -176,6 +176,9 @@ public:
         this -> get_attr_impl(attrname,data,n,this->h5_datatype<T>(),vname);
     }
 
+    /// whether the group or dataset `vname` has the attribute (all ranks agree)
+    bool has_attr(const std::string &attrname,const std::string &vname = "/") const;
+
     // for string attribute
     void put_attr(const std::string &attrname,const std::string &info,
                     const std::string &vname ="/");

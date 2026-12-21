@@ -22,7 +22,7 @@ namespace WaveSem3D
  *
  * Standalone top-level solver (mirrors ASISolver): it owns its own AcousticSolver,
  * ElasticSolver and GravitySolver and does not modify any of them. It adds the
- * elasto-gravity coupling of Elasto_Gravity.pdf (2026-11-11) to the ASI
+ * elasto-gravity coupling of Elasto_Gravity.pdf to the ASI
  * mechanical scheme:
  *
  *   - reference fields phi0, g (nodal), H and p0 come from the GravitySolver

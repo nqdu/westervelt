@@ -1123,6 +1123,31 @@ void read_attr_local(hid_t file_id, const std::string &attrname, void *data,
 } // namespace
 
 /**
+ * @brief whether a group or dataset has an attribute
+ *
+ * @param attrname name of the attribute
+ * @param vname location, a group or a dataset
+ * @note collective; with a serial HDF5 only rank 0 has the file open
+ */
+bool HDF5File::
+has_attr(const std::string &attrname, const std::string &vname) const
+{
+    int found = 0;
+#ifndef H5_HAVE_PARALLEL
+    int myrank;
+    MPI_Comm_rank(MPI_COMM_WORLD,&myrank);
+    if(myrank == 0)
+#endif
+    {
+        found = H5Aexists_by_name(file_id, vname.data(), attrname.data(), H5P_DEFAULT) > 0;
+    }
+#ifndef H5_HAVE_PARALLEL
+    MPI_Bcast(&found, 1, MPI_INT, 0, MPI_COMM_WORLD);
+#endif
+    return found != 0;
+}
+
+/**
  * @brief read attribute from a group or a dataset
  * @param attrname name of this attribute
  * @param data output buffer, n values of memtype

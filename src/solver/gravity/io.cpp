@@ -18,6 +18,12 @@
 namespace WaveSem3D
 {
 
+// How the reference field of a file was computed, its `reference_scheme` attribute.
+// 2: symmetric H (Elasto_Gravity.pdf Eq. 79) and the two-stage reference pressure, the
+// fluid first (Eqs. 82-90). Files without the attribute hold a pressure fitted to the
+// fluid and the solid at once, whose fluid part is not hydrostatic in 3-D models.
+static constexpr int REFERENCE_SCHEME = 2;
+
 /**
  * @brief The gravity fields a snapshot can carry.
  *
@@ -182,6 +188,7 @@ write_reference(const std::string &base) const
     HDF5File fs(fname, "w");
     fs.put_attr("four_pi_G", &four_pi_G_, 1);
     fs.put_attr("OMEGA", OMEGA_, 3);
+    fs.put_attr("reference_scheme", &REFERENCE_SCHEME, 1);
     fs.put_var("phi0", h_phi0.data_handle(), {ndof_});
     fs.put_var("g", h_g_node.data_handle(), {ndof_, constants::NDIM});
     fs.put_var("p0", h_p0.data_handle(), {ndof_});
@@ -214,6 +221,14 @@ read_reference(const std::string &base)
     }
 
     HDF5File fs(fname, "r");
+    int scheme = 0;
+    if(fs.has_attr("reference_scheme")) fs.get_attr("reference_scheme", &scheme, 1);
+    if(scheme != REFERENCE_SCHEME) {
+        mpi::abort("GravitySolver::read_reference: " + fname + " holds a reference "
+                   "field of scheme " + std::to_string(scheme) + ", this version needs " +
+                   std::to_string(REFERENCE_SCHEME) + " (the reference pressure and the "
+                   "gravity gradient are computed differently). Rerun xfwd_grav0.\n");
+    }
     // The global dataset dimensions are the sum of the local ones, so a run with
     // a different partition or rank count is rejected by get_var() itself.
     fs.get_attr("four_pi_G", &four_pi_G_, 1);

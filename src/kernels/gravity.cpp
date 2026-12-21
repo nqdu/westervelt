@@ -697,6 +697,16 @@ void compute_gravity_gradient(
                 }
             }
         }
+        // the symmetric part, Eq. (79): the projected g is not exactly curl-free
+        for(int c = 0; c < NDIM; ++c) {
+            for(int j = c + 1; j < NDIM; ++j) {
+                for(int q = 0; q < NGLLEM; ++q) {
+                    const Real s = Real(0.5) * (H(ispec, c, j, q) + H(ispec, j, c, q));
+                    H(ispec, c, j, q) = s;
+                    H(ispec, j, c, q) = s;
+                }
+            }
+        }
     }
 }
 
@@ -794,7 +804,7 @@ void add_gravity_force_el(
             const Real sx = displ(inode,0), sy = displ(inode,1), sz = displ(inode,2);
 
             for(int i = 0; i < NDIM; ++i) {
-                // H_ji = d_j g_i is stored at H(ielem, j, i, q)
+                // s_j H_ji; H is symmetric, Eq. (79)
                 const Real sH = sx*H(ielem, 0, i, q)
                               + sy*H(ielem, 1, i, q)
                               + sz*H(ielem, 2, i, q);
@@ -972,7 +982,7 @@ void add_coriolis_force_el(
 
 // ===========================================================================
 //  GASI fluid kernels for the Eulerian-pressure potential of
-//  Elasto_Gravity.pdf (2026-11-11): chi_ddot = -p_E, element-local u.
+//  Elasto_Gravity.pdf: chi_ddot = -p_E, element-local u.
 // ===========================================================================
 
 /**
@@ -1787,10 +1797,12 @@ void gasi_reference_gradients_transpose(
     for(int q = 0; q < NGLLEM; ++q) ident[q] = q;
     for(int ispec = 0; ispec < nspec_el; ++ispec) {
         const int ielem = solid_offset + ispec;
-        // H(e,a,b) = d_b g_a: component a of g gets D^T of lam_H(e,a,:)
+        // H(e,a,b) = (d_b g_a + d_a g_b)/2: component a of g gets D^T of the
+        // symmetric part of lam_H(e,a,:)
         for(int a = 0; a < NDIM; ++a) {
             for(int q = 0; q < NGLLEM; ++q) {
-                for(int b = 0; b < NDIM; ++b) v[b][q] = lam_H(ispec, a, b, q);
+                for(int b = 0; b < NDIM; ++b)
+                    v[b][q] = Real(0.5) * (lam_H(ispec, a, b, q) + lam_H(ispec, b, a, q));
                 t[q] = 0;
             }
             add_gradient_transpose_(v, jacomat, ielem, Real(1), ident, View<Real,1>(t, NGLLEM));

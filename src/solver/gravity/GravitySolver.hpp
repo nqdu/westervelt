@@ -6,6 +6,7 @@
 #include "database/database.hpp"
 #include "solver/utils/config.hpp"
 #include "solver/utils/PhysicsHalo.hpp"
+#include "solver/gravity/NodeGroups.hpp"
 
 #include <cstdlib>
 #include <memory>
@@ -41,7 +42,26 @@ public:
                     PhysicsHalo *halo,
                     const std::vector<int> &pinned_nodes = {});
 
+    // y = A x: the stiffness, then the projections (see project()), then identity
+    // rows on fixed_nodes_
     virtual void Adotx(View<const Real,1> x, View<Real,1> y) const override;
+
+    // y = K x, the assembled stiffness of the operator's materials alone
+    void stiffness(View<const Real,1> x, View<Real,1> y) const;
+
+    // Make an assembled load the right-hand side of cg(): zero on the fixed nodes,
+    // averaged over each tied group, without the mean of each floating group. Adotx
+    // ends with the same projections, so on their range the operator is symmetric and
+    // positive definite. The initial guess of cg() has to lie in that range too; zero
+    // does.
+    void project(View<Real,1> b) const;
+
+    // tie the nodes of each group to one common unknown, and replace the Jacobi
+    // diagonal there by that of the common unknown, so that the preconditioner keeps
+    // the group's values equal. After initialize(); collective.
+    void set_tied(std::unique_ptr<NodeGroups> tied);
+    // the node groups over which the operator has a constant null vector
+    void set_floating(std::unique_ptr<NodeGroups> floating);
 
     // Jacobi preconditioner: z_i = r_i / diag(K)_i
     virtual void precondition(View<const Real,1> r, View<Real,1> z) const override;
@@ -63,11 +83,15 @@ public:
     // halo for the scalar potential; not owned
     PhysicsHalo *halo_ptr_ = nullptr;
 
-    // Restrict the assembly to the material domain, i.e. skip the vacuum
-    // MaterialType::GRAVITY batch. The reference potential (Eq. 74) is posed on
-    // all of R^3 and keeps this false; the reference pressure (Eqs. 86-88) is
-    // posed on the material domain only and sets it true.
-    bool material_only_ = false;
+    // The materials whose elements are assembled, shape(MaterialType::SIZE); set it
+    // before initialize(). The potential (Eq. 74) is posed on all of R^3, the
+    // default. The reference pressure takes the fluid alone in its first stage
+    // (Eq. 85) and the solid alone in the second (Eq. 88).
+    std::vector<uint8_t> use_material_ =
+        std::vector<uint8_t>(static_cast<size_t>(MaterialType::SIZE), 1);
+
+    std::unique_ptr<NodeGroups> tied_;      // one unknown per group; may be null
+    std::unique_ptr<NodeGroups> floating_;  // constant null vectors; may be null
 };
 
 /**
@@ -82,9 +106,9 @@ public:
  *
  * Owns the gravitational perturbation potential phi, the reference potential
  * phi0, the reference pressure p0 and the reference gravity fields
- * g = -grad(phi0 + Psi) and H = grad(g) (Elasto_Gravity.pdf Eqs. 74-79). phi,
+ * g = -grad(phi0 + Psi) and H = grad(g), symmetrised (Elasto_Gravity.pdf Eqs. 74-79). phi,
  * phi0, p0 and g live on the mesh-level node numbering (g is the L2-projected,
- * hence continuous, nodal field); H = grad(g) stays element-wise.
+ * hence continuous, nodal field); H stays element-wise.
  *
  * The reference field is produced by a dedicated stage (xfwd_grav0) that calls
  * solve_reference() and write_reference(); a coupled run calls read_reference()
@@ -160,6 +184,14 @@ public:
     // solves inside run on the device under GPU_MODE. See adjoint.cpp.
     void reference_adjoint(View<Real,2> lam_g, View<Real,1> lam_p0, View<Real,2> rho_kl);
 
+    // The pressure stage of solve_reference() alone: p0 from the present g and
+    // density. Returns whether both solves converged.
+    bool solve_pressure();
+    // Its transpose: dJ/dp0 (assembled across ranks) -> dJ/dg (rank-local partial
+    // sums, accumulated) and the density kernel (accumulated), all HOST arrays.
+    // Returns whether both solves converged.
+    bool pressure_adjoint(View<const Real,1> lam_p0, View<Real,2> lam_g, View<Real,2> rho_kl);
+
     // reference file base name, from config.yaml [gravity].reference_file
     std::string reference_file() const { return reference_file_; }
 
@@ -197,7 +229,7 @@ public:
     View<Real,1> phi0;
     View<Real,1> p0;      // reference pressure, shape(ndof)
     View<Real,2> g_node;  // shape(ndof,NDIM)
-    View<Real,4> H;       // shape(nspec,NDIM,NDIM,N), H(e,i,j,q) = d_j g_i
+    View<Real,4> H;       // shape(nspec,NDIM,NDIM,N), H(e,i,j,q) = H_ij, symmetric
 
     // Host mirrors, always packed to NGLLEM. With GPU_MODE off these ALIAS the
     // views above -- same memory, no copy -- so the IO path writes straight into
@@ -228,19 +260,31 @@ private:
     std::string reference_file_ = "gravity_field";
 
     int nspec_ = 0, ndof_ = 0;
-    bool has_free_surface_ = false; // GLOBAL: any rank has a pressure-free surface
     // print the CG residual history of the reference solves (WSEM_CG_VERBOSE=1)
     bool verbose_cg_ = (std::getenv("WSEM_CG_VERBOSE") != nullptr);
 
     std::unique_ptr<SpMatOpGravity> kptr_;
 
     // op x = b from host b and x, staged through the device under GPU_MODE
-    // (reference_adjoint's two solves); returns whether it converged
+    // (reference_adjoint's potential solve); returns whether it converged
     bool solve_staged_(SpMatOpGravity &op, View<Real,1> b, View<Real,1> x);
 
-    // pressure operator: the same stiffness with NO far-field surface, pinned to
-    // zero on the vacuum region, which removes the constant null space
-    std::unique_ptr<SpMatOpGravity> kp_ptr_;
+    // ---- reference pressure, Elasto_Gravity.pdf Eqs. (82)-(90) -----------------
+    // Built on first use, by solve_pressure() or pressure_adjoint(): a time loop on
+    // a stored reference field never needs them.
+    //
+    // kf_ptr_ is the fluid's stiffness with natural boundaries, zero on the vacuum
+    // and floating on every fluid system that does not touch it; ks_ptr_ the solid's,
+    // zero on the vacuum and on the contacts of the fluid systems that touch it, tied
+    // on the contacts of the other systems.
+    void build_pressure_operators_();
+    std::unique_ptr<SpMatOpGravity> kf_ptr_, ks_ptr_;
+    // the nodes of each floating fluid system, and those of them off its contacts;
+    // same numbering as ks_ptr_->tied_
+    NodeGroups fluid_system_, fluid_interior_;
+    int nfluid_sys_ = 0;       // fluid systems in all, and those without a
+    int nfluid_float_ = 0;     // pressure-free boundary
+    int niter_pressure_[2] = {0, 0};   // CG iterations of the last fluid, solid solve
 
     // halo for the scalar potential phi (mesh-level node numbering, ndim = 1);
     // shared nodes are assembled with it instead of Mesh::synchronize()
@@ -253,12 +297,6 @@ private:
     View<Real,2> rho_elem_;
     View<Real,2> h_rho_elem_;
 
-    // Mesh nodes of the pressure-free exterior surface, where Eq. 86's trial
-    // space imposes p0 = 0: every node of the vacuum (MaterialType::GRAVITY)
-    // region, found by region membership rather than by a coordinate scan.
-    // Empty when the model has no vacuum, which leaves the problem pure Neumann.
-    std::vector<int> free_surface_nodes_() const;
-
     // The steps of solve_reference(), in the order it calls them. Split out so
     // the driver reads as the sequence it is; each one owns a stage of
     // Elasto_Gravity.pdf Section 5 and communicates through the solver's own
@@ -267,12 +305,17 @@ private:
     void monopole_initial_guess_();     // analytic seed -> phi0
     void project_gravity_();            // Eq. 78       -> g_node
     void compute_gravity_gradient_();   // Eq. 79       -> H
-    void assemble_pressure_load_();     // Eq. 88 load  -> rhs
+                                        // solve_pressure(): Eqs. 82-90 -> p0
+    // load int rho0 g.grad(psi) dV over the elements of the given materials -> rhs
+    void assemble_pressure_load_(const std::vector<uint8_t> &use);
 
-    // Hydrostatic residual r_h := rho0 g - grad(p0) of Eq. 91, reported as
-    // ||r_h|| / ||rho0 g|| over the material domain. It is a diagnostic of the
-    // pressure-only approximation, not an error bound.
-    Real hydrostatic_residual_();
+    // ||rho0 g - grad(p0)|| / ||rho0 g|| over the elements of the given materials:
+    // the misfit of the hydrostatic balance (82) in the fluid, the residual (91) of
+    // the pressure-only approximation in the solid
+    double hydrostatic_residual_(const std::vector<uint8_t> &use);
+
+    // error of the trace of H against Poisson's equation, per region
+    void report_gravity_trace_();
 
     MemoryPool pool_;
 };

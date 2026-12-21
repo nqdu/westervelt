@@ -438,7 +438,7 @@ TEST(GravityForceKernel, SolidGammaDivergenceUsesTheFullNonSymmetricTensor)
 }
 
 // ---------------------------------------------------------------------------
-//  Eulerian-pressure potential (Elasto_Gravity.pdf of 2026-11-11): the fluid
+//  Eulerian-pressure potential (Elasto_Gravity.pdf): the fluid
 //  kernels of Eqs. (98)-(106). The unit element has node id == GLL id, and the
 //  fluid batch starts at mesh element 0.
 // ---------------------------------------------------------------------------
@@ -1271,7 +1271,8 @@ TEST(GasiReference, ProjectionTranspose)
     }
 }
 
-// H = grad g and grad p0, against gasi_reference_gradients_transpose
+// H = the symmetric part of grad g (Eq. 79) and grad p0, against
+// gasi_reference_gradients_transpose, for a lam_H with no symmetry
 TEST(GasiReference, GradientsTranspose)
 {
     libgll::initialize();
@@ -1281,6 +1282,8 @@ TEST(GasiReference, GradientsTranspose)
     std::vector<Real> H(NDIM*NDIM*NGLLEM, 0.0), gp(NDIM*NGLLEM, 0.0);
     kernels::compute_gravity_gradient(View<const Real,2>(g.data(), NGLLEM, NDIM), e.c(), e.jm(),
         kFinite(), View<Real,4>(H.data(), 1, NDIM, NDIM, NGLLEM), 0, 1, false);
+    for(int i = 0; i < NDIM; ++i) for(int j = 0; j < i; ++j) for(int q = 0; q < NGLLEM; ++q)
+        EXPECT_EQ(H[(i*NDIM + j)*NGLLEM + q], H[(j*NDIM + i)*NGLLEM + q]);
     kernels::compute_scalar_gradient(v1(p0), e.c(), e.jm(), kFinite(), v3m(gp), 0, 1, false);
     std::vector<Real> lg(NGLLEM*NDIM, 0.0), lp(NGLLEM, 0.0);
     kernels::gasi_reference_gradients_transpose(

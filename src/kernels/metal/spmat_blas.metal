@@ -89,6 +89,12 @@ void spmat_copy_scaled_gpu(double a, View<const Tx,1> x, View<Ty,1> y)
 void spmat_xpby_gpu(View<const Real,1> x, Real b, View<Real,1> y)
 { mpi::abort("spmat_xpby_gpu: not available on the Metal backend (fp64)"); }
 
+void spmat_gather_gpu(View<const Real,1> x, View<const int,1> nodes, View<Real,1> y)
+{ mpi::abort("spmat_gather_gpu: not available on the Metal backend (fp64)"); }
+
+void spmat_shift_nodes_gpu(View<const int,1> nodes, double a, double b, View<Real,1> x)
+{ mpi::abort("spmat_shift_nodes_gpu: not available on the Metal backend (fp64)"); }
+
 template<typename Tx, typename Ty>
 double spmat_wdot_gpu(View<const Tx,1> x, View<const Ty,1> y, View<const Real,1> w)
 { mpi::abort("spmat_wdot_gpu: not available on the Metal backend (fp64)"); return 0; }

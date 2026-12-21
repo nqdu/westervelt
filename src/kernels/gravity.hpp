@@ -182,17 +182,20 @@ void project_reference_gravity(
     int ispec_start, int nspec_used, bool gpu_mode = false);
 
 /**
- * @brief H_ij = d_j g_i at every GLL point, straight from the NODAL reference
- *        gravity (Elasto_Gravity.pdf Eq. 79).
+ * @brief H_ij = (d_j g_i + d_i g_j)/2 at every GLL point, straight from the NODAL
+ *        reference gravity (Elasto_Gravity.pdf Eq. 79).
  *
  * Gathers each component of g at the element's nodes, differentiates it and
  * writes the result into H in one pass, so the per-component scalar and its
  * gradient never leave the per-element stack. H may jump across density
  * discontinuities, which is why it stays element-wise rather than being
- * projected back onto the nodes.
+ * projected back onto the nodes. The exact H = grad(g) is symmetric; the gradient
+ * of the projected g is so only up to the discretisation error, and its symmetric
+ * part is taken because the rho s.H load of the adjoint relies on it. The trace,
+ * which the Poisson equation fixes, is not affected.
  *
  * @param g_node  nodal reference gravity, shape(ndof,NDIM)
- * @param H       output, shape(nspec,NDIM,NDIM,N); H(e,i,j,q) = d_j g_i
+ * @param H       output, shape(nspec,NDIM,NDIM,N); H(e,i,j,q) = H_ij
  */
 void compute_gravity_gradient(
     View<const Real,2> g_node,
@@ -426,7 +429,7 @@ void gasi_fluid_observables(
  * @param displ     nodal displacement, shape(ndof,NDIM)
  * @param rho       density, shape(nspec,NGLLEM) in mesh element order
  * @param H         gravity gradient, shape(nspec,NDIM*NDIM,NGLLEM),
- *                  H(ispec,i,j,q) = H_ij = d_j g_i
+ *                  H(ispec,i,j,q) = H_ij, symmetric
  * @param grad_phi  gradient of the potential, shape(nspec,NDIM,NGLLEM)
  * @param conn      mesh connectivity, shape(nspec,NGLLEM)
  * @param jacodet   jacobian determinant, shape(nspec,NGLLEM)
@@ -787,7 +790,7 @@ void gasi_reference_sensitivity_receivers(
 
 /**
  * @brief pull Lam_H and Lam_P of the solid elements back to the nodes: the
- *        transposes of compute_gravity_gradient (H = grad g) and
+ *        transposes of compute_gravity_gradient (H = sym grad g) and
  *        compute_scalar_gradient (grad p0); into lam_g, lam_p0 (mesh nodes, not
  *        assembled across ranks)
  */

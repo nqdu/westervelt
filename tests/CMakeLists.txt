@@ -176,7 +176,7 @@ target_link_libraries(unit_pde_smooth solver kernels database mesh shared
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_pde_smooth unit_pde_smooth DEVICE)
 
-# unit_gravity_poisson : gravity kernels of Elasto_Gravity.pdf Eq. (118)
+# unit_gravity_poisson : gravity kernels of Elasto_Gravity.pdf Eq. (107)
 add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
 target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)
 wsem_add_test(unit_gravity_poisson unit_gravity_poisson)
@@ -187,6 +187,16 @@ wsem_add_test(unit_gravity_poisson unit_gravity_poisson)
 add_executable(unit_gasi_adjoint unit_tests/gasi_adjoint_device.cpp)
 target_link_libraries(unit_gasi_adjoint kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_gasi_adjoint unit_gasi_adjoint DEVICE)
+
+# unit_gravity_pressure : the two-stage reference pressure and its transpose
+# (Elasto_Gravity.pdf Eqs. 82-90, 156-157) on an in-memory box, alone and cut into
+# three slabs. Own main + MPI.
+add_executable(unit_gravity_pressure unit_tests/gravity_pressure.cpp)
+target_link_libraries(unit_gravity_pressure solver kernels database mesh shared
+                      ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
+wsem_add_test(unit_gravity_pressure unit_gravity_pressure DEVICE)
+wsem_add_test(unit_gravity_pressure_np3 unit_gravity_pressure DEVICE
+              LAUNCHER mpirun --oversubscribe -np 3)
 
 # unit_thermoelastic : TASI coupling operators of heat.pdf (32)-(34), host and device.
 # Own main (GTest::gtest, not gtest_main) + MPI: the device cases call

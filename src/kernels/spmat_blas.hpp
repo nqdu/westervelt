@@ -80,6 +80,16 @@ void spmat_scal(Real a, View<Real,1> x, bool gpu_mode = false);
 /// @brief y = x + b*y. See spmat_blas.cpp.
 void spmat_xpby(View<const Real,1> x, Real b, View<Real,1> y, bool gpu_mode = false);
 
+// y(i) = x(nodes(i))
+/// @brief gather x at a list of nodes into a packed y. See spmat_blas.cpp.
+void spmat_gather(View<const Real,1> x, View<const int,1> nodes, View<Real,1> y,
+                  bool gpu_mode = false);
+
+// x(nodes(i)) = a * x(nodes(i)) + b
+/// @brief scale and shift x at a list of nodes. See spmat_blas.cpp.
+void spmat_shift_nodes(View<const int,1> nodes, double a, double b, View<Real,1> x,
+                       bool gpu_mode = false);
+
 } // namespace kernels
 } // namespace WaveSem3D
 
