@@ -46,7 +46,7 @@ public:
     void request_gradients() { need_grad_ = true; }
 
     // leave the ln(rho) kernel out of the file: GASI's density kernel has the
-    // gravity terms of Elasto_Gravity.pdf Eq. (131), which this class lacks
+    // gravity terms of Elasto_Gravity.pdf Eq. (155), which this class lacks
     void omit_rho() { write_rho_ = false; }
 
     // the device kappa kernel, for ThermalKernel to add the thermal part of the

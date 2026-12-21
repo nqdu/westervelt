@@ -64,8 +64,8 @@ public:
     PhysicsHalo *halo_ptr_ = nullptr;
 
     // Restrict the assembly to the material domain, i.e. skip the vacuum
-    // MaterialType::GRAVITY batch. The reference potential (Eq. 66) is posed on
-    // all of R^3 and keeps this false; the reference pressure (Eqs. 72-74) is
+    // MaterialType::GRAVITY batch. The reference potential (Eq. 74) is posed on
+    // all of R^3 and keeps this false; the reference pressure (Eqs. 86-88) is
     // posed on the material domain only and sets it true.
     bool material_only_ = false;
 };
@@ -82,7 +82,7 @@ public:
  *
  * Owns the gravitational perturbation potential phi, the reference potential
  * phi0, the reference pressure p0 and the reference gravity fields
- * g = -grad(phi0 + Psi) and H = grad(g) (Elasto_Gravity.pdf Eqs. 87-90). phi,
+ * g = -grad(phi0 + Psi) and H = grad(g) (Elasto_Gravity.pdf Eqs. 74-79). phi,
  * phi0, p0 and g live on the mesh-level node numbering (g is the L2-projected,
  * hence continuous, nodal field); H = grad(g) stays element-wise.
  *
@@ -253,7 +253,7 @@ private:
     View<Real,2> rho_elem_;
     View<Real,2> h_rho_elem_;
 
-    // Mesh nodes of the pressure-free exterior surface, where Eq. 72's trial
+    // Mesh nodes of the pressure-free exterior surface, where Eq. 86's trial
     // space imposes p0 = 0: every node of the vacuum (MaterialType::GRAVITY)
     // region, found by region membership rather than by a coordinate scan.
     // Empty when the model has no vacuum, which leaves the problem pure Neumann.
@@ -263,13 +263,13 @@ private:
     // the driver reads as the sequence it is; each one owns a stage of
     // Elasto_Gravity.pdf Section 5 and communicates through the solver's own
     // fields (rhs, phi0, g_node, H, p0) rather than through arguments.
-    void assemble_potential_load_();    // Eq. 66 load  -> rhs
+    void assemble_potential_load_();    // Eq. 74 load  -> rhs
     void monopole_initial_guess_();     // analytic seed -> phi0
-    void project_gravity_();            // Eqs. 68-69   -> g_node
-    void compute_gravity_gradient_();   // Eq. 69       -> H
-    void assemble_pressure_load_();     // Eq. 74 load  -> rhs
+    void project_gravity_();            // Eq. 78       -> g_node
+    void compute_gravity_gradient_();   // Eq. 79       -> H
+    void assemble_pressure_load_();     // Eq. 88 load  -> rhs
 
-    // Hydrostatic residual r_h := rho0 g - grad(p0) of Eq. 76, reported as
+    // Hydrostatic residual r_h := rho0 g - grad(p0) of Eq. 91, reported as
     // ||r_h|| / ||rho0 g|| over the material domain. It is a diagnostic of the
     // pressure-only approximation, not an error bound.
     Real hydrostatic_residual_();

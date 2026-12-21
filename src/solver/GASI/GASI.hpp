@@ -28,18 +28,18 @@ namespace WaveSem3D
  *   - reference fields phi0, g (nodal), H and p0 come from the GravitySolver
  *     reference stage (xfwd_grav0 -> read_reference());
  *   - the fluid potential is the Eulerian-pressure one, chi_ddot = -p_E
- *     (Eq. 59), so the acoustic chi_ddot keeps its meaning only up to q.g;
+ *     (Eq. 64), so the acoustic chi_ddot keeps its meaning only up to q.g;
  *   - every step solves the quasi-static perturbation potential
- *     K_phi phi = C_phi_s s + C_phi_chi chi + C_phi_u u (Eq. 135);
+ *     K_phi phi = C_phi_s s + C_phi_chi chi + C_phi_u u (Eq. 163);
  *   - the solid gets Gamma_p,S, rho s.H, -rho grad(phi) and, on Sigma_FS,
- *     the traction chi_ddot n - rho_F (n.s) g (Eq. 90);
- *   - rotation enters through the mass-lumped 3x3 Coriolis inverse (Eq. 143).
+ *     the traction chi_ddot n - rho_F (n.s) g (Eq. 104);
+ *   - rotation enters through the mass-lumped 3x3 Coriolis inverse (Eq. 171).
  *
  * The auxiliary fluid vector `w` (the paper's u, rho s = grad(chi) + u) is
  * ELEMENT-LOCAL: its equation (85)/(92) has no spatial derivative of u, so it is
  * updated node by node in each fluid element, with no assembly and no halo.
  * The model may not have a density jump inside the fluid or a fluid surface on
- * the vacuum: both need duplicated chi traces (Eqs. 65, 137), which are not
+ * the vacuum: both need duplicated chi traces (Eqs. 72, 165), which are not
  * implemented, so initialize() rejects them. When gravity is disabled the
  * solver reproduces the ASI mechanical results.
  */
@@ -97,7 +97,7 @@ public:
     // element-wise fluid vector q = grad(chi) + w = rho s, indexed by the
     // acoustic element, shape(nspec_ac,NDIM,N)
     View<Real,3> fluid_q_;
-    // fluid coefficients of Eqs. (84)-(85): kg_ = kappa^-1 g and
+    // fluid coefficients of Eqs. (98)-(99): kg_ = kappa^-1 g and
     // A_ = grad(ln rho) - rho kg_, shape(nspec_ac,NDIM,N)
     View<Real,3> kg_, A_;
 
@@ -181,20 +181,20 @@ private:
 
     // assemble the dynamic Poisson source and solve K_phi phi into grad_phi_:
     // forward from s and q = grad(chi) + u; SIMU_TYPE 'A' from the adjoint
-    // lam and rho_F mu (Eq. 144), so grad_phi_ is then 4 pi G grad(psi)
+    // lam and rho_F mu (Eq. 172), so grad_phi_ is then 4 pi G grad(psi)
     void solve_dynamic_potential();
 
-    // the reversed continuous adjoint step, Eqs. (144)-(146)
+    // the reversed continuous adjoint step, Eqs. (172)-(174)
     void advance_adjoint_step_(int it);
 
     // r of the Lagrangian-pressure receivers (BXR next to BXP, misfit.py)
     void read_adjoint_pressure_();
 
     // abort unless the fluid has no internal density jump and no surface on the
-    // vacuum (Elasto_Gravity.pdf Eqs. 65-66: those need duplicated chi traces)
+    // vacuum (Elasto_Gravity.pdf Eqs. 72-73: those need duplicated chi traces)
     void check_fluid_model_() const;
 
-    // fluid coefficients kg_, A_ (Eqs. 84-85) and the receiver scratch
+    // fluid coefficients kg_, A_ (Eqs. 98-99) and the receiver scratch
     void setup_fluid_gravity_();
 
     void advance_step(int it); // coupled step it, with nothing recorded or saved

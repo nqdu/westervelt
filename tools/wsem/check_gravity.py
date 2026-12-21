@@ -31,7 +31,7 @@ G = 6.67430e-11
 MARGIN = 300.0        # stay clear of the faceted inner/outer surfaces
 DTOL_P50, DTOL_P90 = 0.05, 0.35
 GTTOL_P50, GTTOL_P90 = 0.05, 0.35
-# reference pressure p0 (Elasto_Gravity.pdf Eqs. 72-75), relative to p0(centre)
+# reference pressure p0 (Elasto_Gravity.pdf Eqs. 82-88), relative to p0(centre)
 PTOL_P50, PTOL_P90 = 0.05, 0.35
 # Tail bounds. A solve that breaks down leaves the medians intact and wrecks a
 # thin set of nodes, so p50/p90 alone report OK on a badly wrong field: the
@@ -123,8 +123,8 @@ def main():
                   f"radial err p50={p50:.3e} p90={p90:.3e} max={pmax:.3e}")
 
     # ---- reference pressure p0 (Elasto_Gravity.pdf Section 5.2) --------------
-    # For a spherically symmetric reference, Eq. 72's constrained projection and
-    # the exact fluid balance of Eq. 75 both reduce to dp0/dr = rho g_r with
+    # For a spherically symmetric reference, Eq. 86's constrained projection and
+    # the exact fluid balance of Eq. 82 both reduce to dp0/dr = rho g_r with
     # p0 = 0 on the pressure-free surface r = b, i.e.
     #     p0(r) = int_r^b rho(r') G M(<r') / r'^2 dr'.
     p0 = d[:, 10]

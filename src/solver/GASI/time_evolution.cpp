@@ -17,7 +17,7 @@ namespace WaveSem3D
 /**
  * @brief assemble the quasi-static perturbation load and solve K_phi phi.
  *
- * Source (Elasto_Gravity.pdf Eqs. 93, 135):
+ * Source (Elasto_Gravity.pdf Eqs. 107, 163):
  *   r_phi = -4 pi G int [ rho s + (grad(chi) + u) ] . grad(psi) dV,
  * with rho s on the solid batch and q = grad(chi) + u on the fluid batch. The
  * potential is solved with a warm start from the previous step and its gradient
@@ -37,7 +37,7 @@ void GASISolver::solve_dynamic_potential()
 
     // fluid displacement is s = rho^-1 (grad(chi) + u); grad(chi) = rho * displ.
     // fluid_q_ is the fluid source, and the auxiliary acceleration reuses it.
-    // The adjoint (Eq. 144) has rho_F mu in its place, and elsol->displ is lam:
+    // The adjoint (Eq. 172) has rho_F mu in its place, and elsol->displ is lam:
     // the same assembly then gives K_phi psi~ = C_s_phi^T lam + C_u_phi^T mu with
     // psi~ = 4 pi G psi, whose loads are the forward ones with phi -> psi~.
     if(SIMU_TYPE == 'A') {
@@ -51,7 +51,7 @@ void GASISolver::solve_dynamic_potential()
 
     // Assembled in two phases, the MPI-boundary elements first, so the interior
     // is integrated while the exchange is in flight. Only the fluid and solid
-    // batches carry a source: the vacuum contributes nothing to Eq. 97.
+    // batches carry a source: the vacuum contributes nothing to Eq. 107.
     detail::fill(gravsol->rhs, 0.0, gpu::stream_compute);
     for(int iphase = 0; iphase < 2; iphase ++) {
         int f_start = 0, f_n = fb.cnt_reg_mpi + fb.cnt_pml_mpi;
@@ -182,9 +182,9 @@ void GASISolver::reconstruct_step_(int it)
 /**
  * @brief advance one coupled step (Newmark beta=0, gamma=1/2).
  *
- * Elasto_Gravity.pdf section 8.2, Eqs. (139)-(142), on ASISolver's mechanical
+ * Elasto_Gravity.pdf section 8.2, Eqs. (167)-(170), on ASISolver's mechanical
  * step: predict s, chi, u; chi_ddot_{n+1} from the new positions (with the
- * gravity terms of Eq. 91); phi_{n+1}; the node-local u acceleration with the
+ * gravity terms of Eq. 105); phi_{n+1}; the node-local u acceleration with the
  * CORRECTED chi_dot_{n+1}; the solid acceleration with its gravity loads and the
  * Sigma_FS traction chi_ddot n - rho_F (n.s) g; the mass-lumped Coriolis
  * inverse; then the velocity correctors.
@@ -242,7 +242,7 @@ void GASISolver::advance_step(int it)
         empty_w4, empty_w4, empty_w3, acsol->ddchi,
         false, gpu::GPU_MODE);
 
-    // The gravity part of the fluid scalar equation (Eq. 91): the u half of
+    // The gravity part of the fluid scalar equation (Eq. 105): the u half of
     // int rho^-1 q.grad(psi) and -int kappa^-1 (q.g) psi. It has to be added
     // before exchange_send() so its contribution on MPI-shared fluid dofs is
     // assembled with the rest of the acoustic force.
@@ -268,7 +268,7 @@ void GASISolver::advance_step(int it)
     }
 
     // step 3b: node-local acceleration of the element-local auxiliary field
-    // (Eqs. 92, 141-143). dchi still holds the predictor here, so the kernel
+    // (Eqs. 106, 169-171). dchi still holds the predictor here, so the kernel
     // forms the corrected chi_dot_{n+1} = dchi + dt/2 chi_ddot_{n+1} itself.
     // No assembly: u has no spatial derivative in its own equation.
     if(gravsol->enabled()) {
@@ -311,8 +311,8 @@ void GASISolver::advance_step(int it)
     const int s_inner = sb.cnt_reg_inner + sb.cnt_pml_inner;
 
     auto add_solid_gravity = [&](int istart, int nused) {
-        // Eq. (90): the rho s.H and -rho grad(phi) loads, then the ONE
-        // gravity-prestress divergence, Gamma_p,S of Eq. (51)
+        // Eq. (104): the rho s.H and -rho grad(phi) loads, then the ONE
+        // gravity-prestress divergence, Gamma_p,S of Eq. (55)
         kernels::add_gravity_force_el(
             elsol->displ, gravsol->rho_elements(),
             gravsol->gravity_gradient(), grad_phi_,
@@ -324,7 +324,7 @@ void GASISolver::advance_step(int it)
             istart, nused, solid_offset, gpu::GPU_MODE);
 
         // explicit Coriolis -2 rho (Omega x s_dot) on the predictor velocity:
-        // the -C_ss v* term of Eq. (141). The corrector solves
+        // the -C_ss v* term of Eq. (169). The corrector solves
         // (M + dt/2 C) s_ddot = r, and apply_coriolis_block_inverse below is
         // only the (M + dt/2 C)^-1 factor -- r itself has to carry -C s_dot,
         // which is what this adds.
@@ -335,7 +335,7 @@ void GASISolver::advance_step(int it)
     };
 
     if(gravsol->enabled()) {
-        // the gravity half of the Sigma_FS traction, -rho_F (n.s) g of Eq. (90).
+        // the gravity half of the Sigma_FS traction, -rho_F (n.s) g of Eq. (104).
         // A face loop rather than an element loop, so it goes in before the
         // phase split.
         kernels::add_interface_gravity_force_ac2el(
@@ -371,7 +371,7 @@ void GASISolver::advance_step(int it)
 
 /**
  * @brief one step of the reversed continuous adjoint, Elasto_Gravity.pdf
- *        Eqs. (144)-(146), with the forward Newmark (beta = 0, gamma = 1/2)
+ *        Eqs. (172)-(174), with the forward Newmark (beta = 0, gamma = 1/2)
  *
  * The fields of this 'A' solver are the code's adjoint ones, the negatives of
  * the PDF's multipliers (the sign of AcousticKernel / ElasticKernel, set by the
@@ -380,15 +380,15 @@ void GASISolver::advance_step(int it)
  * (tests/unit_tests/gravity_poisson.cpp, GasiAdjoint), in the order
  *
  *   1. predict lam, eta, mu;
- *   2. psi~ from rho lam and rho_F mu (144);
+ *   2. psi~ from rho lam and rho_F mu (172);
  *   3. lam_ddot: elastic stiffness, the eta n traction (ASI's adjoint ac2el),
  *      the transposed prestress b_S, rho s.H (symmetric), -rho grad(psi~), the
- *      transposed Sigma_FS gravity rho_F (g.lam) n, Coriolis with -Omega (145);
- *   4. mu_ddot node-local (145) and the u part of the pressure receivers; then
- *      the mu_dot corrector, since (146) needs the corrected mu_dot;
+ *      transposed Sigma_FS gravity rho_F (g.lam) n, Coriolis with -Omega (173);
+ *   4. mu_ddot node-local (173) and the u part of the pressure receivers; then
+ *      the mu_dot corrector, since (174) needs the corrected mu_dot;
  *   5. eta_ddot: acoustic stiffness and adjoint source, -n.lam_ddot (ASI's
  *      adjoint el2ac), the gravity transposes and the chi part of the pressure
- *      receivers (146);
+ *      receivers (174);
  *   6. correct lam_dot and eta_dot.
  *
  * Without gravity it is exactly ASISolver's adjoint step. Newmark only, no PML

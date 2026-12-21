@@ -40,7 +40,7 @@ void GASISolver::write_seismograms(int it) const
 /**
  * @brief sample the receivers at step `it`
  *
- * With the Eulerian-pressure potential (Elasto_Gravity.pdf Eq. 80) the acoustic
+ * With the Eulerian-pressure potential (Elasto_Gravity.pdf Eq. 94) the acoustic
  * receivers, left unchanged, record -chi_ddot = p_E and rho^-1 grad(chi). The
  * fluid seismograms are the Lagrangian pressure p = p_E + q.g and the fluid
  * displacement s = rho^-1 (grad(chi) + u), so q.g and u/rho are sampled with the

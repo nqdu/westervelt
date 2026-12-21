@@ -312,7 +312,7 @@ initialize()
     }
     kptr_->initialize(*mesh_, fixed_surface_, halo_ptr_.get(), fixed_nodes);
 
-    // Pressure operator, Elasto_Gravity.pdf Section 5.2. Eq. 72 is posed on the
+    // Pressure operator, Elasto_Gravity.pdf Section 5.2. Eq. 86 is posed on the
     // material domain, so the vacuum batch is excluded (material_only_), and its
     // trial space pins p0 = 0 on the pressure-free exterior surface. That surface
     // is found by region: every node of the vacuum batch is pinned, which covers
@@ -345,10 +345,10 @@ initialize()
 }
 
 /**
- * @brief Mesh nodes of the pressure-free exterior surface of Eq. 72's trial
+ * @brief Mesh nodes of the pressure-free exterior surface of Eq. 86's trial
  *        space, found by looping the vacuum region.
  *
- * Eq. 72 is posed on the material domain only (material_only_), so every node of
+ * Eq. 86 is posed on the material domain only (material_only_), so every node of
  * a MaterialType::GRAVITY element lies outside it. The ones shared with a
  * material element ARE the pressure-free surface; the rest carry no assembled
  * row at all, so pinning them to the identity is a no-op that also keeps the

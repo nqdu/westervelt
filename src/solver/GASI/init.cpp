@@ -87,7 +87,7 @@ void GASISolver::initialize()
     }
 
     // auxiliary fluid vector field u (rho s = grad(chi) + u), ELEMENT-LOCAL:
-    // Eq. (85) has no spatial derivative of u, so every fluid GLL point of every
+    // Eq. (99) has no spatial derivative of u, so every fluid GLL point of every
     // element carries its own value and the update needs no assembly, no mass
     // matrix and no halo. The shared NewmarkTimeScheme owns u as its
     // displacement, w_dot its velocity and w_ddot its acceleration; the flat
@@ -129,11 +129,11 @@ void GASISolver::initialize()
 /**
  * @brief reject the fluid models the Eulerian-pressure potential cannot take yet
  *
- * With chi_ddot = -p_E (Elasto_Gravity.pdf Eq. 59), chi jumps by
- * [chi_ddot] = [rho_F] g_n d across a fluid density interface (Eq. 65), and a
+ * With chi_ddot = -p_E (Elasto_Gravity.pdf Eq. 64), chi jumps by
+ * [chi_ddot] = [rho_F] g_n d across a fluid density interface (Eq. 72), and a
  * fluid surface on the vacuum has p = 0, i.e. chi_ddot = q.g rather than
  * chi = 0. Both need duplicated chi traces and the interface mass blocks of
- * Eqs. (89), (137), which are not implemented: a continuous chi would impose
+ * Eqs. (103), (165), which are not implemented: a continuous chi would impose
  * the wrong interface law there without any error. So both are refused here.
  *
  * Both tests are nodal and therefore see every partition: per mesh node, the
@@ -191,21 +191,21 @@ void GASISolver::check_fluid_model_() const
 
     if(bad_all[0]) {
         mpi::abort("GASISolver: the fluid density jumps between fluid elements. With the "
-                   "Eulerian-pressure potential (Elasto_Gravity.pdf Eq. 65) chi is "
+                   "Eulerian-pressure potential (Elasto_Gravity.pdf Eq. 72) chi is "
                    "discontinuous there and needs duplicated traces with an interface "
                    "mass, which is not implemented. Use a fluid density that is "
                    "continuous across element faces.\n");
     }
     if(bad_all[1]) {
         mpi::abort("GASISolver: a fluid element touches the vacuum. A fluid free surface "
-                   "needs p = 0, i.e. chi_ddot = q.g (Elasto_Gravity.pdf Eq. 59), which "
+                   "needs p = 0, i.e. chi_ddot = q.g (Elasto_Gravity.pdf Eq. 64), which "
                    "is not implemented. Cover the fluid with solid.\n");
     }
 }
 
 /**
  * @brief fluid coefficients kg_ = kappa^-1 g, A_ = grad(ln rho) - rho kg_
- *        (Eqs. 84-85), and the scratch for the fluid receivers
+ *        (Eqs. 98-99), and the scratch for the fluid receivers
  */
 void GASISolver::setup_fluid_gravity_()
 {

@@ -86,7 +86,7 @@ struct SolverConfig
 
     // adjoint.reference_fields (GASI): "total" (default) differentiates the density
     // kernels through the reference fields g, H, p0 as well; "frozen" holds them
-    // fixed (Elasto_Gravity.pdf Eq. 131 without delta g, delta H, delta p0)
+    // fixed (Elasto_Gravity.pdf Eq. 155 without delta g, delta H, delta p0)
     bool REFERENCE_FROZEN = false;
 
     // read config.yaml on rank 0, broadcast it, then check() it and fix NT_SAMP

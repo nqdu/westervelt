@@ -299,7 +299,7 @@ __global__ void scalar_gradient_kernel(
 
 // ---------------------------------------------------------------------------
 //  phi0 -> the lumped-weight numerator and denominator of the nodal L2
-//  projection of g = -(grad phi0 + grad Psi).   Eqs. 68-69.
+//  projection of g = -(grad phi0 + grad Psi).   Eq. 78.
 // ---------------------------------------------------------------------------
 __global__ void project_reference_gravity_kernel(
     View<const Real,1> phi0,
@@ -405,7 +405,7 @@ __global__ void gravity_gradient_kernel(
 }
 
 // ---------------------------------------------------------------------------
-//  Eq. 76 diagnostic: int |rho0 g - grad p0|^2 dV and int |rho0 g|^2 dV.
+//  Eq. 91 diagnostic: int |rho0 g - grad p0|^2 dV and int |rho0 g|^2 dV.
 //  A reduction; both sums are accumulated in double and atomically added.
 // ---------------------------------------------------------------------------
 __global__ void hydrostatic_residual_kernel(
@@ -744,7 +744,7 @@ __global__ void gravity_load_el_kernel(
     }
 }
 
-/** @brief Eq. 51 gravity-prestress divergence: Gamma_p,S = (s.grad p0) I - rho s(x)g */
+/** @brief Eq. 55 gravity-prestress divergence: Gamma_p,S = (s.grad p0) I - rho s(x)g */
 __global__ void prestress_force_el_kernel(
     View<const Real,2> displ,
     View<const Real,2> rho,
@@ -957,7 +957,7 @@ __global__ void gasi_fluid_source_kernel(
     }
 }
 
-/** @brief Eq. (91): force += int kg.(grad chi + u) psi - int rho^-1 u.grad(psi) */
+/** @brief Eq. (105): force += int kg.(grad chi + u) psi - int rho^-1 u.grad(psi) */
 __global__ void fluid_scalar_gravity_kernel(
     View<const Real,1> chi, View<const Real,3> w, View<const Real,2> rho,
     View<const Real,3> kg, View<const int,2> conn_ac,
@@ -1000,7 +1000,7 @@ __global__ void fluid_scalar_gravity_kernel(
     if(q < NGLLEM) accum(&force(adof), src - s, on_edge(i,j,k));
 }
 
-/** @brief Eqs. (92), (141)-(143): node-local acceleration of u */
+/** @brief Eqs. (106), (169)-(171): node-local acceleration of u */
 __global__ void gasi_aux_acceleration_kernel(
     View<const Real,1> dchi, View<const Real,1> ddchi, Real half_dt,
     View<const Real,3> w_dot, View<const Real,3> fluid_q,
@@ -1057,7 +1057,7 @@ __global__ void gasi_aux_acceleration_kernel(
     w_ddot(fs,2,q) = (rr[2] - dt*cz + dt*dt*Od*oz) / denom;
 }
 
-/** @brief Eq. (90): force_el += rho_F (n.s_S) g jacow; flat over face points */
+/** @brief Eq. (104): force_el += rho_F (n.s_S) g jacow; flat over face points */
 __global__ void interface_gravity_ac2el_kernel(
     View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
     View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,
@@ -1172,8 +1172,8 @@ void gasi_fluid_observables_gpu(
 }
 
 // ===========================================================================
-//  The reversed continuous adjoint, Elasto_Gravity.pdf Eqs. (144)-(146), and its
-//  kernel accumulators (Eq. 131, stage 4 sensitivities). Line for line with the
+//  The reversed continuous adjoint, Elasto_Gravity.pdf Eqs. (172)-(174), and its
+//  kernel accumulators (Eq. 155, stage 4 sensitivities). Line for line with the
 //  host routines of kernels/gravity.cpp, which tests/unit_tests/
 //  gasi_adjoint_device.cpp compares them with. The same launch shapes as the
 //  forward GASI kernels above: one block of NGLL3PAD threads per element, one
@@ -1183,7 +1183,7 @@ void gasi_fluid_observables_gpu(
 
 namespace {
 
-/** @brief (I + dt [O]x)^-1 v in place, Eq. (143) with the mass cancelled */
+/** @brief (I + dt [O]x)^-1 v in place, Eq. (171) with the mass cancelled */
 __device__ __forceinline__ void coriolis_inverse_dev(Real ox, Real oy, Real oz, Real dt,
                                                      Real v[NDIM])
 {
@@ -1274,7 +1274,7 @@ __global__ void interface_gravity_ac2el_adjoint_kernel(
     for(int c3 = 0; c3 < NDIM; ++c3) atomicAdd(&force_el(inode_el,c3), c * norm(iface,igll2,c3));
 }
 
-/** @brief Eq. (145), node-local mu_ddot; (oax,oay,oaz) is the REVERSED rotation */
+/** @brief Eq. (173), node-local mu_ddot; (oax,oay,oaz) is the REVERSED rotation */
 __global__ void gasi_aux_adjoint_acceleration_kernel(
     View<const Real,1> eta, View<const Real,3> mu_dot, View<const Real,3> mu,
     View<const Real,3> kg, View<const Real,3> A, View<const Real,2> rho,
@@ -1307,7 +1307,7 @@ __global__ void gasi_aux_adjoint_acceleration_kernel(
     const Real e = sh_u[q];
     const Real gm = g(inode,0) * mu(fs,0,q) + g(inode,1) * mu(fs,1,q) + g(inode,2) * mu(fs,2,q);
     const Real v[NDIM] = {mu_dot(fs,0,q), mu_dot(fs,1,q), mu_dot(fs,2,q)};
-    // -2 Oa x v = +2 Omega x v, the -C_uu^T v* of Eq. (145)
+    // -2 Oa x v = +2 Omega x v, the -C_uu^T v* of Eq. (173)
     const Real cor[NDIM] = {oay*v[2] - oaz*v[1], oaz*v[0] - oax*v[2], oax*v[1] - oay*v[0]};
     Real rr[NDIM];
     for(int c = 0; c < NDIM; ++c) {
@@ -1318,7 +1318,7 @@ __global__ void gasi_aux_adjoint_acceleration_kernel(
     for(int c = 0; c < NDIM; ++c) mu_ddot(fs,c,q) = rr[c];
 }
 
-/** @brief Eq. (146), the gravity transposes of the scalar equation */
+/** @brief Eq. (174), the gravity transposes of the scalar equation */
 __global__ void fluid_scalar_gravity_adjoint_kernel(
     View<const Real,1> eta, View<const Real,3> mu, View<const Real,3> mu_dot,
     View<const Real,3> mu_ddot, View<const Real,2> rho, View<const Real,3> kg,
@@ -1404,7 +1404,7 @@ __global__ void gasi_adjoint_pressure_load_kernel(
     }
 }
 
-/** @brief Eq. (131) fluid kappa: + w kappa^-1 (chi_ddot - q.g)(eta + rho g.mu) */
+/** @brief Eq. (155) fluid kappa: + w kappa^-1 (chi_ddot - q.g)(eta + rho g.mu) */
 __global__ void gasi_kappa_kernel_ac_kernel(
     Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
     View<const Real,3> mu, View<const Real,2> rho, View<const Real,2> kappa,
@@ -1423,7 +1423,7 @@ __global__ void gasi_kappa_kernel_ac_kernel(
     kappa_kl(fs, q) += w / kappa(fs, q) * (ddchi(adof) - qg) * (eta(adof) + rho(ielem, q) * gm);
 }
 
-/** @brief Eq. (131) solid rho at frozen reference fields */
+/** @brief Eq. (155) solid rho at frozen reference fields */
 __global__ void gasi_rho_kernel_el_kernel(
     Real w, View<const Real,2> b_displ, View<const Real,2> a_displ,
     View<const Real,2> a_veloc, View<const Real,2> a_accel,
@@ -1475,7 +1475,7 @@ __global__ void gasi_rho_kernel_el_kernel(
     rho_kl(ispec, q) -= w * rho(ielem, q) * sum;
 }
 
-/** @brief Eq. (131) fluid rho at frozen reference fields, E5 through D^T */
+/** @brief Eq. (155) fluid rho at frozen reference fields, E5 through D^T */
 __global__ void gasi_rho_kernel_ac_kernel(
     Real w, View<const Real,1> ddchi, View<const Real,3> fluid_q, View<const Real,1> eta,
     View<const Real,3> mu, View<const Real,3> b_grad_phi, View<const Real,2> rho,
@@ -1530,7 +1530,7 @@ __global__ void gasi_rho_kernel_ac_kernel(
     }
 }
 
-/** @brief Eq. (131) Sigma_FS term of the fluid rho kernel, per face point */
+/** @brief Eq. (155) Sigma_FS term of the fluid rho kernel, per face point */
 __global__ void gasi_rho_kernel_interface_kernel(
     Real w, View<const int,1> faces, View<const int,2> gll_nodes, View<const Real,3> norm,
     View<const Real,2> jacoSFw, View<const int,2> ibool, View<const int,1> ig2local_el,

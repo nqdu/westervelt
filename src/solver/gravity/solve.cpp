@@ -140,7 +140,7 @@ solve(View<Real,1> x, View<Real,1> b, bool warm_start)
 }
 
 /**
- * @brief Step 1: the Poisson load of Eq. 66,
+ * @brief Step 1: the Poisson load of Eq. 74,
  *        rhs = -4 pi G int rho0 psi dV, assembled across ranks and zeroed on
  *        the Dirichlet far-field nodes.
  */
@@ -185,14 +185,14 @@ assemble_potential_load_()
 }
 
 /**
- * @brief Step 2: seed phi0 with the analytic monopole of Eq. 66.
+ * @brief Step 2: seed phi0 with the analytic monopole of Eq. 74.
  */
 void GravitySolver::
 monopole_initial_guess_()
 {
     using namespace constants;
 
-    // Initial guess: the monopole of Eq. 66, i.e. the analytic potential of a
+    // Initial guess: the monopole of Eq. 74, i.e. the analytic potential of a
     // homogeneous sphere carrying the model's total mass. phi0 is dominated by
     // it, so starting there removes the slowest CG mode up front. The far field
     // Phi -> 0 is imposed on the Dirichlet surface, which the mapped infinite
@@ -242,7 +242,7 @@ monopole_initial_guess_()
 }
 
 /**
- * @brief Step 3: phi0 -> the nodal reference gravity g (Eqs. 68-69).
+ * @brief Step 3: phi0 -> the nodal reference gravity g (Eq. 78).
  */
 void GravitySolver::
 project_gravity_()
@@ -251,10 +251,10 @@ project_gravity_()
 
     // g = -grad(phi0 + Psi), L2-projected onto the mesh NODES with lumped volume
     // weights so the stored gravity field is continuous at shared nodes
-    // (Eqs. 68-69, Psi = -1/2[Omega^2|x|^2 - (Omega.x)^2]).
+    // (Eq. 78, Psi = -1/2[Omega^2|x|^2 - (Omega.x)^2]).
     //
     // One pass: gradient of phi0, the centrifugal term, and the lumped-weight
-    // nodal accumulation of Eqs. 68-69, with nothing element-sized allocated --
+    // nodal accumulation of Eq. 78, with nothing element-sized allocated --
     // the kernel keeps the gradient on its own stack. The numerator lands in
     // g_node and the denominator in rhs, which is free between the potential
     // solve above and the pressure load below.
@@ -294,12 +294,12 @@ project_gravity_()
 }
 
 /**
- * @brief Step 4: g -> H_ij = d_j g_i, element by element (Eq. 69).
+ * @brief Step 4: g -> H_ij = d_j g_i, element by element (Eq. 79).
  */
 void GravitySolver::
 compute_gravity_gradient_()
 {
-    // H_ij = d_j g_i from the nodal g, Eq. 69. One kernel: it gathers each
+    // H_ij = d_j g_i from the nodal g, Eq. 79. One kernel: it gathers each
     // component at the element's nodes, differentiates it and writes H in a
     // single pass, so nothing element-sized is allocated here.
     kernels::compute_gravity_gradient(
@@ -308,7 +308,7 @@ compute_gravity_gradient_()
 }
 
 /**
- * @brief Step 5: the pressure least-squares load of Eq. 74,
+ * @brief Step 5: the pressure least-squares load of Eq. 88,
  *        rhs = int_{+S} rho0 g . grad(psi) dV over the material domain,
  *        assembled across ranks and zeroed on the pressure-free surface.
  */
@@ -318,14 +318,14 @@ assemble_pressure_load_()
     using namespace constants;
 
     // Reference pressure, Elasto_Gravity.pdf Section 5.2. The constrained
-    // projection of Eq. 72 is posed on the MATERIAL domain only,
-    //   int_{+S} grad(v).grad(p0) dV = int_{+S} rho0 g.grad(v) dV      (Eq. 74)
-    // with the trial space of Eq. 72-73: continuous across welded interfaces,
+    // projection of Eq. 86 is posed on the MATERIAL domain only,
+    //   int_{+S} grad(v).grad(p0) dV = int_{+S} rho0 g.grad(v) dV      (Eq. 88)
+    // with the trial space of Eq. 86-87: continuous across welded interfaces,
     // p0 = 0 on the pressure-free exterior surface, and p0S = p0F on every
     // fluid-solid boundary. Continuity of the SEM space gives the last one for
     // free, and it also makes the fluid part exact: rho_F g is a gradient there,
-    // so the Eq. 74 residual vanishes on the fluid and the solution reproduces
-    // the exact hydrostatic balance grad(p0F) = rho_F g of Eq. 75. The vacuum
+    // so the Eq. 88 residual vanishes on the fluid and the solution reproduces
+    // the exact hydrostatic balance grad(p0F) = rho_F g of Eq. 82. The vacuum
     // carries no reference pressure and is excluded from both the operator and
     // the load.
     // reuse the shared rhs buffer for the pressure source
@@ -334,7 +334,7 @@ assemble_pressure_load_()
     for(int iphase = 0; iphase < 2; iphase ++) {
         const int nphys = static_cast<int>(MaterialType::SIZE);
         for(int iph = 0; iph < nphys; iph ++) {
-            // Eq. 74 is posed on the material domain only
+            // Eq. 88 is posed on the material domain only
             if(iph == static_cast<int>(MaterialType::GRAVITY)) continue;
             const auto &b = mesh_->material_batches[iph];
 
@@ -399,7 +399,7 @@ solve_reference()
     const int niter_p = kp_ptr_->cg(rhs, p0, tol_, maxiter_, false);
     const bool conv_p = kp_ptr_->converged();
 
-    // Eq. 76: r_h = rho0 g - grad(p0), the diagnostic of the pressure-only
+    // Eq. 91: r_h = rho0 g - grad(p0), the diagnostic of the pressure-only
     // reference stress. Reported relative to ||rho0 g||.
     const Real rh = this->hydrostatic_residual_();
 
@@ -410,7 +410,7 @@ solve_reference()
         fmt::print("GravitySolver: 4 pi G' = {:e}, |Omega'| = {:e}\n",
                    four_pi_G_, std::sqrt(O2));
         fmt::print("GravitySolver: hydrostatic residual ||rho0 g - grad p0|| / "
-                   "||rho0 g|| = {:.3e}  (Eq. 76)\n", rh);
+                   "||rho0 g|| = {:.3e}  (Eq. 91)\n", rh);
         if(!conv_phi || !conv_p) {
             fmt::print("GravitySolver: WARNING the reference {} solve did NOT "
                        "converge to tol = {:e} in {} iterations; the reference "
@@ -430,7 +430,7 @@ solve_reference()
 }
 
 /**
- * @brief Eq. 76 diagnostic: ||rho0 g - grad(p0)|| / ||rho0 g||, integrated over
+ * @brief Eq. 91 diagnostic: ||rho0 g - grad(p0)|| / ||rho0 g||, integrated over
  *        the material domain. In an exact equilibrium this equals ||div(tau0)||;
  *        a small value does not by itself prove that tau0 is small.
  */
@@ -440,7 +440,7 @@ hydrostatic_residual_()
     using namespace constants;
 
     // Per material batch, skipping the vacuum: it carries no reference pressure
-    // and is excluded from Eq. 74. The kernel keeps grad(p0) on its own stack,
+    // and is excluded from Eq. 88. The kernel keeps grad(p0) on its own stack,
     // so nothing is allocated here.
     double num = 0.0, den = 0.0;
     for(int iph = 0; iph < static_cast<int>(MaterialType::SIZE); iph ++) {

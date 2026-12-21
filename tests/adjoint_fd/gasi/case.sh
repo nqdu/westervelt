@@ -1,4 +1,4 @@
-# GASI (xgasi): solid kappa/mu and fluid kappa kernels, Elasto_Gravity.pdf Eq. (131)
+# GASI (xgasi): solid kappa/mu and fluid kappa kernels, Elasto_Gravity.pdf Eq. (155)
 # at fixed density. The regression_gasi globe (external MESH built here), source
 # just above the CMB, one fluid (pressure) and one solid receiver. Rotation is
 # exaggerated in the dynamics only: the reference field is computed without it

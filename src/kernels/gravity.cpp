@@ -126,7 +126,7 @@ void gasi_fluid_observables_gpu(
     View<const Real,2> g, View<const int,2> mesh_conn, View<Real,3> qg,
     View<Real,3> u_over_rho, int fluid_offset, int nspec_ac) WSEM_GRAV_GPU_DECL
 
-// the reversed adjoint (Eqs. 144-146) and its kernel accumulators
+// the reversed adjoint (Eqs. 172-174) and its kernel accumulators
 void add_prestress_force_el_adjoint_gpu(
     View<const Real,2> displ, View<const Real,2> rho, View<const Real,3> grad_p0,
     View<const Real,2> g, View<const int,2> conn, View<const int,2> mesh_conn,
@@ -468,7 +468,7 @@ void assemble_poisson_solid_source(
 }
 
 /**
- * @brief y += sum_e int v . grad(psi) dV, the pressure LS source of Eq. (74).
+ * @brief y += sum_e int v . grad(psi) dV, the pressure LS source of Eq. (88).
  *
  * Byte-for-byte the assemble_poisson_grad_source contraction with two changes:
  * the sign is positive and the -4 pi G factor is dropped, because v already
@@ -768,7 +768,7 @@ void hydrostatic_residual(
  *   Gamma_ji = diag delta_ji - rho s_j g_i      (Voigt [xx yy zz zy zx yx])
  *
  * with diag = s.grad(p0) for the reference-pressure prestress Gamma_p,S of
- * Eq. (51); diag = rho s.g is its hydrostatic special case. The weak term -int Gamma_ji d_j psi_i dV reuses
+ * Eq. (55); diag = rho s.g is its hydrostatic special case. The weak term -int Gamma_ji d_j psi_i dV reuses
  * the elastic stress-divergence contraction with sigma = Gamma^T, accumulated
  * with the elastic kernel's minus sign.
  *
@@ -853,11 +853,11 @@ static void gravity_divergence_core_(
 }
 
 /**
- * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (93) that are NOT a
+ * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (107) that are NOT a
  *        divergence: + int rho s_j H_ji psi_i dV - int rho d_i phi psi_i dV.
  *
  * Both are diagonal at the GLL nodes. The gravity-prestress tensor Gamma_p,S of
- * Eq. (51) is assembled by add_prestress_force_el, and only there: this routine
+ * Eq. (55) is assembled by add_prestress_force_el, and only there: this routine
  * used to add the divergence of the hydrostatic rho[(s.g)I - s(x)g] as well,
  * which is the same tensor wherever grad(p0) = rho g, so the coupled step
  * applied it twice.
@@ -903,7 +903,7 @@ void add_gravity_force_el(
 }
 
 /**
- * @brief Reference-pressure prestress force, Elasto_Gravity.pdf Eq. (77)/(78):
+ * @brief Reference-pressure prestress force, Elasto_Gravity.pdf Eq. (91)/(92):
  *
  *   d_j Gamma_p,S_ji = d_i(s . grad p0S) - d_j(rhoS s_j g_i),
  *   Gamma_p,S_ji     = (s . grad p0S) delta_ji - rhoS s_j g_i.
@@ -959,7 +959,7 @@ void add_prestress_force_el(
 }
 
 /**
- * @brief (I + dt [Omega]x)^-1 applied node-wise, Eq. (136).
+ * @brief (I + dt [Omega]x)^-1 applied node-wise, Eq. (171).
  */
 void apply_coriolis_block_inverse(
     View<Real,2> a,
@@ -1216,7 +1216,7 @@ void gasi_aux_acceleration(
                       - r * grad_phi(ielem,i,q);
             }
 
-            // (I + dt [Omega]x)^-1 rr, Eq. (143) with the mass cancelled
+            // (I + dt [Omega]x)^-1 rr, Eq. (171) with the mass cancelled
             const Real cx = oy*rr[2] - oz*rr[1];
             const Real cy = oz*rr[0] - ox*rr[2];
             const Real cz = ox*rr[1] - oy*rr[0];
@@ -1295,12 +1295,12 @@ void gasi_fluid_observables(
 
 
 // ===========================================================================
-//  Reversed continuous adjoint, Elasto_Gravity.pdf Eqs. (144)-(146)
+//  Reversed continuous adjoint, Elasto_Gravity.pdf Eqs. (172)-(174)
 // ===========================================================================
 
 namespace {
 
-// (I + dt[O]x)^-1 v for the rotation O, Eq. (143) with the mass cancelled
+// (I + dt[O]x)^-1 v for the rotation O, Eq. (171) with the mass cancelled
 inline void coriolis_inverse_(const Real O[3], Real dt, Real v[3])
 {
     const Real denom = Real(1) + dt*dt*(O[0]*O[0] + O[1]*O[1] + O[2]*O[2]);
@@ -1442,7 +1442,7 @@ void gasi_aux_adjoint_acceleration(
             const Real gm = g(inode,0) * mu(fs,0,q) + g(inode,1) * mu(fs,1,q)
                           + g(inode,2) * mu(fs,2,q);
             const Real v[NDIM] = {mu_dot(fs,0,q), mu_dot(fs,1,q), mu_dot(fs,2,q)};
-            // -2 Oa x v = +2 Omega x v, the -C_uu^T v* of Eq. (145)
+            // -2 Oa x v = +2 Omega x v, the -C_uu^T v* of Eq. (173)
             const Real cor[NDIM] = {Oa[1]*v[2] - Oa[2]*v[1], Oa[2]*v[0] - Oa[0]*v[2],
                                     Oa[0]*v[1] - Oa[1]*v[0]};
             Real rr[NDIM];

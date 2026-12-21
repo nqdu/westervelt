@@ -121,7 +121,7 @@ void AdjointTraits<GASISolver>::collect(
     GASISolver &b, GASISolver &a, const Mesh &mesh, const MaterialDatabase &matdb,
     const SolverConfig &param, std::vector<std::unique_ptr<PhysicsKernel>> &out)
 {
-    // the density kernels need the gravity terms of Elasto_Gravity.pdf Eq. (131), so
+    // the density kernels need the gravity terms of Elasto_Gravity.pdf Eq. (155), so
     // GASIKernel writes both (frozen reference fields) and comes after the
     // ElasticKernel whose solid group it writes into
     auto el = std::make_unique<ElasticKernel>(*b.elsol, *a.elsol, mesh, solid_of(matdb));

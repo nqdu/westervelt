@@ -1,5 +1,5 @@
 # GASI density kernels with the reference fields' change (adjoint.reference_fields:
-# total, Elasto_Gravity.pdf Eq. 131 with delta g, delta H, delta p0 through the
+# total, Elasto_Gravity.pdf Eq. 155 with delta g, delta H, delta p0 through the
 # reference stage): the gasi_rho case, with the reference field recomputed for
 # every model run (after_model_change), so the central difference sees it too.
 source "$HERE/gasi/case.sh"

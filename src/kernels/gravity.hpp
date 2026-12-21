@@ -11,7 +11,7 @@ namespace kernels
 
 /**
  * Gravity (Poisson) kernels for the elasto-gravity weak form of
- * docs/theory/Elasto_Gravity.pdf, Eq. (118):
+ * docs/theory/Elasto_Gravity.pdf, Eq. (107):
  *
  *     int grad(phi) . grad(psi) dV + 4 pi G int rho s . grad(psi) dV
  *                                 + 4 pi G int (grad(chi)+u) . grad(psi) dV = 0
@@ -63,7 +63,7 @@ void assemble_poisson_mass_source(
 
 /**
  * @brief y += -4 pi G sum_e int v . grad(psi) dV, the wave-field load of
- *        Eq. (97) on the fluid batch, with v = grad(chi) + u.
+ *        Eq. (107) on the fluid batch, with v = grad(chi) + u.
  *
  * ispec_start and nspec_used are in mesh numbering; v is read at
  * ispec - v_offset, so a batch-sized array can be passed directly.
@@ -106,7 +106,7 @@ void assemble_poisson_solid_source(
 
 /**
  * @brief y += sum_e int v . grad(psi) dV, the pressure least-squares source
- *        of Elasto_Gravity.pdf Eq. (74).
+ *        of Elasto_Gravity.pdf Eq. (88).
  *
  * Same contraction as assemble_poisson_grad_source but with a POSITIVE sign and
  * no -4 pi G factor: this is exactly int rho0 g . grad(psi) dV with
@@ -146,7 +146,7 @@ void compute_scalar_gradient(
 
 /**
  * @brief One pass from the reference potential to the nodal L2 projection of
- *        the reference gravity, Elasto_Gravity.pdf Eqs. 68-69.
+ *        the reference gravity, Elasto_Gravity.pdf Eq. 78.
  *
  * Fuses what used to be three passes -- the physical gradient of phi0, the
  * centrifugal term, and the lumped-weight nodal accumulation -- so the
@@ -183,7 +183,7 @@ void project_reference_gravity(
 
 /**
  * @brief H_ij = d_j g_i at every GLL point, straight from the NODAL reference
- *        gravity (Elasto_Gravity.pdf Eq. 69).
+ *        gravity (Elasto_Gravity.pdf Eq. 79).
  *
  * Gathers each component of g at the element's nodes, differentiates it and
  * writes the result into H in one pass, so the per-component scalar and its
@@ -203,7 +203,7 @@ void compute_gravity_gradient(
     int ispec_start, int nspec_used, bool gpu_mode = false);
 
 /**
- * @brief Eq. 76 diagnostic: the squared norms of r_h = rho0 g - grad(p0) and of
+ * @brief Eq. 91 diagnostic: the squared norms of r_h = rho0 g - grad(p0) and of
  *        rho0 g, integrated over the elements in [ispec_start, +nspec_used).
  *
  * Takes the gradient of p0 on the per-element stack rather than through an
@@ -228,10 +228,10 @@ void hydrostatic_residual(
 
 /**
  * @brief Form the element-wise fluid vector q = grad(chi) + u = rho0 s, which
- *        every fluid gravity term consumes (Elasto_Gravity.pdf Eq. 80).
+ *        every fluid gravity term consumes (Elasto_Gravity.pdf Eq. 94).
  *
  * grad(chi) is taken from the acoustic displacement, rho0^-1 grad(chi), so
- * q = rho0 * ac_displ + u. u is ELEMENT-LOCAL (Eq. 85 has no spatial
+ * q = rho0 * ac_displ + u. u is ELEMENT-LOCAL (Eq. 99 has no spatial
  * derivative of u), with the same layout as fluid_q.
  *
  * @param rho      density in MESH element order, shape(nspec_mesh,N)
@@ -248,7 +248,7 @@ void gasi_fluid_source(
 
 /**
  * @brief Host-only setup of the fluid coefficients of Elasto_Gravity.pdf
- *        Eqs. (81), (84)-(85), at every fluid GLL point:
+ *        Eqs. (95), (98)-(99), at every fluid GLL point:
  *
  *          kg = kappa^-1 g,     A = grad(ln rho) - b g = grad(ln rho) - rho kg,
  *
@@ -275,7 +275,7 @@ void gasi_fluid_coefficients(
 
 /**
  * @brief The gravity half of the fluid scalar equation, Elasto_Gravity.pdf
- *        Eq. (91):
+ *        Eq. (105):
  *
  *   0 = M chi.. + int rho^-1 (grad(chi) + u).grad(psi) - int kappa^-1 (q.g) psi
  *       - <s_n, psi>,      q = grad(chi) + u.
@@ -313,7 +313,7 @@ void add_fluid_scalar_gravity_force(
 
 /**
  * @brief Acceleration of the element-local auxiliary field u,
- *        Elasto_Gravity.pdf Eqs. (92), (141)-(143). Node-local:
+ *        Elasto_Gravity.pdf Eqs. (106), (169)-(171). Node-local:
  *
  *   r   = -2 Omega x (grad(chi_dot_{n+1}) + v*) - b g chi_ddot_{n+1}
  *         - g (A . q_{n+1}) - rho grad(phi_{n+1}),
@@ -355,7 +355,7 @@ void gasi_aux_acceleration(
 
 /**
  * @brief Gravity part of the fluid traction on the solid,
- *        Elasto_Gravity.pdf Eqs. (63), (90):
+ *        Elasto_Gravity.pdf Eqs. (68), (104):
  *
  *   <chi_ddot n - rho_F (n.s_S) g, psi_s>_{Sigma_FS}  on the left,
  *
@@ -395,7 +395,7 @@ void add_interface_gravity_force_ac2el(
  * @brief Element-wise fluid observables for the receivers: q.g, and
  *        optionally u / rho.
  *
- * The acoustic receivers record -chi_ddot = p_E (Eq. 80) and rho^-1 grad(chi).
+ * The acoustic receivers record -chi_ddot = p_E (Eq. 94) and rho^-1 grad(chi).
  * The Lagrangian pressure is p = p_E + q.g, and the fluid displacement is
  * rho^-1 (grad(chi) + u); these two fields are what has to be added.
  *
@@ -413,7 +413,7 @@ void gasi_fluid_observables(
     int fluid_offset, int nspec_ac, bool gpu_mode = false);
 
 /**
- * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (93): accumulate
+ * @brief Solid gravity loads of Elasto_Gravity.pdf Eq. (107): accumulate
  *
  *          + int rho s_j H_ji psi_i dV          (H = grad(g))
  *          - int rho d_i phi psi_i dV
@@ -421,7 +421,7 @@ void gasi_fluid_observables(
  *        into `force` (shape ndof x NDIM), which carries M s.. on the right of
  *        the elastic solver. Both are diagonal at the GLL nodes. The
  *        gravity-prestress divergence is NOT added here: see
- *        add_prestress_force_el, which assembles Gamma_p,S of Eq. (51).
+ *        add_prestress_force_el, which assembles Gamma_p,S of Eq. (55).
  *
  * @param displ     nodal displacement, shape(ndof,NDIM)
  * @param rho       density, shape(nspec,NGLLEM) in mesh element order
@@ -443,7 +443,7 @@ void add_gravity_force_el(
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
 
 /**
- * @brief Reference-pressure prestress force, Elasto_Gravity.pdf Eq. (77)/(78):
+ * @brief Reference-pressure prestress force, Elasto_Gravity.pdf Eq. (91)/(92):
  *
  *   Gamma_p,S_ji = (s . grad p0S) delta_ji - rhoS s_j g_i,
  *
@@ -474,7 +474,7 @@ void add_prestress_force_el(
 
 /**
  * @brief Apply (I + dt [Omega]x)^-1 to every 3-vector node-wise, the exact
- *        mass-lumped Coriolis inverse of Elasto_Gravity.pdf Eq. (136):
+ *        mass-lumped Coriolis inverse of Elasto_Gravity.pdf Eq. (171):
  *
  *          (I + dt[Omega]x)^-1 = (I - dt[Omega]x + dt^2 Omega Omega^T)/(1+dt^2|Omega|^2)
  *
@@ -510,7 +510,7 @@ void add_coriolis_force_el(
 
 // ===========================================================================
 //  Reversed continuous adjoint of the GASI system, Elasto_Gravity.pdf
-//  Eqs. (144)-(146): the Euclidean transposes of the forward blocks above.
+//  Eqs. (172)-(174): the Euclidean transposes of the forward blocks above.
 //  Each is the exact transpose of its forward kernel (same quadrature, same
 //  discrete gradients), which tests/unit_tests/gravity_poisson.cpp checks with
 //  dot products. Every one has a device variant (gpu/gravity.cu), checked
@@ -520,7 +520,7 @@ void add_coriolis_force_el(
 /**
  * @brief transpose of add_prestress_force_el: for the adjoint displacement lam,
  *        force_l -= int [ d_l p0 div(lam) - rho g_i d_l lam_i ] psi_l dV
- *        (the Gamma part of b_S, Eq. 104). Arguments as add_prestress_force_el.
+ *        (the Gamma part of b_S, Eq. 118). Arguments as add_prestress_force_el.
  */
 void add_prestress_force_el_adjoint(
     View<const Real,2> displ,
@@ -552,13 +552,13 @@ void add_interface_gravity_force_ac2el_adjoint(
     int nfaces, bool gpu_mode = false);
 
 /**
- * @brief adjoint auxiliary acceleration, Eq. (145) second line, node-local:
+ * @brief adjoint auxiliary acceleration, Eq. (173) second line, node-local:
  *
  *   mu_ddot = (I - dt[Omega]x)^-1 [ -rho^-1 grad(eta) + kg eta - A (g.mu)
  *                                   - grad(psi) + 2 Omega x mu_dot* ]
  *
  * the transposes of K_chi_u, K_uu and C_phi_u, with the Coriolis block of the
- * reversed adjoint (Omega -> -Omega in Eq. 143). `omega` is the FORWARD
+ * reversed adjoint (Omega -> -Omega in Eq. 171). `omega` is the FORWARD
  * rotation; the sign change is made here. grad_psi is the gradient of the
  * adjoint potential as the forward Poisson routine returns it (4 pi G psi).
  *
@@ -584,13 +584,13 @@ void gasi_aux_adjoint_acceleration(
     int fluid_offset, int nspec_ac, bool gpu_mode = false);
 
 /**
- * @brief adjoint gravity part of the scalar equation, Eq. (146):
+ * @brief adjoint gravity part of the scalar equation, Eq. (174):
  *
  *   force += int [ kg eta - (g.mu) A - grad(psi) + 2 Omega x mu_dot ] . grad(psi_chi) dV
  *            - int rho (kg . mu_ddot) psi_chi dV
  *
  * the transposes of the gravity part of K_chi_chi, of K_u_chi, C_phi_chi,
- * C_u_chi (with the minus of Eq. 146) and D_u_chi. mu_dot is the CORRECTED
+ * C_u_chi (with the minus of Eq. 174) and D_u_chi. mu_dot is the CORRECTED
  * adjoint auxiliary velocity, mu_ddot the one just computed. `omega` is the
  * forward rotation. Element range as add_fluid_scalar_gravity_force.
  */
@@ -623,7 +623,7 @@ void add_fluid_scalar_gravity_force_adjoint(
  *   u part:    mu_ddot_q += (I - dt[Omega]x)^-1 [ r l_q g_q / (J_q w_q) ]
  *   chi part:  force     += D^T ( r l_q g_q )        (element gradient transposed)
  *
- * (j_u and j_chi of Eq. 123). Either output may be empty, so the two parts can be
+ * (j_u and j_chi of Eq. 137). Either output may be empty, so the two parts can be
  * added at different points of the step.
  *
  * @param r             residual of every local fluid receiver, host, shape(nrecvs)
@@ -645,7 +645,7 @@ void gasi_adjoint_pressure_load(
     int fluid_offset, bool gpu_mode = false);
 
 /**
- * @brief the fluid ln(kappa) kernel of GASI, Eq. (131) at fixed rho:
+ * @brief the fluid ln(kappa) kernel of GASI, Eq. (155) at fixed rho:
  *
  *   kappa_kl += w kappa^-1 (chi_ddot - q.g) (eta + rho g.mu)
  *
@@ -669,7 +669,7 @@ void gasi_kappa_kernel_ac(
 
 /**
  * @brief the solid ln(rho) kernel of GASI at frozen reference fields
- *        (Elasto_Gravity.pdf Eq. 131 without delta g, delta H, delta p0):
+ *        (Elasto_Gravity.pdf Eq. 155 without delta g, delta H, delta p0):
  *
  *   rho_kl -= w rho [ s.lam_ddot + (2 Omega x s).lam_dot - s_j H_ji lam_i
  *                     + grad(phi).lam - s_j g_i d_j lam_i + s.grad(psi~) ]

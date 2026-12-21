@@ -12,7 +12,7 @@ namespace WaveSem3D
  * @brief the kernels GASI adds to ElasticKernel's: fluid ln(kappa), ln(rho) of
  *        both materials at frozen reference fields, and the fluid pseudo-Hessian
  *
- * Elasto_Gravity.pdf Eq. (131) at fixed density (Eq. 129: delta c = -c dln kappa,
+ * Elasto_Gravity.pdf Eq. (155) at fixed density (Eq. 143: delta c = -c dln kappa,
  * delta b = -b dln kappa, delta A = -delta b g): the kappa terms collect into
  *
  *     K_kappa = + int kappa^-1 (chi_ddot - q.g) (eta + rho g.mu) dt,
@@ -23,7 +23,7 @@ namespace WaveSem3D
  * reduces when g = 0). chi_ddot - q.g = -p is the Lagrangian pressure.
  *
  * The solid kappa and mu kernels are ElasticKernel's: the elastic stiffness is
- * the only kappa_S/mu_S dependence of Eq. (131). The density kernels are Eq. (131)
+ * the only kappa_S/mu_S dependence of Eq. (155). The density kernels are Eq. (155)
  * with the reference fields g, H, p0 held fixed (stage 3 of
  * .claude/plans/gasi-adjoint.md): kernels::gasi_rho_kernel_el / _ac / _interface.
  * Their ElasticKernel counterpart is omitted (omit_rho) and this class writes

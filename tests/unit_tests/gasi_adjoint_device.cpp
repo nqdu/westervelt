@@ -1,4 +1,4 @@
-// GASI adjoint kernels (Elasto_Gravity.pdf Eqs. 131, 144-146, stage 4 of
+// GASI adjoint kernels (Elasto_Gravity.pdf Eqs. 155, 172-174, stage 4 of
 // .claude/plans/gasi-adjoint.md) on the device: every device kernel against the host
 // routine of kernels/gravity.cpp, and the dot-product identity <y, F x> = <F^T y, x>
 // of each adjoint block against its forward kernel, evaluated on the device
@@ -450,7 +450,7 @@ std::vector<Dot> run_dots(const Patch &p)
     auto d_kg = R.elem(kg, NF, NDIM);
     auto d_A = R.elem(A, NF, NDIM);
     auto d_g = R.flat(g, NDOF, NDIM);
-    // forward aux acceleration of Eq. (141): dt = 0 (no Coriolis inverse)
+    // forward aux acceleration of Eq. (169): dt = 0 (no Coriolis inverse)
     auto fwd_aux = [&](const std::vector<Real> &dchi, const std::vector<Real> &ddchi,
                        const std::vector<Real> &q, const Real *om) {
         auto a = R.elem(std::vector<Real>(NF*NDIM*NGLLEM, 0.0), NF, NDIM);

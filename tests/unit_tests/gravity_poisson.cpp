@@ -220,7 +220,7 @@ static std::vector<Real> hydrostatic_grad_p0(const GravityFields &f)
     return gp;
 }
 
-// Eq. (93) has ONE gravity-prestress divergence, assembled by
+// Eq. (107) has ONE gravity-prestress divergence, assembled by
 // add_prestress_force_el. add_gravity_force_el used to add the hydrostatic
 // form of the same tensor on top of it, which doubled the term in the coupled
 // step; it must now contribute the two pointwise loads and nothing else. With
@@ -445,7 +445,7 @@ TEST(GravityForceKernel, SolidGammaDivergenceUsesTheFullNonSymmetricTensor)
 
 // ---------------------------------------------------------------------------
 //  Eulerian-pressure potential (Elasto_Gravity.pdf of 2026-11-11): the fluid
-//  kernels of Eqs. (84)-(92). The unit element has node id == GLL id, and the
+//  kernels of Eqs. (98)-(106). The unit element has node id == GLL id, and the
 //  fluid batch starts at mesh element 0.
 // ---------------------------------------------------------------------------
 
@@ -478,8 +478,8 @@ struct AuxCase {
 
 } // namespace
 
-// Coriolis on the CORRECTED chi_dot_{n+1} = dchi + dt/2 chi_ddot (Eq. 141),
-// followed by the exact (I + dt[Omega]x)^-1 of Eq. (143)
+// Coriolis on the CORRECTED chi_dot_{n+1} = dchi + dt/2 chi_ddot (Eq. 169),
+// followed by the exact (I + dt[Omega]x)^-1 of Eq. (171)
 TEST(GasiFluid, AuxAccelerationUsesTheCorrectedChiDot)
 {
     libgll::initialize();
@@ -550,7 +550,7 @@ TEST(GasiFluid, AuxAccelerationGravityTerms)
     }
 }
 
-// Eq. (91): +int kappa^-1 (q.g) psi is a diagonal load; with u = 0 and
+// Eq. (105): +int kappa^-1 (q.g) psi is a diagonal load; with u = 0 and
 // chi = x it is w_q kg_x at every node
 TEST(GasiFluid, ScalarGravityLoadIsDiagonal)
 {
@@ -594,7 +594,7 @@ TEST(GasiFluid, ScalarGravityTakesTheDivergenceOfU)
     }
 }
 
-// Eq. (90): the solid gets +rho_F (n.s) g jacow on Sigma_FS, from the SOLID s
+// Eq. (104): the solid gets +rho_F (n.s) g jacow on Sigma_FS, from the SOLID s
 TEST(GasiFluid, InterfaceTractionUsesTheSolidNormalDisplacement)
 {
     libgll::initialize();
@@ -630,7 +630,7 @@ TEST(GasiFluid, InterfaceTractionUsesTheSolidNormalDisplacement)
     }
 }
 
-// Eq. (84): A = grad(ln rho) - rho kappa^-1 g, kg = kappa^-1 g; rho = exp(x)
+// Eq. (98): A = grad(ln rho) - rho kappa^-1 g, kg = kappa^-1 g; rho = exp(x)
 TEST(GasiFluid, CoefficientsFromDensityAndBulkModulus)
 {
     libgll::initialize();
@@ -656,7 +656,7 @@ TEST(GasiFluid, CoefficientsFromDensityAndBulkModulus)
 }
 
 // ---------------------------------------------------------------------------
-//  GASI adjoint (Elasto_Gravity.pdf Eqs. 144-146): every adjoint kernel is the
+//  GASI adjoint (Elasto_Gravity.pdf Eqs. 172-174): every adjoint kernel is the
 //  Euclidean transpose of its forward block, <y, F x> = <F^T y, x>, on one
 //  sheared element (a diagonal jacobian would hide a transposed index) with
 //  random coefficients. The fluid vector mass is J w, so a node-local
@@ -742,7 +742,7 @@ View<Real,1> v1m(std::vector<Real> &x) { return View<Real,1>(x.data(), x.size())
 const std::vector<Real> &zeros3() { static std::vector<Real> z(NDIM*NGLLEM, 0.0); return z; }
 const std::vector<Real> &zeros1() { static std::vector<Real> z(NGLLEM, 0.0); return z; }
 
-// forward node-local auxiliary acceleration of Eq. (141) with chosen inputs
+// forward node-local auxiliary acceleration of Eq. (169) with chosen inputs
 std::vector<Real> fwd_aux(const ShearedElement &e, const FluidCoefs &f,
                           const std::vector<Real> &dchi, const std::vector<Real> &ddchi,
                           const std::vector<Real> &q, const std::vector<Real> &grad_phi,
@@ -755,7 +755,7 @@ std::vector<Real> fwd_aux(const ShearedElement &e, const FluidCoefs &f,
     return a;
 }
 
-// adjoint node-local auxiliary acceleration of Eq. (145)
+// adjoint node-local auxiliary acceleration of Eq. (173)
 std::vector<Real> adj_aux(const ShearedElement &e, const FluidCoefs &f,
                           const std::vector<Real> &eta, const std::vector<Real> &mu_dot,
                           const std::vector<Real> &mu, const std::vector<Real> &grad_psi,
@@ -767,7 +767,7 @@ std::vector<Real> adj_aux(const ShearedElement &e, const FluidCoefs &f,
     return a;
 }
 
-// adjoint scalar gravity force of Eq. (146)
+// adjoint scalar gravity force of Eq. (174)
 std::vector<Real> adj_scalar(const ShearedElement &e, const FluidCoefs &f,
                              const std::vector<Real> &eta, const std::vector<Real> &mu,
                              const std::vector<Real> &mu_dot, const std::vector<Real> &mu_ddot,
@@ -977,7 +977,7 @@ TEST(GasiAdjoint, PressureReceiverTranspose)
     expect_equal_dots(lhs, rhs, "receiver q.g");
 }
 
-// Eq. (131) at fixed rho: kappa^-1 (chi_ddot - q.g)(eta + rho g.mu); g = 0 gives
+// Eq. (155) at fixed rho: kappa^-1 (chi_ddot - q.g)(eta + rho g.mu); g = 0 gives
 // the acoustic kappa^-1 chi_ddot eta
 TEST(GasiAdjoint, KappaKernel)
 {
