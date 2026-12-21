@@ -618,7 +618,8 @@ private:
     std::unique_ptr<BlockJacobiPrec> prec_ptr_;
 
     // Monolithic work vectors, [U; X; Theta]. `rhs_` is the right-hand side of the
-    // step, `sol_` the unknowns: the corrections q A_u, q A_chi and Theta ('F'), or
+    // step, `sol_` the unknowns: the corrections q A_u, q A_chi and the increment
+    // Theta^{n+1} - Theta^n ('F'), or
     // q Lambda.., M and E./b0 ('A'). `bar_` and `hat_` are scratch.
     View<Real,1> rhs_, sol_, bar_, hat_;
 

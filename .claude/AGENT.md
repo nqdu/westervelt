@@ -1088,10 +1088,13 @@ and ctest on CUDA (10/10 and 42/42 after K1). HIP builds are checked with
 Plan and results: `.claude/plans/tasi-theory-fix.md`. Equation numbers are those of the
 2026-12 `docs/theory/heat.pdf` everywhere in the code.
 
-- **Unknowns are the Newmark corrections** `q A_u, q A_chi` and `Theta` (adjoint:
-  `q Lambda.., M, E./b0`), `q = beta dt^2`. The matrix and the preconditioner are the ones
-  of before. Solving for the new fields and differencing them amplified the GMRES error by
-  `1/dt^2`: pressure 2.5 %, temperature 12 % off at dt 0.005.
+- **Unknowns are the Newmark corrections** `q A_u, q A_chi` and the temperature increment
+  `Theta^{n+1} - Theta^n` (adjoint: `q Lambda.., M, E./b0`), `q = beta dt^2`. The matrix and
+  the preconditioner are the ones of before. Solving for the new fields and differencing them
+  amplified the GMRES error by `1/dt^2`: pressure 2.5 %, temperature 12 % off at dt 0.005.
+  Solving for `Theta^{n+1}` itself (2026-12-20 to 21) let an error of rtol times the
+  temperature into each step, which added up over the steps; the increment's right-hand side
+  has the operator's temperature column at `Theta^n` on it instead of `b0 C^ Theta^n`.
 - `K x` comes from `apply_stiffness()`, never from the block product minus `a0 M x`.
 - A constrained dof's unknown is `g - U*`, not `g` (`apply_constraints_()`).
 - The GMRES warm start is built from the state entering the step, so that a checkpoint

@@ -178,3 +178,20 @@ Departures from the plan:
 Failing before and after, not touched: `acoustic_scaled`, `westervelt_scaled` (FD); `unit_attenuation` and
 `integration_block_jacobi` in double builds; check D of the thermo_acoustic_solid benchmark (it still flips the sign of BXP,
 which b1965a7 made the physical pressure).
+
+### Follow-up (2026-12-21): the temperature increment
+The forward thermal unknown is now `Theta^{n+1} - Theta^n` (user's decision of 2026-12-21). The right-hand side
+carries the operator's temperature column at Theta^n (+Cs, -Bf, -Kth) instead of b0 C^ Theta^n; the warm start
+of the increment is 0; the adjoint is unchanged. T2 again (`/lustre10/scratch/nqdu/devel_check`, jobs 29929123-4),
+largest error / peak against double 1e-11, float, rtol 1e-6 (before -> now):
+
+| dt | el | pressure | temperature | iterations | s |
+|---|---|---|---|---|---|
+| 0.02   | 3.8e-6 -> 1.7e-6 | 3.6e-5 -> 4.3e-5 | 1.6e-5 -> 2.8e-6 | 6.9 -> 7.4 | 14.3 -> 15.4 |
+| 0.01   | 5.3e-6 -> 2.0e-6 | 9.6e-5 -> 2.6e-5 | 4.4e-5 -> 2.7e-6 | 5.6 -> 6.5 | 21.0 -> 25.6 |
+| 0.005  | 8.6e-6 -> 5.7e-6 | 5.3e-5 -> 6.8e-5 | 9.5e-5 -> 5.3e-6 | 5.5 -> 5.7 | 41.0 -> 43.0 |
+| 0.0025 | 2.1e-5 -> 7.6e-6 | 1.6e-4 -> 1.8e-4 | 1.9e-4 -> 1.2e-5 | 5.4 -> 5.7 | 74.3 -> 83.3 |
+
+rtol 1e-7 no longer changes the temperature (2.8e-6 ... 1.2e-5): what is left is float round-off. FD cases tasi,
+tasi_mech, tasi_fine, tasi_semv, tasi_sema (GPU) all OK; both TASI benchmarks pass, thermo_acoustic_solid check D
+too, now that its script reads BXP as the pressure.

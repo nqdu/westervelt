@@ -42,7 +42,8 @@ const CouplingFaces *TASISolver::coupling_faces_() const
  * Called between the prediction and the update, when the state holds the predictors.
  * The unknown of a mechanical dof is its correction U^{n+1} - U*, so its value is
  * g - U*, with g = 0 at fixed dofs and the Dirichlet value g(t_{n+1}) at Dirichlet
- * dofs. The temperature is solved for itself: g. An 'A' run has fixed dofs only,
+ * dofs. The forward temperature is solved for its increment, so its value is
+ * g - Theta^n; the adjoint's thermal unknown is a rate, 0. An 'A' run has fixed dofs only,
  * where every field and every predictor is zero, so all its values are 0 and the
  * same formulas hold for its unknowns. Fixed and Dirichlet dofs are disjoint
  * (BCManager::fixed_bc_nodes holds no Dirichlet node outside an adjoint run), so the
@@ -73,7 +74,10 @@ void TASISolver::apply_constraints_(View<Real,1> v)
     if(acsol && acsol->bc_ptr) {
         correction(*acsol->bc_ptr, acsol->conn, acsol->chi, A.offset_x(), 1);
     }
-    if(htsol->bc()) {
+    if(htsol->bc() && SIMU_TYPE != 'A') {
+        correction(*htsol->bc(), htsol->conn, htsol->theta, A.offset_t(), 1);
+    }
+    else if(htsol->bc()) {
         View<Real,2> vt(v.data_handle() + A.offset_t(), A.size_t(), 1);
         htsol->bc()->apply_fixed(vt, htsol->conn);
         htsol->bc()->apply_dirichlet(vt, htsol->conn, 0);
@@ -131,16 +135,21 @@ void TASISolver::apply_state_constraints_()
 /**
  * @brief the right-hand side (44) of the step, into rhs_
  *
- * The unknowns are the corrections q A_u, q A_chi and Theta, and the thermal row is
- * multiplied by b0 = 2/dt with its stored rate Z. = F - K Theta (see zdot_):
+ * The unknowns are the corrections q A_u, q A_chi and the increment Theta^{n+1} -
+ * Theta^n, and the thermal row is multiplied by b0 = 2/dt with its stored rate
+ * Z. = F - K Theta (see zdot_):
  *
- *     u:     F_u - Ks U*
- *     chi:   F_chi + Q^T U* - Kf X*
- *     theta: F_theta + b0 C^ Theta^n + Z.^n + b0 D A_chi^n - b0 Hs (U* - U^n)
+ *     u:     F_u - Ks U* + Cs Theta^n
+ *     chi:   F_chi + Q^T U* - Kf X* - Bf Theta^n
+ *     theta: F_theta + Z.^n - Kth Theta^n + b0 D A_chi^n - b0 Hs (U* - U^n)
  *
- * Hs = T0 Cs^T, D = T0 Bf^T. On entry displ and chi hold the predictors U*, X*,
- * accel and ddchi still the accelerations at t_n, and the solid block of hat_ the
- * increment U* - U^n.
+ * Hs = T0 Cs^T, D = T0 Bf^T. The Theta^n terms are the operator's temperature
+ * column applied to Theta^n, moved to this side; its b0 C^ Theta^n cancels against
+ * the time derivative and is never formed. Solving for Theta^{n+1} itself put that
+ * term on this side, so the solver's tolerance, relative to it, let an error of the
+ * size of the temperature, not of its change, into every step, and it added up.
+ * On entry displ and chi hold the predictors U*, X*, accel and ddchi still the
+ * accelerations at t_n, and the solid block of hat_ the increment U* - U^n.
  *
  * Two kinds of term meet here and they must not be mixed up:
  *
@@ -194,15 +203,23 @@ void TASISolver::assemble_rhs_(Real t)
         const int s0 = (batch == 0) ? 0 : nspec_el_mpi_;
         const int sn = (batch == 0) ? nspec_el_mpi_ : nspec_el_ - nspec_el_mpi_;
 
-        // F_theta -= b0 Hs (U* - U^n) = b0 T0 Cs^T (U* - U^n)
+        // F_theta -= b0 Hs (U* - U^n) = b0 T0 Cs^T (U* - U^n); F_u += Cs Theta^n
         if(sn > 0) {
             kernels::add_strain_rate_heat_solid(
                 du, conn_el, htsol->conn,
                 mesh_->d_jacodet, mesh_->d_jacomat, kappa_s, alpha_T,
                 -b0 * T0_, s0, sn, offset_el_, rt, gpu);
+            kernels::add_thermal_stress_force(
+                htsol->theta, htsol->conn, conn_el,
+                mesh_->d_jacodet, mesh_->d_jacomat, kappa_s, alpha_T,
+                Real(1), s0, sn, offset_el_, ru2, gpu);
         }
 
-        // F_theta += b0 D A_chi^n = b0 T0 Bf^T A_chi^n
+        // F_theta -= Kth Theta^n (the kernel carries the minus)
+        accumulate_heat_stiffness(*mesh_, *mat_db_, htsol->enable_phys.data(),
+                                  htsol->theta, rt, batch, gpu);
+
+        // F_theta += b0 D A_chi^n = b0 T0 Bf^T A_chi^n; F_chi -= Bf Theta^n
         if(acsol) {
             const int f0 = (batch == 0) ? 0 : nspec_ac_mpi_;
             const int fn = (batch == 0) ? nspec_ac_mpi_ : nspec_ac_ - nspec_ac_mpi_;
@@ -210,6 +227,10 @@ void TASISolver::assemble_rhs_(Real t)
                 kernels::add_thermo_acoustic_coupling_transpose(
                     acsol->ddchi, conn_ac, htsol->conn, mesh_->d_jacodet, alpha_T,
                     b0 * T0_, f0, fn, offset_ac_, rt, gpu);
+                // F_chi -= Bf Theta^n
+                kernels::add_thermo_acoustic_coupling(
+                    htsol->theta, htsol->conn, conn_ac, mesh_->d_jacodet, alpha_T,
+                    Real(-1), f0, fn, offset_ac_, rx, gpu);
             }
         }
 
@@ -247,11 +268,7 @@ void TASISolver::assemble_rhs_(Real t)
     // ---- and now the already-assembled terms --------------------------------
     kernels::spmat_axpy(-1.0, View<const Real,1>(bar, nu + nx), View<Real,1>(r, nu + nx), gpu);
 
-    // b0 C^ Theta^n + Z.^n
-    View<Real,1> cth(bar + A.offset_t(), nt);
-    kernels::spmat_copy_scaled(b0, htsol->theta, cth, gpu);
-    kernels::apply_massinv(cth, chat_, gpu);
-    kernels::spmat_axpy(1.0, cth, rt, gpu);
+    // Z.^n
     kernels::spmat_axpy(1.0, zdot_, rt, gpu);
 }
 
@@ -555,9 +572,11 @@ void TASISolver::advance_step_(int it)
     // warm start from the state entering the step, which a checkpoint restores in
     // full, so that a replay repeats the same solves. It needs no constraining: the
     // identity rows pin x_c = rhs_c whatever the initial guess holds there.
+    // The temperature increment starts from zero: its right-hand side is the
+    // residual of Theta^n, which is what the old warm start Theta^n left too.
     kernels::spmat_copy_scaled(nk_.q, a, su, gpu);
     if(acsol) kernels::spmat_copy_scaled(nk_.q, acsol->ddchi, sx, gpu);
-    detail::deep_copy(st, htsol->theta, gpu::stream_compute);
+    detail::fill(st, 0.0, gpu::stream_compute);
 
     // the predictors (40), in place; the thermal row needs the increment U* - U^n,
     // which comes from the rates it is made of, not from a difference
@@ -580,7 +599,7 @@ void TASISolver::advance_step_(int it)
         kernels::spmat_copy_scaled(nk_.a0, sx, acsol->ddchi, gpu);
         nk_.correct(acsol->chi, acsol->dchi, acsol->ddchi);
     }
-    detail::deep_copy(htsol->theta, st, gpu::stream_compute);
+    kernels::spmat_axpy(1.0, st, htsol->theta, gpu);
 
     // the updates recomputed every rate, so constrain the whole state
     this->apply_state_constraints_();
