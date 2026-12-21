@@ -5,7 +5,7 @@ There is no closed form for a heat pulse in a coupled thermoelastic solid, so
 this does not compare against one. It re-runs `xtasi` at several values of the
 thermal expansion coefficient alpha -- the last field of the domain entry's
 `heat` property string -- and checks the three things that would break if the
-monolithic assembly of heat.pdf (29) were wrong, each of which has a known answer:
+monolithic assembly of heat.pdf (43) were wrong, each of which has a known answer:
 
   1. alpha = 0 must leave the solid EXACTLY at rest. gamma = 3*kappa*alpha
      multiplies both coupling blocks that touch the U row, so with alpha = 0
@@ -23,7 +23,7 @@ monolithic assembly of heat.pdf (29) were wrong, each of which has a known answe
   3. Strong coupling must redistribute the thermal field in a specific
      direction, and it is a direction rather than a magnitude that is being
      checked, because symmetry alone would not pin the SIGN of the
-     T_0*C_utheta^T term of heat.pdf (21) row 3. That term drains the thermal
+     T_0*C_utheta^T term of heat.pdf (38). That term drains the thermal
      peak into the solid (thermoelastic damping), while the dilatation it drives
      carries energy outward far faster than conduction alone. So the PEAK of
      theta must fall and the FAR FIELD must rise -- and getting the sign wrong

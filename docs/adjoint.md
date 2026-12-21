@@ -74,7 +74,10 @@ with both misfits, and plots the kernels. See `EXAMPLES/adjoint/README.md`.
   as `EXAMPLES/adjoint/asi/step1_run_adjoint.sh` does:
   `cp OUTPUT_FILES/seismograms_el.h5 OUTPUT_FILES/seismograms_adj_el.h5`.
 - `xtasi`: optionally also the temperature file `seismograms_heat.h5` (`--measure semt`).
-  Without it, the temperature has no adjoint source.
+  Without it, the temperature has no adjoint source. The fluid's adjoint source is read
+  from the component `BXR`, the pressure residual itself, which `misfit.py` writes next to
+  `BXP`; `xtasi --adjoint` stops if it is missing. For a velocity or acceleration misfit
+  (`semv`, `sema`) pass `--implicit` to `misfit.py`.
 - `xgasi`: as `xasi`. The fluid's adjoint source also needs the component `BXR`, which
   `misfit.py` writes automatically (see [GASI](#gasi-xgasi---adjoint)).
 - `xwestervelt`: one file, `seismograms_wv.h5` (see
@@ -143,6 +146,7 @@ python3 tests/adjoint_fd/misfit.py --selftest     # check both misfits against f
 | `--max_lag` | `cc` only: largest time shift searched, in s (default half the record). |
 | `--min_energy` | `cc` only: skip traces whose windowed energy is below this fraction of the largest (default `1e-4`). |
 | `--components` | Solid only: use only these components, e.g. `Z` (default all). |
+| `--implicit` | For `xtasi` with `semv` or `sema`: convert the adjoint source with the transpose of the implicit scheme's own velocity and acceleration, instead of centred differences. No effect on other measures. |
 | `--out` | Directory for the adjoint sources and `misfit.txt` (default `OUTPUT_FILES`). |
 
 A negative number in scientific notation needs the `=` form: `--tmin=-1e1`.
@@ -164,7 +168,8 @@ source), is skipped and listed as `skipped` in `misfit.txt`.
 record, which is correct only if the adjoint source vanishes there, together with its
 slope. Without a window, the whole record is used with 5 % cosine tapers at both ends.
 Keep a taper on any window that reaches the end of the record. Otherwise, a pressure
-residual in particular leaves an error around the pressure receivers.
+residual in particular leaves an error around the pressure receivers. (`xtasi` is the
+exception: its adjoint is exact for any adjoint source, see [TASI](#tasi-xtasi---adjoint).)
 
 **Output files.** The adjoint sources are written next to the solver output, in physical
 units; the solver converts them to its own units when it reads them:
@@ -218,16 +223,20 @@ solvers have no interface kernels and print a message saying so.
 The adjoint of the thermo-acoustic-solid equations of [heat.pdf](theory/heat.pdf)
 (section 7), stepped backward in time with the forward run's own implicit scheme.
 
-**Kernels** (heat.pdf (104)-(114)) are with respect to ln(rho), ln(kappa), ln(mu),
+**Kernels** (heat.pdf (94)-(104)) are with respect to ln(rho), ln(kappa), ln(mu),
 ln(rho c_v), ln(k) and ln(alpha). The thermoelastic coupling is gamma = 3 kappa alpha, so
 the `kappa` kernels include the thermal part at fixed alpha. The forward run needs to save
 no time derivatives.
 
-**Accuracy.** This is the gradient of the continuous problem, so it differs from the
-derivative of the discrete misfit by an error of order dt^2. That error grows with the
-large time steps the implicit scheme allows, so **resolve the dominant period with about 8
-time steps or more.** The adjoint run starts from rest, which is exact for adjoint sources
-that vanish at the end of the record; `misfit.py` tapers them.
+**Accuracy.** Every `xtasi` run starts from rest, and for such runs the kernels are the
+exact derivative of the discrete misfit: they agree with finite differences of the misfit
+to the accuracy of the linear solves, at any time step and for any adjoint source
+(including one that does not vanish at the end of the record). This needs the state of
+every step, so `checkpointing`; `subsample` stays approximate. For a velocity or
+acceleration misfit it also needs `misfit.py --implicit`.
+
+The time step still limits how well the run itself represents the waves: **resolve the
+dominant period with about 8 time steps or more.**
 
 **Not supported:** anisotropic solids, interface kernels, attenuation (which `xtasi`
 refuses anyway), and the `backward` save mode.
@@ -419,7 +428,9 @@ bash tests/adjoint_fd/run.sh <case> <work_dir>
 | `elastic_att`, `acoustic_att`, `acoustic_att_q10` | Attenuation (Q^-1 kernels) |
 | `elastic_scaled`, `acoustic_scaled` | Non-unit `scaling.*` and `grid.scaling_length` |
 | `elastic_receiver`, `acoustic_receiver` | A perturbation on a receiver |
-| `tasi`, `tasi_fine`, `tasi_mech` | Thermo-acoustic-solid |
+| `tasi`, `tasi_fine`, `tasi_mech` | Thermo-acoustic-solid: all measurements, at half the time step, mechanical measurements only |
+| `tasi_layered` | Thermo-acoustic-solid with density and expansion jumps inside the water and the solid |
+| `tasi_semv`, `tasi_sema` | Thermo-acoustic-solid, velocity and acceleration misfits |
 | `gasi`, `gasi_rho`, `gasi_rho_total` | Elasto-gravity: kappa and mu; rho with frozen and total reference fields |
 | `westervelt`, `westervelt_scaled`, `westervelt_linear` | Westervelt: nonlinear (beta = 3.5), scaled units, linear (also runs `subsample`) |
 | `westervelt_att`, `westervelt_att_linear` | Westervelt with a power-law fluid, nonlinear and linear |

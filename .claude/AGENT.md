@@ -514,7 +514,7 @@ number as information, not a tolerance — or build `WSEM_USE_DOUBLE=ON`.
 `xtasi --gpu_mode` works. On `EXAMPLES/thermoelastic` at NP=4, CPU and GPU agree
 to 2.8e-06 of peak on displacement and bit-for-bit on temperature, with the same
 GMRES iteration count per step. `src/kernels/gpu/thermoelastic.cu` implements the six
-coupling operators of heat.pdf (24)-(25) that previously had no device kernel,
+coupling operators of heat.pdf (32)-(33) that previously had no device kernel,
 and the three gates that existed because of that are gone: the `gpu::GPU_MODE`
 throw in `solver/TASI/init.cpp`, the `gpu_not_implemented()` dispatch in
 `kernels/thermoelastic.cpp`, and the missing `--gpu_mode` flag on `app/xtasi.cpp`.
@@ -676,7 +676,7 @@ families above were looked for and are not there. What it lacked was ever having
   exact for linear fields, mesh vs material indexing; device vs host, which kills four
   injected defects: jacomat transposed, hprime transposed, alpha read at ispec, a sign),
   `TASIOperatorDevice.TransposedPreconditionedGmresMatchesHost` (the 'A' operator), and
-  `CrankNicolsonDevice.AdvanceMatchesHost` (only the TASI adjoint runs that kernel).
+  `CrankNicolsonDevice.AdvanceMatchesHost` (removed with its kernel on 2026-12-20).
 
 Speed, for the record: on one H100 MIG 1g.10gb slice the GPU adjoint is 15x the CPU at
 NP=1 (0.18 vs 2.85 s per step), but at NP=4 the four ranks time-share the slice and it
@@ -686,7 +686,7 @@ per GPU (or slice) is the configuration to use.
 ## 13. TASI with a fluid: EXAMPLES/thermo_acoustic_solid (2026-10-06)
 
 `EXAMPLES/thermoelastic` is a solid cube, so of the six coupling kernels of
-heat.pdf (24)-(25) it reaches two end to end. The other four -- the fluid-volume
+heat.pdf (32)-(33) it reaches two end to end. The other four -- the fluid-volume
 pair and the two interface operators -- were covered only by kernel-level tests.
 `EXAMPLES/thermo_acoustic_solid` closes that: 4 units of water over an 8-unit solid, a heat
 pulse 2 under the seafloor, all six live.
@@ -1028,3 +1028,25 @@ function by function (`cuobjdump -sass`, compared with
 and ctest on CUDA (10/10 and 42/42 after K1). HIP builds are checked with
 `scripts/wavefront_check.py` (every kernel's `.wavefront_size` equals
 `WSEM_WARP_SIZE`).
+
+## 17. TASI solves for the accelerations (2026-12-20)
+
+Plan and results: `.claude/plans/tasi-theory-fix.md`. Equation numbers are those of the
+2026-12 `docs/theory/heat.pdf` everywhere in the code.
+
+- **Unknowns are the Newmark corrections** `q A_u, q A_chi` and `Theta` (adjoint:
+  `q Lambda.., M, E./b0`), `q = beta dt^2`. The matrix and the preconditioner are the ones
+  of before. Solving for the new fields and differencing them amplified the GMRES error by
+  `1/dt^2`: pressure 2.5 %, temperature 12 % off at dt 0.005.
+- `K x` comes from `apply_stiffness()`, never from the block product minus `a0 M x`.
+- A constrained dof's unknown is `g - U*`, not `g` (`apply_constraints_()`).
+- The GMRES warm start is built from the state entering the step, so that a checkpoint
+  replay repeats the forward run's solves.
+- **Pressure adjoint source:** `xtasi` reads `BXR`, the residual itself, carried by the
+  moment vector `Z = Mf M + D^T E. + r`. With that and a start from rest the kernels are
+  the exact derivative of the discrete misfit (1e-6 in double precision). `semv`/`sema`
+  need `misfit.py --implicit`, the transpose of the scheme's own velocity and acceleration.
+- **Units:** `check_heat_units()` refuses factors under which the heat equation would need
+  extra constants; `xfwd_heat` needs only the time unit to be 1. `xpde_smooth` is not checked.
+- Test for all of it: `integration_tasi_step` (new step against the old formulas, adjoint
+  against the transpose of the forward).

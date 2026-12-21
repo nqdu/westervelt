@@ -1,6 +1,6 @@
 # TASI adjoint on the GPU (`xtasi --adjoint --gpu_mode`)
 
-Goal: thermo-acoustic-solid kernels (heat.pdf section 7, (104)-(114)) computed on an
+Goal: thermo-acoustic-solid kernels (heat.pdf section 7, (94)-(104)) computed on an
 NVIDIA GPU, matching the CPU. Status of the code at the start (devel 04b6384): the
 forward `xtasi --gpu_mode` works (AGENT.md section 12); nothing refuses `--adjoint
 --gpu_mode`, every call on the adjoint path already passes `gpu::GPU_MODE` and the

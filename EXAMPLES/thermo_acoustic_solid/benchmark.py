@@ -2,7 +2,7 @@
 """Checks for the thermo-acoustic-solid example (solid + fluid + heat).
 
 EXAMPLES/thermoelastic already covers the solid half of the monolithic system of
-heat.pdf (29). What it cannot cover is the half that needs water: the fluid
+heat.pdf (43). What it cannot cover is the half that needs water: the fluid
 block A_chichi, the thermo-acoustic volume term C_thetachi, and the two
 interface operators on Gamma_I. This deck has all of them, and the checks below
 are chosen so that each one is pinned by something with a known answer.
@@ -33,7 +33,7 @@ are chosen so that each one is pinned by something with a known answer.
      COMPRESSES the water above it.
 
   E  strong coupling drains the thermal peak into the mechanics, and the far
-     field stops being diffusive -- the T0*C^T terms of heat.pdf (21) row 3,
+     field stops being diffusive -- the T0*C^T terms of heat.pdf (38),
      which are adiabatic heating by dilatation. Two things follow and both are
      checked, because a sign error on that term would reverse them together: the
      peak at the source FALLS, and the far field grows in AMPLITUDE. Amplitude,

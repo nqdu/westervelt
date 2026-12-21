@@ -2,7 +2,7 @@
 
 The companion to [`../thermoelastic`](../thermoelastic). That deck is a solid
 cube, and it exercises the solid half of the monolithic system of
-[`docs/theory/heat.pdf`](../../docs/theory/heat.pdf) (29). This one adds a water layer,
+[`docs/theory/heat.pdf`](../../docs/theory/heat.pdf) (43). This one adds a water layer,
 which is what it takes to reach the other half.
 
 ```
@@ -23,7 +23,7 @@ acoustic potential and temperature are solved together each step.
 The fluid heat equation is the selected one of heat.pdf section 3: capacity
 `h_f + gamma_f^2 T0 / kappa_f` and the acoustic acceleration coupling
 `D = T0 B_f^T`, integrated over a step through the difference of the Newmark
-accelerations (45). There is no fluid dilatation flux and no thermal interface
+accelerations (42). There is no fluid dilatation flux and no thermal interface
 term any more.
 
 ## Why it exists

@@ -900,6 +900,22 @@ scaling:
 - The time unit is `L * sqrt(density / modulus)`. **An attenuating model needs this to
   be 1 s**, because the relaxation frequencies are in rad/s.
 
+**Heat and thermoelastic runs need consistent units.** `xfwd_heat` needs the time unit
+to be 1 s. `xtasi` needs four numbers to be 1, because the mechanical and the heat
+equation exchange energy and the temperature is read and written unscaled:
+
+| Must be 1 | Meaning |
+|---|---|
+| `L * sqrt(density / modulus)` | time unit, s |
+| `force * L / modulus` | energy unit of the sources |
+| `density * cv * temperature^2 / modulus` | energy unit of the heat equation |
+| `temperature` | temperature unit, K |
+
+Factors that are all 1 always satisfy this. So do, for example, `density: 8`,
+`modulus: 8`, `force: 8`, `cv: 1`, `temperature: 1` with `scaling_length: 1.0`. Otherwise
+the programs stop at start-up and print these numbers (tolerance 1e-5): other factors
+would give wrong amplitudes or a wrong coupling. Leave `scaling.k` at 1.
+
 `config.yaml` may also contain `scaling.cv`, `scaling.k`, `scaling.temperature` (heat
 problems) and `scaling.G` (Newton's constant, for gravity). The thermoelastic and
 gravity examples show their use.

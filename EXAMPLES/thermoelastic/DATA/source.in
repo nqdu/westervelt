@@ -2,7 +2,7 @@
 #
 # A single heat pulse at the centre of the box. It is the ONLY driver in this
 # run: the temperature it releases diffuses, and the thermal stress -gamma*theta
-# of heat.pdf (9) is what sets the solid moving. With scaling.alpha_T = 0 the
+# of heat.pdf (11) is what sets the solid moving. With scaling.alpha_T = 0 the
 # solid therefore never moves at all, which is the check benchmark.py leans on.
 1  # no. of sources
 

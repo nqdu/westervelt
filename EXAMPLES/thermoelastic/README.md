@@ -2,9 +2,9 @@
 
 Monolithic implicit solve of the coupled system of
 [`docs/theory/heat.pdf`](../../docs/theory/heat.pdf): Newmark-β for the
-displacement, Crank–Nicolson for the temperature (§5), assembled as the block
-system of eq. (29) and solved each step with block-Jacobi preconditioned GMRES
-(§6).
+displacement, Crank–Nicolson for the temperature (§6), assembled as the block
+system of eq. (43) and solved each step with block-Jacobi preconditioned GMRES
+(§6.4).
 
 ```
 ./run.sh          # mesh -> database -> xtasi
@@ -39,7 +39,7 @@ deck both ways and compares the seismograms field by field -- the whole signal
 here *is* the coupling, so agreement is the check that it is present on the
 device. Last run: displacement within 2.8e-06 of peak, temperature bit-identical.
 
-The fluid block and the acoustic–elastic interface terms of eq. (25) are carried
+The fluid block and the acoustic–elastic interface terms of eq. (33) are carried
 by `SpMatOpTASI`, but this deck has no acoustic region, so it exercises the
 solid + temperature system. For those, see
 [`../thermo_acoustic_solid`](../thermo_acoustic_solid) — water over a heated solid, which reaches all
@@ -58,7 +58,7 @@ things that do have known answers.
 | `α = 0` leaves the solid **exactly** at rest | `γ = 3κα` multiplies every path from Θ into the U row, so any leak shows at full precision, not as a small discrepancy |
 | doubling `α` doubles `max\|u\|` | `γ` enters the U row linearly while the coupling is weak |
 | heating pushes the solid **outward** | linearity fixes the magnitude of `C_uθ`; only the direction fixes its sign |
-| strong coupling **cools the peak** | the `T₀C_uθᵀ` term of eq. (21) row 3 drains the thermal peak into the solid |
+| strong coupling **cools the peak** | the `T₀C_uθᵀ` term of eq. (38) drains the thermal peak into the solid |
 | strong coupling **warms the far field** | the dilatation it drives carries energy outward far faster than conduction |
 
 The last two must hold *together*: a sign error on that term would reverse both

@@ -2,10 +2,10 @@
 # Thermoelastic (TASI) demo -- xtasi, docs/theory/heat.pdf
 #
 # A unit heat pulse at the centre of a uniform elastic cube. The temperature it
-# releases diffuses; the thermal stress -gamma*theta of heat.pdf (9) sets the
+# releases diffuses; the thermal stress -gamma*theta of heat.pdf (11) sets the
 # solid moving; the solid's strain rate feeds back into the thermal field. All
 # three fields are solved together each step, as the monolithic system of
-# heat.pdf (29).
+# heat.pdf (43).
 #
 # The deck is uniform (rho = 1, vp = 2, vs = 1, rho*cv = 1, k = 1) so every
 # number below reads directly, and there is no absorbing layer -- see mesh.yaml
@@ -38,8 +38,8 @@ materials:
       heat_type: "str"
 
   heat:
-    # T0 scales the thermal row's coupling back to the solid: heat.pdf (21) row
-    # 3 carries T0*C_utheta^T. With T0 = 0 the temperature would still push the
+    # T0 scales the thermal row's coupling back to the solid: heat.pdf (38)
+    # carries T0*C_utheta^T. With T0 = 0 the temperature would still push the
     # solid, but the solid would not heat the temperature back -- a one-way
     # coupling. Non-zero here so the demo exercises the two-way system.
     T0: 300.
@@ -104,7 +104,7 @@ simulation:
   dt: 0.02
   nstep: 40
   # REQUIRED by xtasi, which refuses anything else. It names the whole coupled
-  # scheme of heat.pdf section 5: Newmark-beta for the displacement (and the
+  # scheme of heat.pdf section 6: Newmark-beta for the displacement (and the
   # acoustic potential, when there is a fluid) and Crank-Nicolson for the
   # temperature, solved together. Both halves are unconditionally stable, so dt
   # is set by accuracy rather than by a diffusion or CFL limit -- forward Euler
