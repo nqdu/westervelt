@@ -1,7 +1,7 @@
 # SOURCE INPUT FILE -- thermo-acoustic-solid demo, the thermal driver
 #
 # One heat pulse 2 units below the seafloor. It is the only driver: the heat it
-# releases diffuses, the thermal stress -gamma*theta of heat.pdf (9) lifts the
+# releases diffuses, the thermal stress -gamma*theta of heat.pdf (11) lifts the
 # solid, and the lift radiates into the water across Gamma_I. With alpha = 0
 # every one of those paths is dead and nothing moves at all, which is the first
 # check in benchmark.py.

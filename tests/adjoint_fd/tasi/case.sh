@@ -7,6 +7,7 @@ SOLVER=xtasi
 SCHEME=NewmarkImplicit
 SEIS="el:semd ac:semp heat:semt"
 MAX_LAG=1.0
+MISFIT_OPTS="--implicit"
 # The "observed" data differ in all three physics, so that every measurement has a
 # residual well above what one FD bump changes: with a small residual the misfit is
 # dominated by its curvature over the bump, and the central difference by its cubic

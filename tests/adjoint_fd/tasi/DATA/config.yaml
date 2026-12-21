@@ -34,7 +34,7 @@ materials:
 
   heat:
     # T0 multiplies the thermal row's coupling back to the mechanics, heat.pdf
-    # (21) row 3. Non-zero so the demo runs the two-way system.
+    # (38). Non-zero so the demo runs the two-way system.
     T0: 300.
 
   pml:
@@ -98,7 +98,7 @@ simulation:
   # which does have a CFL limit; the implicit step itself has none.
   dt: 0.02
   nstep: 150
-  # REQUIRED by xtasi. It names the whole coupled scheme of heat.pdf section 5:
+  # REQUIRED by xtasi. It names the whole coupled scheme of heat.pdf section 6:
   # Newmark-beta for the displacement AND for the acoustic potential, Crank-
   # Nicolson for the temperature, solved together. benchmark.py's cross-check
   # against xasi flips this to "Newmark" and runs the same mesh explicitly.

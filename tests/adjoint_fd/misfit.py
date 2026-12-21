@@ -4,7 +4,8 @@ adjoint run (xfwd_el / xfwd_ac / xasi / xtasi --adjoint) reads.
 
   python3 misfit.py --type l2|cc --syn OUTPUT_FILES/seismograms_el.h5 --obs OBS/seismograms_el.h5
                     [--measure semd|semv|sema|semp|semt] [--tmin t --tmax t --taper t]
-                    [--max_lag t] [--min_energy f] [--components XYZ] [--out OUTPUT_FILES]
+                    [--max_lag t] [--min_energy f] [--components XYZ] [--implicit]
+                    [--out OUTPUT_FILES]
   python3 misfit.py --selftest
 
 Both files are solver output (h5 or bin, the same format). The adjoint sources are
@@ -28,8 +29,15 @@ g = dchi/ds per unit time. It is converted to what the solver's adjoint run read
 dchi/du for the solid (semd: g, semv: -dg/dt, sema: d2g/dt2), and -d2g/dt2 for a
 pressure (semp): P = -chi.., and the fluid's adjoint run integrates the adjoint
 potential itself (src/adjoint/AcousticKernel.hpp), and g itself for a temperature
-(semt). A pressure also gets g itself as component BXR, which xgasi --adjoint
-reads for the q.g part of its Lagrangian pressure (src/solver/GASI/io.cpp). The files are in physical units; the solver converts them to its own.
+(semt). A pressure also gets g itself as component BXR, which xtasi --adjoint reads
+instead of BXP (its adjoint run takes the residual, not its derivative), and xgasi
+--adjoint for the q.g part of its Lagrangian pressure (src/solver/GASI/io.cpp). The
+files are in physical units; the solver converts them to its own.
+
+--implicit is for xtasi, whose velocity and acceleration are those of the implicit
+Newmark scheme, v = D u and a = D v with v_n = 2/dt (u_n - u_{n-1}) - v_{n-1} from rest:
+semv is then converted by D^T and sema by D^T D^T, the exact transposes, instead of the
+centred differences. It changes no other measure.
 
 xwestervelt records the pressure itself (seismograms_wv, told apart by the file name)
 and its 'A' run integrates the PDF's multiplier, whose source is the residual: there
@@ -39,7 +47,7 @@ own scaling); the solver multiplies it by scale_pressure * scale_t.
 
 The adjoint source must vanish, with its slope, at the end of the record, where the
 adjoint run starts from rest: that is the adjoint field's terminal state only for
-such a source. Without a window the whole record is used, with cosine tapers on its
+such a source (xtasi has no such condition). Without a window the whole record is used, with cosine tapers on its
 first and last 5%.
 
 A negative number in scientific notation needs the "=" form: --tmin=-1e1.
@@ -122,9 +130,24 @@ def cc(s, d, dt, w, max_lag):
     return 0.5 * tau * tau, g, tau
 
 
-def adjoint_source_for_solver(g, dt, measure):
+def newmark_rate_transpose(g, dt):
+    """D^T g, D the velocity of the average-acceleration Newmark scheme from rest"""
+    y, out = 0., np.zeros(len(g))
+    nxt = 0.
+    for n in range(len(g) - 1, -1, -1):
+        y = 2. / dt * (float(g[n]) - nxt) - y
+        nxt = float(g[n])
+        out[n] = y
+    return out
+
+
+def adjoint_source_for_solver(g, dt, measure, implicit=False):
     """g = dchi/d(measurement) -> the adjoint source the solver reads (g = 0 beyond the
-    record, second-order central differences)"""
+    record, second-order central differences; with implicit, the Newmark scheme's own
+    velocity and acceleration)"""
+    if implicit and measure in ('semv', 'sema'):
+        g = newmark_rate_transpose(g, dt)
+        return g if measure == 'semv' else newmark_rate_transpose(g, dt)
     gp = np.concatenate([[0.], g, [0.]])
     if measure in ('semd', 'semt'):
         return g.copy()
@@ -291,10 +314,11 @@ def run(a):
                 lines.append(f'{name} {chi:.9e} {dT:.9e}')
         total += chi
         sources.setdefault(sta, {})[comp if heat else 'BX' + comp] = \
-            g.copy() if westervelt else adjoint_source_for_solver(g, dt, measure)
+            g.copy() if westervelt else adjoint_source_for_solver(g, dt, measure, a.implicit)
         if fluid and not westervelt:
-            # the residual itself, for GASI: its Lagrangian pressure p = q.g - chi..
-            # has a q.g part whose adjoint load is r, not -d2r/dt2 (xgasi --adjoint)
+            # the residual itself, what xtasi reads, and for GASI: its Lagrangian
+            # pressure p = q.g - chi.. has a q.g part whose adjoint load is r, not
+            # -d2r/dt2 (xgasi --adjoint)
             sources[sta]['BXR'] = g.copy()
 
     # a solid receiver needs all three components, zero where nothing was measured
@@ -359,6 +383,19 @@ def selftest():
         lhs, rhs = np.dot(h, ds_), np.dot(adjoint_source_for_solver(h, DT, m), s)
         print(f'{m} conversion: {lhs:.12e} vs {rhs:.12e}')
         ok &= abs(lhs - rhs) <= 1e-9 * abs(lhs)
+    # the same for the implicit scheme, with random series: no smoothness, no taper
+    rng = np.random.default_rng(0)
+    u, r = rng.standard_normal(N), rng.standard_normal(N)
+    v, a = np.zeros(N), np.zeros(N)
+    for n in range(N):
+        up, vp, ap = (u[n - 1], v[n - 1], a[n - 1]) if n > 0 else (0., 0., 0.)
+        v[n] = 2. / DT * (u[n] - up) - vp
+        a[n] = 2. / DT * (v[n] - vp) - ap
+    for m, w_ in (('semv', v), ('sema', a)):
+        lhs, rhs = np.dot(r, w_), np.dot(adjoint_source_for_solver(r, DT, m, True), u)
+        size = np.linalg.norm(r) * np.linalg.norm(w_)
+        print(f'{m} conversion, --implicit: {lhs:.12e} vs {rhs:.12e}')
+        ok &= abs(lhs - rhs) <= 1e-9 * size
     lhs, rhs = -np.dot(h, d2s), np.dot(adjoint_source_for_solver(h, DT, 'semp'), s)
     print(f'semp conversion: {lhs:.12e} vs {rhs:.12e}')
     ok &= abs(lhs - rhs) <= 1e-9 * abs(lhs)
@@ -386,6 +423,8 @@ def main():
                    help='cc: skip traces with less windowed energy than this fraction of the largest')
     p.add_argument('--components', default='',
                    help='solid: use only these components, e.g. Z (default all)')
+    p.add_argument('--implicit', action='store_true',
+                   help='seismograms of xtasi: exact semv/sema adjoint sources for its implicit scheme')
     p.add_argument('--out', default='OUTPUT_FILES', help='directory of the adjoint sources and misfit.txt')
     p.add_argument('--selftest', action='store_true', help='check the misfits against central differences')
     a = p.parse_args()

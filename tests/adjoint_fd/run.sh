@@ -7,9 +7,10 @@
 # compared with the central difference (chi(m e^{+eps b}) - chi(m e^{-eps b}))/(2 eps)
 # of a smooth bump b, one parameter at a time. The "observed" data come from the model
 # with the case's TRUE_PERT. A case.sh may also set DATA_FROM (use another case's
-# DATA), CFG_SET / MESH_SET (config.yaml / mesh.yaml keys to override, "key value" each), CHECK_SLS=1 (attenuation:
-# the test's own factors match the database's) and a per-parameter amplitude
-# group:param:eps in FD_PARAMS (Q kernels take an additive Q^-1 one), and the
+# DATA), CFG_SET / MESH_SET (config.yaml / mesh.yaml keys to override, "key value" each),
+# MISFIT_OPTS (more misfit.py options), CHECK_SLS=1 (attenuation: the test's own factors
+# match the database's), a per-parameter amplitude group:param:eps in FD_PARAMS (Q
+# kernels take an additive Q^-1 one), and the
 # functions case_setup (run in <work_dir> after DATA is copied, e.g. to build an
 # external MESH), after_database (after xgen_database, e.g. the GASI reference
 # gravity stage) and after_model_change (after every change of database.h5, e.g.
@@ -92,7 +93,7 @@ misfit() {
     for sm in $SEIS; do
         local suf=${sm%%:*} meas=${sm##*:}
         stage misfit_$type python3 $HERE/misfit.py --type $type --measure $meas \
-            --syn OUTPUT_FILES/seismograms_$suf.h5 --obs OBS/seismograms_$suf.h5 --max_lag $MAX_LAG
+            --syn OUTPUT_FILES/seismograms_$suf.h5 --obs OBS/seismograms_$suf.h5 --max_lag $MAX_LAG $MISFIT_OPTS
         cp OUTPUT_FILES/misfit.txt LOG/misfit_${type}_$suf.txt
         cp OUTPUT_FILES/misfit.txt "${out%.txt}_$suf.txt"   # per trace, kept per run
         files="$files LOG/misfit_${type}_$suf.txt"
