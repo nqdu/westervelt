@@ -79,7 +79,7 @@ void TASISolver::build(
     if(param_in.TIME_SCHEME != TimeSchemeOption::NEWMARK_IMPLICIT) {
         throw std::runtime_error(
             "TASISolver error: simulation.time_scheme is \"" +
-            param_in.time_scheme_name() + "\", but the TASI system of heat.pdf (29) "
+            param_in.time_scheme_name() + "\", but the TASI system of heat.pdf (43) "
             "is solved implicitly. Set time_scheme: \"NewmarkImplicit\".");
     }
     if(mesh_->ENABLE_PML || mesh_->ENABLE_SPONGE) {
@@ -92,7 +92,7 @@ void TASISolver::build(
     if(!mat_db_->check_material_exists(MaterialType::SOLID)) {
         throw std::runtime_error(
             "TASISolver error: no solid region. The thermoelastic coupling of "
-            "heat.pdf (24) lives in the solid; check materials.domain in config.yaml.");
+            "heat.pdf (32) lives in the solid; check materials.domain in config.yaml.");
     }
     mat_solid_ = dynamic_cast<const MaterialSolid*>(mat_db_->get(MaterialType::SOLID));
     mat_heat_  = mat_db_->heat();
@@ -174,7 +174,7 @@ void TASISolver::build_masses_()
                 View<Real,1>(mass_u_.data_handle(), (int64_t)elsol->ndof * NDIM));
 
     if(acsol) {
-        // M_chichi is the kappa^-1-weighted mass of heat.pdf (22), not the
+        // M_chichi is the kappa^-1-weighted mass of heat.pdf (31), not the
         // rho-weighted one -- the fluid unknown is the potential, not a
         // displacement.
         std::vector<Real> inv_kappa((size_t)nspec_ac_ * NGLLEM);
@@ -284,7 +284,7 @@ void TASISolver::build_operator_()
     cdata.bc_ac    = acsol ? acsol->bc_ptr.get() : nullptr;
     cdata.bc_theta = htsol->bc();
 
-    // the adjoint run steps the transposed system, heat.pdf (93)-(94)
+    // the adjoint run steps the transposed system, heat.pdf (91)-(92)
     spmat_ptr_ = std::make_unique<SpMatOpTASI>(
         block_u_.get(), block_x_.get(), block_t_.get(), cdata, nk_.a0, cn_.b0, T0_,
         SIMU_TYPE == 'A');
@@ -322,12 +322,17 @@ void TASISolver::initialize()
     // the sub-solvers read their own copy
     elsol->SIMU_TYPE = SIMU_TYPE;
     htsol->SIMU_TYPE = SIMU_TYPE;
-    if(acsol) acsol->SIMU_TYPE = SIMU_TYPE;
+    if(acsol) {
+        acsol->SIMU_TYPE = SIMU_TYPE;
+        // the pressure residual itself, not its second derivative: Z carries it (85)
+        acsol->adj_component = "BXR";
+        acsol->adj_scale_t_power = 1;
+    }
     elsol->initialize();
     htsol->initialize();
     if(acsol) acsol->initialize();
 
-    // ---- integration constants, heat.pdf (42) and b0 = 2/dt -------------------
+    // ---- integration constants -----------------------------------------------
     // set_params() allocates nothing: the state lives in the sub-solvers, and
     // these objects supply only the constants and the update rules.
     const Real dt = dt_;
@@ -350,9 +355,9 @@ void TASISolver::initialize()
 
     // Every run starts from rest at the step before sample 0, where no load acts
     // yet (the stf tables start at sample 0), so the consistent initial
-    // accelerations of heat.pdf (43)-(44) and the rate Z. = F - K Theta are all
-    // zero, as are the adjoint's (99)-(102) for a source that vanishes at the end of
-    // the record (misfit.py tapers it).
+    // accelerations (39) and the rate Z. = F - K Theta are all zero. The adjoint
+    // starts from rest too: that is the exact transpose of a forward run from rest,
+    // whatever the adjoint source's value at the end of the record.
     if(SIMU_TYPE != 'A') {
         zdot_ = pool_.addDevice<Real>("TASISolver/zdot", htsol->ndof);
         detail::fill(zdot_, 0.0);
@@ -361,12 +366,12 @@ void TASISolver::initialize()
         eta_dot_ = pool_.addDevice<Real>("TASISolver/eta_dot", htsol->ndof);
         detail::fill(eta_dot_, 0.0);
         if(acsol) {
-            y_      = pool_.addDevice<Real>("TASISolver/y", acsol->ndof);
-            y_dot_  = pool_.addDevice<Real>("TASISolver/y_dot", acsol->ndof);
-            y_ddot_ = pool_.addDevice<Real>("TASISolver/y_ddot", acsol->ndof);
-            detail::fill(y_, 0.0);
-            detail::fill(y_dot_, 0.0);
-            detail::fill(y_ddot_, 0.0);
+            z_      = pool_.addDevice<Real>("TASISolver/z", acsol->ndof);
+            z_dot_  = pool_.addDevice<Real>("TASISolver/z_dot", acsol->ndof);
+            z_ddot_ = pool_.addDevice<Real>("TASISolver/z_ddot", acsol->ndof);
+            detail::fill(z_, 0.0);
+            detail::fill(z_dot_, 0.0);
+            detail::fill(z_ddot_, 0.0);
         }
     }
 

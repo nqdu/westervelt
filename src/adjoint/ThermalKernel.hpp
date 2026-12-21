@@ -14,7 +14,7 @@ class ElasticKernel;
 class AcousticKernel;
 
 /**
- * @brief the thermal kernels of a TASI adjoint run, heat.pdf (104)-(114)
+ * @brief the thermal kernels of a TASI adjoint run, heat.pdf (94)-(104)
  *
  * With respect to ln(h) (h = rho*cv, the database's heat/Cvxrho), ln(k_d) (the
  * three components of heat/xkappa_T) and ln(alpha) (heat/xalpha_T), all over the

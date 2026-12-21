@@ -106,7 +106,7 @@ rk_update(int istage,int iphase,Real dt)
 void ElasticSolver::
 iterate_time(int it,bool interp_seismograms)
 {
-    // NewmarkImplicit names the coupled TASI scheme of heat.pdf section 5, which
+    // NewmarkImplicit names the coupled TASI scheme of heat.pdf section 6, which
     // TASISolver owns. Running it through this explicit step would silently give
     // plain Newmark, so refuse rather than produce a plausible wrong answer. The
     // scheme is fixed for the run, so the first step is enough.

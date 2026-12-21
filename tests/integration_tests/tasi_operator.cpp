@@ -1,11 +1,11 @@
-// Integration tests for the monolithic TASI operator of heat.pdf (47), and its
+// Integration tests for the monolithic TASI operator of heat.pdf (43), and its
 // transpose (the SIMU_TYPE 'A' step matrix).
 //
 // The diagonal blocks are synthetic (their own correctness is not the subject
 // here -- see integration_block_jacobi), while the coupling blocks are the real
 // kernels on a real one-element geometry. What is under test is the ASSEMBLY:
 // that each coupling term lands in the right block row, with the sign and the
-// step factors heat.pdf (47) gives it.
+// step factors heat.pdf (43) gives it.
 //
 // The checks are structural transpose identities rather than comparisons against
 // numbers this same code produced, so they cannot pass by construction:
@@ -215,7 +215,7 @@ TEST(TASIOperator, ReducesToBlockDiagonalWithoutCoupling)
     for(int64_t i = 0; i < A.ncols; ++i) EXPECT_NEAR(y[i], ref[i], kTol) << "entry " << i;
 }
 
-// heat.pdf (47) puts -Cs at block (1,3) and +b0*Hs = b0*T0*Cs^T at block (3,1).
+// heat.pdf (43) puts -Cs at block (1,3) and +b0*Hs = b0*T0*Cs^T at block (3,1).
 // Since Cs^T is the transpose of Cs, the two blocks must satisfy, for any U and
 // Theta,
 //     Theta . (block(3,1) U)  ==  -b0*T0 * (U . (block(1,3) Theta))
@@ -247,7 +247,7 @@ TEST(TASIOperator, SolidThermalBlocksAreTransposesWithNewmarkFactor)
     EXPECT_NEAR(lhs, rhs, kTol * std::max<Real>(1.0, std::abs(lhs)));
 }
 
-// heat.pdf (47) puts +Bf at block (2,3) and a0*b0*D = a0*b0*T0*Bf^T at block
+// heat.pdf (43) puts +Bf at block (2,3) and a0*b0*D = a0*b0*T0*Bf^T at block
 // (3,2), the acceleration coupling of the selected fluid heat equation, so
 //     Theta . (block(3,2) X)  ==  a0*b0*T0 * (X . (block(2,3) Theta)).
 TEST(TASIOperator, FluidThermalBlocksAreTransposesWithStepFactor)
@@ -550,7 +550,7 @@ TEST(TASIOperator, InterfaceReadsEachFieldThroughItsOwnSide)
     DiagOp Att{ramp(g.ndof, 7.0)};
 
     // kappa_solid = 0 switches Cs off, so with alpha_T set nothing an input U
-    // puts in the Theta row may come from the interface: heat.pdf (47) has no
+    // puts in the Theta row may come from the interface: heat.pdf (43) has no
     // thermal interface term
     std::vector<Real> alpha(2 * NGLLEM), kappa_s(NGLLEM, 0.0);
     for(int q = 0; q < 2 * NGLLEM; ++q) alpha[q] = 0.1 + 0.01 * (q % 9);

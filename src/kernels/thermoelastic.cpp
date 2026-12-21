@@ -137,7 +137,7 @@ inline Real face_coef(View<const Real,2> kappa, View<const Real,2> alpha_T,
 
 
 /**
- * @brief Solid thermal stress, force += scale * C_utheta * theta (heat.pdf 24).
+ * @brief Solid thermal stress, force += scale * C_utheta * theta (heat.pdf 32).
  *
  * gamma = 3*kappa*alpha_T is formed per point; the result is the weak divergence
  * of the isotropic thermal pressure gamma*theta.
@@ -149,7 +149,7 @@ inline Real face_coef(View<const Real,2> kappa, View<const Real,2> alpha_T,
  * @param jacomat array of shape (nelmnts, NDIM, NDIM, NGLLEM) of inverse jacobians d(xi_a)/d(x_i), indexed by mesh element
  * @param kappa array of shape (nspec_el, NGLLEM) of solid bulk modulus, indexed by material-local element
  * @param alpha_T array of shape (nelmnts, NGLLEM) of thermal expansion coefficient, indexed by mesh element
- * @param scale scalar multiplier applied to the result (-1 for row 1 of heat.pdf 29)
+ * @param scale scalar multiplier applied to the result (-1 for row 1 of heat.pdf 43)
  * @param ispec_start first material-local element processed
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
@@ -221,7 +221,7 @@ void add_thermal_stress_force(
 
 
 /**
- * @brief Solid strain-rate heating, load += scale * C_utheta^T * veloc (heat.pdf 24).
+ * @brief Solid strain-rate heating, load += scale * C_utheta^T * veloc (heat.pdf 32).
  *
  * The exact discrete transpose of add_thermal_stress_force: under GLL
  * collocation the result is nodal, w*J*gamma*(div veloc) at each point.
@@ -298,7 +298,7 @@ void add_strain_rate_heat_solid(
 
 
 /**
- * @brief Fluid thermo-acoustic coupling, out += scale * C_chitheta * theta (heat.pdf 24).
+ * @brief Fluid thermo-acoustic coupling, out += scale * C_chitheta * theta (heat.pdf 32).
  *
  * Diagonal under GLL collocation: w*J*(gamma_f/kappa_f) = w*J*3*alpha_T at each
  * point, so no derivative and no bulk modulus.
@@ -308,7 +308,7 @@ void add_strain_rate_heat_solid(
  * @param conn_chi array of shape (nspec_ac, NGLLEM) mapping (ispec, igll3) to fluid dof, indexed by material-local element (AcousticSolver::conn)
  * @param jacodet array of shape (nelmnts, NGLLEM) of jacobian determinants, indexed by mesh element
  * @param alpha_T array of shape (nelmnts, NGLLEM) of thermal expansion coefficient, indexed by mesh element
- * @param scale scalar multiplier applied to the result (+1 for row 2 of heat.pdf 29)
+ * @param scale scalar multiplier applied to the result (+1 for row 2 of heat.pdf 43)
  * @param ispec_start first material-local element processed
  * @param nspec_used number of elements processed, ispec in [ispec_start, ispec_start + nspec_used)
  * @param offset mesh element of ispec 0, ielem = ispec + offset
@@ -399,7 +399,7 @@ void add_thermo_acoustic_coupling_transpose(
 
 
 /**
- * @brief Interface scatter along the normal, force += scale * Q_uchi * in (heat.pdf 25).
+ * @brief Interface scatter along the normal, force += scale * Q_uchi * in (heat.pdf 33).
  *
  * Each face point adds w*J_Gamma * coef * in * n_i to the vector field; coef is
  * 3*kappa*alpha_T read on side 1, or 1 when kappa is empty.
@@ -470,7 +470,7 @@ void add_interface_normal_scatter(
 
 
 /**
- * @brief Interface gather of the normal component, out += scale * Q_uchi^T * displ (heat.pdf 25).
+ * @brief Interface gather of the normal component, out += scale * Q_uchi^T * displ (heat.pdf 33).
  *
  * The exact discrete transpose of add_interface_normal_scatter: each face point
  * adds w*J_Gamma * coef * (n . displ) to the scalar field. With the gamma_f

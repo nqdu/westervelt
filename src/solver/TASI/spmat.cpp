@@ -30,7 +30,7 @@ SpMatOpTASI::SpMatOpTASI(SpMatOpBase *Auu, SpMatOpBase *Axx, SpMatOpBase *Att,
     nrows = nu_ + nx_ + nt_;
     ncols = nrows;
 
-    // heat.pdf (47) is non-symmetric whatever the blocks are: Q enters the solid
+    // heat.pdf (43) is non-symmetric whatever the blocks are: Q enters the solid
     // row with +a0 and the fluid row with -1, and the thermal row carries b0 and
     // T_0 factors its transpose partner does not. So is its transpose.
     is_symmetric_ = false;
@@ -237,7 +237,7 @@ void SpMatOpTASI::apply_(View<const Real,1> x, View<Real,1> y) const
     const int64_t ndof_el = nu_ / NDIM;
     View<const Real,2> xu2(x.data_handle(), ndof_el, NDIM);
 
-    // --- diagonal blocks, heat.pdf (32) ---------------------------------------
+    // --- diagonal blocks ---------------------------------------------------------
     // these overwrite y, so they must run before anything accumulates into it
     Auu_->Adotx(xu, yu);
     if(Axx_ != nullptr) Axx_->Adotx(xx, yx);
@@ -296,8 +296,8 @@ void SpMatOpTASI::couple_(int batch,
                             : std::pair<int,int>{start + mpi_n, count - mpi_n};
     };
 
-    // Each coupling block applied as heat.pdf (47) writes it, after the thermal
-    // row (45) has been multiplied by 2 so that its diagonal block is b0*C^ + K_theta
+    // Each coupling block applied as heat.pdf (43) writes it, for the unknowns q A and
+    // after the thermal row has been multiplied by b0 so that its diagonal block is b0*C^ + K_theta
     // (b0 = 2/dt):
     //
     //     [ a0 Ms + Ks    a0 Q          -Cs          ]
@@ -346,7 +346,7 @@ void SpMatOpTASI::couple_(int batch,
     // --- interface, Q -----------------------------------------------------------
     // All of it in batch 0: a face contribution can land on a shared dof, and
     // the exchange that follows batch 0 is the only one that will carry it.
-    // heat.pdf (47) has no thermal interface term: the acceleration coupling D
+    // heat.pdf (43) has no thermal interface term: the acceleration coupling D
     // replaced the old fluid dilatation flux and its interface matrix.
     if(batch == 0 && has_interface_()) {
         // The mesh normal already points out of the fluid and into the solid --

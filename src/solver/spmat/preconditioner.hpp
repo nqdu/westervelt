@@ -21,9 +21,9 @@ struct PreconditionerBase {
 };
 
 /**
- * @brief Block-Jacobi preconditioner of heat.pdf (31)-(33).
+ * @brief Block-Jacobi preconditioner of the TASI system, heat.pdf section 6.4.
  *
- * The monolithic TASI matrix of heat.pdf (29) is non-symmetric (the coupling
+ * The monolithic TASI matrix of heat.pdf (43) is non-symmetric (the coupling
  * blocks Q and C are not) and badly scaled (displacement, acoustic potential and
  * temperature differ by orders of magnitude), so GMRES on its own converges
  * poorly. This preconditioner keeps only the diagonal blocks
@@ -40,7 +40,7 @@ struct PreconditionerBase {
  * to the size of the monolithic vector, which is laid out as the blocks are
  * ordered: [U; X; Theta].
  *
- * Note the caveat heat.pdf raises at the end of section 6: dropping Q_uchi is
+ * Note the caveat: dropping Q_uchi is
  * fine for a light fluid around a stiff solid, but under a strong added-mass
  * effect (a dense fluid loading a flexible structure) the outer GMRES can
  * stagnate. Nothing here detects that; watch the iteration count.

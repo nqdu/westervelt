@@ -1,5 +1,5 @@
 // Thermal sensitivity kernels of the TASI adjoint (kernels/frechet_heat.hpp,
-// heat.pdf (104)-(114)): the host routines against fields whose kernels are known in
+// heat.pdf (94)-(104)): the host routines against fields whose kernels are known in
 // closed form, and the device routines (gpu/frechet_heat.cu) against the host ones.
 // Own main (GTest::gtest) + MPI: the device cases call gpu::initialize(), which picks
 // a device by mpi::rank().

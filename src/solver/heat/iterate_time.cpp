@@ -143,7 +143,7 @@ void HeatSolver::iterate_time(int it,bool interp_seismograms)
     this -> compute_forces(t_src, false);
     this -> exchange_recv(force_);
 
-    // theta <- theta + dt * C^-1 (F - K theta), forward Euler on heat.pdf (21) row 3
+    // theta <- theta + dt * C^-1 (F - K theta), forward Euler on heat.pdf (38) without the coupling
     kernels::spmat_scal(dt_, force_, gpu::GPU_MODE);
     kernels::apply_massinv(
         force_,

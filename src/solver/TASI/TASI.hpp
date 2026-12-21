@@ -23,7 +23,7 @@ namespace WaveSem3D
 {
 
 /**
- * @brief Diagonal block A_uu = a0*M_uu + K_uu of heat.pdf (32).
+ * @brief Diagonal block A_uu = a0*M_uu + K_uu of heat.pdf (43), divided by q.
  *
  * Calls the elastic force kernels directly on the vector handed to Adotx, the
  * same way SpMatOpHeat calls the conduction kernel, rather than going through
@@ -51,7 +51,7 @@ public:
      * @param elem_offset ielem = ispec + elem_offset
      * @param nspec_mpi   regular elements on the MPI boundary, processed first
      * @param nspec_inner regular elements in the interior
-     * @param a0          Newmark constant of heat.pdf (27)
+     * @param a0          1/q = 1/(beta dt^2), heat.pdf (41)
      * @param halo        halo for assembling y across ranks, and for counting
      *                    the ranks that share each dof; may be null
      */
@@ -61,6 +61,10 @@ public:
                         Real a0, PhysicsHalo *halo);
 
     void Adotx(View<const Real,1> x, View<Real,1> y) const override;
+
+    //! y = K x alone, assembled: never obtained from Adotx by subtracting the mass
+    //! term, which would cancel most digits at a small time step
+    void apply_stiffness(View<const Real,1> x, View<Real,1> y) const;
 
 private:
     const Mesh *mesh_;
@@ -77,7 +81,7 @@ private:
 };
 
 /**
- * @brief Diagonal block A_chichi = a0*M_chichi + K_chichi of heat.pdf (32).
+ * @brief Diagonal block A_chichi = a0*M_chichi + K_chichi of heat.pdf (43), divided by q.
  *
  * The acoustic counterpart of SpMatOpElasticBlock, with the same scope and the
  * same reasoning: regular elements only, and no attenuation memory variables.
@@ -95,6 +99,10 @@ public:
 
     void Adotx(View<const Real,1> x, View<Real,1> y) const override;
 
+    //! y = K x alone, assembled: never obtained from Adotx by subtracting the mass
+    //! term, which would cancel most digits at a small time step
+    void apply_stiffness(View<const Real,1> x, View<Real,1> y) const;
+
 private:
     const Mesh *mesh_;
     const MaterialFluid *mat_;
@@ -110,12 +118,12 @@ private:
 };
 
 /**
- * @brief Diagonal block A_thetatheta = b0*C_thetatheta + K_thetatheta of heat.pdf (32).
+ * @brief Diagonal block A_thetatheta = b0*C_thetatheta + K_thetatheta of heat.pdf (43), times b0.
  *
  * The thermal counterpart of the two blocks above. SpMatOpHeat already forms
  * C + dt/2 K, which is (dt/2) times this one -- but a diagonal block of a
  * monolithic system cannot be rescaled freely, since only the relative size of
- * the three blocks makes the assembled matrix the one heat.pdf (47) writes. So
+ * the three blocks makes the assembled matrix the one heat.pdf (43) writes. So
  * this block carries b0 explicitly and shares the assembly itself through
  * accumulate_heat_stiffness().
  *
@@ -131,7 +139,7 @@ public:
      * @param db          material database, for the conductivity
      * @param enable_phys regions the heat operator acts on, shape(MaterialType::SIZE)
      * @param rmass       lumped heat capacity C_thetatheta, shape(ndof)
-     * @param b0          Crank-Nicolson constant of heat.pdf (28)
+     * @param b0          2/dt, the factor of the thermal row
      * @param halo        halo for assembling y across ranks; may be null
      *
      * Constrained dofs are not handled here: the monolithic operator and
@@ -142,6 +150,10 @@ public:
                      Real b0, PhysicsHalo *halo);
 
     void Adotx(View<const Real,1> x, View<Real,1> y) const override;
+
+    //! y = K x alone, assembled: never obtained from Adotx by subtracting the mass
+    //! term, which would cancel most digits at a small time step
+    void apply_stiffness(View<const Real,1> x, View<Real,1> y) const;
 
 private:
     const Mesh *mesh_;
@@ -297,12 +309,14 @@ struct TASICouplingData {
 };
 
 /**
- * @brief The fully discrete monolithic TASI operator of heat.pdf (47).
+ * @brief The step matrix of the monolithic TASI system, heat.pdf (43),
+ *        for the Newmark corrections.
  *
- * Applies, with the thermal row (45) multiplied by 2 so that b0 = 2/dt,
+ * (43) with the unknowns A_u and A_chi replaced by the corrections q A_u and
+ * q A_chi (q = beta dt^2 = 1/a0) and the thermal row multiplied by b0 = 2/dt:
  *
- *     [ A_uu        a0 Q          -Cs   ] [U]
- *     [ -Q^T        A_chichi       Bf   ] [X]
+ *     [ A_uu        a0 Q          -Cs   ] [q A_u]
+ *     [ -Q^T        A_chichi       Bf   ] [q A_chi]
  *     [ b0 Hs       a0 b0 D        A_tt ] [Theta]
  *
  * Hs = T0 Cs^T and D = T0 Bf^T (heat.pdf 33-34), with the diagonal blocks
@@ -311,16 +325,15 @@ struct TASICouplingData {
  * preconditions with, so building them once serves both. C^ is the capacity
  * with the fluid's h^_f = h_f + gamma_f^2 T0 / kappa_f (heat.pdf 20, 34).
  *
- * a0 is the Newmark constant of heat.pdf (42) and b0 = 2/dt; b0 is folded into
- * A_tt by whoever builds it.
+ * b0 is folded into A_tt by whoever builds it.
  *
  * With `transpose` the operator applies the transpose of that matrix instead (the
- * diagonal blocks are symmetric), which is the step matrix of the continuous
- * adjoint (heat.pdf 86-88, step matrix 94) under the same Newmark/Crank-Nicolson constants:
+ * diagonal blocks are symmetric), which is the step matrix (92) of the adjoint,
+ * again with scaled rows and columns:
  *
- *     [ A_uu        -Q            b0 Hs^T  ] [Lambda]
+ *     [ A_uu        -Q            b0 Hs^T  ] [q Lambda..]
  *     [ a0 Q^T      A_chichi      a0 b0 D^T] [M]
- *     [ -Cs^T       Bf^T          A_tt     ] [E]
+ *     [ -Cs^T       Bf^T          A_tt     ] [(dt/2) E.]
  *
  * The monolithic vector is laid out [U; X; Theta], with U component-fastest, so
  * the block offsets are ndof_el*NDIM and then ndof_ac. The blocks are NOT owned.
@@ -337,8 +350,8 @@ public:
      *             solid-only problem, in which case the X block is absent
      * @param Att  thermal block, size ndof_theta; not owned
      * @param data coupling geometry and coefficients
-     * @param a0   Newmark constant of heat.pdf (42)
-     * @param b0   2/dt, the factor of the thermal row (45) times 2
+     * @param a0   1/q = 1/(beta dt^2)
+     * @param b0   2/dt, the factor of the thermal row
      * @param T0   reference temperature
      * @param transpose apply the transposed matrix (SIMU_TYPE 'A')
      */
@@ -354,10 +367,7 @@ public:
      * The Krylov solve stops on |b - A x| against |b|, and the three block rows
      * of a step differ by orders of magnitude: the thermal row's right-hand side,
      * which carries b0 C^ Theta^n, can be 10^3 times the fluid row's. The small
-     * blocks are then left converged far less than rtol -- the fluid row to
-     * ~1e-4 of its own size -- and each change in the iteration count makes a
-     * jump in the error of chi, which Newmark's undamped acceleration update
-     * turns into a lasting sawtooth in chi.. (the pressure), of size ~ error/dt^2.
+     * blocks would then be left converged far less than rtol.
      * The caller solves S A S^-1 (S x) = S b with s_i = 1/|b_i|, so that every
      * block is converged relative to its own size. A similarity: the diagonal
      * blocks, hence the preconditioner and the convergence rate, are unchanged,
@@ -440,22 +450,27 @@ private:
  * EXPLICITLY and exchanges tractions once per step; here the three fields are
  * solved TOGETHER, because heat.pdf's coupling is stiff -- conduction has no CFL
  * that resembles the elastic one, and the thermoelastic terms tie the two
- * together. Each step therefore assembles the monolithic matrix of heat.pdf (47)
- * as SpMatOpTASI, builds the effective loads of (48)-(50), and solves with
- * block-Jacobi preconditioned GMRES. The sub-solvers' own iterate_time() is never
- * called: their wavefield arrays ARE the state vector, and this class writes them.
+ * together. Each step solves heat.pdf (43) for the new accelerations and
+ * temperature, with block-Jacobi preconditioned GMRES on SpMatOpTASI. The unknowns
+ * are the Newmark corrections q A_u, q A_chi, so the accelerations (and the
+ * pressure, -A_chi) carry the solver's relative error as it is; solving for the new
+ * displacement and potential and differencing them would amplify it by 1/dt^2. The
+ * sub-solvers' own iterate_time() is never called: their wavefield arrays ARE the
+ * state vector, and this class writes them.
  *
  * The fluid heat equation is the selected one of heat.pdf section 3: heat
  * capacity h^_f = h_f + gamma_f^2 T0 / kappa_f and the acoustic acceleration
  * coupling D = T0 Bf^T, integrated over a step through the difference of the
- * Newmark accelerations (45), so no third time derivative and no fluid dilatation
+ * Newmark accelerations (42), so no third time derivative and no fluid dilatation
  * flux appear.
  *
- * SIMU_TYPE 'A' integrates the continuous adjoint of heat.pdf (86)-(88) in
- * reversed time (advance_adjoint_step_()). The unknowns are Lambda, M (= mu) and
- * E (= eta) in the sub-solvers' displ, chi and theta; the fluid row's time
- * derivatives act on the assembled moment vector Y = Mf M + D^T E. (85), which is
- * advanced by Newmark in place of M.
+ * SIMU_TYPE 'A' integrates the adjoint (82)-(92) in reversed time
+ * (advance_adjoint_step_()). The adjoint fields are Lambda, M (= mu) and E (= eta)
+ * in the sub-solvers' displ, chi and theta; the fluid row's time derivatives act on
+ * the assembled moment vector Z = Mf M + D^T E. + r, advanced by Newmark in place
+ * of M, so the pressure residual r enters as it is, never differentiated: (85) with
+ * the sign of the fields marched here, the opposite of the document's. For a run
+ * from rest the result is the exact derivative of the discrete misfit.
  *
  * The fluid is optional. With no acoustic region the X block is absent and the
  * system is the two-field thermoelastic one; with a fluid region the mesh's
@@ -487,7 +502,7 @@ public:
     std::unique_ptr<AcousticSolver> acsol;
     std::unique_ptr<HeatSolver> htsol;
 
-    // Newmark parameters, heat.pdf (27). The average-acceleration choice is
+    // Newmark parameters. The average-acceleration choice is
     // unconditionally stable for linear dynamics, which is the point of going
     // implicit; changing them is possible but not exposed through config.yaml.
     Real newmark_beta = 0.25, newmark_gamma = 0.5;
@@ -579,18 +594,15 @@ private:
 
     // The time schemes, used for their CONSTANTS and update rules rather than
     // their storage: the state lives in the sub-solvers, so set_params()
-    // allocates nothing. nk_ drives U and X (Lambda and Y in 'A'), cn_ drives E
-    // in 'A'. The forward thermal row is integrated over the step instead, (45).
+    // allocates nothing. nk_ drives U and X (Lambda and Z in 'A'); cn_ holds b0.
     NewmarkTimeImplicit nk_;
     CrankNicolsonScheme cn_;
 
     Real T0_ = 0;
 
-    // Lumped mass matrices, the ones heat.pdf (48)-(49) multiply the history by.
-    // Built here rather than taken from the sub-solvers because those store the
-    // INVERSE (and, with attenuation or injection, a modified mass); the same
-    // arrays are handed to the diagonal blocks, so the operator and the load
-    // cannot disagree about M.
+    // Lumped mass matrices of the two mechanical blocks. Built here rather than taken
+    // from the sub-solvers because those store the INVERSE (and, with attenuation or
+    // injection, a modified mass).
     View<Real,2> mass_u_;   //!< shape(ndof_el, NDIM)
     View<Real,1> mass_x_;   //!< shape(ndof_ac)
 
@@ -605,23 +617,23 @@ private:
     std::unique_ptr<SpMatOpTASI> spmat_ptr_;
     std::unique_ptr<BlockJacobiPrec> prec_ptr_;
 
-    // Monolithic work vectors, [U; X; Theta]. `rhs_` is the effective load of
-    // heat.pdf (48)-(50), rebuilt every step; `hat_` holds the Newmark history
-    // a0 u + a2 u. + a3 u.. of (41), `bar_` is scratch.
+    // Monolithic work vectors, [U; X; Theta]. `rhs_` is the right-hand side of the
+    // step, `sol_` the unknowns: the corrections q A_u, q A_chi and Theta ('F'), or
+    // q Lambda.., M and E./b0 ('A'). `bar_` and `hat_` are scratch.
     View<Real,1> rhs_, sol_, bar_, hat_;
 
     // 'F'/'C': Z. = F_theta - K_theta Theta at the last step, the rate of the heat
     // storage Z = C^ Theta + D A_chi + Hs U whose total derivative the thermal row
-    // (38) carries. Storing it turns (45) into
+    // (38) carries. Storing it turns (42) into
     //     b0 Z^{n+1} + K Theta^{n+1} = F^{n+1} + b0 Z^n + Z.^n,
     // the same equation, without evaluating F^n and K Theta^n again. shape(ndof_theta)
     View<Real,1> zdot_;
 
     // 'A' only: the rate E. of the thermal adjoint (Crank-Nicolson), shape(ndof_theta),
-    // and the Newmark state of the assembled moment vector Y = Mf M + D^T E.
-    // (heat.pdf 85), shape(ndof_ac). Y is a vector of weighted moments, not nodal
+    // and the Newmark state of the assembled moment vector Z = Mf M + D^T E. + r
+    // (85), shape(ndof_ac). Z is a vector of weighted moments, not nodal
     // values: it is never divided by the mass.
-    View<Real,1> eta_dot_, y_, y_dot_, y_ddot_;
+    View<Real,1> eta_dot_, z_, z_dot_, z_ddot_;
 
     MemoryPool pool_;
 
@@ -629,15 +641,14 @@ private:
     void build_masses_();          //!< the lumped M_uu and M_chichi
     void build_operator_();        //!< blocks, monolithic operator, preconditioner
     void build_capacity_();        //!< C^ of heat.pdf (34)
-    void assemble_rhs_(Real t);    //!< the effective load vectors of heat.pdf (48)-(50)
-    void assemble_adjoint_rhs_(Real t); //!< the same for the adjoint step
+    const CouplingFaces *coupling_faces_() const; //!< the fluid-solid surface, null without one
+    void assemble_rhs_(Real t);    //!< the right-hand side (44), from the predictors
+    void assemble_adjoint_rhs_(Real t); //!< the same for the adjoint step, (91)
     int solve_();                       //!< A sol_ = rhs_ by block-scaled FGMRES, returns the iterations
     void thermal_rate_(Real t);    //!< zdot_ = F_theta(t) - K_theta theta
-    void moment_y_(View<Real,1> out, View<Real,1> scratch) const; //!< out = Mf chi + D^T eta_dot_, assembled
-    void apply_constraints_(View<Real,1> v); //!< prescribed values at the constrained dofs of all three fields
+    void moment_acceleration_();   //!< z_ddot_ = -Q^T Lambda.. - Kf M, assembled
+    void apply_constraints_(View<Real,1> v); //!< the unknowns' prescribed values at the constrained dofs
     void apply_state_constraints_();         //!< fixed/Dirichlet on u/v/a, chi/dchi/ddchi, theta/theta.
-    void gather_state_(View<Real,1> v) const;  //!< sub-solver fields -> [U; X; Theta]
-    void scatter_state_(View<const Real,1> v); //!< [U; X; Theta] -> sub-solver fields
 
     // ---- saved forward state, for SIMU_TYPE 'C' --------------------------------
     // The solid's and the fluid's state is saved by the sub-solvers themselves

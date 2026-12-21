@@ -92,7 +92,7 @@ SpMatOpElasticBlock::SpMatOpElasticBlock(
     is_symmetric_ = true;
 }
 
-void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
+void SpMatOpElasticBlock::apply_stiffness(View<const Real,1> x, View<Real,1> y) const
 {
     using constants::NDIM;
     const int64_t ndof = rmass_.extent(0);
@@ -130,8 +130,14 @@ void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
 
     // the force kernels accumulate -K u, so flip the sign to get +K u
     kernels::spmat_scal(Real(-1), y, gpu::GPU_MODE);
+}
+
+void SpMatOpElasticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
+{
+    this->apply_stiffness(x, y);
 
     // ... then add a0*M u, with the lumped (diagonal) mass
+    View<const Real,2> x2(x.data_handle(), rmass_.extent(0), constants::NDIM);
     detail::deep_copy(mass_ws_, x2, gpu::stream_compute);
     View<Real,1> mass_flat(mass_ws_.data_handle(), ncols);
     kernels::apply_massinv(mass_flat, View<const Real,1>(rmass_.data_handle(), ncols),
@@ -175,7 +181,7 @@ SpMatOpAcousticBlock::SpMatOpAcousticBlock(
     is_symmetric_ = true;
 }
 
-void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
+void SpMatOpAcousticBlock::apply_stiffness(View<const Real,1> x, View<Real,1> y) const
 {
     detail::fill(y, 0.0, gpu::stream_compute);
 
@@ -203,6 +209,11 @@ void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
     if(halo_ != nullptr) halo_->async_update(y2);
 
     kernels::spmat_scal(Real(-1), y, gpu::GPU_MODE);
+}
+
+void SpMatOpAcousticBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
+{
+    this->apply_stiffness(x, y);
 
     detail::deep_copy(mass_ws_, x, gpu::stream_compute);
     kernels::apply_massinv(mass_ws_, rmass_, gpu::GPU_MODE);
@@ -235,7 +246,7 @@ SpMatOpHeatBlock::SpMatOpHeatBlock(
     is_symmetric_ = true;
 }
 
-void SpMatOpHeatBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
+void SpMatOpHeatBlock::apply_stiffness(View<const Real,1> x, View<Real,1> y) const
 {
     detail::fill(y, 0.0, gpu::stream_compute);
 
@@ -250,6 +261,11 @@ void SpMatOpHeatBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
 
     // the conduction kernel accumulates -K theta, so flip the sign to get +K
     kernels::spmat_scal(Real(-1), y, gpu::GPU_MODE);
+}
+
+void SpMatOpHeatBlock::Adotx(View<const Real,1> x, View<Real,1> y) const
+{
+    this->apply_stiffness(x, y);
 
     // ... then add b0*C theta, with the lumped (diagonal) heat capacity
     detail::deep_copy(mass_ws_, x, gpu::stream_compute);

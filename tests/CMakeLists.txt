@@ -181,7 +181,7 @@ add_executable(unit_gravity_poisson unit_tests/gravity_poisson.cpp)
 target_link_libraries(unit_gravity_poisson kernels shared GTest::gtest_main)
 wsem_add_test(unit_gravity_poisson unit_gravity_poisson)
 
-# unit_thermoelastic : TASI coupling operators of heat.pdf (24), host and device.
+# unit_thermoelastic : TASI coupling operators of heat.pdf (32)-(34), host and device.
 # Own main (GTest::gtest, not gtest_main) + MPI: the device cases call
 # gpu::initialize(), which picks a device by mpi::rank().
 add_executable(unit_thermoelastic unit_tests/thermoelastic.cpp)
@@ -189,7 +189,7 @@ target_link_libraries(unit_thermoelastic kernels shared
                       ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_thermoelastic unit_thermoelastic DEVICE)
 
-# unit_frechet_heat : thermal kernels of the TASI adjoint (heat.pdf 104-114), host
+# unit_frechet_heat : thermal kernels of the TASI adjoint (heat.pdf 94-104), host
 # against closed forms, device against host. Own main + MPI, as unit_thermoelastic.
 add_executable(unit_frechet_heat unit_tests/frechet_heat.cpp)
 target_link_libraries(unit_frechet_heat kernels shared
@@ -208,27 +208,59 @@ add_executable(integration_newmark_implicit integration_tests/newmark_implicit.c
 target_link_libraries(integration_newmark_implicit solver kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(integration_newmark_implicit integration_newmark_implicit)
 
-# integration_block_jacobi : block-Jacobi preconditioned GMRES, heat.pdf section 6
+# integration_block_jacobi : block-Jacobi preconditioned GMRES, heat.pdf section 6.4
 add_executable(integration_block_jacobi integration_tests/block_jacobi.cpp)
 target_link_libraries(integration_block_jacobi solver kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(integration_block_jacobi integration_block_jacobi)
 
-# integration_tasi_operator : monolithic TASI operator assembly, heat.pdf (29)
+# integration_tasi_operator : monolithic TASI operator assembly, heat.pdf (43)
 add_executable(integration_tasi_operator integration_tests/tasi_operator.cpp)
 target_link_libraries(integration_tasi_operator solver kernels database mesh shared
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
 wsem_add_test(integration_tasi_operator integration_tasi_operator DEVICE)
 
-# integration_tasi_blocks : the real A_uu / A_chichi diagonal blocks, heat.pdf (32)
+# integration_tasi_blocks : the real A_uu / A_chichi diagonal blocks, heat.pdf (43)
 add_executable(integration_tasi_blocks integration_tests/tasi_blocks.cpp)
 target_link_libraries(integration_tasi_blocks solver kernels database mesh shared
                       ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
 wsem_add_test(integration_tasi_blocks integration_tasi_blocks DEVICE)
 
+# integration_tasi_step : the whole TASISolver step on a 16-element mesh, forward against
+# the same scheme solved for the new fields, adjoint against the forward's transpose.
+# The solver reads its mesh from disk, so each case is a directory that three fixture
+# steps fill (input files, mesh, database). The meshes have 8-node elements.
+add_executable(integration_tasi_step integration_tests/tasi_step.cpp)
+target_link_libraries(integration_tasi_step solver kernels database mesh shared
+                      ${EXTERNAL_LIBS} ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
+if(WSEM_USE_LINEAR_ELEMENT AND NOT WSEM_USE_CURVSYS)
+  foreach(region fluid solid)
+    foreach(bc free fixed)
+      set(name integration_tasi_step_${region}_${bc})
+      set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
+      file(MAKE_DIRECTORY ${dir})
+      add_test(NAME ${name}_setup
+               COMMAND integration_tasi_step --setup ${region} ${bc} ${dir})
+      add_test(NAME ${name}_mesh COMMAND xmesh3D WORKING_DIRECTORY ${dir})
+      add_test(NAME ${name}_database COMMAND xgen_database WORKING_DIRECTORY ${dir})
+      set_tests_properties(${name}_mesh PROPERTIES DEPENDS ${name}_setup)
+      set_tests_properties(${name}_database PROPERTIES DEPENDS ${name}_mesh)
+      set_tests_properties(${name}_setup ${name}_mesh ${name}_database
+                           PROPERTIES FIXTURES_SETUP ${name} LABELS "host;device")
+      wsem_add_test(${name} integration_tasi_step DEVICE)
+      set_tests_properties(${name} PROPERTIES
+                           WORKING_DIRECTORY ${dir} FIXTURES_REQUIRED ${name} RESOURCE_LOCK ${name})
+      if(TEST ${name}_device)
+        set_tests_properties(${name}_device PROPERTIES
+                             WORKING_DIRECTORY ${dir} FIXTURES_REQUIRED ${name} RESOURCE_LOCK ${name})
+      endif()
+    endforeach()
+  endforeach()
+endif()
+
 # integration_crank_nicolson : Crank-Nicolson (parabolic / heat) time stepping
 add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)
 target_link_libraries(integration_crank_nicolson solver kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
-wsem_add_test(integration_crank_nicolson integration_crank_nicolson DEVICE)
+wsem_add_test(integration_crank_nicolson integration_crank_nicolson)
 
 # Physical/injection interface intersections: element-side lifts and shared nodes.
 add_executable(unit_coupling_injection unit_tests/coupling_injection.cpp)

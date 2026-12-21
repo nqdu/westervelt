@@ -48,7 +48,7 @@ void BlockJacobiPrec::apply(View<const Real,1> v, View<Real,1> y)
             "the block sizes (" + std::to_string(total_) + ").");
     }
 
-    // heat.pdf (33): three independent solves, no coupling between them
+    // three independent solves, no coupling between them
     for(size_t ib = 0; ib < blocks_.size(); ++ib) {
         const int64_t off = offsets_[ib];
         const int64_t n   = offsets_[ib + 1] - off;

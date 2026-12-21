@@ -6,7 +6,7 @@
 #include "share/quadrature/libgll.hpp"   // libgll::d_hprime, d_hprimeT, d_wgll_elem
 #include "kernels/gpu/mxm.cuh"           // detail::compute_dchidxi_single
 
-// Device implementations of the TASI coupling operators of heat.pdf (24)-(25).
+// Device implementations of the TASI coupling operators of heat.pdf (32)-(34).
 // Each *_gpu entry point mirrors its host loop in src/kernels/thermoelastic.cpp
 // term for term; the host wrapper's doc comment is the reference for shapes and
 // physical meaning.
@@ -94,7 +94,7 @@ accumulate(Real *dst, Real value, bool shared)
 //  add_thermal_stress_force -- weak divergence of the thermal pressure
 // ---------------------------------------------------------------------------
 /**
- * @brief one block per element: force += scale * C_utheta * theta (heat.pdf 24)
+ * @brief one block per element: force += scale * C_utheta * theta (heat.pdf 32)
  *
  * F_i(a) = sum_q w J gamma theta d(N_a)/d(x_i). Per output component i the three
  * reference-space fluxes wjg*jm(a,i,q) are staged together, so one barrier
@@ -168,7 +168,7 @@ __global__ void thermal_stress_force_kernel(
 //  add_strain_rate_heat_solid -- the discrete transpose of the above
 // ---------------------------------------------------------------------------
 /**
- * @brief one block per element: load += scale * C_utheta^T * veloc (heat.pdf 24)
+ * @brief one block per element: load += scale * C_utheta^T * veloc (heat.pdf 32)
  *
  * Nodal under GLL collocation: w*J*gamma*(div v) at each point, so the only
  * scatter is the one conn_theta performs. div v accumulates in a register across
@@ -239,7 +239,7 @@ __global__ void strain_rate_heat_solid_kernel(
 //  add_thermo_acoustic_coupling -- diagonal, no derivative
 // ---------------------------------------------------------------------------
 /**
- * @brief one block per element: out += scale * C_chitheta * theta (heat.pdf 24)
+ * @brief one block per element: out += scale * C_chitheta * theta (heat.pdf 32)
  *
  * Diagonal under GLL collocation, so gamma_f/kappa_f = 3*alpha_T and neither a
  * derivative table nor shared memory is needed.
@@ -306,7 +306,7 @@ __global__ void thermo_acoustic_coupling_transpose_kernel(
 }
 
 // ---------------------------------------------------------------------------
-/** @brief force += scale * Q_uchi * in, along the face normal (heat.pdf 25) */
+/** @brief force += scale * Q_uchi * in, along the face normal (heat.pdf 33) */
 __global__ void interface_normal_scatter_kernel(
     View<const Real,1> in,
     View<const int,1> face_ielem1,
@@ -346,7 +346,7 @@ __global__ void interface_normal_scatter_kernel(
     }
 }
 
-/** @brief out += scale * Q_uchi^T * displ, the normal component (heat.pdf 25) */
+/** @brief out += scale * Q_uchi^T * displ, the normal component (heat.pdf 33) */
 __global__ void interface_normal_gather_kernel(
     View<const Real,2> displ,
     View<const int,1> face_ielem1,

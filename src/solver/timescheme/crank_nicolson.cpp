@@ -40,22 +40,13 @@ int CrankNicolsonScheme::update(SpMatOpBase &A, View<const Real,1> rhs,
 }
 
 /**
- * @brief set the derived constant b0 = 2/dt of heat.pdf (28)
+ * @brief set the derived constant b0 = 2/dt
  *
  * Storage is untouched, matching NewmarkTimeImplicit::set_params(): a coupled
- * solver keeps the temperature in its own monolithic vector and only borrows the
- * scheme's constants and update rule.
+ * solver keeps the temperature in its own monolithic vector.
  */
 void CrankNicolsonScheme::set_params(Real dt) {
     b0 = 2.0 / dt;
-}
-
-/**
- * @brief advance a caller-owned state given the solved y_{n+1}; see the header
- */
-void CrankNicolsonScheme::advance(View<const Real,1> y_new,
-                                  View<Real,1> y_io, View<Real,1> ydot_io) const {
-    kernels::crank_nicolson_advance(b0, y_new, y_io, ydot_io, gpu::GPU_MODE);
 }
 
 } // namespace WaveSem3D

@@ -360,7 +360,7 @@ void SolverConfig::check_simu_type(char SIMU_TYPE) const
     // scheme cannot be checked in check(), which read() runs for every solver.
     // The wave solvers dispatch on NEWMARK/RK only, and anything else would be
     // silently treated as RK. NewmarkImplicit is allowed through because it
-    // names the whole COUPLED scheme of heat.pdf section 5 -- TASISolver owns
+    // names the whole COUPLED scheme of heat.pdf section 6 -- TASISolver owns
     // the step and drives the elastic and acoustic solvers as state containers,
     // never through their own time loop, which is where they refuse it instead.
     if(TIME_SCHEME != TimeSchemeOption::NEWMARK && TIME_SCHEME != TimeSchemeOption::RK &&

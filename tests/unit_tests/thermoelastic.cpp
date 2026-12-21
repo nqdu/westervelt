@@ -371,7 +371,7 @@ const View<const Real,2> kNoKappa{};      // empty -> unit coefficient
 } // namespace
 
 
-// Q_uchi and Q_uchi^T of heat.pdf (25) must be exact discrete adjoints:
+// Q_uchi and Q_uchi^T of heat.pdf (33) must be exact discrete adjoints:
 //     u . (Q_uchi chi)  ==  chi . (Q_uchi^T u)
 // Same role as the volume adjoint test: it catches a dropped surface jacobian, a
 // normal component swapped between scatter and gather, and a sign flip in one

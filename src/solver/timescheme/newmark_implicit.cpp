@@ -1,6 +1,7 @@
 #include "solver/timescheme/TimeScheme.hpp"
 #include "share/gpu/gpu.hpp"
 
+#include "kernels/spmat_blas.hpp"
 #include "kernels/timescheme.hpp"
 
 #include <algorithm>
@@ -61,41 +62,30 @@ int NewmarkTimeImplicit::update(SpMatOpBase &A, View<const Real,1> rhs, Real dt,
 }
 
 /**
- * @brief set beta, gamma and the derived constants a0..a5 of heat.pdf (27)
- *
- * Storage is untouched: the displacement form operates on the caller's arrays,
- * so an object used only that way never allocates u/v/a at all.
+ * @brief set beta, gamma and the constants of a caller-owned state; see the header
  */
-void NewmarkTimeImplicit::set_params(Real beta_, Real gamma_, Real dt) {
+void NewmarkTimeImplicit::set_params(Real beta_, Real gamma_, Real dt_) {
     beta = beta_;
     gamma = gamma_;
-
+    dt = dt_;
+    q = beta * dt * dt;
     a0 = 1.0 / (beta * dt * dt);
-    a1 = gamma / (beta * dt);
-    a2 = 1.0 / (beta * dt);
-    a3 = (1.0 - 2.0 * beta) / (2.0 * beta);
-    a4 = gamma / beta - 1.0;
-    a5 = dt / 2.0 * (gamma / beta - 2.0);
 }
 
-/**
- * @brief form the two history combinations of heat.pdf (30); see the header
- */
-void NewmarkTimeImplicit::history(View<const Real,1> u_in, View<const Real,1> v_in,
-                                  View<const Real,1> a_in,
-                                  View<Real,1> hat, View<Real,1> bar) const {
-    kernels::newmark_implicit_history(a0, a1, a2, a3, a4, a5,
-                                      u_in, v_in, a_in, hat, bar, gpu::GPU_MODE);
+void NewmarkTimeImplicit::increment(View<const Real,1> v_in, View<const Real,1> a_in,
+                                    View<Real,1> du) const {
+    kernels::spmat_copy_scaled(dt, v_in, du, gpu::GPU_MODE);
+    kernels::spmat_axpy(dt * dt * (Real(0.5) - beta), a_in, du, gpu::GPU_MODE);
 }
 
-/**
- * @brief advance a caller-owned state given the solved u_{n+1}; see the header
- */
-void NewmarkTimeImplicit::advance(View<const Real,1> u_new,
-                                  View<Real,1> u_io, View<Real,1> v_io,
-                                  View<Real,1> a_io) const {
-    kernels::newmark_implicit_advance(a0, a1, a2, a3, a4, a5,
-                                      u_new, u_io, v_io, a_io, gpu::GPU_MODE);
+void NewmarkTimeImplicit::predict(View<Real,1> u_io, View<Real,1> v_io,
+                                  View<const Real,1> a_in) const {
+    kernels::newmark_implicit_predict(dt, beta, gamma, u_io, v_io, a_in, gpu::GPU_MODE);
+}
+
+void NewmarkTimeImplicit::correct(View<Real,1> u_io, View<Real,1> v_io,
+                                  View<const Real,1> a_new) const {
+    kernels::newmark_implicit_correct(dt, beta, gamma, u_io, v_io, a_new, gpu::GPU_MODE);
 }
 
 } // namespace WaveSem3D

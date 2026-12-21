@@ -349,7 +349,7 @@ void ASISolver::advance_step(int it)
             elsol->invert_mass_matrix();
         }
         else {
-            // The adjoint couples the other way round (heat.pdf 72 without the heat
+            // The adjoint couples the other way round (heat.pdf 68 without the heat
             // terms): the solid takes the adjoint potential mu itself, sigma.n = -mu n,
             // and the fluid the solid's acceleration, rho^-1 d_n mu = -n.lambda.. .
             // mu is already advanced, the acceleration is not, so the solid goes first.

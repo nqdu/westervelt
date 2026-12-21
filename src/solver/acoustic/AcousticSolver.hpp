@@ -81,7 +81,10 @@ public:
     // whose unknown is something else (WesterveltSolver: the pressure itself, source
     // the residual) sets them before initialize(); a non-empty adj_tag names the
     // files seismograms_adj_<adj_tag>.h5 / NET.STA.BXP.<adj_tag>.adj.bin.
+    // adj_component is the component read: BXP, or BXR, which misfit.py fills with
+    // the residual itself next to BXP (TASISolver).
     std::string adj_tag;
+    std::string adj_component = "BXP";
     int adj_scale_t_power = 3;
 
     // Attenuation memory variables g^p of CPML.pdf (7.11), ELEMENT-WISE. (7.12) alone

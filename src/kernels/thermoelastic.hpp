@@ -8,12 +8,12 @@ namespace WaveSem3D {
 namespace kernels {
 
 /**
- * Thermo-acoustic-solid (TASI) coupling operators of heat.pdf (24).
+ * Thermo-acoustic-solid (TASI) coupling operators of heat.pdf (32)-(34).
  *
  * Each routine applies ONE of the coupling matrices as heat.pdf defines it --
  * positive, with no sign folded in -- and accumulates `scale` times the result.
  * The sign and any T_0 factor therefore live at the call site, where the block
- * row of heat.pdf (21) is written, rather than being buried here. This differs
+ * row of heat.pdf (36)-(38) is written, rather than being buried here. This differs
  * deliberately from compute_forces_heat(), which hard-codes the minus of
  * -K_theta*theta; there is only one caller for that one, and four different
  * rows for these.
@@ -48,11 +48,11 @@ namespace kernels {
 /**
  * @brief solid thermo-mechanical coupling, force += scale * C_utheta * theta
  *
- * C_utheta = int_Omega_s gamma (grad . N_u)^T N_theta dOmega, heat.pdf (24).
- * Physically the isotropic thermal stress -gamma*theta*delta_ij of heat.pdf (9):
+ * C_utheta = int_Omega_s gamma (grad . N_u)^T N_theta dOmega, heat.pdf (32).
+ * Physically the isotropic thermal stress -gamma*theta*delta_ij of heat.pdf (11):
  * a temperature rise pushes the solid outwards.
  *
- * Row 1 of heat.pdf (21) reads M_uu*Udd + K_uu*U - C_utheta*Theta = F_u, so a
+ * Row 1, heat.pdf (36), reads M_uu*Udd + K_uu*U - C_utheta*Theta = F_u, so a
  * caller assembling the elastic force (which carries F_u - K_uu*U) adds this
  * with scale = +1.
  *
@@ -91,7 +91,7 @@ void add_thermal_stress_force(
  * the same d(N_a)/d(x_i) through the same differentiation matrix -- which is
  * what the adjoint identity test checks.
  *
- * Row 3 of heat.pdf (21) carries +T_0*C_utheta^T*Udot on the left, so a caller
+ * Row 3, heat.pdf (38), carries +T_0*C_utheta^T*Udot on the left, so a caller
  * assembling the thermal load uses scale = -T_0.
  *
  * @param veloc      solid velocity, shape(ndof_u, NDIM)
@@ -116,13 +116,13 @@ void add_strain_rate_heat_solid(
  * @brief fluid thermo-acoustic coupling, out += scale * C_chitheta * theta
  *
  * C_chitheta = int_Omega_f kappa_f^-1 gamma_f N_chi^T N_theta dOmega,
- * heat.pdf (24). Both test and trial space are the same scalar nodal space, so
+ * heat.pdf (32). Both test and trial space are the same scalar nodal space, so
  * under GLL collocation this matrix is DIAGONAL: no derivative is taken and the
  * element loop reduces to a per-point multiply, and is its own transpose. With
  * gamma_f = 3*kappa_f*alpha the bulk modulus cancels, leaving the weight
  * 3*alpha, so the routine needs only alpha_T.
  *
- * Row 2 of heat.pdf (21) carries +C_chitheta*Theta on the left, so a caller
+ * Row 2, heat.pdf (37), carries +C_chitheta*Theta on the left, so a caller
  * assembling the acoustic force uses scale = -1.
  *
  * @param theta      temperature, shape(ndof_theta)
@@ -168,7 +168,7 @@ void add_thermo_acoustic_coupling_transpose(
     bool gpu_mode = false);
 
 /**
- * Interface operators of heat.pdf (25), integrated over the fluid-solid surface
+ * Interface operators of heat.pdf (33), integrated over the fluid-solid surface
  * Gamma_I. Both are scatter/gather pairs about the surface normal and are exact
  * discrete transposes of one another, which the adjoint test pins down.
  *
@@ -192,7 +192,7 @@ void add_thermo_acoustic_coupling_transpose(
 /**
  * @brief scatter a surface scalar along the normal, force += scale * Q_uchi * in
  *
- * Q_uchi = int_Gamma_I N_u^T n N_chi dGamma, heat.pdf (25). Under GLL surface
+ * Q_uchi = int_Gamma_I N_u^T n N_chi dGamma, heat.pdf (33). Under GLL surface
  * collocation the face-point contribution is w*J_Gamma * n_i * in, so this is a
  * pure scatter with no derivative.
  *
@@ -235,9 +235,8 @@ void add_interface_normal_scatter(
  * @brief gather the normal component of a vector field, out += scale * Q_uchi^T * displ
  *
  * The exact discrete transpose of add_interface_normal_scatter: the face-point
- * contribution is w*J_Gamma * (n . displ). With the gamma_f coefficient and
- * scale carrying T_0 this is Q_theta_u of heat.pdf (25); with kappa empty it is
- * Q_uchi^T. Arguments as for the scatter, with the data flow reversed.
+ * contribution is w*J_Gamma * (n . displ). With kappa empty this is the Q_uchi^T of
+ * heat.pdf (37). Arguments as for the scatter, with the data flow reversed.
  *
  * @param displ       vector field read on side 2, shape(ndof_vec, NDIM)
  * @param out         written on side 1, accumulated, shape(ndof_scal)

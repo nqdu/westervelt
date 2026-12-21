@@ -18,7 +18,7 @@ namespace WaveSem3D
  * M chi.. + K chi = F (M = kappa^-1, K = rho^-1 grad grad), coupled to the solid by
  * -Q^T u in the fluid and Q chi.. in the solid. The transpose of the coupled operator
  * has the coupling the other way round: the solid takes the adjoint potential mu
- * itself and the fluid the solid's adjoint acceleration (heat.pdf 72 without the heat
+ * itself and the fluid the solid's adjoint acceleration (heat.pdf 68 without the heat
  * terms). The 'A' run integrates exactly that system (ASISolver::advance_step()), so
  *
  *     u^dagger = a.displ (solid),     chi^dagger = mu = a.chi,

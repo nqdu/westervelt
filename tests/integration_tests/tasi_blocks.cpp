@@ -1,4 +1,4 @@
-// Integration tests for the diagonal blocks of heat.pdf (32), A_uu and
+// Integration tests for the diagonal blocks of heat.pdf (43), A_uu and
 // A_chichi, as built by SpMatOpElasticBlock / SpMatOpAcousticBlock.
 //
 // Both call the force kernels directly on the vector handed to Adotx, so what
@@ -148,7 +148,7 @@ TEST(TASIBlocks, ElasticBlockIsSymmetric)
 // return exactly a0*M*u. This separates the two halves of a0*M + K: a stiffness
 // that leaked a mass-like term, or a mass applied with the wrong factor, breaks
 // it. It is also the property that makes A_uu positive semi-definite rather than
-// definite when a0 = 0, which is why heat.pdf keeps a0*M in the block.
+// definite when a0 = 0, which is why the block needs a0*M.
 TEST(TASIBlocks, ElasticBlockAnnihilatesRigidTranslation)
 {
     libgll::initialize();

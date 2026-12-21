@@ -1,5 +1,5 @@
 // Integration tests for the block-Jacobi preconditioned GMRES of heat.pdf
-// section 6. The monolithic TASI matrix is emulated with a small dense 3-block
+// section 6.4. The monolithic TASI matrix is emulated with a small dense 3-block
 // system that reproduces what makes the real one hard: non-symmetric coupling
 // blocks, and diagonal blocks whose scales differ by orders of magnitude.
 
@@ -44,7 +44,7 @@ std::vector<Real> spd_block(int n, Real scale) {
 }
 
 // The monolithic operator: three SPD diagonal blocks plus non-symmetric
-// off-diagonal coupling, i.e. the shape of heat.pdf (29).
+// off-diagonal coupling, i.e. the shape of heat.pdf (43).
 struct MonolithicOp : SpMatOpBase {
     std::vector<Real> A;
     int nb;                       // size of each block
@@ -65,7 +65,7 @@ struct MonolithicOp : SpMatOpBase {
         put(2*nb,   2*nb,   b2);
 
         // deliberately unsymmetric coupling: block (0,1) and (1,0) differ in
-        // sign, as Q_uchi and -Q_uchi^T do in heat.pdf (29)
+        // sign, as Q_uchi and -Q_uchi^T do in heat.pdf (43)
         for(int i = 0; i < nb; ++i) {
             A[(size_t)(i)*n + (nb + i)]        =  coupling;
             A[(size_t)(nb + i)*n + i]          = -coupling;

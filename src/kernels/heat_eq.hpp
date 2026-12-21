@@ -10,7 +10,7 @@ namespace kernels {
 
 /**
  * @brief conductive flux for the heat solver, accumulated into `force` as
- *        -K_theta*theta with K_theta the POSITIVE conductivity matrix of heat.pdf (23).
+ *        -K_theta*theta with K_theta the POSITIVE conductivity matrix of heat.pdf (35).
  *        The sign matches the elastic/acoustic force kernels, so heat loads can be
  *        added on top without a rescale. See heat_eq.cpp for the full parameter list.
  *        `k_off` is the optional off-diagonal conductivity (kxy, kxz, kyz); an empty

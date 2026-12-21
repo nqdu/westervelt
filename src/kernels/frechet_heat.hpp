@@ -8,7 +8,7 @@ namespace WaveSem3D {
 namespace kernels {
 
 /**
- * Thermal sensitivity kernels of the TASI system, heat.pdf (104)-(114), with
+ * Thermal sensitivity kernels of the TASI system, heat.pdf (94)-(104), with
  * respect to ln(h) (h = rho*cv, MaterialHeat::Cvxrho), ln(k_d) (the three
  * components of MaterialHeat::xkappa_T) and ln(alpha) (xalpha_T), with
  * gamma = 3*kappa*alpha, plus the thermal part of the ln(kappa) kernels at fixed
@@ -18,7 +18,7 @@ namespace kernels {
  * ('A'), which marches p~ = -p^dagger in reversed time. In those fields the
  * Lagrange multipliers are lambda = -a.displ, mu = -a.chi, eta = -a.theta, and
  * the adjoint's Crank-Nicolson rate E. (in reversed time) is the physical-time
- * eta. itself. Every rate term of (104) is integrated by parts in time (the
+ * eta. itself. Every rate term of (94) is integrated by parts in time (the
  * forward field starts from rest, eta(tau) = 0), so each kernel pairs an
  * undifferentiated forward field with eta or eta.:
  *

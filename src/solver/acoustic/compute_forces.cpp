@@ -249,11 +249,12 @@ void AcousticSolver::adj_window_(int g0)
         // two columns per sample, time and value
         std::vector<Real> buffer((size_t)(d_hi - d_lo + 1) * 2);
         for(int ir = 0; ir < nrecvs; ++ir) {
-            const std::string filename = IO::OUTPUT_DIR + "/" + recv_names[ir] + ".BXP" +
+            const std::string filename = IO::OUTPUT_DIR + "/" + recv_names[ir] + "." + adj_component +
                                          (adj_tag.empty() ? "" : "." + adj_tag) + ".adj.bin";
             std::ifstream fp(filename, std::ios::binary);
             if(!fp.is_open()) {
-                throw std::runtime_error("AcousticSolver::adj_window_ cannot open " + filename);
+                throw std::runtime_error("AcousticSolver::adj_window_ cannot open " + filename +
+                                         ": rerun misfit.py, which writes it");
             }
             fp.seekg((std::streamoff)d_lo * 2 * sizeof(Real));
             fp.read(reinterpret_cast<char*>(buffer.data()), buffer.size() * sizeof(Real));
@@ -276,15 +277,21 @@ void AcousticSolver::adj_window_(int g0)
         }
         if(nr > 0) mpi::sum_all(mine.data(), used.data(), nr);
 
-        HDF5File fs(IO::OUTPUT_DIR + "/seismograms_adj_" +
-                    (adj_tag.empty() ? IO::PHYSICS_SUFFIX[phyid] : adj_tag) + ".h5", "r");
+        const std::string h5name = IO::OUTPUT_DIR + "/seismograms_adj_" +
+                    (adj_tag.empty() ? IO::PHYSICS_SUFFIX[phyid] : adj_tag) + ".h5";
+        HDF5File fs(h5name, "r");
         std::vector<Real> buffer(nt);
         int irloc = 0;
         for(int ir = 0; ir < nr; ir ++) {
             if(!used[ir]) continue;
             const int owner = seis_->recv_ranks[ir];
             const std::string name = seis_->network[ir] + "." + seis_->staname[ir];
-            fs.get_var(name + "/BXP", buffer.data(), {owner == myrank ? nt : 0, 1}, owner);
+            std::vector<hsize_t> dims;
+            if(!fs.has_var(name + "/" + adj_component, dims)) {
+                mpi::abort("AcousticSolver: " + h5name + " has no " + name + "/" + adj_component +
+                           ", the adjoint source this solver reads: rerun misfit.py\n");
+            }
+            fs.get_var(name + "/" + adj_component, buffer.data(), {owner == myrank ? nt : 0, 1}, owner);
             if(owner != myrank) continue;
             for(int d = d_lo; d <= d_hi; d ++) {
                 h_stf_adj_(irloc,0,nt - 1 - d - g0) = buffer[d];

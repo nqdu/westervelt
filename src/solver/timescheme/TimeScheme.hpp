@@ -25,62 +25,52 @@ protected:
     MemoryPool pool_; // host/device/pinned bundle
 };
 
-// Implicit Newmark-beta scheme, in either of its two equivalent forms.
+// Implicit Newmark-beta scheme, for a state this object owns or for the caller's.
 //
-// ACCELERATION FORM -- update(). Each step solves
+// OWNED STATE -- update(). Each step solves
 //   A a_{n+1} = rhs ,   A = M + beta*dt^2*K  (+ gamma*dt*C if damped)
 // for the new acceleration via the Krylov solvers on SpMatOpBase, then applies
 // the predictor/corrector to u and v, all on this object's own u/v/a.
 //
-// DISPLACEMENT FORM -- set_params(), history(), advance(). Each step solves
-//   A u_{n+1} = F ,     A = a0*M + K
-// for the new DISPLACEMENT, which is what heat.pdf (29) needs: the three fields
-// of a coupled system are tied together through u, chi and theta themselves, not
-// through their accelerations. This form owns no storage -- the caller's fields
-// are passed in -- so one instance can drive several state vectors, which is how
-// TASISolver advances the solid and the acoustic potential from a single
-// scheme object.
+// CALLER'S STATE -- set_params(), predict(), correct(). The caller solves for its
+// acceleration itself, between the two calls. No storage is used, so one instance
+// can drive several state vectors, which is how TASISolver advances the solid and
+// the acoustic potential, solved for together, from a single scheme object.
 //
 // Either way the caller (the physics solver) owns the operator A and assembles
 // the load, since those depend on M/K/f.
 struct NewmarkTimeImplicit {
-    size_t n = 0;             // size of vectors for u,v,a (acceleration form only)
+    size_t n = 0;             // size of vectors for u,v,a (owned state only)
     View<Real,1> u,v,a;       // displacement, velocity, acceleration, shape(n)
     Real beta = 0, gamma = 0; // Newmark parameters
 
-    // Integration constants of heat.pdf (27), set by set_params(). Used by the
-    // displacement form only; they are what the caller multiplies its mass and
-    // coupling matrices by when it assembles A and the effective load.
-    Real a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0;
+    // set by set_params(), for the caller's state only: the step, q = beta*dt^2 of
+    // heat.pdf (41) and a0 = 1/q, which turns the correction
+    // u_{n+1} - u* = q a_{n+1} into the acceleration
+    Real dt = 0, q = 0, a0 = 0;
 
     /**
-     * @brief set beta, gamma and the derived constants a0..a5 of heat.pdf (27)
+     * @brief set beta, gamma and the step; allocates nothing
      *
-     * Allocates nothing: the displacement form works on the caller's arrays.
      * beta = 1/4, gamma = 1/2 (average acceleration) is unconditionally stable
      * for linear dynamics, which is the usual reason to be here.
      */
-    void set_params(Real beta_, Real gamma_, Real dt);
+    void set_params(Real beta_, Real gamma_, Real dt_);
 
     /**
-     * @brief form the two history combinations heat.pdf (30) is built from
+     * @brief the displacement increment of the predictor, (40):
+     *        du = dt*v + dt^2*(1/2 - beta)*a, from the rates at t_n
      *
-     * hat = a0*u + a2*v + a3*a and bar = a1*u + a4*v + a5*a, for a state the
-     * caller owns. Thin wrapper over kernels::newmark_implicit_history() that
-     * supplies the constants, so no caller has to spell a0..a5 out again.
+     * For a caller that needs u* - u_n: subtracting the two would lose digits.
      */
-    void history(View<const Real,1> u_in, View<const Real,1> v_in,
-                 View<const Real,1> a_in,
-                 View<Real,1> hat, View<Real,1> bar) const;
+    void increment(View<const Real,1> v_in, View<const Real,1> a_in,
+                   View<Real,1> du) const;
 
-    /**
-     * @brief advance a caller-owned state to t_{n+1} given the solved u_{n+1}
-     *
-     * Applies heat.pdf (26): the new acceleration and velocity are recovered
-     * from the increment and the OLD rates, then the displacement is installed.
-     */
-    void advance(View<const Real,1> u_new,
-                 View<Real,1> u_io, View<Real,1> v_io, View<Real,1> a_io) const;
+    /** @brief overwrite a caller-owned u, v with their predictors (40), from a_n */
+    void predict(View<Real,1> u_io, View<Real,1> v_io, View<const Real,1> a_in) const;
+
+    /** @brief add the new acceleration to the predictors, (41) and (45) */
+    void correct(View<Real,1> u_io, View<Real,1> v_io, View<const Real,1> a_new) const;
 
     /**
      * @brief advance one implicit Newmark step, solving for a_{n+1} with spmat.
@@ -121,24 +111,12 @@ struct CrankNicolsonScheme {
     size_t n = 0;        // size of the state vector (owned form only)
     View<Real,1> y;      // state (e.g. temperature), shape(n)
 
-    // The constant of heat.pdf (28), b0 = 2/dt, set by set_params(). Like
-    // NewmarkTimeImplicit's a0..a5 it is what the caller multiplies its capacity
-    // matrix by when it assembles A = b0*C + K for a coupled system.
+    // b0 = 2/dt, set by set_params(): what a coupled solver that owns its state
+    // multiplies its capacity matrix by, A = b0*C + K
     Real b0 = 0;
 
     /** @brief set the derived constant b0 = 2/dt; allocates nothing */
     void set_params(Real dt);
-
-    /**
-     * @brief advance a caller-owned state to t_{n+1} given the solved y_{n+1}
-     *
-     * Applies heat.pdf (28): ydot_{n+1} = b0*(y_new - y_n) - ydot_n, then
-     * installs y_new. Used when the state lives elsewhere -- in a coupled solve
-     * the temperature is one block of a monolithic vector -- rather than in this
-     * object's own y.
-     */
-    void advance(View<const Real,1> y_new,
-                 View<Real,1> y_io, View<Real,1> ydot_io) const;
 
     /**
      * @brief advance one Crank-Nicolson step, solving A y_{n+1} = rhs with spmat.

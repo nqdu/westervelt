@@ -2,8 +2,8 @@
 // the MSL kernels (xcrun metal, __METAL_VERSION__ defined) and the Metal
 // launchers (C++ compiler, -x c++), line for line with the CUDA ones.
 // Ported: the explicit schemes (Newmark, LDDRK). The implicit ones
-// (newmark_implicit_*, crank_nicolson_advance) run only in TASI and the heat
-// solver, which refuse gpu_mode on Metal at init: their launchers abort.
+// (newmark_implicit_*) run only in TASI, which refuses gpu_mode on Metal at
+// init: their launchers abort.
 
 #if defined(__METAL_VERSION__)
 
@@ -147,26 +147,6 @@ void newmark_implicit_correct_gpu(
     View<Real,1> u, View<Real,1> v, View<const Real,1> a
 )
 { mpi::abort("newmark_implicit_correct_gpu: not available on the Metal backend"); }
-
-void newmark_implicit_history_gpu(
-    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
-    View<const Real,1> u, View<const Real,1> v, View<const Real,1> a,
-    View<Real,1> hat, View<Real,1> bar
-)
-{ mpi::abort("newmark_implicit_history_gpu: not available on the Metal backend"); }
-
-void newmark_implicit_advance_gpu(
-    Real a0, Real a1, Real a2, Real a3, Real a4, Real a5,
-    View<const Real,1> u_new,
-    View<Real,1> u, View<Real,1> v, View<Real,1> a
-)
-{ mpi::abort("newmark_implicit_advance_gpu: not available on the Metal backend"); }
-
-void crank_nicolson_advance_gpu(
-    Real b0, View<const Real,1> y_new,
-    View<Real,1> y, View<Real,1> ydot
-)
-{ mpi::abort("crank_nicolson_advance_gpu: not available on the Metal backend"); }
 
 /** @brief one low-storage Runge-Kutta (LDDRK) update line (see gpu/timescheme.cu) */
 void RK_update_gpu(

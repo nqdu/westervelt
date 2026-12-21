@@ -16,55 +16,40 @@
 namespace WaveSem3D
 {
 
-/**
- * @brief copy the sub-solvers' fields into one monolithic vector [U; X; Theta]
- *
- * U is stored component-fastest, which is exactly ElasticSolver::displ's layout,
- * so each block is one contiguous copy rather than a gather.
- */
-void TASISolver::gather_state_(View<Real,1> v) const
+namespace {
+
+// a field of the state as one flat vector, component-fastest for the solid: the
+// layout of its block in the monolithic vector
+template<std::size_t rank>
+View<Real,1> flat(const View<Real,rank> &v)
 {
-    using constants::NDIM;
-    const auto &A = *spmat_ptr_;
-    // copy the displacement field first, then the acoustic potential, then the temperature
-    auto v_displ = View<Real,2>(v.data_handle(), elsol->ndof, NDIM);
-    detail::deep_copy(v_displ, elsol->displ);
-
-    if(acsol) {
-        auto v_chi = View<Real,1>(v.data_handle() + A.offset_x(), acsol->ndof);
-        detail::deep_copy(v_chi, acsol->chi);
-    }
-
-    auto v_theta = View<Real,1>(v.data_handle() + A.offset_t(), htsol->ndof);
-    detail::deep_copy(v_theta, htsol->theta);
+    return View<Real,1>(v.data_handle(), v.size());
 }
 
-void TASISolver::scatter_state_(View<const Real,1> v)
+} // namespace
+
+/** @brief the mesh's fluid-solid coupling surface, or null when there is none */
+const CouplingFaces *TASISolver::coupling_faces_() const
 {
-    using constants::NDIM;
-    const auto &A = *spmat_ptr_;
-    // the reverse of gather_state_: displacement, acoustic potential, temperature
-    auto v_displ = View<const Real,2>(v.data_handle(), elsol->ndof, NDIM);
-    detail::deep_copy(elsol->displ, v_displ);
-
-    if(acsol) {
-        auto v_chi = View<const Real,1>(v.data_handle() + A.offset_x(), acsol->ndof);
-        detail::deep_copy(acsol->chi, v_chi);
-    }
-
-    auto v_theta = View<const Real,1>(v.data_handle() + A.offset_t(), htsol->ndof);
-    detail::deep_copy(htsol->theta, v_theta);
+    const auto it = mesh_->coupling_surfaces.find(TASICouplingData::coupling_surface());
+    return (acsol && it != mesh_->coupling_surfaces.end() && it->second.nfaces > 0)
+        ? &it->second : nullptr;
 }
 
 /**
- * @brief write the prescribed values into the constrained dofs of `v`
+ * @brief write the unknowns' prescribed values into the constrained dofs of `v`
  *
- * 0 at fixed dofs and the Dirichlet value g(t_{n+1}) at Dirichlet dofs, for all
- * three fields. The two sets are disjoint (BCManager::fixed_bc_nodes holds no
- * Dirichlet node outside an adjoint run), so the order does not matter.
+ * Called between the prediction and the update, when the state holds the predictors.
+ * The unknown of a mechanical dof is its correction U^{n+1} - U*, so its value is
+ * g - U*, with g = 0 at fixed dofs and the Dirichlet value g(t_{n+1}) at Dirichlet
+ * dofs. The temperature is solved for itself: g. An 'A' run has fixed dofs only,
+ * where every field and every predictor is zero, so all its values are 0 and the
+ * same formulas hold for its unknowns. Fixed and Dirichlet dofs are disjoint
+ * (BCManager::fixed_bc_nodes holds no Dirichlet node outside an adjoint run), so the
+ * order does not matter.
  *
  * On the right-hand side this is exactly what the solve needs, because
- * SpMatOpTASI makes those rows identity rows: x_c = rhs_c = g. On the solution
+ * SpMatOpTASI makes those rows identity rows: x_c = rhs_c. On the solution
  * it only cleans up the GMRES residual left at those dofs.
  */
 void TASISolver::apply_constraints_(View<Real,1> v)
@@ -72,15 +57,21 @@ void TASISolver::apply_constraints_(View<Real,1> v)
     using constants::NDIM;
     const auto &A = *spmat_ptr_;
 
-    if(elsol->bc_ptr) {
-        View<Real,2> vu(v.data_handle(), A.size_u() / NDIM, NDIM);
-        elsol->bc_ptr->apply_fixed(vu, elsol->conn);
-        elsol->bc_ptr->apply_dirichlet(vu, elsol->conn, 0);
-    }
+    auto correction = [&](BCManager &bc, View<const int,2> conn, View<Real,1> pred,
+                          int64_t offset, int ncomp) {
+        const int64_t n = (int64_t)pred.size();
+        View<Real,1> w(bar_.data_handle() + offset, n);
+        View<Real,2> w2(w.data_handle(), n / ncomp, ncomp);
+        detail::deep_copy(w, pred, gpu::stream_compute);
+        bc.apply_fixed(w2, conn);
+        bc.apply_dirichlet(w2, conn, 0);
+        kernels::spmat_axpy(-1.0, pred, w, gpu::GPU_MODE);
+        bc.apply_identity(w2, View<Real,2>(v.data_handle() + offset, n / ncomp, ncomp));
+    };
+
+    if(elsol->bc_ptr) correction(*elsol->bc_ptr, elsol->conn, flat(elsol->displ), 0, NDIM);
     if(acsol && acsol->bc_ptr) {
-        View<Real,2> vx(v.data_handle() + A.offset_x(), A.size_x(), 1);
-        acsol->bc_ptr->apply_fixed(vx, acsol->conn);
-        acsol->bc_ptr->apply_dirichlet(vx, acsol->conn, 0);
+        correction(*acsol->bc_ptr, acsol->conn, acsol->chi, A.offset_x(), 1);
     }
     if(htsol->bc()) {
         View<Real,2> vt(v.data_handle() + A.offset_t(), A.size_t(), 1);
@@ -138,26 +129,27 @@ void TASISolver::apply_state_constraints_()
 }
 
 /**
- * @brief the effective load vectors of heat.pdf (48)-(50), into rhs_
+ * @brief the right-hand side (44) of the step, into rhs_
  *
- * With the thermal row (45) multiplied by 2 (b0 = 2/dt) and its stored rate
- * Z. = F - K Theta (see zdot_):
+ * The unknowns are the corrections q A_u, q A_chi and Theta, and the thermal row is
+ * multiplied by b0 = 2/dt with its stored rate Z. = F - K Theta (see zdot_):
  *
- *     u:     F_u + Ms H_A,u + Q H_A,chi
- *     chi:   Mf H_A,chi
- *     theta: F_theta + C^ b0 Theta^n + Z.^n + b0 Hs U^n + b0 D (H_A,chi + A_chi^n),
+ *     u:     F_u - Ks U*
+ *     chi:   F_chi + Q^T U* - Kf X*
+ *     theta: F_theta + b0 C^ Theta^n + Z.^n + b0 D A_chi^n - b0 Hs (U* - U^n)
  *
- * Hs = T0 Cs^T, D = T0 Bf^T. The acoustic acceleration enters only through the
- * increment A_chi^{n+1} - A_chi^n = a0 X^{n+1} - (H_A,chi + A_chi^n) (46).
+ * Hs = T0 Cs^T, D = T0 Bf^T. On entry displ and chi hold the predictors U*, X*,
+ * accel and ddchi still the accelerations at t_n, and the solid block of hat_ the
+ * increment U* - U^n.
  *
  * Two kinds of term meet here and they must not be mixed up:
  *
- *  - Element and face integrals -- the external loads, Hs U^n, D(.), Q H_A,chi --
+ *  - Element and face integrals -- the external loads, Q^T U*, the D and Hs terms --
  *    leave each rank holding a PARTIAL sum at every shared dof, so they are
  *    accumulated into rhs_ and assembled once at the end.
- *  - The lumped mass terms and Z.^n are already assembled, so they are added
- *    AFTER that exchange. Adding them before would multiply them by the number
- *    of sharing ranks.
+ *  - The stiffness products (apply_stiffness() assembles its output), the lumped
+ *    mass term and Z.^n are already assembled, so they are added AFTER that
+ *    exchange. Adding them before would multiply them by the number of sharing ranks.
  *
  * The element integrals run in two batches, MPI boundary then interior, so the
  * exchange of the first overlaps the assembly of the second.
@@ -174,7 +166,7 @@ void TASISolver::assemble_rhs_(Real t)
 
     detail::fill(rhs_, 0.0, gpu::stream_compute);
 
-    Real *r = rhs_.data_handle();
+    Real *r = rhs_.data_handle(), *bar = bar_.data_handle();
     View<Real,2> ru2(r, nu / NDIM, NDIM);
     View<Real,1> rx (r + A.offset_x(), nx);
     View<Real,1> rt (r + A.offset_t(), nt);
@@ -184,71 +176,53 @@ void TASISolver::assemble_rhs_(Real t)
     htsol->add_external_loads(t, rt);
     if(acsol) acsol->add_external_loads(t, rx);
 
-    // ---- the Newmark history H_A = a0 u + a2 u. + a3 u.. of heat.pdf (41) ----
-    // into hat_; nk_.history() also forms the velocity-level combination, into
-    // bar_, which this step does not need and overwrites below
-    Real *bar = bar_.data_handle(), *hat = hat_.data_handle();
-    nk_.history(View<const Real,1>(elsol->displ.data_handle(), nu),
-                View<const Real,1>(elsol->veloc.data_handle(), nu),
-                View<const Real,1>(elsol->accel.data_handle(), nu),
-                View<Real,1>(hat, nu), View<Real,1>(bar, nu));
-    View<const Real,1> xhat(hat + A.offset_x(), nx);
-    View<Real,1> xinc(bar + A.offset_x(), nx);
-    if(acsol) {
-        nk_.history(acsol->chi, acsol->dchi, acsol->ddchi,
-                    View<Real,1>(hat + A.offset_x(), nx), xinc);
-        // H_A,chi + A_chi^n, the old-level part of the acceleration increment (46)
-        detail::deep_copy(xinc, xhat, gpu::stream_compute);
-        kernels::spmat_axpy(Real(1), acsol->ddchi, xinc, gpu);
-    }
+    // ---- Ks U* and Kf X* into bar_; they use the halos, so before rhs_'s exchange
+    block_u_->apply_stiffness(flat(elsol->displ), View<Real,1>(bar, nu));
+    if(acsol) block_x_->apply_stiffness(acsol->chi, View<Real,1>(bar + A.offset_x(), nx));
 
     // each field's own connectivity
     const View<const int,2> conn_el = elsol->conn;
     const View<const int,2> conn_ac = acsol ? View<const int,2>(acsol->conn) : View<const int,2>{};
-    const View<const Real,2> displ_n = elsol->displ;
+    const View<const Real,2> du(hat_.data_handle(), nu / NDIM, NDIM);
 
     // material arrays for the coupling kernels; device mirrors
     const View<const Real,2> alpha_T = mat_heat_->d_xalpha_T;
     const View<const Real,2> kappa_s = mat_solid_->d_xkappa;
-
-    const auto it = mesh_->coupling_surfaces.find(TASICouplingData::coupling_surface());
-    const CouplingFaces *faces =
-        (acsol && it != mesh_->coupling_surfaces.end() && it->second.nfaces > 0)
-        ? &it->second : nullptr;
+    const CouplingFaces *faces = this->coupling_faces_();
 
     for(int batch = 0; batch < 2; ++batch) {
         const int s0 = (batch == 0) ? 0 : nspec_el_mpi_;
         const int sn = (batch == 0) ? nspec_el_mpi_ : nspec_el_ - nspec_el_mpi_;
 
-        // F_theta += b0 Hs U^n = b0 T0 Cs^T U^n
+        // F_theta -= b0 Hs (U* - U^n) = b0 T0 Cs^T (U* - U^n)
         if(sn > 0) {
             kernels::add_strain_rate_heat_solid(
-                displ_n, conn_el, htsol->conn,
+                du, conn_el, htsol->conn,
                 mesh_->d_jacodet, mesh_->d_jacomat, kappa_s, alpha_T,
-                b0 * T0_, s0, sn, offset_el_, rt, gpu);
+                -b0 * T0_, s0, sn, offset_el_, rt, gpu);
         }
 
-        // F_theta += b0 D (H_A,chi + A_chi^n) = b0 T0 Bf^T (.)
+        // F_theta += b0 D A_chi^n = b0 T0 Bf^T A_chi^n
         if(acsol) {
             const int f0 = (batch == 0) ? 0 : nspec_ac_mpi_;
             const int fn = (batch == 0) ? nspec_ac_mpi_ : nspec_ac_ - nspec_ac_mpi_;
             if(fn > 0) {
                 kernels::add_thermo_acoustic_coupling_transpose(
-                    xinc, conn_ac, htsol->conn, mesh_->d_jacodet, alpha_T,
+                    acsol->ddchi, conn_ac, htsol->conn, mesh_->d_jacodet, alpha_T,
                     b0 * T0_, f0, fn, offset_ac_, rt, gpu);
             }
         }
 
         if(batch != 0) continue;
 
-        // F_u += Q H_A,chi, each field through its own side: X on side 1, the
+        // F_chi += Q^T U*, each field through its own side: X on side 1, the
         // fluid element, U on side 2, the solid one
         if(faces != nullptr) {
-            kernels::add_interface_normal_scatter(
-                xhat, faces->d_face_ielem1, faces->d_gll_nodes1,
+            kernels::add_interface_normal_gather(
+                elsol->displ, faces->d_face_ielem1, faces->d_gll_nodes1,
                 faces->d_face_ielem2, faces->d_gll_nodes2, faces->d_norm, faces->d_jacoSFw,
                 conn_ac, offset_ac_, conn_el, offset_el_,
-                View<const Real,2>{}, {}, 0, Real(1), ru2, gpu);
+                View<const Real,2>{}, {}, 0, Real(1), rx, gpu);
         }
 
         // ---- start the exchange of everything assembled so far -------------
@@ -271,21 +245,14 @@ void TASISolver::assemble_rhs_(Real t)
     }
 
     // ---- and now the already-assembled terms --------------------------------
-    // hat <- M hat in place: hat_ is not read again after this
-    kernels::apply_massinv(View<Real,1>(hat, nu),
-                           View<const Real,1>(mass_u_.data_handle(), nu), gpu);
-    if(acsol) {
-        kernels::apply_massinv(View<Real,1>(hat + A.offset_x(), nx), mass_x_, gpu);
-    }
+    kernels::spmat_axpy(-1.0, View<const Real,1>(bar, nu + nx), View<Real,1>(r, nu + nx), gpu);
 
-    // C^ b0 Theta^n + Z.^n, built in the Theta block of hat_, which the Newmark
-    // history above never writes
-    View<Real,1> that(hat + A.offset_t(), nt);
-    kernels::spmat_copy_scaled(b0, htsol->theta, that, gpu);
-    kernels::apply_massinv(that, chat_, gpu);
-    kernels::spmat_axpy(Real(1), zdot_, that, gpu);
-
-    kernels::spmat_axpy(Real(1), hat_, rhs_, gpu);
+    // b0 C^ Theta^n + Z.^n
+    View<Real,1> cth(bar + A.offset_t(), nt);
+    kernels::spmat_copy_scaled(b0, htsol->theta, cth, gpu);
+    kernels::apply_massinv(cth, chat_, gpu);
+    kernels::spmat_axpy(1.0, cth, rt, gpu);
+    kernels::spmat_axpy(1.0, zdot_, rt, gpu);
 }
 
 /**
@@ -310,48 +277,19 @@ void TASISolver::thermal_rate_(Real t)
 }
 
 /**
- * @brief the assembled moment vector Y = Mf M + D^T E. of heat.pdf (85), into `out`
+ * @brief the right-hand side (91) of the adjoint step, into rhs_
  *
- * Y_i = int N_i (kappa_f^-1 mu + d_f eta.) dOmega (85): the moment of the
- * ELEMENTWISE field y = kappa_f^-1 mu + d_f eta., which is discontinuous wherever
- * the coefficients jump. D^T E. is integrated element by element (T0 Bf E.) and
- * summed across ranks; Mf M uses the assembled lumped mass. Nothing is divided by
- * a mass, so no nodal y is ever formed.
+ * Reversed time, and the fields marched are minus the document's, so that the adjoint
+ * sources keep the files' conventions. The unknowns are q Lambda.., M and E./b0, the
+ * left-hand side the transposed operator (SpMatOpTASI, transpose):
  *
- * @param out     shape(ndof_ac), overwritten
- * @param scratch shape(ndof_ac), clobbered
- */
-void TASISolver::moment_y_(View<Real,1> out, View<Real,1> scratch) const
-{
-    const bool gpu = gpu::GPU_MODE;
-    detail::fill(out, 0.0, gpu::stream_compute);
-    kernels::add_thermo_acoustic_coupling(
-        eta_dot_, htsol->conn, acsol->conn, mesh_->d_jacodet, mat_heat_->d_xalpha_T,
-        T0_, 0, nspec_ac_, offset_ac_, out, gpu);
-    if(acsol->halo_ptr) {
-        acsol->halo_ptr->sync_data(View<Real,2>(out.data_handle(), acsol->ndof, 1));
-    }
-    detail::deep_copy(scratch, acsol->chi, gpu::stream_compute);
-    kernels::apply_massinv(scratch, mass_x_, gpu);
-    kernels::spmat_axpy(Real(1), scratch, out, gpu);
-}
-
-/**
- * @brief the effective load vectors of the adjoint step, into rhs_
+ *     u:     g_U     - Ks Lambda*
+ *     chi:   a0 (Z* - r)
+ *     theta: g_Theta + Cs^T Lambda* - Kth E*
  *
- * heat.pdf (93)-(97) in reversed time, marched as p~ = -p^dagger so that the
- * adjoint sources keep the files' conventions, after substituting
- *     Lambda.. = a0 Lambda - H_A,Lambda,  Y.. = a0 Y - H_A,Y,  E. = b0 E - e,
- *     Y = Mf M + D^T E.,  e = b0 E^n + E.^n:
- *
- *     u:     g_U        + Ms H_A,Lambda + Hs^T e
- *     chi:   -r..       + H_A,Y + Q^T H_A,Lambda + a0 D^T e
- *     theta: g_Theta    + C^ e
- *
- * The left-hand side is the transposed operator (SpMatOpTASI, transpose). The
- * adjoint sources are the sub-solvers' 'A' loads. Same assembly rules as
- * assemble_rhs_(): element and face terms first, then the exchange, then the
- * assembled ones (the masses and H_A,Y, which is a moment vector).
+ * g_U, r and g_Theta are the sub-solvers' 'A' loads, r the pressure residual itself.
+ * On entry displ, theta and z_ hold the predictors Lambda*, E* = E + E./b0 and Z*.
+ * Same assembly rules as assemble_rhs_(); Z is a moment vector, already assembled.
  */
 void TASISolver::assemble_adjoint_rhs_(Real t)
 {
@@ -359,11 +297,10 @@ void TASISolver::assemble_adjoint_rhs_(Real t)
     const auto &A = *spmat_ptr_;
     const int64_t nu = A.size_u(), nx = A.size_x(), nt = A.size_t();
     const bool gpu = gpu::GPU_MODE;
-    const Real a0 = nk_.a0, b0 = cn_.b0;
 
     detail::fill(rhs_, 0.0, gpu::stream_compute);
 
-    Real *r = rhs_.data_handle();
+    Real *r = rhs_.data_handle(), *bar = bar_.data_handle();
     View<Real,2> ru2(r, nu / NDIM, NDIM);
     View<Real,1> rx (r + A.offset_x(), nx);
     View<Real,1> rt (r + A.offset_t(), nt);
@@ -371,67 +308,28 @@ void TASISolver::assemble_adjoint_rhs_(Real t)
     // ---- adjoint sources at this step --------------------------------------
     elsol->add_external_loads(t, ru2);
     htsol->add_external_loads(t, rt);
-    if(acsol) acsol->add_external_loads(t, rx);
-
-    // ---- histories: H_A,Lambda, H_A,Y into hat_, e into its Theta block -----
-    Real *bar = bar_.data_handle(), *hat = hat_.data_handle();
-    nk_.history(View<const Real,1>(elsol->displ.data_handle(), nu),
-                View<const Real,1>(elsol->veloc.data_handle(), nu),
-                View<const Real,1>(elsol->accel.data_handle(), nu),
-                View<Real,1>(hat, nu), View<Real,1>(bar, nu));
     if(acsol) {
-        nk_.history(y_, y_dot_, y_ddot_,
-                    View<Real,1>(hat + A.offset_x(), nx),
-                    View<Real,1>(bar + A.offset_x(), nx));
+        acsol->add_external_loads(t, rx);
+        kernels::spmat_scal(-nk_.a0, rx, gpu);
     }
-    View<Real,1> e(hat + A.offset_t(), nt);
-    kernels::spmat_copy_scaled(b0, htsol->theta, e, gpu);
-    kernels::spmat_axpy(Real(1), eta_dot_, e, gpu);
 
-    View<const Real,2> lhat2(hat, nu / NDIM, NDIM);
-    const View<const int,2> conn_el = elsol->conn;
-    const View<const int,2> conn_ac = acsol ? View<const int,2>(acsol->conn) : View<const int,2>{};
-    const View<const Real,2> alpha_T = mat_heat_->d_xalpha_T;
-    const View<const Real,2> kappa_s = mat_solid_->d_xkappa;
-
-    const auto it = mesh_->coupling_surfaces.find(TASICouplingData::coupling_surface());
-    const CouplingFaces *faces =
-        (acsol && it != mesh_->coupling_surfaces.end() && it->second.nfaces > 0)
-        ? &it->second : nullptr;
+    // ---- Ks Lambda* and Kth E* into bar_, before rhs_'s exchange -------------
+    block_u_->apply_stiffness(flat(elsol->displ), View<Real,1>(bar, nu));
+    block_t_->apply_stiffness(htsol->theta, View<Real,1>(bar + A.offset_t(), nt));
 
     for(int batch = 0; batch < 2; ++batch) {
         const int s0 = (batch == 0) ? 0 : nspec_el_mpi_;
         const int sn = (batch == 0) ? nspec_el_mpi_ : nspec_el_ - nspec_el_mpi_;
 
-        // F_u += Hs^T e = T0 Cs e
+        // F_theta += Cs^T Lambda*
         if(sn > 0) {
-            kernels::add_thermal_stress_force(
-                e, htsol->conn, conn_el,
-                mesh_->d_jacodet, mesh_->d_jacomat, kappa_s, alpha_T,
-                T0_, s0, sn, offset_el_, ru2, gpu);
-        }
-
-        // F_chi += a0 D^T e = a0 T0 Bf e
-        if(acsol) {
-            const int f0 = (batch == 0) ? 0 : nspec_ac_mpi_;
-            const int fn = (batch == 0) ? nspec_ac_mpi_ : nspec_ac_ - nspec_ac_mpi_;
-            if(fn > 0) {
-                kernels::add_thermo_acoustic_coupling(
-                    e, htsol->conn, conn_ac, mesh_->d_jacodet, alpha_T,
-                    a0 * T0_, f0, fn, offset_ac_, rx, gpu);
-            }
+            kernels::add_strain_rate_heat_solid(
+                elsol->displ, elsol->conn, htsol->conn,
+                mesh_->d_jacodet, mesh_->d_jacomat, mat_solid_->d_xkappa, mat_heat_->d_xalpha_T,
+                Real(1), s0, sn, offset_el_, rt, gpu);
         }
 
         if(batch != 0) continue;
-
-        // F_chi += Q^T H_A,Lambda
-        if(faces != nullptr) {
-            kernels::add_interface_normal_gather(
-                lhat2, faces->d_face_ielem1, faces->d_gll_nodes1,
-                faces->d_face_ielem2, faces->d_gll_nodes2, faces->d_norm, faces->d_jacoSFw,
-                conn_ac, offset_ac_, conn_el, offset_el_,
-                View<const Real,2>{}, {}, 0, Real(1), rx, gpu);
-        }
 
         if(elsol->halo_ptr) elsol->halo_ptr->async_send(ru2);
         if(acsol && acsol->halo_ptr) {
@@ -450,11 +348,32 @@ void TASISolver::assemble_adjoint_rhs_(Real t)
         htsol->halo()->async_update(View<Real,2>(r + A.offset_t(), nt, 1));
     }
 
-    // ---- the assembled terms: Ms H_A,Lambda, H_A,Y as it is, C^ e -----------
-    kernels::apply_massinv(View<Real,1>(hat, nu),
-                           View<const Real,1>(mass_u_.data_handle(), nu), gpu);
-    kernels::apply_massinv(e, chat_, gpu);
-    kernels::spmat_axpy(Real(1), hat_, rhs_, gpu);
+    // ---- the assembled terms -------------------------------------------------
+    kernels::spmat_axpy(-1.0, View<const Real,1>(bar, nu), View<Real,1>(r, nu), gpu);
+    kernels::spmat_axpy(-1.0, View<const Real,1>(bar + A.offset_t(), nt), rt, gpu);
+    if(acsol) kernels::spmat_axpy(nk_.a0, z_, rx, gpu);
+}
+
+/**
+ * @brief z_ddot_ = -Q^T Lambda.. - Kf M (85), assembled, from the solved fields
+ */
+void TASISolver::moment_acceleration_()
+{
+    const bool gpu = gpu::GPU_MODE;
+    detail::fill(z_ddot_, 0.0, gpu::stream_compute);
+    if(const CouplingFaces *faces = this->coupling_faces_()) {
+        kernels::add_interface_normal_gather(
+            elsol->accel, faces->d_face_ielem1, faces->d_gll_nodes1,
+            faces->d_face_ielem2, faces->d_gll_nodes2, faces->d_norm, faces->d_jacoSFw,
+            acsol->conn, offset_ac_, elsol->conn, offset_el_,
+            View<const Real,2>{}, {}, 0, Real(-1), z_ddot_, gpu);
+    }
+    if(acsol->halo_ptr) {
+        acsol->halo_ptr->sync_data(View<Real,2>(z_ddot_.data_handle(), acsol->ndof, 1));
+    }
+    View<Real,1> km(bar_.data_handle() + spmat_ptr_->offset_x(), acsol->ndof);
+    block_x_->apply_stiffness(acsol->chi, km);
+    kernels::spmat_axpy(-1.0, km, z_ddot_, gpu);
 }
 
 
@@ -626,14 +545,26 @@ void TASISolver::advance_step_(int it)
     if(acsol) acsol->bc_ptr->read();
     if(htsol->bc()) htsol->bc()->read();
 
-    // warm start from the state entering the step. It needs no constraining: the
-    // previous step ended with apply_state_constraints_(), and the identity rows
-    // pin x_c = rhs_c whatever the initial guess holds there. (Constraining the
-    // state here would also be wrong in time: read() above has already loaded
-    // the boundary data of t_{n+1}.)
-    this->gather_state_(sol_);
+    const auto &A = *spmat_ptr_;
+    const bool gpu = gpu::GPU_MODE;
+    Real *s = sol_.data_handle();
+    View<Real,1> su(s, A.size_u()), sx(s + A.offset_x(), A.size_x()),
+                 st(s + A.offset_t(), A.size_t());
+    const View<Real,1> u = flat(elsol->displ), v = flat(elsol->veloc), a = flat(elsol->accel);
 
-    // heat.pdf (48)-(50), then (47)
+    // warm start from the state entering the step, which a checkpoint restores in
+    // full, so that a replay repeats the same solves. It needs no constraining: the
+    // identity rows pin x_c = rhs_c whatever the initial guess holds there.
+    kernels::spmat_copy_scaled(nk_.q, a, su, gpu);
+    if(acsol) kernels::spmat_copy_scaled(nk_.q, acsol->ddchi, sx, gpu);
+    detail::deep_copy(st, htsol->theta, gpu::stream_compute);
+
+    // the predictors (40), in place; the thermal row needs the increment U* - U^n,
+    // which comes from the rates it is made of, not from a difference
+    nk_.increment(v, a, View<Real,1>(hat_.data_handle(), A.size_u()));
+    nk_.predict(u, v, a);
+    if(acsol) nk_.predict(acsol->chi, acsol->dchi, acsol->ddchi);
+
     this->assemble_rhs_(t);
     this->apply_constraints_(rhs_);
 
@@ -642,26 +573,14 @@ void TASISolver::advance_step_(int it)
 
     this->apply_constraints_(sol_);
 
-    // ---- Newmark updates, heat.pdf (39)-(41); the temperature is solved -------
-    // The formulas belong to the scheme, not here; it is applied to the
-    // sub-solvers' OWN arrays, which is why the scheme object holds no storage.
-    const auto &A = *spmat_ptr_;
-    const Real *s = sol_.data_handle();
-
-    nk_.advance(View<const Real,1>(s, A.size_u()),
-                View<Real,1>(elsol->displ.data_handle(), A.size_u()),
-                View<Real,1>(elsol->veloc.data_handle(), A.size_u()),
-                View<Real,1>(elsol->accel.data_handle(), A.size_u()));
-
+    // ---- the accelerations, then the Newmark updates (41), (45) --------------
+    kernels::spmat_copy_scaled(nk_.a0, su, a, gpu);
+    nk_.correct(u, v, a);
     if(acsol) {
-        nk_.advance(View<const Real,1>(s + A.offset_x(), A.size_x()),
-                    View<Real,1>(acsol->chi.data_handle(), A.size_x()),
-                    View<Real,1>(acsol->dchi.data_handle(), A.size_x()),
-                    View<Real,1>(acsol->ddchi.data_handle(), A.size_x()));
+        kernels::spmat_copy_scaled(nk_.a0, sx, acsol->ddchi, gpu);
+        nk_.correct(acsol->chi, acsol->dchi, acsol->ddchi);
     }
-
-    detail::deep_copy(htsol->theta, View<const Real,1>(s + A.offset_t(), A.size_t()),
-                      gpu::stream_compute);
+    detail::deep_copy(htsol->theta, st, gpu::stream_compute);
 
     // the updates recomputed every rate, so constrain the whole state
     this->apply_state_constraints_();
@@ -671,15 +590,14 @@ void TASISolver::advance_step_(int it)
 }
 
 /**
- * @brief one step of the SIMU_TYPE 'A' run, heat.pdf (86)-(98) in reversed time
+ * @brief one step of the SIMU_TYPE 'A' run, heat.pdf (82)-(92) in reversed time
  *
- * Solves the transposed system for (Lambda, M, E) at the new step, then advances
- * each variable's own scheme: Newmark for Lambda, Crank-Nicolson for E, and
- * Newmark for the moment vector Y = Mf M + D^T E., rebuilt from the solved M and
- * the new E. (Y carries the fluid row's time derivatives, so that no third
- * derivative of E is ever formed). Step it stands for forward sample nt-1-it, and
- * the sub-solvers' 'A' windows hold the reversed adjoint sources, so the loads
- * are sampled at the same t0 + it*dt as the forward step's.
+ * Solves the transposed system for Lambda.., M and E. at the new step, then applies
+ * the updates (90): Newmark for Lambda and for the moment vector Z = Mf M + D^T E. + r
+ * (which carries the fluid row's time derivatives, so that no third derivative of E
+ * and no derivative of r is ever formed), Crank-Nicolson for E. Step it stands for
+ * forward sample nt-1-it, and the sub-solvers' 'A' windows hold the reversed adjoint
+ * sources, so the loads are sampled at the same t0 + it*dt as the forward step's.
  */
 void TASISolver::advance_adjoint_step_(int it)
 {
@@ -693,7 +611,24 @@ void TASISolver::advance_adjoint_step_(int it)
     if(acsol) acsol->bc_ptr->read();
     if(htsol->bc()) htsol->bc()->read();
 
-    this->gather_state_(sol_);
+    const auto &A = *spmat_ptr_;
+    const bool gpu = gpu::GPU_MODE;
+    const Real b0 = cn_.b0;
+    Real *s = sol_.data_handle();
+    View<Real,1> su(s, A.size_u()), sx(s + A.offset_x(), A.size_x()),
+                 st(s + A.offset_t(), A.size_t());
+    const View<Real,1> u = flat(elsol->displ), v = flat(elsol->veloc), a = flat(elsol->accel);
+
+    // warm start: the unknowns of the previous step
+    kernels::spmat_copy_scaled(nk_.q, a, su, gpu);
+    if(acsol) detail::deep_copy(sx, acsol->chi, gpu::stream_compute);
+    kernels::spmat_copy_scaled(1.0 / b0, eta_dot_, st, gpu);
+
+    // the predictors Lambda*, Z*, E*, in place
+    nk_.predict(u, v, a);
+    if(acsol) nk_.predict(z_, z_dot_, z_ddot_);
+    kernels::spmat_axpy(1.0 / b0, eta_dot_, htsol->theta, gpu);
+
     this->assemble_adjoint_rhs_(t);
     this->apply_constraints_(rhs_);
 
@@ -702,34 +637,17 @@ void TASISolver::advance_adjoint_step_(int it)
 
     this->apply_constraints_(sol_);
 
-    const auto &A = *spmat_ptr_;
-    const Real *s = sol_.data_handle();
-
-    // Lambda: Newmark
-    nk_.advance(View<const Real,1>(s, A.size_u()),
-                View<Real,1>(elsol->displ.data_handle(), A.size_u()),
-                View<Real,1>(elsol->veloc.data_handle(), A.size_u()),
-                View<Real,1>(elsol->accel.data_handle(), A.size_u()));
-
-    // M: installed as it is, it has no rates of its own
-    if(acsol) {
-        detail::deep_copy(acsol->chi, View<const Real,1>(s + A.offset_x(), A.size_x()),
-                          gpu::stream_compute);
-    }
-
-    // E: Crank-Nicolson, E. = b0 (E - E^n) - E.^n
-    cn_.advance(View<const Real,1>(s + A.offset_t(), A.size_t()),
-                View<Real,1>(htsol->theta.data_handle(), A.size_t()),
-                View<Real,1>(eta_dot_.data_handle(), A.size_t()));
+    kernels::spmat_copy_scaled(nk_.a0, su, a, gpu);
+    nk_.correct(u, v, a);
+    if(acsol) detail::deep_copy(acsol->chi, sx, gpu::stream_compute);
+    kernels::spmat_copy_scaled(b0, st, eta_dot_, gpu);
+    kernels::spmat_axpy(1.0, st, htsol->theta, gpu);
 
     this->apply_state_constraints_();
 
-    // Y: rebuilt from M and E., then Newmark
     if(acsol) {
-        View<Real,1> ynew(bar_.data_handle() + A.offset_x(), A.size_x());
-        View<Real,1> scratch(hat_.data_handle() + A.offset_x(), A.size_x());
-        this->moment_y_(ynew, scratch);
-        nk_.advance(ynew, y_, y_dot_, y_ddot_);
+        this->moment_acceleration_();
+        nk_.correct(z_, z_dot_, z_ddot_);
     }
 
     // the strain of the adjoint field, which the solid kernels read: no force
@@ -746,7 +664,7 @@ void TASISolver::run()
     auto start = std::chrono::steady_clock::now();
 
     if(myrank == 0) {
-        fmt::print("\ntime scheme: {} (monolithic TASI, heat.pdf 47), nt = {}, dt = {}\n",
+        fmt::print("\ntime scheme: {} (monolithic TASI, heat.pdf 43), nt = {}, dt = {}\n",
                    param.time_scheme_name(), nt, param.dt);
     }
 
