@@ -89,10 +89,8 @@ import numpy as np
 CONFIG = "DATA/config.yaml"
 BIN_DIR = "../../bin"
 
-# BXP is +chi''. The physical pressure is -chi'' (AcousticSolver's snapshot
-# field "pressure" has the minus), so the seismogram channel is its negative.
-# Converting explicitly beats assuming either convention.
-P_FROM_SEISMO = -1.0
+# BXP is the physical pressure p = -chi'', the same as the snapshot field
+# "pressure" (src/solver/acoustic/seismograms.cpp).
 
 # xgen_database prints "Maximum Frequency Resolved 0.75" for this mesh. Check A
 # compares inside that band, comfortably.
@@ -424,7 +422,7 @@ def main():
         print("\nD  heating lifts the seafloor and compresses the water")
         uz = el1[f"{RECV_SEAFLOOR}.BHZ.semd"]
         uz_pk = uz[np.argmax(np.abs(uz))]
-        pw = P_FROM_SEISMO * ac1[f"{RECV_WATER}.BXP.semp"]
+        pw = ac1[f"{RECV_WATER}.BXP.semp"]
         pw_pk = pw[np.argmax(np.abs(pw))]
         good = uz_pk > 0 and pw_pk > 0
         ok &= good
@@ -529,9 +527,9 @@ def main():
             ax[0].plot(t, el1[f"{RECV_SEAFLOOR}.BHZ.semd"], label=f"{RECV_SEAFLOOR} $u_z$")
             ax[0].plot(t, el1[f"{RECV_SOLID}.BHX.semd"], label=f"{RECV_SOLID} $u_r$")
             ax[0].set_title(f"solid, "r"$\alpha$"f" = {ALPHA_WEAK:g}")
-            ax[1].plot(t, P_FROM_SEISMO * ac1[f"{RECV_WATER}.BXP.semp"],
+            ax[1].plot(t, ac1[f"{RECV_WATER}.BXP.semp"],
                        label=f"{RECV_WATER} (z=+0.5)")
-            ax[1].plot(t, P_FROM_SEISMO * ac1[f"{RECV_WATER_UP}.BXP.semp"],
+            ax[1].plot(t, ac1[f"{RECV_WATER_UP}.BXP.semp"],
                        label=f"{RECV_WATER_UP} (z=+2)")
             ax[1].set_title(f"water pressure, "r"$\alpha$"f" = {ALPHA_WEAK:g}")
             ax[2].plot(t, ht0[f"{RECV_SOLID}.T"], label=r"$\alpha = 0$")
