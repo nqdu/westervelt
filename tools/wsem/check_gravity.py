@@ -47,7 +47,7 @@ R_IN = float(os.environ.get("R_IN", 12742.0))
 def load_profile(path="DATA/prem.dat"):
     d = np.loadtxt(path)
     r, rho = d[:, 0], d[:, 1]
-    order = np.argsort(r)
+    order = np.argsort(r, kind="stable")   # a jump is two rows at one radius, below first
     return r[order], rho[order]
 
 

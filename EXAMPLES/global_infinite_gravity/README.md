@@ -73,15 +73,25 @@ infinite layer: buffer-zone radius R_in = 12742 (scaled), r(zeta) = 2 R_in / (1 
 GravitySolver: reference potential solved, CG iterations = ...
 ...
 checked 489624 bulk points of 648000
-radial error / g(b)   [p50 p90 p99 max] = 4.5e-04 2.4e-03 3.4e-03 6.2e-03
-tangential / g(b)     [p50 p90 p99 max] = 2.9e-04 1.3e-03 2.4e-03 4.1e-03
-exterior buffer   (r in [6671, 12742]) n=101544: radial err p50=8.4e-03 p90=1.6e-02 max=2.8e-02
-exterior infinite (r in [12742, 223137]) n=22512: radial err p50=4.1e-04 p90=1.3e-02 max=2.4e-02
+radial error / g(b)   [p50 p90 p99 max] = 2.9e-03 8.6e-03 1.1e-02 1.5e-02
+tangential / g(b)     [p50 p90 p99 max] = 6.2e-04 1.7e-03 3.0e-03 5.6e-03
+exterior buffer   (r in [6671, 12742]) n=79680: radial err p50=1.4e-02 p90=2.0e-02 max=2.2e-02
+exterior infinite (r in [12742, 223136]) n=22608: radial err p50=4.1e-04 p90=1.3e-02 max=1.9e-02
 gravity_reference_check: OK
 ```
 
 The bulk (solid + fluid) test is the acceptance criterion; the exterior bands
-are informational. The outermost GRL node sits at `2 R_IN / (1 - 0.8858)`, about
+are informational. `xfwd_grav0` also prints the hydrostatic residual of the fluid
+(6.6e-05) and the error of tr(H); the solid's (rms 6.9e-03) is above the warning
+level of 5e-03 because the mantle elements are 290 km thick.
+
+`DATA/prem.dat` writes each density jump of PREM as two rows at its radius
+(`tools/wsem/prem_profile.py`). With the jumps at the inner-core and core-mantle
+boundaries sampled 16 km apart instead, as before 2026-12-21, the fluid was not in
+hydrostatic balance (residual 3.9e-03) and `xfwd_grav0` warned about it. The bulk
+error above was smaller then (p50 4.4e-04): on these straight-edged elements the
+core-mantle boundary is faceted, and the ramp let the mantle nodes below 3480 km
+take core densities, which made up for it. The outermost GRL node sits at `2 R_IN / (1 - 0.8858)`, about
 223,000 km (35 Earth radii), and the `1/(1-zeta)` map reproduces the exterior
 `1/r` potential closely, so the exterior bands track the analytic field about as
 well as the bulk does. The reference
