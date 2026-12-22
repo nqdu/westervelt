@@ -10,6 +10,8 @@
 #include <fmt/base.h>
 #include <iostream>
 #include <fstream>
+#include <sstream>
+#include <string>
 #include <limits>
 #include <cmath>
 #include <algorithm>
@@ -252,10 +254,41 @@ read_external_mesh()
     using constants::NCTRLEM;
     ibool_skel_store_.resize(nelmnts * NCTRLEM);
     ibool_skel = View(ibool_skel_store_.data(), nelmnts, NCTRLEM);
-    for(int ielem = 0; ielem < nelmnts; ielem ++) {
-        for(int ictrl = 0; ictrl < NCTRLEM; ictrl ++) {
-            int ip = HEX_GMSH_TABLE[ictrl];
-            fio >> ibool_skel(ielem,ip);
+    // One element per line. The node count is checked line by line: read as a
+    // stream, a 27-node mesh in an 8-node build (or the reverse) would be
+    // parsed without complaint into a scrambled skeleton.
+    {
+        std::string line;
+        std::getline(fio, line);    // rest of the last coordinate line
+        for(int ielem = 0; ielem < nelmnts; ielem ++) {
+            do {
+                if(!std::getline(fio, line)) {
+                    if(myrank == 0) {
+                        fmt::print("{}: {} elements announced, the file ends after {}\n",
+                                   filename, nelmnts, ielem);
+                    }
+                    mpi::abort();
+                }
+            } while(line.find_first_not_of(" \t\r") == std::string::npos);
+
+            std::istringstream iss(line);
+            int ids[NCTRLEM + 1];
+            int n = 0;
+            while(n < NCTRLEM + 1 && (iss >> ids[n])) n ++;
+            if(n != NCTRLEM) {
+                if(myrank == 0) {
+                    fmt::print("{}: element {} has {}{} nodes, this build expects {}. {}\n",
+                               filename, ielem, n, n > NCTRLEM ? " or more" : "", NCTRLEM,
+                               NCTRLEM == 8
+                               ? "A 27-node mesh needs a build with -DWSEM_USE_LINEAR_ELEMENT=OFF."
+                               : "An 8-node mesh needs a build with -DWSEM_USE_LINEAR_ELEMENT=ON "
+                                 "and WSEM_USE_CURVSYS off.");
+                }
+                mpi::abort();
+            }
+            for(int ictrl = 0; ictrl < NCTRLEM; ictrl ++) {
+                ibool_skel(ielem, HEX_GMSH_TABLE[ictrl]) = ids[ictrl];
+            }
         }
     }
 
