@@ -47,6 +47,9 @@ r = 0 ................. 6371 (Earth) ... R_IN ...... 2 R_IN ....... inf
 cd EXAMPLES/global_infinite_gravity
 ./run.sh          # default 2 MPI ranks
 ./run.sh 4        # or choose the rank count
+
+# curved elements, with binaries built with -DWSEM_USE_LINEAR_ELEMENT=OFF
+ORDER=2 BIN=/path/to/quadratic/bin ./run.sh
 ```
 
 Environment overrides:
@@ -57,6 +60,8 @@ Environment overrides:
 | `R_OUT_FACTOR`  | 2       | `R_out = R_OUT_FACTOR * R_IN`, the `zeta = 0` node |
 | `VAC_ELEMS`     | 4       | finite vacuum elements in `[6371, R_IN]`, the first as thick as the top mantle layer, the others growing by a constant ratio |
 | `NE`            | 6       | lateral elements per chunk edge           |
+| `ORDER`         | 1       | 1: 8-node elements with straight edges; 2: 27-node elements with curved interfaces (see below) |
+| `BIN`           | `bin`   | directory of `xmesh3D`, `xgen_database`, `xfwd_grav0` |
 
 The rank count must be the same for `xmesh3D`, `xgen_database` and `xfwd_grav0`,
 because the mesh is partitioned for `NP` ranks.
@@ -85,13 +90,50 @@ are informational. `xfwd_grav0` also prints the hydrostatic residual of the flui
 (6.6e-05) and the error of tr(H); the solid's (rms 6.9e-03) is above the warning
 level of 5e-03 because the mantle elements are 290 km thick.
 
-`DATA/prem.dat` writes each density jump of PREM as two rows at its radius
-(`tools/wsem/prem_profile.py`). With the jumps at the inner-core and core-mantle
-boundaries sampled 16 km apart instead, as before 2026-12-21, the fluid was not in
-hydrostatic balance (residual 3.9e-03) and `xfwd_grav0` warned about it. The bulk
-error above was smaller then (p50 4.4e-04): on these straight-edged elements the
-core-mantle boundary is faceted, and the ramp let the mantle nodes below 3480 km
-take core densities, which made up for it. The outermost GRL node sits at `2 R_IN / (1 - 0.8858)`, about
+### Curved elements (`ORDER=2`)
+
+With 8-node elements every spherical interface is a polyhedron with its corners
+on the sphere, which here encloses 3.1 % less volume than the sphere. Since
+`DATA/prem.dat` gives each density jump as two rows at its radius
+(`tools/wsem/prem_profile.py`), each element takes the density of its own side,
+so the core is that smaller polyhedron and the gap is mantle: the core lacks about
+1.2 % of its mass, and that is most of the bulk error above. `ORDER=2` places all
+27 nodes of every element on the sphere map (volume deficit 6.5e-05):
+
+```
+checked 479568 bulk points of 648000
+radial error / g(b)   [p50 p90 p99 max] = 3.5e-04 1.0e-03 1.7e-03 1.7e-03
+tangential / g(b)     [p50 p90 p99 max] = 1.4e-05 3.3e-05 1.3e-04 2.4e-04
+exterior buffer   (r in [6671, 12742]) n=75576: radial err p50=1.4e-03 p90=2.0e-03 max=2.6e-02
+exterior infinite (r in [12742, 223193]) n=26928: radial err p50=1.3e-03 p90=2.6e-02 max=2.6e-02
+p0 error / p0(centre) [p50 p90 p99 max] = 8.5e-04 1.3e-03 1.3e-03 1.3e-03
+gravity_reference_check: OK
+```
+
+| | `ORDER=1` | `ORDER=2` |
+|---|---|---|
+| bulk radial error p50 / p90 / max | 2.9e-03 / 8.6e-03 / 1.5e-02 | 3.5e-04 / 1.0e-03 / 1.7e-03 |
+| radial error at the free surface (p50) | 1.3e-02 | 1.3e-03 |
+| p0 error p50 | 1.2e-02 | 8.5e-04 |
+| fluid hydrostatic residual | 6.6e-05 | 6.1e-06 |
+| tr(H) rms, fluid / solid | 1.1e-03 / 6.9e-03 | 1.9e-04 / 1.4e-02 |
+
+The solid's tr(H) is the one number that grows. Three quarters of it sits on the
+free surface: the top mantle elements are 290 km thick and hold the whole crust
+(the jumps at 6346.6 and 6356 km), which they cannot resolve. With straight edges
+that crust was mostly outside the mesh (the surface lost the equivalent of a 65 km
+shell), so it did not show. In the deeper mantle tr(H) improves (rms 4.3e-03 to
+6.8e-04 above the core-mantle boundary). The largest exterior errors of g, about
+2e-02 for both orders, sit at `r = R_IN` and just above it, where the finite
+vacuum meets the infinite element.
+
+Before 2026-12-21 the profile sampled the jumps at the inner-core and core-mantle
+boundaries 16 km apart, so density followed the radius alone: mantle nodes below
+3480 km took core densities, which made up for the faceting (bulk p50 4.4e-04),
+but the fluid was not in hydrostatic balance (residual 3.9e-03) and `xfwd_grav0`
+warned about it.
+
+The outermost GRL node sits at `2 R_IN / (1 - 0.8858)`, about
 223,000 km (35 Earth radii), and the `1/(1-zeta)` map reproduces the exterior
 `1/r` potential closely, so the exterior bands track the analytic field about as
 well as the bulk does. The reference
