@@ -27,6 +27,15 @@ interval the radius is interpolated from its inner value to R_k, and the inner
 value of every layer above the first is spherical, so all interfaces above the
 cube are exact spheres.
 
+Element order
+-------------
+--order 1 writes 8-node elements, whose faces are flat between corners on the
+spheres; on 6 elements per chunk edge they enclose 3.1 % less volume than the
+spheres. --order 2 writes 27-node elements: every control node, mid-edge, face
+centre and volume centre included, is placed by the same map, so an interface
+is a curved surface through nodes on its sphere and the volume deficit falls to
+about 6.5e-05. It needs a build with -DWSEM_USE_LINEAR_ELEMENT=OFF.
+
 Files written are the ones xmesh3D reads in external mode, from MESH/ in its
 working directory; see global_mesh.py.
 
@@ -47,6 +56,7 @@ from pathlib import Path
 
 import numpy as np
 
+from hex_gmsh_order import FILE_TO_INTERNAL
 from vacuum_grading import add_grading_argument, describe, vacuum_fractions
 
 FLUID, SOLID, POROUS, GRAVITY = 0, 1, 2, 3
@@ -133,6 +143,11 @@ def main():
                          "at the origin, so zeta = 1 is r = infinity")
     ap.add_argument("--fixed-surface", default="fixed_gravity",
                     help="name of the outer Dirichlet far-field surface")
+    ap.add_argument("--order", type=int, choices=(1, 2), default=1,
+                    help="1: 8-node elements with straight edges; 2: 27-node "
+                         "elements whose extra nodes sit on the same map, so the "
+                         "interfaces are curved (needs a build with "
+                         "-DWSEM_USE_LINEAR_ELEMENT=OFF)")
     args = ap.parse_args()
 
     R = args.radius
@@ -175,6 +190,13 @@ def main():
                                     args.vacuum_grading)
         layers.append((layers[-1][0] + args.vacuum_height, GRAVITY, args.vacuum_elements))
 
+    # nc control nodes per element edge; nsub lattice steps per chunk edge.
+    # local[p] is the (i, j, k) lattice offset of the p-th node of an element
+    # line, i along u (cube x), j along v (cube y), k radial (cube z).
+    nc = args.order + 1
+    nsub = ne * (nc - 1)
+    local = [(q % nc, (q // nc) % nc, q // (nc * nc)) for q in FILE_TO_INTERNAL[args.order]]
+
     nodes = NodeTable()
     conn, elem_mat, outer_faces = [], [], []
     mat_types = []
@@ -198,17 +220,17 @@ def main():
             c * fz * (1.0 + (math.cos(xi) + math.cos(eta)) * F),
         ])
 
+    # control nodes on the lattice of step 1/(nc-1) element, in GMSH order
     def cube_node(ix, iy, iz):
-        return nodes.get(map_cube((-1.0 + 2.0*ix/ne,
-                                   -1.0 + 2.0*iy/ne,
-                                   -1.0 + 2.0*iz/ne)))
+        return nodes.get(map_cube((-1.0 + 2.0*ix/nsub,
+                                   -1.0 + 2.0*iy/nsub,
+                                   -1.0 + 2.0*iz/nsub)))
 
     for iz in range(ne):
         for iy in range(ne):
             for ix in range(ne):
-                p = [cube_node(ix+di, iy+dj, iz+dk) for di, dj, dk in
-                     [(0,0,0), (1,0,0), (1,1,0), (0,1,0),
-                      (0,0,1), (1,0,1), (1,1,1), (0,1,1)]]
+                p = [cube_node(ix*(nc-1) + a, iy*(nc-1) + b, iz*(nc-1) + d)
+                     for a, b, d in local]
                 conn.append(p)
                 elem_mat.append(mat_index(args.cube_material))
 
@@ -220,33 +242,36 @@ def main():
 
     # ---- chunks ------------------------------------------------------------
     for t1, t2, n in face_frames():
-        cols = [[None]*(ne+1) for _ in range(ne+1)]
-        for i in range(ne+1):
-            for j in range(ne+1):
-                u = -1.0 + 2.0*i/ne
-                v = -1.0 + 2.0*j/ne
+        cols = [[None]*(nsub+1) for _ in range(nsub+1)]
+        for i in range(nsub+1):
+            for j in range(nsub+1):
+                u = -1.0 + 2.0*i/nsub
+                v = -1.0 + 2.0*j/nsub
                 C = map_cube(n + u*t1 + v*t2)
                 r_cube = float(np.linalg.norm(C))
                 direc = C / r_cube
 
+                # every control-node level of the column, nc-1 per element;
+                # the levels inside an element are equally spaced in radius
                 radii = [r_cube]
                 for il, (r_hi, mat, nz) in enumerate(layers):
                     r_in = radii[-1]
+                    if il == vac_index:
+                        frac = vac_frac
+                    else:
+                        frac = [m / nz for m in range(nz + 1)]
                     for m in range(1, nz + 1):
-                        if il == vac_index:
-                            radii.append(r_in + (r_hi - r_in) * vac_frac[m])
-                        else:
-                            radii.append(r_in + (r_hi - r_in) * m / nz)
+                        for s in range(1, nc):
+                            f = frac[m-1] + (frac[m] - frac[m-1]) * s / (nc - 1)
+                            radii.append(r_in + (r_hi - r_in) * f)
 
                 cols[i][j] = [nodes.get(r * direc) for r in radii]
 
         for i in range(ne):
             for j in range(ne):
-                b00, b10 = cols[i][j], cols[i+1][j]
-                b11, b01 = cols[i+1][j+1], cols[i][j+1]
                 for k in range(nlev - 1):
-                    conn.append([b00[k], b10[k], b11[k], b01[k],
-                                 b00[k+1], b10[k+1], b11[k+1], b01[k+1]])
+                    conn.append([cols[i*(nc-1) + a][j*(nc-1) + b][k*(nc-1) + d]
+                                 for a, b, d in local])
                     elem_mat.append(mat_index(layer_mat[k]))
                     if k == nlev - 2 and layers[-1][1] == GRAVITY:
                         outer_faces.append((len(conn) - 1, 5))  # +radial side
@@ -282,7 +307,7 @@ def main():
         f.write("# boundary surfaces for the external mesh\n")
         f.write(surface_file + "\n")
 
-    print(f"global_mesh_cube: {nelmnts} elements, {npts} nodes, "
+    print(f"global_mesh_cube: {nelmnts} elements ({nc**3} nodes each), {npts} nodes, "
           f"materials {mat_types}, outer faces {len(outer_faces)}")
     if inf_mode:
         print(f"global_mesh_cube: vacuum buffer [{R}, {R_in}] above the free "

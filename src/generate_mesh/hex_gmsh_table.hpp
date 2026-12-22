@@ -24,6 +24,9 @@ namespace WaveSem3D {
  *
  * and the volume centre, 26. Note this is NOT the VTK triquadratic ordering
  * (share/io/VTKWriter.cpp), which numbers the edges ring by ring.
+ *
+ * The Python mesh generators write this order from FILE_TO_INTERNAL in
+ * tools/wsem/hex_gmsh_order.py; keep the two in sync.
  */
 #ifndef WSEM_USE_QUADRATIC_ELEMENT
 inline constexpr int HEX_GMSH_TABLE[] = {0,1,3,2,4,5,7,6};

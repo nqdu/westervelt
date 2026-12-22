@@ -360,6 +360,13 @@ first vacuum layer much thicker than the top layer of the body spoils the gravit
 in that layer. `xfwd_grav0` prints a check of it (`tr(H) + 4 pi G rho`).
 `--vacuum-grading equal` gives the equal spacing of earlier versions.
 
+`global_mesh_cube.py --order 2` and `specfem_globe_mesh.py --order 2` write 27-node
+elements, for a build with `-DWSEM_USE_LINEAR_ELEMENT=OFF`. With 8-node elements a
+spherical interface is a polyhedron with its corners on the sphere: on the 6-element
+cubed sphere of `EXAMPLES/global_infinite_gravity` it encloses 3.1 % less volume than the
+sphere, so a density jump there misplaces mass. The 27 nodes of each element all sit on
+the generator's sphere map, which brings that deficit down to 6.5e-05.
+
 ### `external_mesh.dat` (required)
 
 Element geometry and connectivity:
@@ -381,7 +388,8 @@ x_{npts-1} y_{npts-1} z_{npts-1}
 - The last `nelmnts` lines: for each element, the 0-based indices of its points in
   **Gmsh hexahedron order**.
 - Elements have 8 points (linear) in a default build, or 27 points (quadratic) in a
-  build with `-DWSEM_USE_LINEAR_ELEMENT=OFF` (or `-DWSEM_USE_CURVSYS=ON`). The 27-node
+  build with `-DWSEM_USE_LINEAR_ELEMENT=OFF` (or `-DWSEM_USE_CURVSYS=ON`). Each element
+  is one line, and `xmesh3D` stops if a line has a different number of points. The 27-node
   order is Gmsh's as well: corners, then mid-edge nodes, then face centres, then the
   volume centre. It is not the VTK triquadratic order.
 - Elements that touch must share point indices. That is how the code finds which

@@ -42,6 +42,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from hex_gmsh_order import FILE_TO_INTERNAL
 from vacuum_grading import add_grading_argument, describe, vacuum_fractions
 
 FLUID, SOLID, POROUS, GRAVITY = 0, 1, 2, 3
@@ -49,17 +50,6 @@ FLUID, SOLID, POROUS, GRAVITY = 0, 1, 2, 3
 # setup/constants.h
 IFLAG_IN_FICTITIOUS_CUBE = 11
 NGLL = 5
-
-# GMSH node -> internal index (9k+3j+i, or 4k+2j+i): the p-th number on a
-# connectivity line is the node at internal index FILE_TO_INTERNAL[order][p].
-# Keep in sync with HEX_GMSH_TABLE in src/generate_mesh/hex_gmsh_table.hpp.
-FILE_TO_INTERNAL = {
-    1: [0, 1, 3, 2, 4, 5, 7, 6],
-    2: [0, 2, 8, 6, 18, 20, 26, 24,
-        1, 3, 9, 5, 11, 7, 17, 15, 19, 21, 23, 25,
-        4, 10, 12, 14, 16, 22,
-        13],
-}
 
 # the six faces of a hex as (axis, side): -x +x -y +y -z +z
 FACES = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]
