@@ -244,7 +244,8 @@ read()
         SAVE_SNAP_AS_VTK,
         GRAVITY_ENABLED,GRAVITY_TOL,GRAVITY_MAXITER,
         OMEGA[0],OMEGA[1],OMEGA[2],
-        BOUNDARY_KERNELS,REFERENCE_FROZEN
+        BOUNDARY_KERNELS,REFERENCE_FROZEN,
+        SCALE_FORCE
     );
     SAVE_STATE = static_cast<CheckpointOption>(save_state_id);
     TIME_SCHEME = static_cast<TimeSchemeOption>(time_scheme_id);
