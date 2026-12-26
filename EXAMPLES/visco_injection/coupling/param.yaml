@@ -1,0 +1,16 @@
+# axisemlib coupling: physics-separated discontinuity fields for westervelt
+# (run from this directory by slurm_coupling.sh)
+AXISEM_DIR: ../axisem/SOLVER/ak135.P21
+SPECFEM_DB: ../OUTPUT_FILES/mesh.h5      # the bent westervelt mesh
+SPECFEM_SYSTEM: 'physics'
+PHYSICS_SURFACE: 'discontinuity'
+OUTPUT_DIR: './OUTPUT_DIR'
+
+coupling_method: 'wd'                    # wavefield discontinuity
+only_eq_force: False
+
+# time window: westervelt step it (t = it * dt) is AxiSEM time t0 + it * dt.
+# dt and nt must equal simulation.dt and simulation.nstep of DATA/config.yaml.
+t0: 620.0                                # = t0_injection (axisemlib prepare), westervelt t = 0
+dt: 0.05
+nt: 7200

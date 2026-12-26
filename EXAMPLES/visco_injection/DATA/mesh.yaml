@@ -1,0 +1,44 @@
+# visco_injection: lat 40-50, lon -130--110, 400 km deep
+# (written by step2_prepare_westervelt.py). Box in cube coordinates (xi along
+# longitude, eta along latitude, gamma up), in metres; xcube2sph bends it.
+external: false
+grid:
+  scaling_length: 1000   # internal length unit: km (mesh.h5 keeps metres)
+  bounds:
+    x_min: -860000.0
+    x_max: 860000.0
+    y_min: -585000.0
+    y_max: 585000.0
+    z_min: -400000.0
+  elements:
+    nx: 164
+    ny: 112
+layers:
+  enable_doubling: false
+  list:
+    - interface_file: "./DATA/mesh_files/interface_top.dat"
+      nz: 39
+materials:
+  - type: 1
+domain:
+  - material_tag: 0
+    index_range:
+      x: [0, 163]
+      y: [0, 111]
+      z: [0, 38]
+boundaries:
+  abc_type: "PML"
+  abs_thickness:
+    x: [4, 4]
+    y: [4, 4]
+    z: [4, 0]
+physical_groups:
+  discontinuity:              # on the inner side of the PML
+    enabled: true
+    location:
+      x: [4, 4]
+      y: [4, 4]
+      z: [4, 0]
+    extrapolation: false
+  prescribed_free_surface:
+    enabled: false

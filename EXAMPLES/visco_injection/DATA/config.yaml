@@ -1,0 +1,91 @@
+# visco_injection (written by step2_prepare_westervelt.py)
+materials:
+  domain:
+    - tag: 0
+      fileorstr: "./tomo_files/ak135_smooth.xyz"
+      type: "tomo"
+  pml:
+    f0: 0.2632
+    order: 2
+    k0: 1.0
+    k1: 0.0
+  sponge:
+    f0: 0.2
+    order: 2
+  attenuation:
+    # the SLS model AxiSEM reads (model/external_sls_coefs.dat):
+    # w_sls = 2 pi f_p, tau_sls = its Q-independent coefficients
+    freq_ref: 1
+    user_att: true
+    freq_range: [0.001, 1]
+    solid:
+      w_sls:   [0.0091964066050490463, 0.071930103022041877, 0.37622116831352787, 1.6605978395406853, 8.6609684301675713]
+      tau_sls: [1.6920988028525727, 1.1341176702693256, 0.98663208091631516, 0.92389483705091535, 1.4612733445425232]
+    fluid:
+      w_sls:   [0.0091964066050490463, 0.071930103022041877, 0.37622116831352787, 1.6605978395406853, 8.6609684301675713]
+      tau_sls: [1.6920988028525727, 1.1341176702693256, 0.98663208091631516, 0.92389483705091535, 1.4612733445425232]
+
+cube2sph:
+  enabled: true
+  central_lat: 45.2
+  central_lon: -120.0
+  radius: 6371000.0
+  rot_angle: 0.0
+  surface_flattening: 0.0033528106647474805
+  ellipsoidal_mesh: false
+
+scaling:              # time unit = 1000 * sqrt(1000 / 1e9) = 1 s
+  density: 1000
+  modulus: 1e+09
+  force: 1e+06      # displacement unit force * L^2 / modulus = 1000 m (BC_FIELD in km)
+
+source:
+  format: "ascii"
+  filename: "source.in"
+  use_external_stf: false
+  stf_file: "stf.h5"
+  nt_chunk: 0
+
+receivers:
+  format: "ascii"
+  filename: "receivers.in"
+
+simulation:
+  dt: 0.05
+  nstep: 7200
+  it_begin: 0
+  save_restart: false
+  time_scheme: "Newmark"
+  stability_check_interval: 500
+  print_source_time_func: false
+  boundary_conditions:
+    nt_dump: 50
+    disabled_bcs: []
+
+adjoint:
+  save_state:
+    type: "none"
+  enable_preconditioner: false
+  adj_sources:
+    filename: "adj_sources.h5"
+
+seismograms:
+  format: "h5"
+  nt_chunk: 0
+  fields:
+    displacement: true
+    velocity: false
+    acceleration: false
+    strain: false
+    pressure: false
+
+snapshots:
+  enabled: false
+  save_type: "h5"
+  interval: 200
+  high_resolution: false
+  fields: ["displ_norm"]
+
+green_db:
+  enabled: false
+  type: "strain"
