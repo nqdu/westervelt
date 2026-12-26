@@ -552,7 +552,7 @@ std::vector<Dot> run_dots(const Patch &p)
 const char *kDotNames[] = {"Gamma_p,S", "rho_F s_n g", "K_chichi + K_chiu", "K_uchi + K_uu",
                            "C_uchi", "D_uchi", "receiver q.g"};
 
-void check_dots(const std::vector<Dot> &dots, const char *backend)
+void check_dots(const std::vector<Dot> &dots, const std::string &backend)
 {
     ASSERT_EQ(dots.size(), sizeof(kDotNames) / sizeof(kDotNames[0]));
     for(size_t i = 0; i < dots.size(); ++i) {
@@ -561,7 +561,7 @@ void check_dots(const std::vector<Dot> &dots, const char *backend)
         EXPECT_NEAR(d.l, d.r, tol) << backend << " " << kDotNames[i] << ": <y,Fx> = " << d.l
                                    << ", <F^T y,x> = " << d.r;
         EXPECT_GT(std::abs(d.l), 1e-3 * d.s) << backend << " " << kDotNames[i] << ": degenerate";
-        std::printf("[%s] %-20s <y,Fx> = %+.8e  <F^T y,x> = %+.8e  rel %.2e\n", backend,
+        std::printf("[%s] %-20s <y,Fx> = %+.8e  <F^T y,x> = %+.8e  rel %.2e\n", backend.c_str(),
                     kDotNames[i], d.l, d.r, std::abs(d.l - d.r) / (d.s > 0 ? d.s : 1.0));
     }
 }

@@ -331,7 +331,7 @@ void check_uniform(const char *name, const MatFn &mat)
 // a laterally varying solid around fluids of one density: grad p0 = rho_F g in the
 // fluid whatever the solid is, one offset per system, and the solid's equations (88)
 // with the flux condition (90)
-void check_stages(const char *name, const MatFn &mat, bool ocean)
+void check_stages(const std::string &name, const MatFn &mat, bool ocean)
 {
     Model m(mat, two, heavy);
     m.set_gravity(gradU);
@@ -354,7 +354,7 @@ void check_stages(const char *name, const MatFn &mat, bool ocean)
     mpi::max_all(&pmax, &pmax, 1);
     for(int k = 0; k < nsys; k ++) {
         if(mpi::rank() == 0) std::printf("[ offset ] %s system %d: C = %.5f, spread / max p0 = %.2e\n",
-                                         name, k, hi[k], (hi[k] + lo[k]) / pmax);
+                                         name.c_str(), k, hi[k], (hi[k] + lo[k]) / pmax);
         EXPECT_LT(hi[k] + lo[k], 2e-5 * pmax) << name << " system " << k;
     }
     // the solid moves the closed systems, each by its own amount, and not the ocean
@@ -375,7 +375,7 @@ void check_stages(const char *name, const MatFn &mat, bool ocean)
         }
         const auto r = m.balance(SOLID, p, v), r2 = m.balance(SOLID, p, w);
         if(mpi::rank() == 0) std::printf("[ weak ] %s: residual / terms = %.2e, tie ignored %.2e\n",
-                                         name, r[0] / r[1], r2[0] / r2[1]);
+                                         name.c_str(), r[0] / r[1], r2[0] / r2[1]);
         EXPECT_LT(std::abs(r[0]), 1e-5 * r[1]) << name;
     }
 }
