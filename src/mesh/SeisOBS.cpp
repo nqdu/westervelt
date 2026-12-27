@@ -556,7 +556,6 @@ add_moment_tensor(int ielem,const double* loc,double Mxx,
     const Real *gamax = &mesh.jacomat(ielem,2,0,0);
     const Real *gamay = &mesh.jacomat(ielem,2,1,0);
     const Real *gamaz = &mesh.jacomat(ielem,2,2,0);
-    const Real *jaco = &mesh.jacodet(ielem,0);
 
     // delta function coefs 
     // (Fichtner, A., 2010. Full seismic waveform modelling and inversion. 
@@ -567,7 +566,7 @@ add_moment_tensor(int ielem,const double* loc,double Mxx,
     for(int ix = 0; ix < NGLLX; ix++){
         const int idx = INDEX2GLL(iz,iy,ix);
         delta[idx] = polyx[ix] * polyy[iy] * polyz[iz] / 
-                    (wgll[ix] * wgll[iy] * wgll[iz] * jaco[idx]);
+                    (wgll[ix] * wgll[iy] * wgll[iz]);
     }}}
 
     // compute all terms
