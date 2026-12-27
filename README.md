@@ -29,8 +29,8 @@ The mesh must be *conforming*, meaning neighbouring elements share whole faces, 
 can be structured or unstructured. You can generate a layered mesh with the built-in
 mesher or import one from an external mesher.
 
-The code runs on CPUs, and on NVIDIA GPUs (CUDA). It also builds for AMD GPUs (HIP) and
-Apple-silicon GPUs (Metal), but those two backends are not yet validated. See
+The code runs on CPUs, NVIDIA GPUs (CUDA) and Apple-silicon GPUs (Metal). It also
+builds for AMD GPUs (HIP), but that backend is not yet validated. See
 [Limitations](#limitations).
 
 ## Contents
@@ -534,9 +534,9 @@ project's own sources.
   toolchain. Single precision only. The acoustic, elastic and fluid-solid (ASI) solvers,
   with PML and attenuation, and the Westervelt solver are ported, forward and adjoint
   (`--adjoint`, including interface kernels). TASI, GASI, the heat solver and the gravity
-  (Krylov) solvers stop with an error message at start-up. Metal builds
-  and its GPU tests pass in CI on a hosted macOS virtual machine, but it has not yet been
-  validated with full simulations on real Mac hardware.
+  (Krylov) solvers stop with an error message at start-up. It has been tested on an
+  Apple-silicon Mac, and CI builds it and runs its GPU tests on a hosted macOS virtual
+  machine.
 - **GPU reproducibility:** GPU results are not bit-for-bit reproducible from run to run,
   because GPU threads add into shared sums (floating-point atomics) in a varying order.
   The differences are at round-off level.

@@ -479,7 +479,6 @@ solvers.
 - The `backward` save mode works only with Newmark and without attenuation, and not at all
   for `xtasi`, `xgasi` and `xwestervelt`.
 - On the Metal (Apple silicon) backend, `--adjoint` works for `xfwd_ac`, `xfwd_el`, `xasi`
-  and `xwestervelt` in single precision, but has not yet been run on Mac hardware. `xtasi`
-  and `xgasi` stop at start-up there.
+  and `xwestervelt` in single precision. `xtasi` and `xgasi` stop at start-up there.
 - A split run (`simulation.it_begin > 0`) cannot save its state for an adjoint run.
 - `xpde_smooth` does not run on the Metal backend (the heat solver stops at start-up there).
