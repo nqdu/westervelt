@@ -116,7 +116,8 @@ void compute_internal_force_el(
 
 /**
  * @brief strain and internal force inside the PML in one call. Strain is always written.
- * @param pml_mask Optional CUDA/HIP Newmark mask, one byte per absorbing element.
+ * @param pml_mask Optional Newmark mask on CPU and CUDA/HIP, one byte per absorbing
+ *        element.
  *        Inactive N histories are left untouched. Inactive M histories must start at
  *        zero and remain zero. An empty mask enables all directions.
  */

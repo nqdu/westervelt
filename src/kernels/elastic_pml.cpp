@@ -95,6 +95,10 @@ void compute_pml_internal_force_el_gpu(
 ;
 #endif
 
+// A PML direction mask has bit l set if direction l has a nonzero Rtrans.
+// Without damping N(l) and M(l) add nothing to the strain or the force.
+static constexpr int all_directions = (1 << NDIM) - 1;
+
 // Newmark convolution of either elastic PML memory tensor, component by component.
 // For fixed coefficients, store B_n = c0 X_n + c1 g_n between steps. Return the
 // physical X for this step's strain or force before saving the next history.
@@ -139,16 +143,21 @@ static inline void compute_N_rhs(
 
 // Stretch the raw gradient G into the scratch space used for reference
 // derivatives. Newmark consumes the current N while advancing its history.
-// RK reads the stage N after compute_N_rhs.
+// RK reads the stage N after compute_N_rhs. N of a direction outside the mask is
+// neither read nor advanced.
 template<bool RK>
 static inline void compute_pml_grad(
     int ie, View<Real,4> N, View<const Real,4> coef,
     View<const Real,3> Rs, View<const Real,3> Rt,
-    const Real G[NDIM][NDIM][NGLLEM], Real out[NDIM][NDIM][NGLLEM])
+    const Real G[NDIM][NDIM][NGLLEM], Real out[NDIM][NDIM][NGLLEM], int mask)
 {
 #ifndef WSEM_USE_CURVSYS
     for(int i = 0; i < NDIM; ++i) {
     for(int j = 0; j < NDIM; ++j) {
+        if(!(mask & (1 << j))) {
+            for(int q = 0; q < NGLLEM; ++q) out[i][j][q] = G[i][j][q] * Rs(ie,j,q);
+            continue;
+        }
         Real* __restrict history = &N(ie,i,j,0);
         for(int q = 0; q < NGLLEM; ++q) {
             const Real g = G[i][j][q];
@@ -168,6 +177,7 @@ static inline void compute_pml_grad(
             }
         }
         for(int l = 0; l < NDIM; ++l) {
+        if(!(mask & (1 << l))) continue;
         for(int p = 0; p < NDIM; ++p) {
             Real* __restrict history = &N(ie,l,b*NDIM+p,0);
             const Real* __restrict rt = &Rt(ie,l*NDIM*NDIM+p,0);
@@ -189,7 +199,7 @@ static void pml_strain_elem_el(
     const View<const int,2>& conn, const View<const Real,4>& pml_time_coef,
     const View<const Real,3>& Rsum, const View<const Real,3>& Rtrans,
     const View<Real,3>& strain, const View<Real,4>& pml_N,
-    const View<Real,4>& pml_N_rhs, bool is_rk)
+    const View<Real,4>& pml_N_rhs, bool is_rk, int mask)
 {
     const Real* __restrict hp = libgll::hprime.data();
 
@@ -213,10 +223,10 @@ static void pml_strain_elem_el(
     auto &stretched = dudx;
     if(is_rk) {
         compute_N_rhs(ispec_abs, G, pml_time_coef, pml_N, pml_N_rhs);
-        compute_pml_grad<true>(ispec_abs, pml_N, pml_time_coef, Rsum, Rtrans, G, stretched);
+        compute_pml_grad<true>(ispec_abs, pml_N, pml_time_coef, Rsum, Rtrans, G, stretched, mask);
     }
     else {
-        compute_pml_grad<false>(ispec_abs, pml_N, pml_time_coef, Rsum, Rtrans, G, stretched);
+        compute_pml_grad<false>(ispec_abs, pml_N, pml_time_coef, Rsum, Rtrans, G, stretched, mask);
     }
 
     // compute the symmetric strain tensor in Voigt form at every GLL point of this element
@@ -282,18 +292,21 @@ void compute_pml_strain_el(View<const Real,2> displ,
         const int ielem = ispec + offset;
         const int ispec_abs = ispec - offset_pml;
         pml_strain_elem_el(ispec, ielem, ispec_abs, displ, jacomat, conn,
-                           pml_time_coef, Rsum, Rtrans, strain, pml_N, pml_N_rhs, is_rk);
+                           pml_time_coef, Rsum, Rtrans, strain, pml_N, pml_N_rhs, is_rk,
+                           all_directions);
     }
 }
 
 // Add the current physical M to the force while advancing the shifted history.
 // The mechanism l is the column in Cartesian coordinates and the row otherwise.
+// M of a direction outside the mask starts at zero, has no forcing and is skipped.
 static inline void update_pml_M_and_force(
     int ie, const Real *__restrict M_cur, View<Real,4> Me,
-    View<const Real,4> coef, Real force[NDIM][NGLLEM])
+    View<const Real,4> coef, Real force[NDIM][NGLLEM], int mask)
 {
     for(int i = 0; i < NDIM; ++i) {
     for(int l = 0; l < NDIM; ++l) {
+        if(!(mask & (1 << l))) continue;
 #ifndef WSEM_USE_CURVSYS
         const int row = i, col = l;
 #else
@@ -393,7 +406,7 @@ static void pml_force_elem_el(
     const View<const Real,4>& jacomat, const View<const int,2>& conn,
     const View<const Real,4>& pml_time_coef, const View<const Real,3>& Rsum,
     const View<const Real,3>& Rtrans, const View<Real,4>& pml_M,
-    const View<Real,4>& pml_M_rhs, const View<Real,2>& force, bool is_rk)
+    const View<Real,4>& pml_M_rhs, const View<Real,2>& force, bool is_rk, int mask)
 {
     const Real *__restrict hpT = libgll::hprimeT.data();
     const Real *__restrict wgll3d = libgll::wgll_elem.data();
@@ -471,6 +484,7 @@ static void pml_force_elem_el(
 
         for(int a = 0; a < NDIM; a ++) {
         for(int b = 0; b < NDIM; b ++) {
+            if(!(mask & (1 << b))) continue;    // M_local(:,b) is not read either
             const Real* __restrict g  = grad[a][b];
             const Real* __restrict rt = Rt + b*NGLLEM;
             Real* __restrict m = M + (a*NDIM+b)*NGLLEM;
@@ -526,6 +540,7 @@ static void pml_force_elem_el(
         // M_rhs(l,a) = - sum_{bc} grad[b][c] * Rtrans(l,b,c). q is innermost so each
         // (b,c) term is a vectorised multiply-accumulate into the M_rhs row.
         for(int l = 0; l < NDIM; ++l) {
+            if(!(mask & (1 << l))) continue;    // M_local(l,:) is not read either
             Real* __restrict m = M + (l*NDIM+a)*NGLLEM;   // pml_M_rhs(ispec_abs,l,a,q)
             for(int q = 0; q < NGLLEM; ++q) m[q] = Real(0);
             for(int b = 0; b < NDIM; ++b) {
@@ -550,7 +565,7 @@ static void pml_force_elem_el(
 
     // update force
     if(!is_rk) {
-        update_pml_M_and_force(ispec_abs, M_local, pml_M, pml_time_coef, sh_force);
+        update_pml_M_and_force(ispec_abs, M_local, pml_M, pml_time_coef, sh_force, mask);
     }
     else {
         update_M_rhs_and_force(
@@ -659,7 +674,8 @@ void compute_pml_internal_force_from_strain_el(
         const int ielem = ispec + offset;
         const int ispec_abs = ispec - offset_pml;
         pml_force_elem_el(ispec, ielem, ispec_abs, model, strain, jacodet, jacomat, conn,
-                          pml_time_coef, Rsum, Rtrans, pml_M, pml_M_rhs, force, is_rk);
+                          pml_time_coef, Rsum, Rtrans, pml_M, pml_M_rhs, force, is_rk,
+                          all_directions);
     }
 }
 
@@ -693,7 +709,8 @@ INSTANTIATE_MODEL(LinearElastic)
  *        element's strain immediately, and the GPU uses one merged kernel.
  *
  * Arguments as in compute_pml_strain_el and compute_pml_internal_force_from_strain_el.
- * The optional mask skips inactive Newmark histories on CUDA/HIP (see elastic.hpp).
+ * The optional mask skips inactive Newmark histories on CPU and CUDA/HIP (see elastic.hpp).
+ * RK advances N and M with the state vector, so it always takes every direction.
  */
 template<typename ConstitutiveModel>
 void compute_pml_internal_force_el(
@@ -733,10 +750,11 @@ void compute_pml_internal_force_el(
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         const int ielem = ispec + offset;
         const int ispec_abs = ispec - offset_pml;
+        const int mask = is_rk || pml_mask.size() == 0 ? all_directions : pml_mask(ispec_abs);
         pml_strain_elem_el(ispec, ielem, ispec_abs, displ, jacomat, conn,
-                           pml_time_coef, Rsum, Rtrans, strain, pml_N, pml_N_rhs, is_rk);
+                           pml_time_coef, Rsum, Rtrans, strain, pml_N, pml_N_rhs, is_rk, mask);
         pml_force_elem_el(ispec, ielem, ispec_abs, model, strain_in, jacodet, jacomat, conn,
-                          pml_time_coef, Rsum, Rtrans, pml_M, pml_M_rhs, force, is_rk);
+                          pml_time_coef, Rsum, Rtrans, pml_M, pml_M_rhs, force, is_rk, mask);
     }
 }
 

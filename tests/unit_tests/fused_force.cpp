@@ -327,6 +327,33 @@ void check_acoustic_mask(const Case &initial, const std::vector<uint8_t> &mask,
     }
 }
 
+// CPU and CUDA/HIP Newmark leave inactive N untouched. Check that, then restore these
+// slots in the reference so the comparison also covers every active slot.
+void check_elastic_mask(const Case &initial, const std::vector<uint8_t> &mask,
+                        Case &ref, const Case &result, bool rk, bool skip_inactive)
+{
+    if(skip_inactive && !rk) {
+        for(int e = 0; e < NABS; ++e)
+        for(int i = 0; i < NDIM; ++i)
+        for(int j = 0; j < NN_EL; ++j) {
+#ifdef WSEM_USE_CURVSYS
+            const int l = i;
+#else
+            const int l = j;
+#endif
+            if(mask[e] & (1 << l)) continue;
+            const size_t start = ((e*NDIM+i)*NN_EL+j)*initial.N;
+            auto first = initial.el_N.begin()+start;
+            EXPECT_TRUE(std::equal(first, first+initial.N, result.el_N.begin()+start)) << e << " " << l;
+            std::copy_n(first, initial.N, ref.el_N.begin()+start);
+        }
+    }
+    for(auto &[name, field] : (rk ? EL_PML_STATE : EL_NEWMARK_STATE)) {
+        const double tolerance = std::string(name) == "force" ? FORCE_TOL : STATE_TOL;
+        EXPECT_LE(relmax(result.*field, ref.*field), tolerance) << name;
+    }
+}
+
 // runs separate then merged from the same initial state; returns the per-array difference.
 template<class Run>
 std::vector<double> host_compare(const State &state, Run run)
@@ -436,6 +463,22 @@ TEST(FusedForce, HostElasticPmlBitIdentical)
         const auto &state = rk ? EL_PML_STATE : EL_NEWMARK_STATE;
         auto e = host_compare(state, [rk](const Views &v, bool m) { v.elastic_pml(m, rk); });
         for(size_t i = 0; i < e.size(); ++i) EXPECT_EQ(e[i], 0.0) << state[i].first << " rk=" << rk;
+    }
+}
+
+TEST(FusedForce, HostElasticPmlDirectionMask)
+{
+    Case initial(NGLLEM);
+    const auto mask = make_pml_masks(initial);
+    for(bool rk : {false, true}) {
+        SCOPED_TRACE(rk ? "RK" : "Newmark");
+        Case ref = initial, result = initial;
+        host_views(ref).elastic_pml(true, rk);
+        host_views(result).elastic_pml(true, rk, View<const uint8_t,1>(mask.data(), NABS));
+        check_elastic_mask(initial, mask, ref, result, rk, true);
+        // the skipped terms are exact zeros
+        EXPECT_EQ(relmax(result.strain, ref.strain), 0.0);
+        EXPECT_EQ(relmax(result.el_force, ref.el_force), 0.0);
     }
 }
 
@@ -683,28 +726,12 @@ TEST(FusedForceDevice, ElasticPmlDirectionMask)
         full.download();
         masked.download();
 
-#ifndef WSEM_GPU_METAL
-        // CUDA/HIP Newmark leaves inactive N untouched. Restore these slots
-        // in the reference so the comparison also checks every active slot.
-        if(!rk) {
-            for(int e = 0; e < NABS; ++e)
-            for(int i = 0; i < NDIM; ++i)
-            for(int j = 0; j < NN_EL; ++j) {
-#ifdef WSEM_USE_CURVSYS
-                const int l = i;
+#ifdef WSEM_GPU_METAL
+        constexpr bool skip_inactive = false;
 #else
-                const int l = j;
+        constexpr bool skip_inactive = true;
 #endif
-                if(mask[e] & (1 << l)) continue;
-                const size_t start = ((e*NDIM+i)*NN_EL+j)*initial.N;
-                std::copy_n(initial.el_N.begin()+start, initial.N, ref.el_N.begin()+start);
-            }
-        }
-#endif
-        for(auto &[name, field] : (rk ? EL_PML_STATE : EL_NEWMARK_STATE)) {
-            const double tol = std::string(name) == "force" ? FORCE_TOL : STATE_TOL;
-            EXPECT_LE(relmax(result.*field, ref.*field), tol) << name;
-        }
+        check_elastic_mask(initial, mask, ref, result, rk, skip_inactive);
     }
 }
 

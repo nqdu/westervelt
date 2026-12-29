@@ -259,6 +259,9 @@ The database recomputes the mask on every write, including after `xcube2sph`
 transforms the coefficients. When an older file lacks `pml_mask`, the reader
 derives it from `Rtrans`.
 
+With Newmark time stepping, the elastic and acoustic kernels on CPU and CUDA/HIP skip
+the memory variables of the undamped directions. RK and Metal update every direction.
+
 #### PML at coupling surfaces
 
 With a PML, **the two elements on either side of every coupling face must both be
