@@ -1,0 +1,7 @@
+asi_cart_pml0 partition: {weights: {solid: 12}}
+el_cart_pml5 partition: {weights: {solid: 12}, pml_factor: 1.5}
+ac_cart_pml5 partition: {weights: {solid: 12}, pml_factor: 1.5}
+asi_cart_pml5 partition: {weights: {solid: 12}, pml_factor: 1.5}
+el_curv_pml5 partition: {weights: {solid: 12}, pml_factor: {fluid: 2.5, solid: 2}}
+ac_curv_pml5 partition: {weights: {solid: 12}, pml_factor: {fluid: 2.5, solid: 2}}
+asi_curv_pml5 partition: {weights: {solid: 12}, pml_factor: {fluid: 2.5, solid: 2}}

@@ -104,7 +104,9 @@ in Cartesian coordinates and nine in curvilinear coordinates. The mask uses
 one byte per PML element. The fused CUDA/HIP Newmark kernel skips inactive
 N and M updates and keeps all derivatives, `Rsum` terms and strain writes.
 Inactive N cannot contribute to strain. Inactive M starts at zero and has
-zero forcing. RK, CPU and Metal continue to update every direction.
+zero forcing. RK and Metal continue to update every direction. The CPU kernel
+skips the same updates since the port described in
+[CPU elastic PML direction mask](#cpu-elastic-pml-direction-mask).
 
 The comparison below isolates the mask. Both binaries already use shifted
 Newmark histories. Solver times are medians of three uninstrumented runs
@@ -129,6 +131,22 @@ the masked CUDA solver resumed a 12³ run at step 100 using checkpoints
 written by either version. Over the remaining 80 steps, the relative L2
 error against uninterrupted GPU traces stayed below 4.7e-7. The largest
 checkpoint replay difference over 123 steps was 1.61e-7 of peak or less.
+
+## CPU elastic PML direction mask
+
+The CPU Newmark kernel now skips the N and M updates of the undamped directions, as the
+CUDA/HIP kernel does. RK still updates every direction. `HostElasticPmlDirectionMask` in
+`tests/unit_tests/fused_force.cpp` checks that the skipping kernel gives the same result.
+
+This change was not timed alone in full runs. Together with the other kernel changes since
+`a74cd1f`, on the same partition and 192 ranks of a Trillium node (EPYC 9655, 1.94M elements,
+PML 5 elements thick), the elastic solver went from 75.7 to 63.0 ms per step with a Cartesian
+PML and from 94.1 to 71.2 ms with a curvilinear one. The seismograms are bit-identical. See
+[cpu_compare](../cpu_compare/README.md) for all cases.
+
+PML elements now cost less than the default partition weights assume. With the values of
+[docs/partition_weights.md](../../docs/partition_weights.md) the times fall further, to 58.4
+and 64.0 ms.
 
 ## CPU elastic PML fusion
 

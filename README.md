@@ -486,6 +486,7 @@ cases.
 | Document | Contents |
 |---|---|
 | [docs/mesh.md](docs/mesh.md) | Mesh, material-model, attenuation and boundary-condition file formats; curvilinear meshes. |
+| [docs/partition_weights.md](docs/partition_weights.md) | Balancing the work between MPI ranks: recommended partition weights and how to tune them. |
 | [docs/example.md](docs/example.md) | Tour of the example run directories; long runs in several jobs; the Westervelt solver. |
 | [docs/adjoint.md](docs/adjoint.md) | Sensitivity kernels: workflow, misfits, save modes, per-solver notes. |
 | [docs/theory/CPML.pdf](docs/theory/CPML.pdf) | Absorbing layers (PML), attenuation, time schemes. |

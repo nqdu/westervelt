@@ -6,6 +6,12 @@ Trillium (2 x 96-core EPYC 9655 per node), 2026-12-09. The study used
 temporary builds (below); the weights in the table's "applied" column are now in
 `metis_interface.cpp` (solid 16 chosen within the 12-16 optimum).
 
+> **Superseded for new meshes.** The weights are now set in the `partition` section of
+> `mesh.yaml`. The "applied" values below are still its defaults, but the PML kernels have
+> become cheaper since. Use the values of
+> [docs/partition_weights.md](../../docs/partition_weights.md), measured in
+> [cpu_compare](../cpu_compare/README.md).
+
 ## Result
 
 Fixed as requested: acoustic 10, gravity 5, default 10, porous 30. Determined:
