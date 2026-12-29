@@ -4,6 +4,8 @@
 #include "tensor.hpp"
 #include "numerical.hpp"
 
+#include <cstdint>
+
 namespace WaveSem3D
 {
 namespace kernels
@@ -38,7 +40,7 @@ void compute_displ_ac(
 /**
  * @brief fluid displacement inside the PML: advances (Newmark) or differentiates (RK)
  *        the memory vector N, then applies the coordinate stretch.
- *        See acoustic.cpp for the full parameter list.
+ *        See acoustic_pml.cpp for the full parameter list.
  */
 void compute_pml_displ_ac(
     View<const Real,1> chi,
@@ -52,7 +54,6 @@ void compute_pml_displ_ac(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     int ispec_start,
@@ -165,9 +166,12 @@ void compute_internal_force_ac(
     int ispec_start, int nspec_used, int offset, bool gpu_mode = false);
 
 /**
- * @brief fluid displacement and internal force inside the PML in one call. Same result
- *        as compute_pml_displ_ac followed by compute_pml_internal_force_from_displ_ac; displ and the N-side
- *        memory are still written. See acoustic_pml.cpp.
+ * @brief fluid displacement and internal force inside the PML in one pass.
+ *        Newmark stores shifted N and M histories. RK stores the physical state and
+ *        writes its derivatives to pml_N_rhs and pml_M_rhs, empty under Newmark.
+ * @param pml_mask Optional Newmark mask on CPU and CUDA/HIP, one byte per absorbing
+ *        element. Inactive N histories are untouched and inactive M must start at zero.
+ *        An empty mask enables all directions. Displacement is always written.
  */
 void compute_pml_internal_force_ac(
     View<const Real,1> chi,
@@ -182,7 +186,6 @@ void compute_pml_internal_force_ac(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     View<Real,3> pml_M,
@@ -191,7 +194,8 @@ void compute_pml_internal_force_ac(
     int ispec_start, int nspec_used,
     int offset, int offset_pml,
     const bool is_rk,
-    bool gpu_mode = false);
+    bool gpu_mode = false,
+    View<const uint8_t,1> pml_mask = {});
 
 } // namespace kernels
 } // namespace WaveSem3D

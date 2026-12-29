@@ -49,7 +49,7 @@ void AcousticSolver::compute_displ()
             wd_bc.elem_lookup,wd_bc.conn,
             View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
             pml_time_coef, Rsum, Rtrans,
-            displ, pml_grad, pml_N, pml_N_rhs,ispec_start_pml, nspec_used_pml, elem_offset_,
+            displ, pml_N, pml_N_rhs, ispec_start_pml, nspec_used_pml, elem_offset_,
             offset_pml,is_rk,gpu::GPU_MODE
         );
     }
@@ -118,9 +118,9 @@ void AcousticSolver::compute_forces(Real t, bool send_stage)
         wd_bc.elem_lookup, wd_bc.conn,
         View(wd_bc.u.data_handle(), wd_bc.u.extent(0), wd_bc.u.extent(1)),
         pml_time_coef, Rsum, Rtrans,
-        displ, pml_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs,
+        displ, pml_N, pml_N_rhs, pml_M, pml_M_rhs,
         ddchi, ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,
-        is_rk, gpu::GPU_MODE
+        is_rk, gpu::GPU_MODE, pml_mask
     );
 
     // Attenuation memory force: the M_R sum_p a_p w_p g^p of (7.14) under rk, and its

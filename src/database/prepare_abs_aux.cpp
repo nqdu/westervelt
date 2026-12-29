@@ -6,6 +6,7 @@
 
 #include "yaml-cpp/yaml.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fmt/base.h>
 
@@ -184,6 +185,11 @@ compute_abs_aux_profiles(const Mesh &mesh)
 #endif
         Rtrans = pool_.addHost<Real>("MaterialDatabase/Rtrans", mesh.nelmnts_abs,dim2,NGLLEM);
         Rsum = pool_.addHost<Real>("MaterialDatabase/Rsum", mesh.nelmnts_abs,dim1,NGLLEM);
+        // The curvilinear build stores the scalar profiles in the first NDIM
+        // rows until cube2sph expands them. Initialize the unused rows too.
+        scalar_pml_profiles_ = true;
+        detail::fill(Rtrans, 0);
+        detail::fill(Rsum, 0);
         
         for(int ielem_abs = 0; ielem_abs < mesh.nelmnts_abs; ielem_abs ++) {
         for(int igll3 = 0; igll3 < NGLLEM; igll3 ++) {
@@ -209,6 +215,30 @@ compute_abs_aux_profiles(const Mesh &mesh)
                 Rsum(ielem_abs,i,igll3) = 1.0 / kappa[i];
             }
         }}
+    }
+}
+
+void MaterialDatabase::compute_pml_direction_mask()
+{
+    using namespace constants;
+    if(pml_mask.size() == 0 && Rtrans.extent(0) > 0) {
+        pml_mask = pool_.addHost<uint8_t>("MaterialDatabase/pml_mask", Rtrans.extent(0));
+    }
+    // One scalar per direction before the transform, a full matrix per
+    // direction afterwards. Test only real GLL points.
+    const int ncomp = scalar_pml_profiles_ ? 1 : static_cast<int>(Rtrans.extent(1)) / NDIM;
+    for(size_t e = 0; e < Rtrans.extent(0); ++e) {
+        uint8_t active = 0;
+        for(int l = 0; l < NDIM; ++l) {
+            for(int c = 0; c < ncomp; ++c) {
+                const Real* row = &Rtrans(e, l*ncomp + c, 0);
+                if(std::any_of(row, row + NGLLEM, [](Real x) { return x != Real(0); })) {
+                    active |= 1u << l;
+                    break;
+                }
+            }
+        }
+        pml_mask(e) = active;
     }
 }
 

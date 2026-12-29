@@ -153,7 +153,7 @@ struct strain_el_params {
 
 /// params of compute_pml_strain_el_kernel, in launcher order: displ(2),
 /// jacomat(4), conn(2), pml_time_coef(4), Rsum(3), Rtrans(3), strain(3),
-/// pml_grad(4), pml_N(4), pml_N_rhs(4) extents, ispec_start, offset,
+/// pml_N(4), pml_N_rhs(4) extents, ispec_start, offset,
 /// offset_pml, is_rk
 struct pml_strain_el_params {
     uint displ_e0, displ_e1;
@@ -163,7 +163,6 @@ struct pml_strain_el_params {
     uint Rsum_e0, Rsum_e1, Rsum_e2;
     uint Rtrans_e0, Rtrans_e1, Rtrans_e2;
     uint strain_e0, strain_e1, strain_e2;
-    uint pml_grad_e0, pml_grad_e1, pml_grad_e2, pml_grad_e3;
     uint pml_N_e0, pml_N_e1, pml_N_e2, pml_N_e3;
     uint pml_N_rhs_e0, pml_N_rhs_e1, pml_N_rhs_e2, pml_N_rhs_e3;
     int ispec_start, offset, offset_pml;
@@ -182,11 +181,10 @@ struct pml_strain_el_params {
     device const float *Rsum_p          [[buffer(4)]],
     device const float *Rtrans_p        [[buffer(5)]],
     device float       *strain_p        [[buffer(6)]],
-    device float       *pml_grad_p      [[buffer(7)]],
-    device float       *pml_N_p         [[buffer(8)]],
-    device float       *pml_N_rhs_p     [[buffer(9)]],
-    constant float     *hprime          [[buffer(10)]],
-    constant pml_strain_el_params &p    [[buffer(11)]],
+    device float       *pml_N_p         [[buffer(7)]],
+    device float       *pml_N_rhs_p     [[buffer(8)]],
+    constant float     *hprime          [[buffer(9)]],
+    constant pml_strain_el_params &p    [[buffer(10)]],
     threadgroup float  *shmem           [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
@@ -205,8 +203,6 @@ struct pml_strain_el_params {
     const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
     device float *strain = strain_p;
     const uint strain_e1 = p.strain_e1, strain_e2 = p.strain_e2;
-    device float *pml_grad = pml_grad_p;
-    const uint pml_grad_e1 = p.pml_grad_e1, pml_grad_e2 = p.pml_grad_e2, pml_grad_e3 = p.pml_grad_e3;
     device float *pml_N = pml_N_p;
     const uint pml_N_e1 = p.pml_N_e1, pml_N_e2 = p.pml_N_e2, pml_N_e3 = p.pml_N_e3;
     device float *pml_N_rhs = pml_N_rhs_p;
@@ -263,21 +259,16 @@ struct pml_strain_el_params {
     }
 
     if(q < NGLLEM) {
-        if (!p.is_rk) {
-            // update N from grad and grad_prev, then save grad to grad_prev
-            update_pml_N_dev(ispec_pml, q, pml_grad, pml_grad_e1, pml_grad_e2, pml_grad_e3, grad0, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_e3);
-        }
-        else {
-            // right-hand side of the PML memory variable N
+        if (p.is_rk) {
             compute_N_rhs(ispec_pml, q, grad0, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_e3, pml_N_rhs, pml_N_rhs_e1, pml_N_rhs_e2, pml_N_rhs_e3);
         }
 
         // stretched gradient at every GLL point
         compute_pml_grad_dev(
-            ispec_pml, q, pml_N, pml_N_e1, pml_N_e2, pml_N_e3,
-            &Rsum[(ispec_pml * Rsum_e1) * Rsum_e2], &Rtrans[(ispec_pml * Rtrans_e1) * Rtrans_e2],
-            grad0
-        );
+            q, &pml_N[ispec_pml * pml_N_e1 * pml_N_e2 * pml_N_e3],
+            &pml_time_coef[ispec_pml * pml_time_coef_e1 * pml_time_coef_e2 * pml_time_coef_e3],
+            p.is_rk, &Rsum[ispec_pml * Rsum_e1 * Rsum_e2],
+            &Rtrans[ispec_pml * Rtrans_e1 * Rtrans_e2], grad0);
     }
 
     // store strain in Voigt form at every GLL point
@@ -881,7 +872,6 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
                        View<const Real,3> Rsum,
                        View<const Real,3> Rtrans,
                        View<Real,3> strain,
-                       View<Real,4> pml_grad,
                        View<Real,4> pml_N,
                        View<Real,4> pml_N_rhs,
                        int ispec_start, int nspec_used,
@@ -896,7 +886,7 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
 
     gpu::metal::launch("compute_pml_strain_el_kernel", nspec_used, NGLL3PAD, shmem_bytes)(
         displ, jacomat, conn,
-        pml_time_coef, Rsum, Rtrans, strain, pml_grad, pml_N, pml_N_rhs,
+        pml_time_coef, Rsum, Rtrans, strain, pml_N, pml_N_rhs,
         ispec_start, offset, offset_pml, is_rk,
         libgll::d_hprime.data_handle()
     );

@@ -10,6 +10,7 @@
 #include "database/model_source.hpp"
 #include "MemoryPool.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <array>
 #include <string>
@@ -131,7 +132,13 @@ public:
     View<Real,3> Rtrans; // shape(nelmnts_abs,NDIM/NDIM^3,NGLLEM) Rtrans1(k,i,j) = (alpha_k - beta_k) / kappa_k R^{-1}_{ik} R{kj}
     View<Real,3> Rsum; // shape(nelmnts_abs,NDIM/NDIM^2,NGLLEM) Rsum1_{i,j} = \sum_{k} 1/kappa_k R^{-1}_{ik} R{kj}
 
+    // Bit l records whether any Rtrans coefficient of mechanism l is nonzero.
+    // Both masks use the local mesh's absorbing-element order.
+    View<uint8_t,1> pml_mask;
+    void compute_pml_direction_mask();
+
     // device mirror
+    View<uint8_t,1> d_pml_mask;
     View<Real,3> d_Rtrans; // shape(nelmnts_abs,NDIM/NDIM^3,NGLL3PAD) Rtrans(k,i,j) = (alpha_k - beta_k) / kappa_k R^{-1}_{ik} R{kj}
     View<Real,3> d_Rsum; // shape(nelmnts_abs,NDIM/NDIM^2,NGLL3PAD) Rsum_{i,j} = \sum_{k} 1/kappa_k R^{-1}_{ik} R{kj}
 
@@ -221,6 +228,9 @@ private:
         int physics_type
     );
 
+    // Before cube2sph, the first NDIM rows of Rtrans are scalar profiles.
+    // A database loaded for solving has the full directional blocks.
+    bool scalar_pml_profiles_ = false;
     MemoryPool pool_;
 
 };

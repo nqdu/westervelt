@@ -10,25 +10,23 @@ using namespace wsem;
 
 #include "acoustic_pml_n.h"   // the displacement-side PML helpers, shared with acoustic.metal
 
-/// Newmark update of the PML memory variable M and its force contribution;
-/// rhs holds the previous step's RHS (read g_prev, then overwrite with g_cur)
+/// Sum the physical M into the force and store the shifted Newmark histories.
 static inline void update_pml_M_and_force(
     int ispec_abs, int q,
     thread const float *m_cur,
-    device float *rhs, uint rhs_e1, uint rhs_e2,
     device float *Me, uint Me_e1, uint Me_e2,
     device const float *coef, uint coef_e1, uint coef_e2, uint coef_e3,
     thread float &temp)
 {
-    for(int i = 0; i < NDIM; i ++) {
-        float g_cur = m_cur[i];
-        float g_prev = rhs[(ispec_abs * rhs_e1 + i) * rhs_e2 + q];
-        Me[(ispec_abs * Me_e1 + i) * Me_e2 + q] = coef[((ispec_abs * coef_e1) * coef_e2 + i) * coef_e3 + q] * Me[(ispec_abs * Me_e1 + i) * Me_e2 + q] +
-                            coef[((ispec_abs * coef_e1 + 1) * coef_e2 + i) * coef_e3 + q] * g_prev +
-                            coef[((ispec_abs * coef_e1 + 2) * coef_e2 + i) * coef_e3 + q] * g_cur;
-        rhs[(ispec_abs * rhs_e1 + i) * rhs_e2 + q] = g_cur;
+    device const float *c = &coef[ispec_abs * coef_e1 * coef_e2 * coef_e3];
+    const uint plane = coef_e2 * coef_e3;
+    float sum = 0.0f;
+    for(int i = 0; i < NDIM; ++i) {
+        const uint k = i * coef_e3 + q;
+        sum += advance_pml_memory(Me[(ispec_abs * Me_e1 + i) * Me_e2 + q],
+                                  m_cur[i], c[k], c[plane+k], c[2*plane+k]);
     }
-    temp += Me[(ispec_abs * Me_e1) * Me_e2 + q] + Me[(ispec_abs * Me_e1 + 1) * Me_e2 + q] + Me[(ispec_abs * Me_e1 + 2) * Me_e2 + q];
+    temp += sum;
 }
 
 /// RK counterpart: dM_i/dt = -beta_i M_i + m_cur; the force picks up the current M
@@ -123,7 +121,7 @@ void compute_pml_internal_force_from_displ_ac_gpu_kernel(
     threadgroup float *sh_force = shmem;
     threadgroup float *sh_hpT = shmem + NDIM * NGLL3PAD;
     float u[NDIM], grad[NDIM], temp[NDIM];
-    float m_cur[NDIM];   // current-step RHS; pml_M_rhs holds the previous
+    float m_cur[NDIM];   // current-step RHS
     float temp_f;
 
     // fill shared memory hprime transpose
@@ -236,9 +234,8 @@ void compute_pml_internal_force_from_displ_ac_gpu_kernel(
     if(q < NGLLEM) {
         int inode = conn[ispec * conn_e1 + q];
 
-        // pml_M_rhs: the persistent buffer under Newmark, the rk residual slot under RK
         if(!p.is_rk) {
-            update_pml_M_and_force(ispec_pml, q, m_cur, pml_M_rhs, pml_M_rhs_e1, pml_M_rhs_e2, pml_M, pml_M_e1, pml_M_e2,
+            update_pml_M_and_force(ispec_pml, q, m_cur, pml_M, pml_M_e1, pml_M_e2,
                                    pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, temp_f);
         }
         else {
@@ -258,7 +255,7 @@ void compute_pml_internal_force_from_displ_ac_gpu_kernel(
 
 /// params in launcher order (compute_pml_internal_force_ac_gpu): chi(1), xrho(2),
 /// jacodet(2), jacomat(4), conn(2), elem_look_up_wd(1), conn_wd(2), chi_wd(2),
-/// pml_time_coef(4), Rsum(3), Rtrans(3), displ(3), pml_chi_grad(3), pml_N(3),
+/// pml_time_coef(4), Rsum(3), Rtrans(3), displ(3), pml_N(3),
 /// pml_N_rhs(3), pml_M(3), pml_M_rhs(3), force(1) extents, ispec_start, offset,
 /// offset_pml, is_rk
 struct pml_internal_force_ac_params {
@@ -274,7 +271,6 @@ struct pml_internal_force_ac_params {
     uint Rsum_e0, Rsum_e1, Rsum_e2;
     uint Rtrans_e0, Rtrans_e1, Rtrans_e2;
     uint displ_e0, displ_e1, displ_e2;
-    uint pml_chi_grad_e0, pml_chi_grad_e1, pml_chi_grad_e2;
     uint pml_N_e0, pml_N_e1, pml_N_e2;
     uint pml_N_rhs_e0, pml_N_rhs_e1, pml_N_rhs_e2;
     uint pml_M_e0, pml_M_e1, pml_M_e2;
@@ -306,12 +302,12 @@ void compute_pml_internal_force_ac_kernel(
     device const float *Rsum_p            [[buffer(9)]],
     device const float *Rtrans_p          [[buffer(10)]],
     device float       *displ_p           [[buffer(11)]],
-    device float       *pml_chi_grad_p    [[buffer(12)]],
-    device float       *pml_N_p           [[buffer(13)]],
-    device float       *pml_N_rhs_p       [[buffer(14)]],
-    device float       *pml_M_p           [[buffer(15)]],
-    device float       *pml_M_rhs_p       [[buffer(16)]],
-    device float       *force_p           [[buffer(17)]],
+    device float       *pml_N_p           [[buffer(12)]],
+    device float       *pml_N_rhs_p       [[buffer(13)]],
+    device float       *pml_M_p           [[buffer(14)]],
+    device float       *pml_M_rhs_p       [[buffer(15)]],
+    device float       *force_p           [[buffer(16)]],
+    device const uchar *pml_mask          [[buffer(17)]],
     constant float     *hprime            [[buffer(18)]],
     constant float     *hprimeT           [[buffer(19)]],
     constant float     *wgll3d            [[buffer(20)]],
@@ -321,6 +317,8 @@ void compute_pml_internal_force_ac_kernel(
     uint blockIdx_x  [[threadgroup_position_in_grid]])
 {
     static_assert(NGLL3PAD == 128, "max_total_threads_per_threadgroup above");
+    // Metal evaluates all directions. An empty mask binds a dummy buffer.
+    (void)pml_mask;
     device const float *chi = chi_p;
     device const float *xrho = xrho_p;
     const uint xrho_e1 = p.xrho_e1;
@@ -344,8 +342,6 @@ void compute_pml_internal_force_ac_kernel(
     const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
     device float *displ = displ_p;
     const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;
-    device float *pml_chi_grad = pml_chi_grad_p;
-    const uint pml_chi_grad_e1 = p.pml_chi_grad_e1, pml_chi_grad_e2 = p.pml_chi_grad_e2;
     device float *pml_N = pml_N_p;
     const uint pml_N_e1 = p.pml_N_e1, pml_N_e2 = p.pml_N_e2;
     device float *pml_N_rhs = pml_N_rhs_p;
@@ -410,13 +406,12 @@ void compute_pml_internal_force_ac_kernel(
     // padding threads clamp onto a real point: no memory-variable update for them
     float u[NDIM] = {0.0f, 0.0f, 0.0f};
     if(q < NGLLEM) {
-        if(!p.is_rk) {
-            update_pml_N(ispec_pml, q, temp, pml_chi_grad, pml_chi_grad_e1, pml_chi_grad_e2, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2);
-        }
-        else {
+        if(p.is_rk) {
             compute_N_rhs(ispec_pml, q, temp, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_rhs, pml_N_rhs_e1, pml_N_rhs_e2);
         }
-        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rsum_e1, Rsum_e2, Rtrans, Rtrans_e1, Rtrans_e2, pml_N, pml_N_e1, pml_N_e2,
+        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rsum_e1, Rsum_e2, Rtrans, Rtrans_e1, Rtrans_e2,
+                          pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3,
+                          pml_N, pml_N_e1, pml_N_e2, p.is_rk != 0,
                           u[0], u[1], u[2]);
         displ[(ispec * displ_e1) * displ_e2 + q] = u[0];
         displ[(ispec * displ_e1 + 1) * displ_e2 + q] = u[1];
@@ -468,9 +463,8 @@ void compute_pml_internal_force_ac_kernel(
 #endif
 
     if(q < NGLLEM) {
-        // pml_M_rhs: the persistent buffer under Newmark, the rk residual slot under RK
         if(!p.is_rk) {
-            update_pml_M_and_force(ispec_pml, q, m_cur, pml_M_rhs, pml_M_rhs_e1, pml_M_rhs_e2, pml_M, pml_M_e1, pml_M_e2,
+            update_pml_M_and_force(ispec_pml, q, m_cur, pml_M, pml_M_e1, pml_M_e2,
                                    pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, temp_f);
         }
         else {
@@ -554,7 +548,6 @@ void compute_pml_internal_force_ac_gpu(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     View<Real,3> pml_M,
@@ -562,7 +555,8 @@ void compute_pml_internal_force_ac_gpu(
     View<Real,1> force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,
-    const bool is_rk)
+    const bool is_rk,
+    View<const uint8_t,1> pml_mask)
 {
     if (nspec_used <= 0) return;
 
@@ -573,8 +567,9 @@ void compute_pml_internal_force_ac_gpu(
         chi, xrho, jacodet, jacomat, conn,
         elem_look_up_wd, conn_wd, chi_wd,
         pml_time_coef, Rsum, Rtrans,
-        displ, pml_chi_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
+        displ, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
         ispec_start, offset, offset_pml, is_rk,
+        is_rk || pml_mask.size() == 0 ? nullptr : pml_mask.data_handle(),
         libgll::d_hprime.data_handle(),
         libgll::d_hprimeT.data_handle(),
         libgll::d_wgll_elem.data_handle()

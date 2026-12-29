@@ -45,7 +45,7 @@ compute_strain()
         if(keep_pml) kernels::compute_pml_strain_el(
             displ, mesh_->d_jacomat, conn,
             pml_time_coef, Rsum, Rtrans,
-            strain, pml_grad,pml_N,pml_N_rhs,
+            strain, pml_N,pml_N_rhs,
             ispec_start_pml, nspec_used_pml, elem_offset_, 
             offset_pml, is_rk, gpu::GPU_MODE
         );
@@ -86,10 +86,10 @@ compute_forces(Real t,bool send_stage)
         if(keep_pml) kernels::compute_pml_internal_force_el( \
             model, displ, mesh_->d_jacodet, mesh_->d_jacomat, conn, \
             pml_time_coef, Rsum, Rtrans, \
-            strain, pml_grad, pml_N, pml_N_rhs, \
+            strain, pml_N, pml_N_rhs, \
             pml_M, pml_M_rhs, accel, \
             ispec_start_pml, nspec_used_pml, elem_offset_, offset_pml,  \
-            is_rk, gpu::GPU_MODE);
+            is_rk, gpu::GPU_MODE, pml_mask);
     
     // based on constitutive model, compute internal forces at regular and pml elements.
     // exactly one law contributes to `accel` per call: LinearElastic covers both the

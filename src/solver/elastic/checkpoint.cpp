@@ -82,10 +82,8 @@ trans_abs_inner_field(const bool read_abs)
  *     slots are skipped entirely on a backward run, where keep_pml is false.
  * Saving them is a few arrays and removes the need for that reasoning to stay true.
  *
- * Under Newmark none of that pooling applies: the scheme owns u/v/a as three separate
- * allocations, and att_eps / pml_M / pml_N / pml_M_rhs / pml_grad are each allocated on
- * their own, so all of them are listed individually. att_eps needs no companion buffer:
- * it stores the shifted variable b, which is self-contained (constituitive.hpp).
+ * Under Newmark the shifted histories in pml_N and pml_M already include
+ * the previous forcing terms. Save them directly, like the attenuation state.
  *
  * Rtrans, Rsum and pml_time_coef are deliberately absent from both: they are
  * time-independent coefficients, rebuilt identically at setup.
@@ -114,8 +112,6 @@ checkpoint_blocks() const
     if(mesh_->ENABLE_PML) {
         add(pml_N);
         add(pml_M);
-        add(pml_grad);
-        add(pml_M_rhs);
     }
 
     return blocks;

@@ -89,7 +89,7 @@ wsem_add_test(unit_elastic_force unit_elastic_force DEVICE)
 # unit_fused_force : the merged strain+force / displ+force routines (regular and PML)
 # against the separate ones: bit-identical on the host, device kernels vs device kernels
 add_executable(unit_fused_force unit_tests/fused_force.cpp)
-target_link_libraries(unit_fused_force kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
+target_link_libraries(unit_fused_force kernels database mesh shared ${MPI_C_LIBRARIES} GTest::gtest)
 wsem_add_test(unit_fused_force unit_fused_force DEVICE)
 
 # unit_stf_window : source time functions kept on the device one window at a time

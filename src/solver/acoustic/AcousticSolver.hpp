@@ -119,13 +119,14 @@ public:
     // EMPTY unless the fluid attenuates -- nothing else reads it.
     View<Real,1> ddchi_prev; // shape(ndof)
 
-    // PML arrays
-    View<Real,3> Rtrans; // shape(nspec_abs,NDIM/NDIM^3,NGLLEM) transformation matrix for strain/stress in PML
-    View<Real,3> Rsum; // shape(nspec_abs,NDIM/NDIM^2,NGLLEM) sum of Rtrans for each component
-    View<Real,3> pml_grad; // shape(nspec_abs,NDIM,NGLLEM) gradient of shape function in PML
+    // Read-only slices of the material database, in this solver's PML order.
+    View<const Real,3> Rtrans; // (nspec_abs,NDIM/NDIM^3,N)
+    View<const Real,3> Rsum; // (nspec_abs,NDIM/NDIM^2,N)
+    View<const uint8_t,1> pml_mask; // one bit per active direction in each PML element
+    // Newmark stores c0 X + c1 g. RK stores X and its derivative separately.
     View<Real,3> pml_N; // N memory variables for PML, shape(nspec_abs,NDIM/NDIM^2,NGLLEM)
     View<Real,3> pml_M; // M memory variable for stress in PML, shape(nspec_abs,NDIM,NGLLEM)
-    View<Real,3> pml_M_rhs; // persistent (previous-step) RHS for M memory variable in PML, shape(nspec_abs,NDIM,NGLLEM)
+    View<Real,3> pml_M_rhs; // RK residual slot for M, empty under Newmark
     View<Real,3> pml_N_rhs; // rk residual slot for the N memory variable, empty under Newmark
     View<Real,4> pml_time_coef; // shape(nspec_abs, 3/1, NDIM, N)
 

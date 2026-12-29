@@ -103,35 +103,33 @@ They are built only once and survive `make clean`. To rebuild them, delete
 
 ## Building
 
-### Quick start (CPU)
+<a id="quick-start-cpu"></a>
+
+### Quick start
+
+One GPU-enabled build serves both CPU and GPU runs. Omit `--gpu_mode` to run the
+solver on the CPU or add it to run on the GPU. The commands below build for
+Cartesian meshes using CUDA, the default GPU backend.
 
 ```bash
 git clone https://github.com/nqdu/westervelt.git
 cd westervelt
-mkdir build && cd build
-cmake ..
-make -j$(nproc)
+cmake -S . -B build -DWSEM_ENABLE_GPU=ON
+cmake --build build --parallel
 ```
 
-The executables are written to `bin/` at the top of the repository, not to the build
-directory.
+The executables go in the repository's `bin/`. A CPU node running these binaries still
+needs the linked runtime libraries, such as the shared CUDA runtime. For a CPU-only
+build without a GPU toolkit, use `-DWSEM_ENABLE_GPU=OFF` in the configure command.
 
-A few things to know:
+If you want to keep two builds side by side, configure the second with
+`-B build_alt -DEXECUTABLE_OUTPUT_PATH="$PWD/build_alt/bin"` so it does not
+overwrite the executables in `bin/`.
 
-- **Compile on the CPU type you run on.** The code is always built in Release mode with
-  `-march=native` (GCC, Clang) or `-xHost` (Intel), so the binaries are tuned to the
-  machine that compiles them. On a cluster, build on a compute node of the type you
-  will run on. `CMAKE_BUILD_TYPE` is ignored.
-- **Keep separate builds apart.** Each build tree writes to the same `bin/` unless you
-  tell it otherwise. If you keep two builds, for example a CPU build and a GPU build,
-  give the second one its own output directory. Otherwise they overwrite each other's
-  binaries:
-
-  ```bash
-  mkdir build_gpu && cd build_gpu
-  cmake .. -DWSEM_ENABLE_GPU=ON -DEXECUTABLE_OUTPUT_PATH=$PWD/bin
-  make -j$(nproc)
-  ```
+**Compile on the CPU type you run on.** The code is always built in Release mode with
+`-march=native` (GCC, Clang) or `-xHost` (Intel), so the binaries are tuned to the
+machine that compiles them. On a cluster, build on a compute node of the type you
+will run on. `CMAKE_BUILD_TYPE` is ignored.
 
 ### Build options
 
@@ -143,7 +141,7 @@ Pass these options to `cmake` as `-D<OPTION>=<value>`.
 | `WSEM_USE_LINEAR_ELEMENT` | `ON` | `ON`: 8-node (linear) element geometry. `OFF`: 27-node (quadratic) geometry, needed for curved meshes. |
 | `WSEM_USE_CURVSYS` | `OFF` | Curvilinear build for a chunk of a sphere (see [mesh.md](docs/mesh.md#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson)). Forces `WSEM_USE_LINEAR_ELEMENT=OFF`. |
 | `WSEM_USE_UNROLL` | `ON` | Hand-unrolled loops, which help on some older CPUs. |
-| `WSEM_ENABLE_GPU` | `OFF` | GPU build. Choose the backend with `WSEM_GPU_BACKEND`. |
+| `WSEM_ENABLE_GPU` | `OFF` | Enable GPU execution alongside CPU execution. Choose the backend with `WSEM_GPU_BACKEND`. |
 | `WSEM_GPU_BACKEND` | `CUDA` | `CUDA` (NVIDIA), `HIP` (AMD) or `METAL` (Apple silicon, experimental). |
 | `WSEM_CUDA_ARCH` | `native` | CUDA compute capability, e.g. `80` (A100) or `90` (H100). `native` means the GPU of the machine you configure on. |
 | `WSEM_HIP_ARCH` | empty | AMD GPU architectures, e.g. `"gfx90a;gfx942"`. Empty or `native` means the GPUs of the machine you configure on. |
@@ -157,21 +155,24 @@ Pass these options to `cmake` as `-D<OPTION>=<value>`.
 
 ### Build examples
 
+Run the configure command for your chosen options from the repository root, then
+build with `cmake --build build --parallel`.
+
 ```bash
 # double precision
-cmake .. -DWSEM_USE_DOUBLE=ON
+cmake -S . -B build -DWSEM_USE_DOUBLE=ON
 
 # NVIDIA GPU (A100)
-cmake .. -DWSEM_ENABLE_GPU=ON -DWSEM_CUDA_ARCH=80
+cmake -S . -B build -DWSEM_ENABLE_GPU=ON -DWSEM_CUDA_ARCH=80
 
 # AMD GPU (MI250X and MI300)
-cmake .. -DWSEM_ENABLE_GPU=ON -DWSEM_GPU_BACKEND=HIP -DWSEM_HIP_ARCH="gfx90a;gfx942"
+cmake -S . -B build -DWSEM_ENABLE_GPU=ON -DWSEM_GPU_BACKEND=HIP -DWSEM_HIP_ARCH="gfx90a;gfx942"
 
 # quadratic (27-node) elements, e.g. for an imported curved mesh
-cmake .. -DWSEM_USE_LINEAR_ELEMENT=OFF
+cmake -S . -B build -DWSEM_USE_LINEAR_ELEMENT=OFF
 
-# curvilinear chunk of a sphere (implies quadratic elements)
-cmake .. -DWSEM_USE_CURVSYS=ON
+# curvilinear chunk of a sphere
+cmake -S . -B build -DWSEM_USE_CURVSYS=ON -DWSEM_ENABLE_GPU=ON
 ```
 
 For Apple silicon, the script `benchmarks/build_metal.sh` configures, builds and runs
@@ -242,14 +243,19 @@ starting point.
 
 ### The workflow
 
-A simulation has three steps, each run with MPI from the run directory:
+Use executables from the same build throughout the workflow. For the Cartesian
+solid example, run these commands from the repository root and choose **one**
+of the two solver commands.
 
 ```bash
-cd my_run
+cd EXAMPLES/solid_model
 mkdir -p OUTPUT_FILES
-mpirun -np 4 /path/to/westervelt/bin/xmesh3D         # 1. build and partition the mesh
-mpirun -np 4 /path/to/westervelt/bin/xgen_database   # 2. put the material model on the mesh
-mpirun -np 4 /path/to/westervelt/bin/xfwd_el         # 3. run the solver
+mpirun -np 4 ../../bin/xmesh3D
+mpirun -np 4 ../../bin/xgen_database
+
+# Choose one
+mpirun -np 4 ../../bin/xfwd_el               # CPU
+mpirun -np 4 ../../bin/xfwd_el --gpu_mode    # GPU
 ```
 
 1. `xmesh3D` reads `DATA/mesh.yaml`, builds the mesh, splits it into one part per MPI
@@ -263,8 +269,9 @@ mpirun -np 4 /path/to/westervelt/bin/xfwd_el         # 3. run the solver
 **Use the same number of MPI ranks for every step.** The mesh is partitioned for the
 rank count of `xmesh3D`, so if you change the rank count, rerun all the steps.
 
-A curvilinear (`WSEM_USE_CURVSYS=ON`) run adds `xcube2sph` between steps 2 and 3. See
-[mesh.md](docs/mesh.md#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson).
+For a curvilinear run, use the same `WSEM_USE_CURVSYS=ON` build for every step and
+run `xcube2sph` between steps 2 and 3. See the
+[curvilinear workflow](docs/mesh.md#curvilinear-chunk-on-the-sphere-wsem_use_curvsyson).
 
 ### Solver command-line flags
 

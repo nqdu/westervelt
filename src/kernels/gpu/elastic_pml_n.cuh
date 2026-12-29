@@ -16,62 +16,17 @@ namespace pml_el
 
 using constants::NDIM;
 using gpu::NGLL3PAD;
+constexpr int all_directions = (1 << NDIM) - 1;
 
-/**
- * @brief update pml memory variable N using grad and grad_prev, then save grad
- *        to grad_prev for next time step. Touches only index (ie, *, *, q),
- *        so each GPU thread can call this independently for its own q.
- */
-__device__ __forceinline__ void update_pml_N_dev(
-    int ie, int q,
-    View<Real,4> grad_prev,
-    const Real grad[NDIM][NDIM],
-    View<const Real,4> coef0,
-    View<Real,4> N
-)
+// Device counterpart of the shifted Newmark update in elastic_pml.cpp.
+__device__ __forceinline__ Real advance_pml_memory(Real &history, Real g, Real c0, Real c1, Real c2)
 {
-    const auto coef = ViewFixed<const Real,3,NDIM,NGLL3PAD>(&coef0(ie,0,0,0));
-    auto gview = ViewFixed<Real,NDIM,NDIM,NGLL3PAD>(&grad_prev(ie,0,0,0));
-
-#ifndef WSEM_USE_CURVSYS
-    auto Nview = ViewFixed<Real,NDIM,NDIM,NGLL3PAD>(&N(ie,0,0,0));
-    for(int i=0;i<NDIM;++i) {
-    for(int j=0;j<NDIM;++j) {
-        Nview(i,j,q) = coef(0,j,q) * Nview(i,j,q) +
-                      coef(1,j,q) * gview(i,j,q) +
-                      coef(2,j,q) * grad[i][j];
-        gview(i,j,q) = grad[i][j];
-    }}
-#else
-    auto Nview = ViewFixed<Real,NDIM,NDIM*NDIM,NGLL3PAD>(&N(ie,0,0,0));
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        int idx = i*NDIM + j;
-        Nview(l,idx,q) =  coef(0,l,q) * Nview(l,idx,q) +
-                         coef(1,l,q) * gview(i,j,q) +
-                         coef(2,l,q) * grad[i][j];
-    }}}
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        gview(i,j,q) = grad[i][j];
-    }}
-#endif
+    const Real current = history + c2 * g;
+    history = c0 * current + c1 * g;
+    return current;
 }
 
-/**
- * @brief RK counterpart of update_pml_N_dev: only evaluate dN/dt = -beta*N + du/dx
- *
- * The RK integrator advances N itself, so the persistent previous-gradient
- * buffer is not touched on this path. Touches only index (ie, *, *, q), so each
- * GPU thread can call this independently for its own q.
- * @param ie element-local index in the PML region
- * @param q GLL point index
- * @param grad current displacement gradient du_i/dx_j, shape(NDIM,NDIM)
- * @param coef0 PML time coefficients, shape(nspec_abs,3,NDIM,NGLL3PAD)
- * @param N PML memory tensor, shape(nspec_abs,NDIM,NDIM(^2),NGLL3PAD)
- * @param N_rhs [out] right-hand side of the memory-tensor ODE, same shape as N
- */
+// RK computes dN/dt from the unmodified stage memory.
 __device__ __forceinline__ void compute_N_rhs(
     int ie, int q,
     const Real grad[NDIM][NDIM],
@@ -108,61 +63,55 @@ __device__ __forceinline__ void compute_N_rhs(
 #endif
 }
 
-/**
- * @brief apply the stretched-coordinate transform to the gradient: grad0 = Rsum*du/dx + Rtrans*N
- *
- * grad0 carries the current du/dx in and the stretched gradient out. The
- * instantaneous term must come from that in-register value, never from the
- * persistent pml_grad: pml_grad only holds the previous step's du/dx for the
- * Newmark recurrence and is not written at all on the RK path.
- * @param ie element-local index in the PML region
- * @param q GLL point index
- * @param Ne PML memory tensor, shape(nspec_abs,NDIM,NDIM(^2),NGLL3PAD)
- * @param Rs staged Rsum, row-major [comp][q] with NGLL3PAD stride
- * @param Rt staged Rtrans, row-major [comp][q] with NGLL3PAD stride
- * @param grad0 [in/out] current displacement gradient on entry, stretched gradient on exit
- */
+// Consume N for the stretch as soon as it is recovered from the Newmark
+// history. The RK branch reads the physical stage N and leaves it unchanged.
 __device__ __forceinline__ void compute_pml_grad_dev(
-    int ie, int q,
-    View<Real,4> Ne,
-    const Real* __restrict Rs,   // staged sh_Rs: row-major [comp][q], NGLL3PAD stride
-    const Real* __restrict Rt,   // staged sh_Rt: row-major [comp][q], NGLL3PAD stride
-    Real grad0[NDIM][NDIM]
-)
+    int ie, int q, View<Real,4> N, View<const Real,4> coef, bool is_rk,
+    const Real* __restrict Rs, const Real* __restrict Rt,
+    Real grad[NDIM][NDIM], int mask = all_directions)
 {
-    // every output component reads the whole input tensor, so snapshot it before
-    // the first write to grad0 clobbers an entry still needed further down
-    Real G[NDIM][NDIM];
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        G[i][j] = grad0[i][j];
-    }}
-
+    // RK has only the beta plane. Only Newmark accesses the three coefficient planes.
+    const Real *c = &coef(ie,0,0,0);
 #ifndef WSEM_USE_CURVSYS
-    grad0[0][0] = G[0][0] * Rs[0*NGLL3PAD+q] + Ne(ie,0,0,q) * Rt[0*NGLL3PAD+q];
-    grad0[0][1] = G[0][1] * Rs[1*NGLL3PAD+q] + Ne(ie,0,1,q) * Rt[1*NGLL3PAD+q];
-    grad0[0][2] = G[0][2] * Rs[2*NGLL3PAD+q] + Ne(ie,0,2,q) * Rt[2*NGLL3PAD+q];
-
-    grad0[1][0] = G[1][0] * Rs[0*NGLL3PAD+q] + Ne(ie,1,0,q) * Rt[0*NGLL3PAD+q];
-    grad0[1][1] = G[1][1] * Rs[1*NGLL3PAD+q] + Ne(ie,1,1,q) * Rt[1*NGLL3PAD+q];
-    grad0[1][2] = G[1][2] * Rs[2*NGLL3PAD+q] + Ne(ie,1,2,q) * Rt[2*NGLL3PAD+q];
-
-    grad0[2][0] = G[2][0] * Rs[0*NGLL3PAD+q] + Ne(ie,2,0,q) * Rt[0*NGLL3PAD+q];
-    grad0[2][1] = G[2][1] * Rs[1*NGLL3PAD+q] + Ne(ie,2,1,q) * Rt[1*NGLL3PAD+q];
-    grad0[2][2] = G[2][2] * Rs[2*NGLL3PAD+q] + Ne(ie,2,2,q) * Rt[2*NGLL3PAD+q];
+    auto mem = ViewFixed<Real,NDIM,NDIM,NGLL3PAD>(&N(ie,0,0,0));
+    for(int i = 0; i < NDIM; ++i) {
+    for(int j = 0; j < NDIM; ++j) {
+        const Real g = grad[i][j];
+        if(!(mask & (1 << j))) {
+            grad[i][j] = g * Rs[j*NGLL3PAD+q];
+            continue;
+        }
+        Real &state = mem(i,j,q);
+        const Real n = is_rk ? state : advance_pml_memory(
+            state, g, c[j*NGLL3PAD+q], c[(NDIM+j)*NGLL3PAD+q], c[(2*NDIM+j)*NGLL3PAD+q]);
+        grad[i][j] = g * Rs[j*NGLL3PAD+q] + n * Rt[j*NGLL3PAD+q];
+    }}
 #else
-    for(int i = 0; i < NDIM; i ++) {
-    for(int j = 0; j < NDIM; j ++) {
-        grad0[i][j] = Real(0);
+    auto mem = ViewFixed<Real,NDIM,NDIM*NDIM,NGLL3PAD>(&N(ie,0,0,0));
+    Real G[NDIM][NDIM];
+    for(int i = 0; i < NDIM; ++i)
+    for(int j = 0; j < NDIM; ++j) G[i][j] = grad[i][j];
 
-        for(int l = 0; l < NDIM; l ++) {
-            grad0[i][j] += Rs[(i*NDIM + l) * NGLL3PAD + q] * G[j][l];
-            for(int p = 0; p < NDIM; p ++) {
-                int l0 = (l*NDIM + i) * NDIM + p;
-                grad0[i][j] += Rt[l0*NGLL3PAD+q] * Ne(ie,l,j*NDIM+p,q);
+    // All three output rows use the same N(l,j,p). Keep the original
+    // accumulation order for each row and advance each history just once.
+    for(int j = 0; j < NDIM; ++j)
+    for(int i = 0; i < NDIM; ++i) grad[i][j] = Real(0);
+    #pragma unroll
+    for(int l = 0; l < NDIM; ++l) {
+        for(int j = 0; j < NDIM; ++j) {
+            for(int i = 0; i < NDIM; ++i)
+                grad[i][j] += Rs[(i*NDIM+l)*NGLL3PAD+q] * G[j][l];
+            // The instantaneous stretch is required even for an inactive mechanism.
+            if(!(mask & (1 << l))) continue;
+            for(int p = 0; p < NDIM; ++p) {
+                Real &state = mem(l,j*NDIM+p,q);
+                const Real n = is_rk ? state : advance_pml_memory(
+                    state, G[j][p], c[l*NGLL3PAD+q], c[(NDIM+l)*NGLL3PAD+q], c[(2*NDIM+l)*NGLL3PAD+q]);
+                for(int i = 0; i < NDIM; ++i)
+                    grad[i][j] += Rt[((l*NDIM+i)*NDIM+p)*NGLL3PAD+q] * n;
             }
         }
-    }}
+    }
 #endif
 }
 

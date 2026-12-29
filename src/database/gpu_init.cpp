@@ -195,6 +195,8 @@ void MaterialDatabase ::to_device()
     dim2 = NDIM * NDIM * NDIM;
 #endif
     if(gpu::GPU_MODE) {
+        d_pml_mask = pool_.addDevice<uint8_t>("pml_mask", nelmnts_abs);
+        detail::deep_copy(d_pml_mask, pml_mask);
         d_Rtrans = pool_.addDevice<Real>("Rtrans", nelmnts_abs, dim2, gpu::NGLL3PAD);
         d_Rsum = pool_.addDevice<Real>("Rsum", nelmnts_abs, dim1, gpu::NGLL3PAD);
 
@@ -202,6 +204,7 @@ void MaterialDatabase ::to_device()
         detail::deep_copy2D(d_Rsum,Rsum);
     }
     else {
+        d_pml_mask = pml_mask;
         d_Rtrans = Rtrans;
         d_Rsum = Rsum;
     }

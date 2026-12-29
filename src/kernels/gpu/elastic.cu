@@ -20,7 +20,6 @@ namespace
 {
 
 // PML N-side helpers, in kernels/gpu/elastic_pml_n.cuh
-using pml_el::update_pml_N_dev;
 using pml_el::compute_N_rhs;
 using pml_el::compute_pml_grad_dev;
 
@@ -135,7 +134,6 @@ __global__ void compute_pml_strain_el_kernel(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> strain,
-    View<Real,4> pml_grad,
     View<Real,4> pml_N,
     View<Real,4> pml_N_rhs,
     int ispec_start,int offset, int offset_pml,
@@ -195,18 +193,13 @@ __global__ void compute_pml_strain_el_kernel(
     }
 
     if(q < NGLLEM) {
-        if (!is_rk) {
-            // update pml memory variable N using grad and grad_prev, then save grad to grad_prev for next time step
-            update_pml_N_dev(ispec_pml, q, pml_grad, grad0, pml_time_coef, pml_N);
-        }
-        else {
-            // compute the right hand side of the PML memory variable N, then compute the symmetrised strain from the updated N
+        if (is_rk) {
             compute_N_rhs(ispec_pml, q, grad0, pml_time_coef, pml_N, pml_N_rhs);
         }
 
         // compute strain at every GLL point
         compute_pml_grad_dev(
-            ispec_pml, q, pml_N,
+            ispec_pml, q, pml_N, pml_time_coef, is_rk,
             &Rsum(ispec_pml,0,0), &Rtrans(ispec_pml,0,0),
             grad0
         );
@@ -557,7 +550,6 @@ void compute_strain_el_gpu(View<const Real,2> displ,
  * @param Rsum instantaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
  * @param strain [out] strain in Voigt form, shape(nspec,6,NGLL3PAD)
- * @param pml_grad previous displacement gradient, shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
  * @param pml_N PML memory tensor, shape(nspec_pml,NDIM,NDIM(^2),NGLL3PAD)
  * @param pml_N_rhs RK right-hand side buffer for N, shape(nspec_pml,NDIM,NDIM(^2),NGLL3PAD)
  * @param ispec_start first element index handled by this grid
@@ -573,7 +565,6 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
                        View<const Real,3> Rsum,
                        View<const Real,3> Rtrans,
                        View<Real,3> strain,
-                       View<Real,4> pml_grad,
                        View<Real,4> pml_N,
                        View<Real,4> pml_N_rhs,
                        int ispec_start, int nspec_used,
@@ -590,7 +581,7 @@ void compute_pml_strain_el_gpu(View<const Real,2> displ,
 
     compute_pml_strain_el_kernel<<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         displ, jacomat, conn, 
-        pml_time_coef, Rsum, Rtrans, strain, pml_grad, pml_N, pml_N_rhs,
+        pml_time_coef, Rsum, Rtrans, strain, pml_N, pml_N_rhs,
         ispec_start, offset, offset_pml, is_rk,
         libgll::d_hprime.data_handle()
     );

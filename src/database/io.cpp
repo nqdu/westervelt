@@ -551,6 +551,9 @@ write()
     
         fs.put_var("Rtrans",Rtrans.data_handle(),{nelmnts_abs,(int)Rtrans.extent(1),NGLLEM});
         fs.put_var("Rsum",Rsum.data_handle(),{nelmnts_abs,(int)Rsum.extent(1),NGLLEM});
+        // Rebuild on every write, including after cube2sph changes Rtrans.
+        compute_pml_direction_mask();
+        fs.put_var("pml_mask", pml_mask.data_handle(), {nelmnts_abs});
     }
     else if (ABS_TYPE == 1) { // sponge
         int nelmnts_abs = sponge_taper.extent(0);
@@ -615,6 +618,15 @@ read()
         Rsum = pool_.addHost<Real>("MaterialDatabase/Rsum", nelmnts_abs, dim1, NGLLEM);
         fs.get_var("Rtrans", Rtrans.data_handle(), {nelmnts_abs, dim2,NGLLEM});
         fs.get_var("Rsum", Rsum.data_handle(), {nelmnts_abs,dim1,NGLLEM});
+        scalar_pml_profiles_ = false;
+        if(fs.has_var("pml_mask", dims)) {
+            pml_mask = pool_.addHost<uint8_t>("MaterialDatabase/pml_mask", nelmnts_abs);
+            fs.get_var("pml_mask", pml_mask.data_handle(), {nelmnts_abs});
+        }
+        else {
+            // Older databases contain only the transform coefficients.
+            compute_pml_direction_mask();
+        }
 
     }
     else if (ABS_TYPE == 1) { // sponge

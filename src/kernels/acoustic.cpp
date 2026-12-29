@@ -32,33 +32,6 @@ void compute_displ_ac_gpu(
 ;
 #endif
 
-void compute_pml_displ_ac_gpu(
-    View<const Real,1> chi,
-    View<const Real,2> xrho,
-    View<const Real,4> jacomat,
-    View<const int,2>  conn,
-    View<const int,1> elem_look_up_wd,
-    View<const int,2> conn_wd,
-    View<const Real,2> chi_wd,
-    View<const Real,4> pml_time_coef,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_N,
-    View<Real,3> pml_N_rhs,
-    int ispec_start,
-    int nspec_used,
-    int offset,
-    int offset_pml,
-    const bool is_rk
-)
-#ifndef WSEM_USE_GPU
-{}
-#else
-;
-#endif
-
 void compute_internal_force_from_displ_ac_gpu(
     View<const Real,3> displ,
     View<const Real,2> jacodet,
@@ -141,150 +114,17 @@ void update_att_ddchi_ac_gpu(
 ;
 #endif
 
-namespace {
-/**
- * @brief update PML N. dN_i /dt = -beta_i N_i + grad_i, or d N_{li} / dt = -b_l N_{li} + grad_{i} for curvilinear system.
- * @param ie current element index
- * @param q current quadrature point index
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param coef convolution coefficients for PML, shape(nspec_pml,3,NDIM,NGLLEM)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- */
-void update_pml_N(
-    int ie,int q,
-    const Real *__restrict grad,
-    View<Real,3> grad_prev,
-    View<const Real,4> coef,
-    View<Real,3> N
-)
-{
-#ifndef WSEM_USE_CURVSYS
-    for(int i=0;i<NDIM;++i) {
-        N(ie,i,q) = coef(ie,0,i,q) * N(ie,i,q) +
-                    coef(ie,1,i,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,i,q) * grad[i];
-        grad_prev(ie,i,q) = grad[i];
-    }
-#else 
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N(ie,idx,q) = coef(ie,0,l,q) * N(ie,idx,q) +
-                    coef(ie,1,l,q) * grad_prev(ie,i,q) +
-                    coef(ie,2,l,q) * grad[i];
-    }}
-    for(int i = 0; i < NDIM; i ++) {
-        grad_prev(ie,i,q) = grad[i];
-    }
-#endif
-}
-
-/**
- * @brief evaluate the PML N right hand side for the RK scheme, dN_i/dt = -beta_i N_i + grad_i,
- *        or dN_{li}/dt = -beta_l N_{li} + grad_i for the curvilinear system (CPML.pdf 3.20/3.22)
- * @param ie current element index
- * @param q current quadrature point index
- * @param grad gradient of chi at the current quadrature point, NDIM entries
- * @param coef PML time coefficients, shape(nspec_pml,1,NDIM,NGLLEM); coef(ie,0,l,q) is beta_l
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param N_rhs output time derivative, same shape as N
- */
-void compute_N_rhs(
-    int ie,int q,
-    const Real *__restrict grad,
-    View<const Real,4> coef,
-    View<const Real,3> N,
-    View<Real,3> N_rhs
-)
-{
-#ifndef WSEM_USE_CURVSYS
-    for(int i = 0; i < NDIM; ++i) {
-        N_rhs(ie,i,q) = -coef(ie,0,i,q) * N(ie,i,q) + grad[i];
-    }
-#else
-    for(int l = 0; l < NDIM; l ++) {
-    for(int i = 0; i < NDIM; i ++) {
-        int idx = l * NDIM + i;
-        N_rhs(ie,idx,q) = -coef(ie,0,l,q) * N(ie,idx,q) + grad[i];
-    }}
-#endif
-}
-
-/**
- * @brief compute displacement in PML. u_i = 1/rho (Rsum_i grad_i + Rtrans_i N_i) for cartesian system, or u_{i} = 1/rho (Rsum_{ij} grad_j + \sum_l Rtrans_{lij} N_{lj}) for curvilinear system.
- * 
- * @param ie current element index
- * @param q current quadrature point index
- * @param xrho current density at the quadrature point, shape(nspec_pml,NGLLEM)
- * @param grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLLEM)
- * @param Rsum instaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLLEM) 
- * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLLEM)
- * @param N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLLEM)
- * @param ux/y/z displacement in PML, output
- */
-void compute_pml_displ(
-    int ie,int q,
-    const Real rhoinv,
-    const Real* __restrict grad,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<const Real,3> N,
-    Real &ux, Real &uy, Real &uz
-)
-{
-#ifndef WSEM_USE_CURVSYS
-    ux = Rsum(ie,0,q) * grad[0]+ Rtrans(ie,0,q) * N(ie,0,q);
-    uy = Rsum(ie,1,q) * grad[1] + Rtrans(ie,1,q) * N(ie,1,q);
-    uz = Rsum(ie,2,q) * grad[2] + Rtrans(ie,2,q) * N(ie,2,q);
-#else
-    ux = 0; uy = 0; uz = 0;
-    for(int j = 0; j < NDIM; j ++) {
-        ux += Rsum(ie,0*NDIM+j,q) * grad[j];
-        uy += Rsum(ie,1*NDIM+j,q) * grad[j];
-        uz += Rsum(ie,2*NDIM+j,q) * grad[j];
-    }
-    auto Rt = ViewFixed<const Real,NDIM,NDIM,NDIM,NGLLEM>(&Rtrans(ie,0,0));
-    for(int l = 0; l < NDIM; l ++) {
-        for(int j = 0; j < NDIM; j ++) {
-            ux += Rt(l,0,j,q) * N(ie,l*NDIM+j,q);
-            uy += Rt(l,1,j,q) * N(ie,l*NDIM+j,q);
-            uz += Rt(l,2,j,q) * N(ie,l*NDIM+j,q);
-        }
-    }
-#endif
-
-    // multiply by 1/rho
-    ux *= rhoinv;
-    uy *= rhoinv;
-    uz *= rhoinv;
-}
-
-} // namespace
-
-/**
- * @brief one element of compute_displ_ac: gather chi (plus the weak-discontinuity
- *        jump), differentiate, write u = grad(chi)/rho.
- *        Shared by compute_displ_ac and compute_internal_force_ac.
- */
-static inline void
-displ_elem_ac(int ispec, int offset,
-              View<const Real,1> chi,
-              View<const Real,2> xrho,
-              View<const Real,4> jacomat,
-              View<const int,2>  conn,
-              View<const int,1> elem_look_up_wd,
-              View<const int,2> conn_wd,
-              View<const Real,2> chi_wd,
-              View<Real,3>       displ)
+// Shared by the regular and PML displacement stages.
+void compute_chi_derivatives_ac(
+    int ispec, View<const Real,1> chi, View<const int,2> conn,
+    View<const int,1> elem_look_up_wd, View<const int,2> conn_wd,
+    View<const Real,2> chi_wd, Real dchidxi[NDIM][NGLLEM])
 {
     const Real* __restrict hp = libgll::hprime.data();
 
     // per-element gather buffer for chi at every GLL point
     alignas(32) Real chi_local[NGLLEM];
-    alignas(32) Real dchidxi[NDIM][NGLLEM];
 
-    const int ielem = ispec + offset;
     // elem_lookup is built per physics batch, sized nspec and keyed on
     // ispec = ielem - offset (BCManager::prepare_discontinuity_bc_)
     const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
@@ -311,6 +151,27 @@ displ_elem_ac(int ispec, int offset,
     detail::compute_du_3comps(
         chi_local,hp, dchidxi[0], dchidxi[1], dchidxi[2]
     );
+}
+
+/**
+ * @brief one element of compute_displ_ac: gather chi (plus the weak-discontinuity
+ *        jump), differentiate, write u = grad(chi)/rho.
+ *        Shared by compute_displ_ac and compute_internal_force_ac.
+ */
+static inline void
+displ_elem_ac(int ispec, int offset,
+              View<const Real,1> chi,
+              View<const Real,2> xrho,
+              View<const Real,4> jacomat,
+              View<const int,2>  conn,
+              View<const int,1> elem_look_up_wd,
+              View<const int,2> conn_wd,
+              View<const Real,2> chi_wd,
+              View<Real,3>       displ)
+{
+    const int ielem = ispec + offset;
+    alignas(32) Real dchidxi[NDIM][NGLLEM];
+    compute_chi_derivatives_ac(ispec, chi, conn, elem_look_up_wd, conn_wd, chi_wd, dchidxi);
 
     // fill u
     for(int q = 0; q < NGLLEM; ++q) {
@@ -377,154 +238,6 @@ void compute_displ_ac(
     for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
         displ_elem_ac(ispec, offset, chi, xrho, jacomat, conn,
                       elem_look_up_wd, conn_wd, chi_wd, displ);
-    }
-}
-
-/**
- * @brief fluid displacement inside the PML, u_i = 1/rho (Rsum_i grad_i + Rtrans_i N_i)
- *        in Cartesian coordinates, or u_i = 1/rho (Rsum_{ij} grad_j + sum_l Rtrans_{lij} N_{lj})
- *        under WSEM_USE_CURVSYS (CPML.pdf 3.20/3.22).
- *
- * Also advances the memory vector N: the analytic convolution recurrence under Newmark,
- * or dN/dt into pml_N_rhs under RK, where the integrator owns pml_N itself.
- *
- * NOTE unlike ElasticSolver's compute_pml_strain_el, this keeps the weak-discontinuity
- * gather. The elastic PML path drops it, i.e. it assumes no discontinuity ever lies
- * inside the absorbing layer; preserving it here keeps the fluid behaviour byte-identical
- * to the single templated routine this was split out of.
- *
- * @param chi input acoustic potential, shape (ndof)
- * @param xrho density at every GLL point, shape (nspec, N)
- * @param jacomat jacobian matrix, shape (nspec, NDIM, NDIM, N) jaco(a,b) = d xi_a / d x_b
- * @param conn connectivity, shape (nspec, NGLLEM)
- * @param elem_look_up_wd shape (nspec), mapping from element index to discontinuity element index, -1 if not on weak discontinuity
- * @param conn_wd shape (nspec_wd, NGLLEM), connectivity for weak discontinuity elements
- * @param chi_wd shape (nspec_wd, NGLLSF), acoustic potential on weak discontinuity elements
- * @param pml_time_coef convolution coefficients, shape(nspec_abs,3,NDIM,N) under Newmark;
- *                      shape(nspec_abs,1,NDIM,N) holding beta_l under RK
- * @param Rsum instantaneous transform matrix, shape(nspec_abs,NDIM/NDIM^2,N)
- * @param Rtrans convolution transform matrix, shape(nspec_abs,NDIM/NDIM^3,N)
- * @param displ  output displacement, shape (nspec, NDIM, N)
- * @param pml_chi_grad previous-step grad(chi), shape (nspec_abs, NDIM, N); read then
- *                     overwritten by the Newmark recurrence, UNUSED under RK
- * @param pml_N memory vector N, shape(nspec_abs,NDIM/NDIM^2,N)
- * @param pml_N_rhs RK only: the dN/dt slot of y_rhs, same shape as pml_N. Empty under Newmark
- * @param ispec_start starting spec index (inclusive)
- * @param nspec_used number of specs to use
- * @param offset offset to convert material index to global element index
- * @param offset_pml offset to convert spec index to abs element index for PML
- * @param is_rk select the RK (derivative) path rather than the Newmark recurrence
- * @param gpu_mode dispatch to the GPU implementation
- */
-void compute_pml_displ_ac(
-    View<const Real,1> chi,
-    View<const Real,2> xrho,
-    View<const Real,4> jacomat,
-    View<const int,2>  conn,
-    View<const int,1> elem_look_up_wd,
-    View<const int,2> conn_wd,
-    View<const Real,2> chi_wd,
-    View<const Real,4> pml_time_coef,
-    View<const Real,3> Rsum,
-    View<const Real,3> Rtrans,
-    View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
-    View<Real,3> pml_N,
-    View<Real,3> pml_N_rhs,
-    int ispec_start,
-    int nspec_used,
-    int offset,
-    int offset_pml,
-    const bool is_rk,bool gpu_mode
-)
-{
-    if(nspec_used <= 0) return;
-
-    if(gpu_mode) {
-        compute_pml_displ_ac_gpu(
-            chi,xrho,jacomat,conn,
-            elem_look_up_wd,conn_wd,chi_wd,
-            pml_time_coef,Rsum,Rtrans,
-            displ,pml_chi_grad,pml_N,pml_N_rhs,
-            ispec_start,nspec_used,offset,offset_pml,is_rk
-        );
-        return;
-    }
-
-    const Real* __restrict hp = libgll::hprime.data();
-
-    // per-element gather buffer for chi at every GLL point
-    alignas(32) Real chi_local[NGLLEM];
-    alignas(32) Real dchidxi[NDIM][NGLLEM];
-
-    for(int ispec = ispec_start; ispec < ispec_start + nspec_used; ++ispec) {
-        const int ielem = ispec + offset;
-        const int ispec_pml = ispec - offset_pml;
-        // elem_lookup is built per physics batch, sized nspec and keyed on
-        // ispec = ielem - offset (BCManager::prepare_discontinuity_bc_)
-        const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
-
-        // gather this element's chi values once
-        for(int q = 0; q < NGLLEM; ++q) {
-            chi_local[q] = chi(conn(ispec, q));
-
-            // add contribution from weak discontinuity if this element is on a weak discontinuity
-            if(has_wd) {
-                const int ispec_wd = elem_look_up_wd(ispec);
-                int idx = conn_wd(ispec_wd, q);
-                if(idx >= 0) {
-                    // conn_wd stores iface0*NGLLSF + igll2, and chi_wd is
-                    // shape(nfaces,NGLLSF) -- keyed on the FACE, not on ispec_wd
-                    int iface0 = idx / NGLL2;
-                    int igll2 = idx - iface0 * NGLL2;
-                    chi_local[q] += chi_wd(iface0, igll2);
-                }
-            }
-        }
-
-        // compute gradient of chi at every GLL point in this element
-        detail::compute_du_3comps(
-            chi_local,hp, dchidxi[0], dchidxi[1], dchidxi[2]
-        );
-
-        // fill u
-        for(int q = 0; q < NGLLEM; ++q) {
-            Real rhoinv = 1. / xrho(ispec, q);
-            Real dchi_dx = dchidxi[0][q];
-            Real dchi_dy = dchidxi[1][q];
-            Real dchi_dz = dchidxi[2][q];
-            Real temp[NDIM];
-
-            temp[0] = dchi_dx * jacomat(ielem,0,0,q) + 
-                      dchi_dy * jacomat(ielem,1,0,q) + 
-                      dchi_dz * jacomat(ielem,2,0,q);
-            temp[1] = dchi_dx * jacomat(ielem,0,1,q) +
-                      dchi_dy * jacomat(ielem,1,1,q) +
-                      dchi_dz * jacomat(ielem,2,1,q);
-            temp[2] = dchi_dx * jacomat(ielem,0,2,q) +
-                      dchi_dy * jacomat(ielem,1,2,q) +
-                      dchi_dz * jacomat(ielem,2,2,q);
-
-            if(!is_rk) {
-                update_pml_N(
-                    ispec_pml, q, temp,pml_chi_grad,
-                    pml_time_coef, pml_N
-                );
-            }
-            else {
-                // the rk integrator advances pml_N itself, so only evaluate dN/dt
-                compute_N_rhs(
-                    ispec_pml, q, temp,
-                    pml_time_coef, pml_N, pml_N_rhs
-                );
-            }
-
-            compute_pml_displ(
-                ispec_pml, q, rhoinv, temp,
-                Rsum, Rtrans, pml_N,
-                displ(ispec,0,q), displ(ispec,1,q), displ(ispec,2,q)
-            );
-        }
     }
 }
 

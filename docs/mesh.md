@@ -252,6 +252,13 @@ uses the frequency shift `alpha_max = pi * f0`, decreasing toward the outer boun
 The coefficients are stored in the database, so **rerun `xgen_database` after changing
 these values.**
 
+For PML, `database.h5` stores one `uint8` value per absorbing element in `pml_mask`.
+Bits 0, 1 and 2 represent the three local damping directions. A bit is set if any
+entry in that direction's `Rtrans` block is exactly nonzero at any GLL point.
+The database recomputes the mask on every write, including after `xcube2sph`
+transforms the coefficients. When an older file lacks `pml_mask`, the reader
+derives it from `Rtrans`.
+
 #### PML at coupling surfaces
 
 With a PML, **the two elements on either side of every coupling face must both be

@@ -3,7 +3,7 @@
 
 #include "tensor.hpp"
 #include "share/gpu/gpu.hpp"
-#include "numerical.hpp"
+#include "constants.hpp"
 
 #include <tuple>
 
@@ -26,6 +26,12 @@ namespace WaveSem3D
 namespace kernels
 {
 
+// The 21 stiffness rows are padded only in device memory.
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+using StiffnessView = ViewFixed<const Real,21,gpu::NGLL3PAD>;
+#else
+using StiffnessView = ViewFixed<const Real,21,constants::NGLLEM>;
+#endif
 
 /**
  * @brief Linear (non-attenuating) elasticity, isotropic or fully anisotropic.
@@ -65,6 +71,10 @@ struct LinearElastic {
     /// anisotropic law from the 21 independent Voigt moduli
     explicit LinearElastic(View<const Real,3> c21_in);
 
+    /// CPU only. Strain and stress are disjoint [6][NGLLEM] blocks in Voigt order.
+    void compute_stress_element(int ispec, const Real* __restrict strain,
+                                Real (*__restrict stress)[constants::NGLLEM]) const;
+
     /// stress from strain at one point; dispatches on @ref anisotropy
     WAVESEM_INLINE
     void compute_stress(
@@ -87,7 +97,7 @@ private:
     /// full Voigt product sigma_I = c_IJ e_J from c21
     WAVESEM_INLINE
     void compute_stress_aniso(
-        int ispec,int q,
+        int ispec, int q,
         Real exx, Real eyy, Real ezz,
         Real eyz, Real exz, Real exy,
         Real& sxx, Real& syy, Real& szz,
@@ -186,37 +196,38 @@ void LinearElastic::compute_stress_iso(
  */
 WAVESEM_INLINE
 void LinearElastic::compute_stress_aniso(
-  int ispec,int q,
+    int ispec, int q,
     Real exx, Real eyy, Real ezz,
     Real eyz, Real exz, Real exy,
     Real& sxx, Real& syy, Real& szz,
     Real& syz, Real& sxz, Real& sxy) const
 {
-    const Real c11 = this->c21(ispec, 0, q);
-    const Real c12 = this->c21(ispec, 1, q);
-    const Real c13 = this->c21(ispec, 2, q);
-    const Real c14 = this->c21(ispec, 3, q);
-    const Real c15 = this->c21(ispec, 4, q);
-    const Real c16 = this->c21(ispec, 5, q);
+    const StiffnessView C(&c21(ispec,0,0));
+    const Real c11 = C(0, q);
+    const Real c12 = C(1, q);
+    const Real c13 = C(2, q);
+    const Real c14 = C(3, q);
+    const Real c15 = C(4, q);
+    const Real c16 = C(5, q);
 
-    const Real c22 = this->c21(ispec, 6, q);
-    const Real c23 = this->c21(ispec, 7, q);
-    const Real c24 = this->c21(ispec, 8, q);
-    const Real c25 = this->c21(ispec, 9, q);
-    const Real c26 = this->c21(ispec, 10, q);
+    const Real c22 = C(6, q);
+    const Real c23 = C(7, q);
+    const Real c24 = C(8, q);
+    const Real c25 = C(9, q);
+    const Real c26 = C(10, q);
 
-    const Real c33 = this->c21(ispec, 11, q);
-    const Real c34 = this->c21(ispec, 12, q);
-    const Real c35 = this->c21(ispec, 13, q);
-    const Real c36 = this->c21(ispec, 14, q);
+    const Real c33 = C(11, q);
+    const Real c34 = C(12, q);
+    const Real c35 = C(13, q);
+    const Real c36 = C(14, q);
 
-    const Real c44 = this->c21(ispec, 15, q);
-    const Real c45 = this->c21(ispec, 16, q);
-    const Real c46 = this->c21(ispec, 17, q);
+    const Real c44 = C(15, q);
+    const Real c45 = C(16, q);
+    const Real c46 = C(17, q);
 
-    const Real c55 = this->c21(ispec, 18, q);
-    const Real c56 = this->c21(ispec, 19, q);
-    const Real c66 = this->c21(ispec, 20, q);
+    const Real c55 = C(18, q);
+    const Real c56 = C(19, q);
+    const Real c66 = C(20, q);
     const Real two = (Real)2.;
 
     sxx = c11 * exx + c16 * two * exy + c12 * eyy +
@@ -237,7 +248,7 @@ void LinearElastic::compute_stress_aniso(
 /**
  * @brief Viscoelastic law: linear isotropic elasticity plus nsls relaxation mechanisms.
  *
- * ADVANCES THE MEMORY VARIABLES AS A SIDE EFFECT of compute_stress(). They are
+ * Both stress entry points advance the memory variables as a side effect. They are
  * constitutive state, so they are evolved where the stress is formed -- the same
  * convention the PML uses for its stress-side tensor pml_M. Doing it here rather than
  * in a standalone pass means att_eps is read ONCE (the stress needs it anyway) instead
@@ -363,6 +374,10 @@ struct ViscoElastic {
              View<const Real,2> mem_coef_in,
              bool is_rk_in);
 
+    /// CPU only. As for LinearElastic, with one memory update per point and mechanism.
+    void compute_stress_element(int ispec, const Real* __restrict strain,
+                                Real (*__restrict stress)[constants::NGLLEM]) const;
+
     /// stress from strain at one point, ADVANCING the memory variables; see the
     /// class brief for the call-once-per-step requirement
     WAVESEM_INLINE
@@ -386,14 +401,24 @@ private:
     /// anisotropic backbone: relaxation acts on the Voigt averages of c21, eq. (6.21)
     WAVESEM_INLINE
     void compute_stress_aniso(
-        int ispec,int q,
+        int ispec, int q,
         Real exx, Real eyy, Real ezz,
         Real eyz, Real exz, Real exy,
         Real& sxx, Real& syy, Real& szz,
         Real& syz, Real& sxz, Real& sxy) const;
 
+    /// Instantaneous part of (6.21), including the Voigt averages used for relaxation.
+#if defined(__GNUC__) && !defined(__CUDACC__) && !defined(__HIPCC__)
+    [[gnu::always_inline]] // Expose the full product to the CPU point-loop vectorizer.
+#endif
+    WAVESEM_INLINE
+    void instantaneous_aniso(
+        int ispec, int q, Real& Kbar, Real& mubar,
+        Real exx, Real eyy, Real ezz, Real eyz, Real exz, Real exy,
+        Real& sxx, Real& syy, Real& szz, Real& syz, Real& sxz, Real& sxy) const;
+
     /// advance (Newmark) or differentiate (RK) mechanism p, returning its memory variable.
-    /// Shared by both branches so the non-idempotent update lives in exactly one place.
+    /// Shared by the isotropic and anisotropic pointwise branches.
     WAVESEM_INLINE
     void step_memory(
         int ispec,int p,int q,
@@ -406,7 +431,7 @@ private:
 /**
  * @brief advance (Newmark) or differentiate (RK) one relaxation mechanism
  *
- * The single point in the code where att_eps is modified. Under Newmark this is a
+ * Pointwise counterpart of the CPU element update. Under Newmark this is a
  * read-modify-write on att_eps and is NOT idempotent -- see the class brief.
  *
  * @param ispec  element index, local to this material
@@ -596,8 +621,7 @@ void ViscoElastic::compute_stress_iso(
  * elastically here, which is the identity for an orthorhombic medium and the
  * natural reading otherwise: attenuation acts only on the isotropic parts.
  *
- * @warning Advances the memory variables, exactly as the isotropic branch does.
- *
+ * @param Kbar,mubar Voigt averages for the memory contributions
  * @param ispec  element index, local to this material
  * @param q      GLL point within the element
  * @param exx,eyy,ezz  normal strain components
@@ -605,12 +629,10 @@ void ViscoElastic::compute_stress_iso(
  * @param[out] sxx,syy,szz,syz,sxz,sxy  stress components
  */
 WAVESEM_INLINE
-void ViscoElastic::compute_stress_aniso(
-    int ispec,int q,
-    Real exx, Real eyy, Real ezz,
-    Real eyz, Real exz, Real exy,
-    Real& sxx, Real& syy, Real& szz,
-    Real& syz, Real& sxz, Real& sxy) const
+void ViscoElastic::instantaneous_aniso(
+    int ispec, int q, Real& Kbar, Real& mubar,
+    Real exx, Real eyy, Real ezz, Real eyz, Real exz, Real exy,
+    Real& sxx, Real& syy, Real& szz, Real& syz, Real& sxz, Real& sxy) const
 {
     const Real two = 2.0;
     const Real third = (Real)(1./3.);
@@ -618,19 +640,19 @@ void ViscoElastic::compute_stress_aniso(
 
     const Real sk = scale_k(ispec, q);
     const Real sm = scale_m(ispec, q);
-    const int nsls = static_cast<int>(Dfac_k.extent(1));
 
-    const Real c11 = c21(ispec, 0,q), c12 = c21(ispec, 1,q), c13 = c21(ispec, 2,q);
-    const Real c14 = c21(ispec, 3,q), c15 = c21(ispec, 4,q), c16 = c21(ispec, 5,q);
-    const Real c22 = c21(ispec, 6,q), c23 = c21(ispec, 7,q), c24 = c21(ispec, 8,q);
-    const Real c25 = c21(ispec, 9,q), c26 = c21(ispec,10,q), c33 = c21(ispec,11,q);
-    const Real c34 = c21(ispec,12,q), c35 = c21(ispec,13,q), c36 = c21(ispec,14,q);
-    const Real c44 = c21(ispec,15,q), c45 = c21(ispec,16,q), c46 = c21(ispec,17,q);
-    const Real c55 = c21(ispec,18,q), c56 = c21(ispec,19,q), c66 = c21(ispec,20,q);
+    const StiffnessView C(&c21(ispec,0,0));
+    const Real c11 = C(0,q), c12 = C(1,q), c13 = C(2,q);
+    const Real c14 = C(3,q), c15 = C(4,q), c16 = C(5,q);
+    const Real c22 = C(6,q), c23 = C(7,q), c24 = C(8,q);
+    const Real c25 = C(9,q), c26 = C(10,q), c33 = C(11,q);
+    const Real c34 = C(12,q), c35 = C(13,q), c36 = C(14,q);
+    const Real c44 = C(15,q), c45 = C(16,q), c46 = C(17,q);
+    const Real c55 = C(18,q), c56 = C(19,q), c66 = C(20,q);
 
     const Real Ebar  = (c11 + c22 + c33) * third;
-    const Real mubar = (c44 + c55 + c66) * third;
-    const Real Kbar  = Ebar - (Real)(4./3.) * mubar;
+    mubar = (c44 + c55 + c66) * third;
+    Kbar  = Ebar - (Real)(4./3.) * mubar;
 
     // engineering shear strains, as the Voigt product expects
     const Real gyz = two * eyz, gxz = two * exz, gxy = two * exy;
@@ -658,6 +680,23 @@ void ViscoElastic::compute_stress_aniso(
         sxz += c55 * sm * gxz;
         sxy += c66 * sm * gxy;
     }
+}
+
+WAVESEM_INLINE
+void ViscoElastic::compute_stress_aniso(
+    int ispec, int q,
+    Real exx, Real eyy, Real ezz,
+    Real eyz, Real exz, Real exy,
+    Real& sxx, Real& syy, Real& szz,
+    Real& syz, Real& sxz, Real& sxy) const
+{
+    Real Kbar, mubar;
+    instantaneous_aniso(ispec, q, Kbar, mubar, exx, eyy, ezz, eyz, exz, exy,
+                        sxx, syy, szz, syz, sxz, sxy);
+    const Real two = 2.0, third = (Real)(1./3.);
+    const StiffnessView C(&c21(ispec,0,0));
+    const Real c44 = C(15,q), c55 = C(18,q), c66 = C(20,q);
+    const int nsls = static_cast<int>(Dfac_k.extent(1));
 
     // memory-variable part, one mechanism at a time
     for(int p = 0; p < nsls; p++) {

@@ -23,67 +23,32 @@ constexpr int NGLL2 = constants::NGLLSF;
 // a,b loops it folds to a compile-time index (keeps d[.][.] in registers, not local mem).
 __host__ __device__ constexpr int voigt(int a, int b) { return (a == b) ? a : (6 - a - b); }
 
-/**
- * @brief Advance this element's PML memory tensor one step (weighted analytical
- *        recurrence Me = c0*Me + c1*rhs_prev + c2*rhs) and add its contribution to
- *        the force. Shared by both coordinate systems: only the time-coef index and
- *        the force-reduction axis differ, gated on WSEM_USE_CURVSYS. rhs_prev is the
- *        single persistent previous-RHS buffer; Me the weighted memory tensor. Uses
- *        static-extent views of this element's slabs (compile-time strides, no
- *        dynamic-View metadata in registers).
- */
+// Newmark stores the shifted history. Sum the physical M into the force.
 __device__ __forceinline__ void update_pml_M_and_force_dev(
-    int ie, int q,
-    const Real (&rhs)[NDIM][NDIM],
-    View<Real,4> rhs_prev0,
-    View<Real,4> Me0,
-    View<const Real,4> coef0,
-    Real &tempx, Real &tempy, Real &tempz)
+    int ie, int q, const Real (&rhs)[NDIM][NDIM],
+    View<Real,4> Me0, View<const Real,4> coef0,
+    Real &tempx, Real &tempy, Real &tempz, int mask = pml_el::all_directions)
 {
-    auto Me   = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&Me0(ie, 0, 0, 0));
-    auto rhsp = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&rhs_prev0(ie, 0, 0, 0));
+    auto Me = ViewFixed<Real, NDIM, NDIM, NGLL3PAD>(&Me0(ie, 0, 0, 0));
     auto coef = ViewFixed<const Real, 3, NDIM, NGLL3PAD>(&coef0(ie, 0, 0, 0));
+    Real force[NDIM] = {tempx, tempy, tempz};
+    #pragma unroll
+    for(int i = 0; i < NDIM; ++i) {
+    #pragma unroll
+    for(int l = 0; l < NDIM; ++l) {
+        // Inactive directions have zero forcing and zero initial M.
+        if(!(mask & (1 << l))) continue;
 #ifndef WSEM_USE_CURVSYS
-    // Cartesian: time-coef indexed by tensor column (coef(.,jj,q)); force is the
-    // row-sum of the memory tensor.
-    #pragma unroll
-    for(int ii = 0; ii < NDIM; ii ++) {
-    #pragma unroll
-    for(int jj = 0; jj < NDIM; jj ++) {
-        const Real g_cur  = rhs[ii][jj];
-        const Real g_prev = rhsp(ii, jj, q);
-        Me(ii, jj, q) = coef(0, jj, q) * Me(ii, jj, q)
-                      + coef(1, jj, q) * g_prev
-                      + coef(2, jj, q) * g_cur;
-        rhsp(ii, jj, q) = g_cur;
-    }}
-    #pragma unroll
-    for(int jj = 0; jj < NDIM; jj ++) {
-        tempx += Me(0, jj, q);
-        tempy += Me(1, jj, q);
-        tempz += Me(2, jj, q);
-    }
+        const int row = i, col = l;
 #else
-    // curvilinear: time-coef indexed by tensor row (coef(.,l,q)); force is the
-    // column-sum of the memory tensor.
-    #pragma unroll
-    for(int l = 0; l < NDIM; l ++) {
-    #pragma unroll
-    for(int ii = 0; ii < NDIM; ii ++) {
-        const Real g_cur  = rhs[l][ii];
-        const Real g_prev = rhsp(l, ii, q);
-        Me(l, ii, q) = coef(0, l, q) * Me(l, ii, q)
-                     + coef(1, l, q) * g_prev
-                     + coef(2, l, q) * g_cur;
-        rhsp(l, ii, q) = g_cur;
-    }}
-    #pragma unroll
-    for(int l = 0; l < NDIM; l ++) {
-        tempx += Me(l, 0, q);
-        tempy += Me(l, 1, q);
-        tempz += Me(l, 2, q);
-    }
+        const int row = l, col = i;
 #endif
+        force[i] += pml_el::advance_pml_memory(
+            Me(row,col,q), rhs[row][col], coef(0,l,q), coef(1,l,q), coef(2,l,q));
+    }}
+    tempx = force[0];
+    tempy = force[1];
+    tempz = force[2];
 }
 
 /**
@@ -351,12 +316,10 @@ compute_pml_internal_force_from_strain_el_kernel(
 
     // step 3 (common): advance the PML memory tensor and scatter the volume force.
     if (q < NGLLEM) {
-        // pml_M_rhs is the single persistent previous-RHS buffer under Newmark, and
-        // the rk residual slot under RK (matching the host in elastic_pml.cpp)
         if(!is_rk) {
             update_pml_M_and_force_dev(
                 ispec_abs, q,
-                Mrhs, pml_M_rhs, pml_M, pml_time_coef,
+                Mrhs, pml_M, pml_time_coef,
                 fpml[0], fpml[1], fpml[2]
             );
         }
@@ -383,7 +346,6 @@ compute_pml_internal_force_from_strain_el_kernel(
 }
 
 // strain-side PML helpers, shared with compute_pml_strain_el_kernel (elastic.cu)
-using pml_el::update_pml_N_dev;
 using pml_el::compute_N_rhs;
 using pml_el::compute_pml_grad_dev;
 
@@ -419,7 +381,6 @@ compute_pml_internal_force_el_kernel(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> strain,
-    View<Real,4> pml_grad,
     View<Real,4> pml_N,
     View<Real,4> pml_N_rhs,
     View<Real,4> pml_M,
@@ -427,6 +388,7 @@ compute_pml_internal_force_el_kernel(
     View<Real,2> force,
     int ispec_start, int offset, int offset_pml,
     const bool is_rk,
+    const uint8_t* __restrict pml_mask,
     const Real* __restrict hprime,
     const Real* __restrict hprimeT,
     const Real* __restrict wgll_elem
@@ -444,6 +406,7 @@ compute_pml_internal_force_el_kernel(
 
     const int ispec = blockIdx.x + ispec_start;
     const int ispec_abs = ispec - offset_pml;
+    const int mask = pml_mask ? pml_mask[ispec_abs] : pml_el::all_directions;
     const int ielem = ispec + offset;
     const int q = threadIdx.x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
@@ -481,9 +444,9 @@ compute_pml_internal_force_el_kernel(
 
     // padding threads clamp onto igll3 = NGLLEM-1: they must not touch the memory variables
     if (q < NGLLEM) {
-        if (!is_rk) update_pml_N_dev(ispec_abs, q, pml_grad, grad0, pml_time_coef, pml_N);
-        else        compute_N_rhs(ispec_abs, q, grad0, pml_time_coef, pml_N, pml_N_rhs);
-        compute_pml_grad_dev(ispec_abs, q, pml_N, &Rsum(ispec_abs,0,0), &Rtrans(ispec_abs,0,0), grad0);
+        if (is_rk) compute_N_rhs(ispec_abs, q, grad0, pml_time_coef, pml_N, pml_N_rhs);
+        compute_pml_grad_dev(ispec_abs, q, pml_N, pml_time_coef, is_rk,
+                             &Rsum(ispec_abs,0,0), &Rtrans(ispec_abs,0,0), grad0, mask);
     }
 
     constexpr Real half = 0.5;
@@ -546,9 +509,13 @@ compute_pml_internal_force_el_kernel(
         fpml[2] -= Mrhs[2][a] * rs;
     }
     if (q < NGLLEM) {
-        for (int a = 0; a < NDIM; a ++)
-        for (int b = 0; b < NDIM; b ++)
-            Mrhs[a][b] = -Mrhs[a][b] * Rt(b, igll3);
+        #pragma unroll
+        for (int b = 0; b < NDIM; ++b) {
+            if(!(mask & (1 << b))) continue;
+            const Real rt = Rt(b, igll3);
+            #pragma unroll
+            for (int a = 0; a < NDIM; ++a) Mrhs[a][b] = -Mrhs[a][b] * rt;
+        }
     }
 #else
     // curvilinear: the 6 unique Voigt stresses differentiated once, see compute_pml_internal_force_from_strain_el_kernel
@@ -591,9 +558,9 @@ compute_pml_internal_force_el_kernel(
     for (int b = 0; b < NDIM; b ++)
     #pragma unroll
     for (int c = 0; c < NDIM; c ++) {
-        const Real R0 = Rt(0, b, c, igll3);
-        const Real R1 = Rt(1, b, c, igll3);
-        const Real R2 = Rt(2, b, c, igll3);
+        const Real R0 = (mask & 1) ? Rt(0, b, c, igll3) : Real(0);
+        const Real R1 = (mask & 2) ? Rt(1, b, c, igll3) : Real(0);
+        const Real R2 = (mask & 4) ? Rt(2, b, c, igll3) : Real(0);
         const Real rs = Rs(b, c, igll3);
         #pragma unroll
         for (int a = 0; a < NDIM; a ++) {
@@ -609,8 +576,8 @@ compute_pml_internal_force_el_kernel(
     // advance the stress-side memory tensor and scatter the volume force
     if (q < NGLLEM) {
         if (!is_rk) {
-            update_pml_M_and_force_dev(ispec_abs, q, Mrhs, pml_M_rhs, pml_M, pml_time_coef,
-                                       fpml[0], fpml[1], fpml[2]);
+            update_pml_M_and_force_dev(ispec_abs, q, Mrhs, pml_M, pml_time_coef,
+                                       fpml[0], fpml[1], fpml[2], mask);
         }
         else {
             update_M_rhs_and_force(ispec_abs, q, Mrhs, pml_M_rhs, pml_M, pml_time_coef,
@@ -642,7 +609,7 @@ compute_pml_internal_force_el_kernel(
  * @param pml_time_coef PML time coefficients, shape(nspec_pml,3,NDIM,NGLL3PAD)
  * @param Rsum instantaneous transform matrix, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
- * @param pml_M_rhs persistent previous-RHS buffer (Newmark) or RK residual slot, shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
+ * @param pml_M_rhs RK residual slot (empty under Newmark), shape(nspec_pml,NDIM,NDIM,NGLL3PAD)
  * @param jacodet jacobian determinant, shape(nspec,NGLL3PAD)
  * @param jacomat jacobian matrix, shape(nspec,NDIM,NDIM,NGLL3PAD); jacomat(a,b) = d xi_a / d x_b
  * @param conn connectivity, shape(nspec,NGLL3PAD)
@@ -720,8 +687,8 @@ INSTANTIATE_MODEL(LinearElastic)
 
 /**
  * @brief strain and internal force of the PML elements in one kernel, gpu version.
- *        Same result as compute_pml_strain_el_gpu followed by compute_pml_internal_force_from_strain_el_gpu
- *        (strain, pml_grad, pml_N / pml_N_rhs are still written); arguments as there.
+ *        The optional Newmark mask skips zero convolution blocks. RK needs the
+ *        complete state derivatives and uses all directions.
  */
 template<typename ConstitutiveModel>
 void compute_pml_internal_force_el_gpu(
@@ -734,7 +701,6 @@ void compute_pml_internal_force_el_gpu(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> strain,
-    View<Real,4> pml_grad,
     View<Real,4> pml_N,
     View<Real,4> pml_N_rhs,
     View<Real,4> pml_M,
@@ -742,7 +708,8 @@ void compute_pml_internal_force_el_gpu(
     View<Real,2> force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,
-    const bool is_rk
+    const bool is_rk,
+    View<const uint8_t,1> pml_mask
 )
 {
     static_assert(NDIM == 3, "compute_pml_internal_force_el is hardcoded for NDIM == 3");
@@ -760,8 +727,9 @@ void compute_pml_internal_force_el_gpu(
     compute_pml_internal_force_el_kernel<ConstitutiveModel><<<nspec_used, NGLL3PAD, shmem_bytes, stream>>>(
         model, displ, jacodet, jacomat, conn,
         pml_time_coef, Rsum, Rtrans,
-        strain, pml_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
+        strain, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
         ispec_start, offset, offset_pml, is_rk,
+        is_rk || pml_mask.size() == 0 ? nullptr : pml_mask.data_handle(),
         libgll::d_hprime.data_handle(),
         libgll::d_hprimeT.data_handle(),
         libgll::d_wgll_elem.data_handle()
@@ -779,7 +747,6 @@ template void compute_pml_internal_force_el_gpu<LinearElastic>(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> strain,
-    View<Real,4> pml_grad,
     View<Real,4> pml_N,
     View<Real,4> pml_N_rhs,
     View<Real,4> pml_M,
@@ -787,7 +754,8 @@ template void compute_pml_internal_force_el_gpu<LinearElastic>(
     View<Real,2> force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,
-    const bool is_rk);
+    const bool is_rk,
+    View<const uint8_t,1> pml_mask);
 
 
 } // namespace kernels

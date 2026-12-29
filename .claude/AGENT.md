@@ -55,6 +55,16 @@ Planning and execution are done by different models.
 The planner does not write the implementation itself, and the implementer does not
 change the plan's decisions: it reports what it found and what it could not check.
 
+### Guidance for GPT models
+
+Keep C++ changes simple. Prefer ordinary functions, concrete parameter types,
+and methods on existing classes. Introduce a new class or function template
+only when the implementation genuinely requires it.
+
+When a kernel's data layout is known, use the existing `ViewFixed` type.
+If the function already has access to the data, construct the view locally
+and keep it out of the parameter list.
+
 ## 3. Theory → code map (Elasto_Gravity.pdf of 2026-12-20, Eqs. 104-107)
 
 Unknowns: `s` (solid), `chi,u` (fluid, `q := grad(chi)+u = rho*s`), `phi`

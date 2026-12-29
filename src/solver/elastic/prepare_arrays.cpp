@@ -267,38 +267,27 @@ prepare_pml_arrays()
         N = gpu::NGLL3PAD;
     }
 
-    //allocate space for Rtrans/Rsum in PML
-    std::vector<Real> h_Rtrans_vec, h_Rsum_vec;
-    View<Real,3> h_Rtrans, h_Rsum;
-    int dim1 = mat_db_->Rsum.extent(1);
-    int dim2 = mat_db_->Rtrans.extent(1);
-    h_Rtrans_vec.resize(nspec_abs * dim2 * NGLLEM, (Real)0.0);
-    h_Rsum_vec.resize(nspec_abs * dim1 * NGLLEM, (Real)0.0);
-    h_Rtrans = View(h_Rtrans_vec.data(), nspec_abs, dim2, NGLLEM);
-    h_Rsum = View(h_Rsum_vec.data(), nspec_abs, dim1, NGLLEM);
-    Rtrans = pool_.addDevice<Real>("ElasticSolver/Rtrans", nspec_abs, dim2, N);
-    Rsum = pool_.addDevice<Real>("ElasticSolver/Rsum", nspec_abs, dim1, N);
-    detail::fill(Rtrans, 0);
-    detail::fill(Rsum, 0);
+    // The mesh groups elements by material. Within a material the PML
+    // elements form one contiguous slice after regular elements are filtered out.
+    if(nspec_abs == 0) return;
+    const int first_pml = elem_offset_ + cnt_reg_mpi_ + (cnt_pml_mpi_ ? 0 : cnt_reg_inner_);
+    const int first_abs = mesh_->g2abs_map[first_pml];
+    const int dim1 = mat_db_->d_Rsum.extent(1);
+    const int dim2 = mat_db_->d_Rtrans.extent(1);
+    Rsum = View<const Real,3>(&mat_db_->d_Rsum(first_abs,0,0), nspec_abs, dim1, N);
+    Rtrans = View<const Real,3>(&mat_db_->d_Rtrans(first_abs,0,0), nspec_abs, dim2, N);
+    pml_mask = View<const uint8_t,1>(&mat_db_->d_pml_mask(first_abs), nspec_abs);
 
     // allocate space for rk/newmark variables in PML
     if(!is_rk) {
         pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 3, NDIM, N);
-        pml_M_rhs = pool_.addDevice<Real>("ElasticSolver/pml_M_rhs", nspec_abs, NDIM, NDIM, N);
+        // Shifted Newmark histories include the previous forcing term.
         pml_M = pool_.addDevice<Real>("ElasticSolver/pml_M", nspec_abs, NDIM, NDIM, N);
         pml_N = pool_.addDevice<Real>("ElasticSolver/pml_N", nspec_abs, NDIM, dim1, N);
 
-        // previous step's du/dx, read back by the analytic recurrence in update_pml_N.
-        // Newmark only: the RK path differentiates N instead (compute_N_rhs) and never
-        // touches this, so it stays unallocated there -- an empty View is fine as an
-        // argument since only the !is_rk branch ever indexes it.
-        pml_grad = pool_.addDevice<Real>("ElasticSolver/pml_grad", nspec_abs, NDIM, NDIM, N);
-
         detail::fill(pml_time_coef, 0);
-        detail::fill(pml_M_rhs, 0);
         detail::fill(pml_M, 0);
         detail::fill(pml_N, 0);
-        detail::fill(pml_grad, (Real)0.0);
     }
     else {
         pml_time_coef = pool_.addDevice<Real>("ElasticSolver/pml_time_coef", nspec_abs, 1, NDIM, N);
@@ -316,70 +305,24 @@ prepare_pml_arrays()
         pml_N_rhs = View(yrhs_ptr + pml_M_rhs.size(), nspec_abs, NDIM, dim1, N);
     }
 
-    // temporary arrays
-    std::vector<Real> pml_bak_vec, pml_spatial_vec;
-    pml_spatial_vec.resize(nspec_abs * NDIM * 2 * NGLLEM, (Real)0.0);
-    View<Real,4> pml_spatial(pml_spatial_vec.data(), nspec_abs, NDIM, 2, NGLLEM);
-    View<Real,4> pml_bak;
-    if(!is_rk) {
-        pml_bak_vec.resize(nspec_abs * 3 * NDIM * NGLLEM, (Real)0.0);
-        
-        pml_bak = View(pml_bak_vec.data(), nspec_abs, 3, NDIM, NGLLEM);
-    }
-    else {
-        pml_bak_vec.resize(nspec_abs * NDIM * NGLLEM, (Real)0.0);
-        pml_bak = View(pml_bak_vec.data(), nspec_abs, 1, NDIM, NGLLEM);
-    }
-    for(int ispec_abs = 0; ispec_abs < nspec_abs; ispec_abs ++) {
-        int ispec = 0;
-        // elements are [reg_mpi, pml_mpi, reg_inner, pml_inner]
-        if(ispec_abs < cnt_pml_mpi_) {
-            ispec = ispec_abs + cnt_reg_mpi_;
-        }
-        else {
-            ispec = ispec_abs + cnt_reg_mpi_ + cnt_reg_inner_;
-        }
-        int iel = ispec + elem_offset_;
-
-        if(!mesh_->is_abs[iel]) continue;
-        int iel_abs = mesh_->g2abs_map[iel];
-
+    // The time coefficients depend on this solver's time step.
+    const int ncoef = is_rk ? 1 : 3;
+    std::vector<Real> pml_bak_vec(static_cast<size_t>(nspec_abs) * ncoef * NDIM * NGLLEM);
+    View<Real,4> pml_bak(pml_bak_vec.data(), nspec_abs, ncoef, NDIM, NGLLEM);
+    for(int ispec_abs = 0; ispec_abs < nspec_abs; ++ispec_abs) {
+        const int iel_abs = first_abs + ispec_abs;
         if(!is_rk) {
-            get_pml_conv_coefs(
-                iel_abs,*mat_db_,dt_,
-                &pml_bak(ispec_abs,0,0,0)
-            );
+            get_pml_conv_coefs(iel_abs, *mat_db_, dt_, &pml_bak(ispec_abs,0,0,0));
         }
         else {
-            for(int idim = 0; idim < NDIM; idim ++) {
-                for(int igll = 0; igll < NGLLEM; igll ++) {
-                    pml_bak(ispec_abs,0,idim,igll) = mat_db_->pml_beta(iel_abs,idim,igll);;
+            for(int idim = 0; idim < NDIM; ++idim) {
+                for(int igll = 0; igll < NGLLEM; ++igll) {
+                    pml_bak(ispec_abs,0,idim,igll) = mat_db_->pml_beta(iel_abs,idim,igll);
                 }
             }
         }
-
-        // copy h_Rsum and h_Rtrans from mat_db_
-        std::memcpy(
-            &h_Rsum(ispec_abs,0,0),
-            &mat_db_->Rsum(iel_abs,0,0),
-            sizeof(Real) * dim1 * NGLLEM
-        );
-        std::memcpy(
-            &h_Rtrans(ispec_abs,0,0),
-            &mat_db_->Rtrans(iel_abs,0,0),
-            sizeof(Real) * dim2 * NGLLEM
-        );
     }
-
-    // copy to device
-    detail::deep_copy2D(Rtrans, h_Rtrans);
-    detail::deep_copy2D(Rsum, h_Rsum);
-    if(!is_rk) {
-        detail::deep_copy2D(pml_time_coef, pml_bak);
-    }
-    else {
-        detail::deep_copy2D(pml_time_coef, pml_bak);
-    }
+    detail::deep_copy2D(pml_time_coef, pml_bak);
 }
 
 /**

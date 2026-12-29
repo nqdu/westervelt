@@ -19,7 +19,6 @@ constexpr int NGLL2 = NGLL * NGLL;
 namespace {
 
 // PML N-side helpers, in kernels/gpu/acoustic_pml_n.cuh
-using pml_ac::update_pml_N;
 using pml_ac::compute_N_rhs;
 using pml_ac::compute_pml_displ;
 
@@ -125,7 +124,6 @@ compute_pml_displ_ac_kernel(
     View<const Real,3> Rtrans,
     const Real* __restrict__ hprime,
     View<Real,3> displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     int ispec_start,
@@ -197,13 +195,7 @@ compute_pml_displ_ac_kernel(
     // memory-variable update: it is a read-modify-write on a real point
     const int ispec_pml = ispec - offset_pml;
     if(q < NGLLEM) {
-        if(!is_rk) {
-            update_pml_N(
-                ispec_pml,q,temp,pml_chi_grad,
-                pml_time_coef,pml_N
-            );
-        }
-        else {
+        if(is_rk) {
             // the rk integrator advances pml_N itself, so only evaluate dN/dt
             compute_N_rhs(
                 ispec_pml,q,temp,
@@ -212,7 +204,7 @@ compute_pml_displ_ac_kernel(
         }
 
         compute_pml_displ(
-            ispec_pml,q,rhoinv,temp,Rsum,Rtrans,pml_N,
+            ispec_pml,q,rhoinv,temp,Rsum,Rtrans,pml_time_coef,pml_N,is_rk,
             dchidxi[0],dchidxi[1],dchidxi[2]
         );
 
@@ -801,7 +793,6 @@ void compute_pml_displ_ac_gpu(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     int ispec_start,
@@ -832,7 +823,7 @@ void compute_pml_displ_ac_gpu(
         chi, xrho, jacomat, conn, 
         elem_look_up_wd, conn_wd, chi_wd, 
         pml_time_coef, Rsum, Rtrans,
-        libgll::d_hprime.data_handle(), displ, pml_chi_grad, 
+        libgll::d_hprime.data_handle(), displ,
         pml_N, pml_N_rhs,
         ispec_start, offset, offset_pml, is_rk
     );   

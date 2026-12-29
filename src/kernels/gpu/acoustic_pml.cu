@@ -20,30 +20,20 @@ constexpr int NGLL2 = NGLL * NGLL;
 namespace {
 
 
-/**
- * @brief Newmark update of the PML memory variable M and its contribution to the acoustic force
- *
- * The current RHS (m_cur) is held in registers; rhs is the single persistent
- * buffer holding the previous step's RHS (read g_prev, then overwrite with g_cur).
- */
-__device__ __forceinline__ void
-update_pml_M_and_force(
-    int ispec_abs,int ie_glob,int q,
-    const Real *__restrict__ m_cur,
-    View<Real,3> rhs,
-    View<Real,3> Me,
-    const View<const Real,4> coef,
-    Real &temp)
+// Sum physical M into the force. Inactive directions start at zero and have zero forcing.
+__device__ __forceinline__ void update_pml_M_and_force(
+    int ie, int q, const Real* __restrict__ m_cur,
+    View<Real,3> Me, View<const Real,4> coef, Real &temp,
+    int mask = pml_ac::all_directions)
 {
-    for(int i = 0; i < NDIM; i ++) {
-        Real g_cur = m_cur[i];
-        Real g_prev = rhs(ispec_abs,i,q);
-        Me(ispec_abs,i,q) = coef(ispec_abs,0,i,q) * Me(ispec_abs,i,q) +
-                            coef(ispec_abs,1,i,q) * g_prev +
-                            coef(ispec_abs,2,i,q) * g_cur;
-        rhs(ispec_abs,i,q) = g_cur;
+    const auto c = ViewFixed<const Real,3,NDIM,NGLL3PAD>(&coef(ie,0,0,0));
+    Real sum = Real(0);
+    #pragma unroll
+    for(int i = 0; i < NDIM; ++i) {
+        if(!(mask & (1 << i))) continue;
+        sum += pml_ac::advance_pml_memory(Me(ie,i,q), m_cur[i], c(0,i,q), c(1,i,q), c(2,i,q));
     }
-    temp += Me(ispec_abs,0,q) + Me(ispec_abs,1,q) + Me(ispec_abs,2,q);
+    temp += sum;
 }
 
 /**
@@ -108,7 +98,7 @@ compute_pml_internal_force_from_displ_ac_gpu_kernel(
     auto sh_force = ViewFixed<Real, NDIM, NGLL3PAD>(shmem);
     auto sh_hpT = ViewFixed<Real, NGLL, NGLL>(shmem + sh_force.size());
     Real u[NDIM], grad[NDIM], temp[NDIM];
-    Real m_cur[NDIM];   // current-step RHS (registers); pml_M_rhs holds the previous
+    Real m_cur[NDIM];   // current-step RHS (registers)
     Real temp_f;
 
     // fill shared memory hprime transpose
@@ -235,12 +225,10 @@ compute_pml_internal_force_from_displ_ac_gpu_kernel(
     if(q < NGLLEM) {
         int inode = conn(ispec, q);
 
-        // update M memory and force; pml_M_rhs is the single persistent buffer
-        // under Newmark, and the rk residual slot under RK
         if(!is_rk) {
             update_pml_M_and_force(
-                ispec_pml, ielem, q,
-                m_cur, pml_M_rhs, pml_M,
+                ispec_pml, q,
+                m_cur, pml_M,
                 pml_time_coef, temp_f
             );
         }
@@ -265,7 +253,6 @@ compute_pml_internal_force_from_displ_ac_gpu_kernel(
 
 
 // displacement-side PML helpers, shared with compute_pml_displ_ac_kernel (acoustic.cu)
-using pml_ac::update_pml_N;
 using pml_ac::compute_N_rhs;
 using pml_ac::compute_pml_displ;
 
@@ -276,8 +263,7 @@ using pml_ac::compute_pml_displ;
  * N, forms the stretched u and writes it, exactly as the separate kernel; the force
  * stage takes u from the registers and continues as compute_pml_internal_force_from_displ_ac_gpu_kernel.
  * jacomat and the integration weight are loaded before the first barrier and reused.
- * (128,6) bounds (register cap 80) in both precisions: spill-free on sm_70..sm_90,
- * 1.24-1.57x over the separate kernels on H100.
+ * The optional mask selects active Newmark histories per element.
  */
 __global__ void WSEM_LAUNCH_BOUNDS(gpu::NGLL3PAD, 6)
 compute_pml_internal_force_ac_kernel(
@@ -293,7 +279,6 @@ compute_pml_internal_force_ac_kernel(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     View<Real,3> pml_M,
@@ -301,6 +286,7 @@ compute_pml_internal_force_ac_kernel(
     View<Real,1> force,
     int ispec_start, int offset, int offset_pml,
     const bool is_rk,
+    const uint8_t* __restrict pml_mask,
     const Real* __restrict hprime,
     const Real* __restrict hprimeT,
     const Real* __restrict wgll3d
@@ -316,6 +302,7 @@ compute_pml_internal_force_ac_kernel(
     const int ispec = blockIdx.x + ispec_start;
     const int ielem = ispec + offset;
     const int ispec_pml = ispec - offset_pml;
+    const int mask = pml_mask ? pml_mask[ispec_pml] : pml_ac::all_directions;
     const int q = threadIdx.x;
     const int igll3 = (q >= NGLLEM) ? NGLLEM - 1 : q;
     const bool has_wd = elem_look_up_wd.size() > 0 && elem_look_up_wd(ispec) >= 0;
@@ -358,9 +345,9 @@ compute_pml_internal_force_ac_kernel(
 
     Real u[NDIM] = {0, 0, 0};
     if (q < NGLLEM) {
-        if (!is_rk) update_pml_N(ispec_pml, q, temp, pml_chi_grad, pml_time_coef, pml_N);
-        else        compute_N_rhs(ispec_pml, q, temp, pml_time_coef, pml_N, pml_N_rhs);
-        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rtrans, pml_N, u[0], u[1], u[2]);
+        if (is_rk) compute_N_rhs(ispec_pml, q, temp, pml_time_coef, pml_N, pml_N_rhs);
+        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rtrans,
+                          pml_time_coef, pml_N, is_rk, u[0], u[1], u[2], mask);
         displ(ispec, 0, q) = u[0];
         displ(ispec, 1, q) = u[1];
         displ(ispec, 2, q) = u[2];
@@ -381,7 +368,11 @@ compute_pml_internal_force_ac_kernel(
         grad[2] += tmp[2];
         __syncthreads();
     }
-    if (q < NGLLEM) for (int a = 0; a < NDIM; a ++) m_cur[a] = -grad[a] * Rtrans(ispec_pml, a, q);
+    if (q < NGLLEM) {
+        #pragma unroll
+        for (int a = 0; a < NDIM; ++a)
+            if (mask & (1 << a)) m_cur[a] = -grad[a] * Rtrans(ispec_pml, a, q);
+    }
     temp_f = -(grad[0] * Rsum(ispec_pml,0,igll3) + grad[1] * Rsum(ispec_pml,1,igll3) +
                grad[2] * Rsum(ispec_pml,2,igll3));
 #else
@@ -398,9 +389,9 @@ compute_pml_internal_force_ac_kernel(
         }
         for (int b = 0; b < NDIM; b ++) {
             const Real t = Sab[b];
-            grad[0] -= t * Rtrans(ispec_pml, (0*NDIM+a)*NDIM+b, igll3);
-            grad[1] -= t * Rtrans(ispec_pml, (1*NDIM+a)*NDIM+b, igll3);
-            grad[2] -= t * Rtrans(ispec_pml, (2*NDIM+a)*NDIM+b, igll3);
+            if (mask & 1) grad[0] -= t * Rtrans(ispec_pml, (0*NDIM+a)*NDIM+b, igll3);
+            if (mask & 2) grad[1] -= t * Rtrans(ispec_pml, (1*NDIM+a)*NDIM+b, igll3);
+            if (mask & 4) grad[2] -= t * Rtrans(ispec_pml, (2*NDIM+a)*NDIM+b, igll3);
             temp_f  -= t * Rsum(ispec_pml, a*NDIM+b, igll3);
         }
     }
@@ -408,7 +399,7 @@ compute_pml_internal_force_ac_kernel(
 #endif
 
     if (q < NGLLEM) {
-        if (!is_rk) update_pml_M_and_force(ispec_pml, ielem, q, m_cur, pml_M_rhs, pml_M, pml_time_coef, temp_f);
+        if (!is_rk) update_pml_M_and_force(ispec_pml, q, m_cur, pml_M, pml_time_coef, temp_f, mask);
         else        update_M_rhs_and_force(ispec_pml, ielem, q, m_cur, pml_M_rhs, pml_M, pml_time_coef, temp_f);
         const bool is_on_edge = (i == 0 || i == NGLL-1 || j == 0 || j == NGLL-1 || k == 0 || k == NGLL-1);
         if (!is_on_edge) force(inode) += temp_f;
@@ -429,11 +420,9 @@ compute_pml_internal_force_ac_kernel(
  * @param Rtrans convolution transform matrix, shape(nspec_pml,NDIM/NDIM^3,NGLL3PAD)
  * @param jacodet jacobian determinant at quadrature points, shape(nspec,NGLL3PAD)
  * @param conn connectivity of the mesh, shape(nspec,NGLL3PAD)
- * @param pml_chi_grad gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)  
- * @param pml_chi_grad_prev previous gradient of the field at the current quadrature point, shape(nspec_pml,NDIM,NGLL3PAD)
  * @param pml_N N variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
- * @param pml_M M variable for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
- * @param pml_M_rhs persistent previous-step RHS for PML, shape(nspec_pml,NDIM/NDIM^2,NGLL3PAD)
+ * @param pml_M M variable for PML, shape(nspec_pml,NDIM,NGLL3PAD)
+ * @param pml_M_rhs RK residual, shape(nspec_pml,NDIM,NGLL3PAD)
  * @param force output force, shape(nspec)
  * @param ispec_start starting element index
  * @param nspec_used number of elements to compute
@@ -484,7 +473,7 @@ void compute_pml_internal_force_from_displ_ac_gpu(
 /**
  * @brief fluid displacement and internal force of the PML elements in one kernel, gpu
  *        version. Same result as compute_pml_displ_ac_gpu followed by
- *        compute_pml_internal_force_from_displ_ac_gpu (displ, pml_chi_grad, pml_N / pml_N_rhs are still
+ *        compute_pml_internal_force_from_displ_ac_gpu (displ, pml_N / pml_N_rhs are still
  *        written); arguments as there.
  */
 void compute_pml_internal_force_ac_gpu(
@@ -500,7 +489,6 @@ void compute_pml_internal_force_ac_gpu(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3> displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     View<Real,3> pml_M,
@@ -508,7 +496,8 @@ void compute_pml_internal_force_ac_gpu(
     View<Real,1> force,
     int ispec_start, int nspec_used,
     int offset, int offset_pml,
-    const bool is_rk)
+    const bool is_rk,
+    View<const uint8_t,1> pml_mask)
 {
     if (nspec_used <= 0) return;
 
@@ -521,8 +510,9 @@ void compute_pml_internal_force_ac_gpu(
         chi, xrho, jacodet, jacomat, conn,
         elem_look_up_wd, conn_wd, chi_wd,
         pml_time_coef, Rsum, Rtrans,
-        displ, pml_chi_grad, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
+        displ, pml_N, pml_N_rhs, pml_M, pml_M_rhs, force,
         ispec_start, offset, offset_pml, is_rk,
+        is_rk || pml_mask.size() == 0 ? nullptr : pml_mask.data_handle(),
         libgll::d_hprime.data_handle(),
         libgll::d_hprimeT.data_handle(),
         libgll::d_wgll_elem.data_handle()

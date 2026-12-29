@@ -71,7 +71,8 @@ void AcousticSolver::trans_abs_inner_field(const bool read_abs)
  * Same list as ElasticSolver::checkpoint_blocks(), see the reasoning there. Under RK
  * y = [chi, dchi, att_ddchi, pml_M, pml_N] is one allocation, and y_rk and y_rhs
  * (which holds ddchi) are saved with it. ddchi_prev is absent since newmark_update(0)
- * parks it afresh, as are Rtrans, Rsum and pml_time_coef, which never change.
+ * parks it afresh, as are Rtrans, Rsum, pml_mask and pml_time_coef, which never change.
+ * Newmark saves the shifted histories in pml_N and pml_M, including the previous forcing.
  */
 std::vector<std::pair<Real*,size_t>> AcousticSolver::checkpoint_blocks() const
 {
@@ -96,8 +97,6 @@ std::vector<std::pair<Real*,size_t>> AcousticSolver::checkpoint_blocks() const
     if(mesh_->ENABLE_PML) {
         add(pml_N);
         add(pml_M);
-        add(pml_grad);
-        add(pml_M_rhs);
     }
 
     return blocks;

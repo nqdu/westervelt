@@ -168,7 +168,7 @@ struct displ_ac_params {
 
 /// params in launcher order (compute_pml_displ_ac_gpu): chi(1), xrho(2),
 /// jacomat(4), conn(2), elem_look_up_wd(1), conn_wd(2), chi_wd(2),
-/// pml_time_coef(4), Rsum(3), Rtrans(3), displ(3), pml_chi_grad(3), pml_N(3),
+/// pml_time_coef(4), Rsum(3), Rtrans(3), displ(3), pml_N(3),
 /// pml_N_rhs(3) extents, ispec_start, offset, offset_pml, is_rk
 struct pml_displ_ac_params {
     uint chi_e0;
@@ -182,7 +182,6 @@ struct pml_displ_ac_params {
     uint Rsum_e0, Rsum_e1, Rsum_e2;
     uint Rtrans_e0, Rtrans_e1, Rtrans_e2;
     uint displ_e0, displ_e1, displ_e2;
-    uint pml_chi_grad_e0, pml_chi_grad_e1, pml_chi_grad_e2;
     uint pml_N_e0, pml_N_e1, pml_N_e2;
     uint pml_N_rhs_e0, pml_N_rhs_e1, pml_N_rhs_e2;
     int ispec_start, offset, offset_pml;
@@ -206,10 +205,9 @@ struct pml_displ_ac_params {
     device const float *Rtrans_p          [[buffer(9)]],
     constant float     *hprime            [[buffer(10)]],
     device float       *displ_p           [[buffer(11)]],
-    device float       *pml_chi_grad_p    [[buffer(12)]],
-    device float       *pml_N_p           [[buffer(13)]],
-    device float       *pml_N_rhs_p       [[buffer(14)]],
-    constant pml_displ_ac_params &p       [[buffer(15)]],
+    device float       *pml_N_p           [[buffer(12)]],
+    device float       *pml_N_rhs_p       [[buffer(13)]],
+    constant pml_displ_ac_params &p       [[buffer(14)]],
     threadgroup float  *shmem             [[threadgroup(0)]],
     uint threadIdx_x [[thread_position_in_threadgroup]],
     uint blockIdx_x  [[threadgroup_position_in_grid]])
@@ -235,8 +233,6 @@ struct pml_displ_ac_params {
     const uint Rtrans_e1 = p.Rtrans_e1, Rtrans_e2 = p.Rtrans_e2;
     device float *displ = displ_p;
     const uint displ_e1 = p.displ_e1, displ_e2 = p.displ_e2;
-    device float *pml_chi_grad = pml_chi_grad_p;
-    const uint pml_chi_grad_e1 = p.pml_chi_grad_e1, pml_chi_grad_e2 = p.pml_chi_grad_e2;
     device float *pml_N = pml_N_p;
     const uint pml_N_e1 = p.pml_N_e1, pml_N_e2 = p.pml_N_e2;
     device float *pml_N_rhs = pml_N_rhs_p;
@@ -297,14 +293,13 @@ struct pml_displ_ac_params {
     // padding threads clamp onto a real point: no memory-variable update for them
     const int ispec_pml = ispec - p.offset_pml;
     if(q < NGLLEM) {
-        if(!p.is_rk) {
-            update_pml_N(ispec_pml, q, temp, pml_chi_grad, pml_chi_grad_e1, pml_chi_grad_e2, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2);
-        }
-        else {
+        if(p.is_rk) {
             compute_N_rhs(ispec_pml, q, temp, pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3, pml_N, pml_N_e1, pml_N_e2, pml_N_rhs, pml_N_rhs_e1, pml_N_rhs_e2);
         }
 
-        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rsum_e1, Rsum_e2, Rtrans, Rtrans_e1, Rtrans_e2, pml_N, pml_N_e1, pml_N_e2,
+        compute_pml_displ(ispec_pml, q, rhoinv, temp, Rsum, Rsum_e1, Rsum_e2, Rtrans, Rtrans_e1, Rtrans_e2,
+                          pml_time_coef, pml_time_coef_e1, pml_time_coef_e2, pml_time_coef_e3,
+                          pml_N, pml_N_e1, pml_N_e2, p.is_rk != 0,
                           dchidxi[0], dchidxi[1], dchidxi[2]);
 
         displ[(ispec * displ_e1) * displ_e2 + q] = dchidxi[0];
@@ -938,7 +933,6 @@ void compute_pml_displ_ac_gpu(
     View<const Real,3> Rsum,
     View<const Real,3> Rtrans,
     View<Real,3>       displ,
-    View<Real,3> pml_chi_grad,
     View<Real,3> pml_N,
     View<Real,3> pml_N_rhs,
     int ispec_start,
@@ -960,7 +954,7 @@ void compute_pml_displ_ac_gpu(
         chi, xrho, jacomat, conn, 
         elem_look_up_wd, conn_wd, chi_wd, 
         pml_time_coef, Rsum, Rtrans,
-        libgll::d_hprime.data_handle(), displ, pml_chi_grad, 
+        libgll::d_hprime.data_handle(), displ,
         pml_N, pml_N_rhs,
         ispec_start, offset, offset_pml, is_rk
     );
