@@ -3,6 +3,7 @@
 
 #include "tensor.hpp"
 #include "mesh/Mesh.hpp"
+#include "generate_mesh/partition_weights.hpp"
 
 #include <vector>
 #include <string>
@@ -84,6 +85,8 @@ public:
     std::vector<int> adj_indices; // shape(num_nbrs), neighbor_indices[i] is the neighbor rank of this processor
 
     // partition info
+    bool is_external = false; // imported mesh, `external` of mesh.yaml
+    PartitionWeights partition_weights; // section `partition` of mesh.yaml
     std::vector<int> eparts; // shape(nelmnts) partition vector
     std::vector<int> ielem_index_global; // global index of element in each proc
 

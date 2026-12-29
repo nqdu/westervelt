@@ -720,8 +720,14 @@ read_mesh_file()
     YAML::Node config = YAML::LoadFile(filename);
     
     // check if we use external mesh
-    bool external_mesh = config["external"].as<bool>();
-    if(external_mesh){
+    is_external = config["external"].as<bool>();
+    try {
+        partition_weights = PartitionWeights::from_yaml(config,is_external);
+    }
+    catch(const std::exception &e) {
+        mpi::abort(std::string(e.what()) + "\n");
+    }
+    if(is_external){
         this -> read_external_mesh();
         return;
     }

@@ -3,13 +3,15 @@
 
 #include "tensor.hpp"
 
+#include <cstdint>
+#include <vector>
+
 namespace WaveSem3D {
 
 // contact_points (last argument) has shape(num_contacts,8) = (irank,neighbor_rank,ielem,
 // ielem_neighbor,c0,c1,c2,c3); see partition_metis() for the column semantics.
 void
-partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
-                const int *imaterial_type,
+partition_metis(View<const int, 2> ibool,const std::vector<int64_t> &weights,
                  int npart,View<const int, 2> discon_elems,
                  int* __restrict eparts,std::vector<int> &contact_points);
 

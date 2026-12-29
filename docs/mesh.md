@@ -28,6 +28,7 @@ For building the code and the overall workflow, see the [README](../README.md).
 - [Choosing a mesh mode](#choosing-a-mesh-mode)
 - [Internal mesher (`external: false`)](#internal-mesher-external-false)
 - [Imported mesh (`external: true`)](#imported-mesh-external-true)
+- [Partition weights](#partition-weights)
 - [Boundary field files](#boundary-field-files)
 - [Building the material database](#building-the-material-database)
 - [Attenuation](#attenuation)
@@ -336,7 +337,7 @@ case: a free surface driven by a tropical cyclone.
 
 Use this mode to import a hexahedral mesh made by another program, such as Gmsh, your
 own Python script, or the generators in `tools/wsem/`. In `mesh.yaml`, only
-`grid.scaling_length` is read:
+`grid.scaling_length` and the optional [`partition`](#partition-weights) section are read:
 
 ```yaml
 external: true
@@ -349,7 +350,8 @@ The geometry comes from plain-text files in the `MESH/` directory of the run dir
 ```text
 DATA/            mesh.yaml, config.yaml, models, sources, receivers
 MESH/            external_mesh.dat and external_material.dat (required),
-                 external_abs.dat and external_boundary_groups.dat (optional),
+                 external_abs.dat, external_boundary_groups.dat and
+                 external_weights.dat (optional),
                  and the surface files listed in external_boundary_groups.dat
 OUTPUT_FILES/    written by xmesh3D and the later steps
 ```
@@ -444,6 +446,26 @@ ielem flag_xmin flag_xmax flag_ymin flag_ymax flag_zmin flag_zmax
 With a PML, these flags must satisfy the
 [rule at coupling surfaces](#pml-at-coupling-surfaces).
 
+### `external_weights.dat` (optional)
+
+The cost of every element, for the split into MPI ranks. It is read only with
+`partition.use_external_weights: true`, see [Partition weights](#partition-weights):
+
+```text
+nelmnts
+weight_0 0
+weight_1 1
+...
+weight_{nelmnts-1} nelmnts-1
+```
+
+- The second column is the element index, as in `external_material.dat`: the elements
+  must be listed in order.
+- Weights are positive numbers on any scale, for example measured seconds per step. Only
+  their ratios matter. The largest may be at most 10^6 times the smallest.
+- Each value is the final weight of its element. The mesher does not multiply it by a PML
+  or coupling factor.
+
 ### `external_boundary_groups.dat` and the surface files (optional)
 
 Boundary surfaces are not found automatically. `xmesh3D` loads exactly the surface
@@ -516,6 +538,38 @@ overlap.
 
 As with the internal mesher, coupling surfaces need no file. They are found from the
 element neighbours and the material types in `external_material.dat`.
+
+## Partition weights
+
+`xmesh3D` uses METIS to give every MPI rank about the same amount of work. The work of an
+element is its *weight*: its cost per time step relative to other elements. The optional
+`partition` section of `mesh.yaml`, for internal and imported meshes alike, sets it. The
+values below are the defaults of a build without `WSEM_USE_CURVSYS`:
+
+```yaml
+partition:
+  use_external_weights: false     # true: read MESH/external_weights.dat (external: true only)
+  weights: {fluid: 10, solid: 16, porous: 30, gravity: 5, default: 10}
+  pml_factor: {fluid: 3, solid: 3}    # or one number for both
+  coupling_factor: 1.2
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `use_external_weights` | `false` | `true` takes every weight from [`MESH/external_weights.dat`](#external_weightsdat-optional) and ignores the keys below. Needs `external: true`. |
+| `weights` | as above | Weight of an element of each [material type](#material-types). `default` is for the types not named. |
+| `pml_factor` | 3, or 5.5 with `WSEM_USE_CURVSYS=ON` | Multiplies the weight of PML elements. Types other than the fluid take the `solid` value. |
+| `coupling_factor` | 1.2 | Multiplies the weight of both elements at a fluid-solid face. |
+
+The section and each of its keys may be left out: what is missing keeps its default, so a
+`mesh.yaml` without the section gives the same partition as before the section existed. An
+unknown key or a value that is not a positive number stops the run. The log of `xmesh3D`
+shows the weights used (`partition weights: ...`).
+
+The weights change only the speed, not the solution. They do change which elements a rank
+owns, so **rerun every later step, and make the [boundary field files](#boundary-field-files)
+again, after changing them.** [Partition weights: recommended values](partition_weights.md)
+says which values to use and how to tune them for your own mesh and machine.
 
 ## Boundary field files
 

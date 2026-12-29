@@ -98,8 +98,30 @@ partition(){
             is_pml[ielem] = is_abs[ielem] && (ABS_TYPE == 2);
         }
 
-        partition_metis(ibool_skel,is_pml.data(),
-                        elem_mat_type.data(),
+        // element weights. The file of an imported mesh is only read here, by the one
+        // rank that needs it
+        const std::string weight_file = IO::EXTERNAL_MESH_DIR + "external_weights.dat";
+        std::vector<int64_t> weights;
+        try {
+            if(partition_weights.use_external) {
+                fmt::print("\npartition weights: from {}, the weights of mesh.yaml are not used\n",
+                           weight_file);
+                weights = integer_weights(read_external_weights(weight_file,nelmnts));
+            }
+            else {
+                fmt::print("\npartition weights: {}\n",partition_weights.summary());
+                if(is_external && IO::sys_inquire(weight_file)) {
+                    fmt::print("{} is ignored: partition.use_external_weights is not set\n",weight_file);
+                }
+                weights = integer_weights(
+                    partition_weights.compute(elem_mat_type,is_pml,discon_elems));
+            }
+        }
+        catch(const std::exception &e) {
+            mpi::abort(std::string(e.what()) + "\n");
+        }
+
+        partition_metis(ibool_skel,weights,
                         nprocs,discon_elems,
                         eparts.data(),contact_points_2d);
 

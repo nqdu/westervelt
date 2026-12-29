@@ -113,6 +113,12 @@ add_executable(unit_yaml unit_tests/yaml.cpp)
 target_link_libraries(unit_yaml yaml-cpp GTest::gtest_main)
 wsem_add_test(unit_yaml unit_yaml)
 
+# unit_partition_weights : section `partition` of mesh.yaml and external_weights.dat
+add_executable(unit_partition_weights unit_tests/partition_weights.cpp)
+target_link_libraries(unit_partition_weights gen_mesh mesh shared ${EXTERNAL_LIBS}
+                      ${MPI_C_LIBRARIES} GTest::gtest_main)
+wsem_add_test(unit_partition_weights unit_partition_weights)
+
 # unit_wavefieldio : Wavefield checkpoint I/O (needs solver for WavefieldIO, MPI)
 add_executable(unit_wavefieldio unit_tests/wavefieldio.cpp)
 target_link_libraries(unit_wavefieldio solver shared ${MPI_C_LIBRARIES} GTest::gtest_main)

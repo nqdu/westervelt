@@ -5,12 +5,11 @@
 
 #include "tensor.hpp"
 #include "constants.hpp"
-#include "mesh/MaterialType.hpp"
 #include "share/mpi/mpi.hpp"
 
 #include <tuple>
 #include <algorithm>
-#include <cmath>
+#include <cstdint>
 
 namespace WaveSem3D {
 
@@ -83,8 +82,7 @@ contact_info(idx_t nelems,const idx_t *xadj,const idx_t *adjncy,
  * @brief partition hexahedral mesh by using metis
  * 
  * @param ibool skeleton connectivity matrix, shape(nelems,8), start from 1
- * @param is_abs if =1 is PML  else = 0
- * @param imaterial_type material type for each element, shape(nelems)
+ * @param weights cost of each element per time step, shape(nelems), see integer_weights()
  * @param discon_elems elements on discontinuities. shape(ne,2), each pair should be in the same rank
  * @param npart # of parts the mesh is divided into
  * @param[out] eparts the partition index for each element, shape(nelems)
@@ -94,8 +92,7 @@ contact_info(idx_t nelems,const idx_t *xadj,const idx_t *adjncy,
  *             type: ==1 corner shared, ==2 edge shared, ==4 surface shared.
  */
 void 
-partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
-                const int *imaterial_type,
+partition_metis(View<const int, 2> ibool,const std::vector<int64_t> &weights,
                  int npart,View<const int, 2> discon_elems,
                  int* __restrict eparts,std::vector<int> &contact_points0)
 {
@@ -125,65 +122,10 @@ partition_metis(View<const int, 2> ibool,const uint8_t *is_abs,
     int status = METIS_MeshToDual(&nelems,&npointot,eptr,eind,&ncomm,
                                    &numflags,&xadj,&adjncy);
 
-    // vertex weights: the cost of one element per time step, acoustic = 10.
-    // Measured and validated for the explicit CPU solvers on Trillium (2 x 96-core
-    // EPYC 9655), see benchmarks/partition_weights/README.md:
-    //   elastic : a solid element costs 1.6-2.2 fluid elements; partitioned runs
-    //             are fastest at 12-18
-    //   PML     : multiplies the element's weight; the curvilinear PML kernels
-    //             (WSEM_USE_CURVSYS) cost about twice the Cartesian ones
-    //   discon  : the fluid-solid coupling, ~2% of an ASI step, multiplies both
-    //             elements of a fluid-solid pair. Pairs of the same physics
-    //             (solid-solid, fluid-fluid) do no extra work in a time step.
-    // GRAVITY, POROUS and the default were not measured.
-    // Kept x10 as integers, so that fractional products (16 x 1.2) survive.
-    constexpr double W_FLUID = 10, W_SOLID = 16, W_POROUS = 30, W_GRAVITY = 5, W_DEFAULT = 10;
-#ifdef WSEM_USE_CURVSYS
-    constexpr double F_PML = 5.5;
-#else
-    constexpr double F_PML = 3.0;
-#endif
-    constexpr double F_DISCON = 1.2;
-    std::vector<double> welem(nelems);
-    for(idx_t ielem = 0; ielem < nelems; ielem++){
-        switch (imaterial_type[ielem])
-        {
-        case (int) MaterialType::FLUID :
-            welem[ielem] = W_FLUID;
-            break;
-        case (int) MaterialType::SOLID :
-            welem[ielem] = W_SOLID;
-            break;
-        case (int) MaterialType::POROUS :
-            welem[ielem] = W_POROUS;
-            break;
-        case (int) MaterialType::GRAVITY :
-            // vacuum exterior: carries only the Poisson operator, no mechanical
-            // work, so it is deliberately cheap for the partitioner
-            welem[ielem] = W_GRAVITY;
-            break;
-        default:
-            welem[ielem] = W_DEFAULT;
-            break;
-        }
-        if(is_abs[ielem]){
-            welem[ielem] *= F_PML;
-        }
-    }
-
-    // multiphysics boundary: the coupling terms cost extra on both sides
-    int ns = static_cast<int>(discon_elems.extent(0));
-    for(int i = 0; i < ns; i ++){
-        int ielem1 = discon_elems(i,0), ielem2 = discon_elems(i,1);
-        if(imaterial_type[ielem1] != imaterial_type[ielem2]) {
-            welem[ielem1] *= F_DISCON;
-            welem[ielem2] *= F_DISCON;
-        }
-    }
+    // vertex weights, see PartitionWeights
     idx_t *vwgt = new idx_t [nelems]();
-    for(idx_t ielem = 0; ielem < nelems; ielem++){
-        vwgt[ielem] = std::max<idx_t>(1, (idx_t) std::lround(10.0 * welem[ielem]));
-    }
+    std::copy(weights.begin(), weights.end(), vwgt);
+    const int ns = static_cast<int>(discon_elems.extent(0));
 
     // get edge weights
     idx_t total_edges = xadj[nelems];
