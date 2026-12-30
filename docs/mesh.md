@@ -874,6 +874,10 @@ Without these columns, a fluid is linear and has no power-law attenuation.
 `tag_att = 0`, attenuation is off for the whole run. Elements of an attenuating material
 that fall outside their tomography grid get Q = 9999 (practically no attenuation).
 
+**Anisotropy is on if any solid model is anisotropic** (`tag_mat = 2`). It then holds for
+all solids of the run: the isotropic ones are stored with their equivalent 21 moduli, which
+gives the same result but costs their memory. Fluids are not affected.
+
 ### 1-D radial profiles
 
 A radial profile describes an isotropic model as a function of the distance r from the

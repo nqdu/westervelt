@@ -860,16 +860,12 @@ interp_from_external_file(
         );
     }
     else if(intp_flag == 2) { // anisotropic elastic
-        auto mat = static_cast<MaterialSolid*>(get(MaterialType::SOLID));
         interp_aniso_model(
             filename,
             mesh,
-            *mat,
+            *static_cast<MaterialSolid*>(get(MaterialType::SOLID)),
             interp_me
         );
-
-        // create voigt average
-        mat->create_voigt_average();
     }
     else {
         throw std::runtime_error("MaterialDatabase::interp_from_external_file error: unsupported intp_flag " + std::to_string(intp_flag));

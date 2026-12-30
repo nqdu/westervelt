@@ -485,7 +485,9 @@ build(
     std::map<int,ModelSource> heat_files;   //!< only for tags carrying a `heat` key
     std::map<int,int> tomo_intp_flags;
     std::set<int> radial_tags; // tags whose model is a 1-D radial profile
-    bool att = true, aniso = true;
+    // attenuation needs Q in every model. One anisotropic solid makes the whole solid
+    // anisotropic: the isotropic models are then stored as cij too, and a fluid has no say
+    bool att = true, aniso = false;
 
     // Physics type of every tag, reduced across ranks: a rank owning no element
     // of a tag cannot see its type locally, but the collective interpolation
@@ -630,7 +632,6 @@ build(
             }
             mpi::bcast(&has_q, 1, 0);
             att = att && (has_q != 0);
-            aniso = false;
             radial_tags.insert(mat_id);
             continue;
         }
@@ -640,7 +641,7 @@ build(
         int intp_flag;
         check_model(src,att1,aniso1,intp_flag);
         att = att && att1;
-        aniso = aniso && aniso1;
+        aniso = aniso || aniso1;
         tomo_intp_flags[mat_id] = intp_flag;
     }
     HAS_ATT = att;
@@ -775,6 +776,11 @@ build(
         delete[] interp_me;
     }
     mpi::barrier_all();
+
+    // kappa and mu of an anisotropic solid, once every region has its cij
+    if(this->check_material_exists(MaterialType::SOLID)) {
+        static_cast<MaterialSolid*>(get(MaterialType::SOLID))->create_voigt_average();
+    }
 
     // beta comes in with the model; NONLINEAR is global so that the database
     // write, which is collective, agrees on every rank

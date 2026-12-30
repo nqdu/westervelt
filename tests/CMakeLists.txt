@@ -291,6 +291,26 @@ if(WSEM_USE_LINEAR_ELEMENT AND NOT WSEM_USE_CURVSYS)
   endforeach()
 endif()
 
+# integration_mixed_solids : xgen_database with a fluid, an isotropic and an anisotropic
+# solid. Prepared like integration_tasi_step; a curvilinear build would need xcube2sph.
+add_executable(integration_mixed_solids integration_tests/mixed_solids.cpp)
+target_link_libraries(integration_mixed_solids database mesh shared
+                      ${EXTERNAL_LIBS} ${MPI_C_LIBRARIES} ${HDF5_C_LIBRARIES} GTest::gtest)
+if(WSEM_USE_LINEAR_ELEMENT AND NOT WSEM_USE_CURVSYS)
+  set(name integration_mixed_solids)
+  set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name}_case)
+  file(MAKE_DIRECTORY ${dir})
+  add_test(NAME ${name}_setup COMMAND integration_mixed_solids --setup ${dir})
+  add_test(NAME ${name}_mesh COMMAND xmesh3D WORKING_DIRECTORY ${dir})
+  add_test(NAME ${name}_database COMMAND xgen_database WORKING_DIRECTORY ${dir})
+  set_tests_properties(${name}_mesh PROPERTIES DEPENDS ${name}_setup)
+  set_tests_properties(${name}_database PROPERTIES DEPENDS ${name}_mesh)
+  set_tests_properties(${name}_setup ${name}_mesh ${name}_database
+                       PROPERTIES FIXTURES_SETUP ${name} LABELS host)
+  wsem_add_test(${name} integration_mixed_solids)
+  set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${dir} FIXTURES_REQUIRED ${name})
+endif()
+
 # integration_crank_nicolson : Crank-Nicolson (parabolic / heat) time stepping
 add_executable(integration_crank_nicolson integration_tests/crank_nicolson.cpp)
 target_link_libraries(integration_crank_nicolson solver kernels shared ${MPI_C_LIBRARIES} GTest::gtest)
