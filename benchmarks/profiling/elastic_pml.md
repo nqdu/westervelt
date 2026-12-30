@@ -138,15 +138,24 @@ The CPU Newmark kernel now skips the N and M updates of the undamped directions,
 CUDA/HIP kernel does. RK still updates every direction. `HostElasticPmlDirectionMask` in
 `tests/unit_tests/fused_force.cpp` checks that the skipping kernel gives the same result.
 
-This change was not timed alone in full runs. Together with the other kernel changes since
-`a74cd1f`, on the same partition and 192 ranks of a Trillium node (EPYC 9655, 1.94M elements,
-PML 5 elements thick), the elastic solver went from 75.7 to 63.0 ms per step with a Cartesian
-PML and from 94.1 to 71.2 ms with a curvilinear one. The seismograms are bit-identical. See
-[cpu_compare](../cpu_compare/README.md) for all cases.
+The table isolates the mask: commit `4f1719d` against the next one, which adds it, on the
+same mesh and partition. One Trillium node (EPYC 9655), 192 ranks, 1.94M elements, PML 5
+elements thick, 300 Newmark steps, median of three runs in alternating order. The seismograms
+are bit-identical. The last column adds the partition weights of
+[docs/partition_weights.md](../../docs/partition_weights.md).
 
-PML elements now cost less than the default partition weights assume. With the values of
-[docs/partition_weights.md](../../docs/partition_weights.md) the times fall further, to 58.4
-and 64.0 ms.
+| Case | Before (ms/step) | Mask | Speedup | Mask and tuned weights | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Elastic, Cartesian PML | 65.0 | 62.4 | 1.04× | 58.2 | 1.12× |
+| Elastic, curvilinear PML | 78.6 | 72.2 | 1.09× | 64.5 | 1.22× |
+| Acoustic-elastic, Cartesian PML | 61.6 | 59.6 | 1.03× | 51.9 | 1.19× |
+| Acoustic-elastic, curvilinear PML | 79.7 | 73.8 | 1.08× | 59.1 | 1.35× |
+
+The mask saves more work than the step time shows. In the elastic curvilinear case the mean
+time a rank spends computing falls by 26%, but the default weights now give the ranks with
+PML elements too little work, so they wait for the others. The code before the mask was not
+timed with tuned weights, so the last column is not the gain of the mask alone.
+[cpu_compare](../cpu_compare/README.md) has the comparison with `a74cd1f`.
 
 ## CPU elastic PML fusion
 
