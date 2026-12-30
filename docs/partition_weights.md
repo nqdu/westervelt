@@ -42,7 +42,11 @@ partition:
 ```
 
 For the curvilinear build on GPUs, elastic runs with factors 1.5 and 2.5 took the same time
-within the noise. Other values and the acoustic solver have not been measured there yet.
+within the noise. Other values and the acoustic solver were not tried in full runs.
+
+**Attenuation, anisotropy, or another machine:** run
+[`xscan_weights`](#a-quick-estimate-xscan_weights) and copy the section it prints for your
+materials. The values above are for isotropic materials without attenuation.
 
 The built-in defaults (`solid: 16`, `pml_factor` 3, or 5.5 in a curvilinear build) are
 older. They were tuned before the CPU kernels learned to skip the undamped directions of a
@@ -77,7 +81,10 @@ elements). Tune again, or at least be careful, in these cases:
 
 - **Runge-Kutta time stepping.** It updates every direction of a PML element, so PML elements
   cost more than with Newmark. The factors above are probably too low.
-- **Porous and gravity elements, attenuation, anisotropy.** Their costs were not measured.
+- **Attenuation and anisotropy.** Their element costs were measured with
+  [`xscan_weights`](#a-quick-estimate-xscan_weights), but no full runs were made. Attenuation
+  matters most on a GPU, where a viscoelastic element costs four elastic ones.
+- **Porous and gravity elements.** They were not part of these runs.
 - **Another CPU, or few ranks per node.** Many ranks per node share the memory bandwidth,
   which changes the relative cost of the elements.
 - **A PML with many corner and edge elements**, such as a small mesh with a thick PML. An
@@ -126,7 +133,7 @@ alone moves the time by about 2%, and by up to 4% for the acoustic-elastic curvi
 
 ## A quick estimate: `xscan_weights`
 
-On another machine, start with `xscan_weights`. It needs no mesh or input file and takes a
+For attenuating or anisotropic materials, or on another machine, use `xscan_weights`. It needs no mesh or input file and takes a
 few seconds:
 
 ```sh
@@ -161,8 +168,8 @@ type. With `--gpu_mode` one launch runs 20000 copies of the element, since a lau
 element would only measure the cost of launching. `--nelem` changes that number.
 
 The result is a starting point, because it leaves out field updates, communication and the
-sharing of memory between ranks. Without attenuation and anisotropy it compares with the tuned values as follows
-(192 ranks; one H100):
+sharing of memory between ranks. Without attenuation and anisotropy it
+compares with the tuned values as follows (192 ranks; one H100):
 
 | Value | CPU, suggested | CPU, tuned | GPU, suggested | GPU, best scanned |
 |---|---|---|---|---|
@@ -172,7 +179,9 @@ sharing of memory between ranks. Without attenuation and anisotropy it compares 
 | PML factor, curvilinear, fluid | 2.9 | 2.5 | 3.2 | not measured |
 | PML factor, curvilinear, solid | 4.4 | 2 | 3.1 | 1.5 |
 
-The solid values tend to be too high, so try smaller ones when you tune.
+Used as they are, the suggested values make a step at most 4% slower than the tuned ones,
+except for the solid values of the curvilinear CPU build, which cost about 9%. The solid
+values tend to be too high on the CPU, so go lower there if you tune.
 
 - **Gravity:** the cost is that of one product with the Poisson matrix. `xgasi` does many per
   step, on every element, so the true weights of all types lie closer together the more
@@ -183,15 +192,18 @@ The solid values tend to be too high, so try smaller ones when you tune.
 
 ## Tuning for your own mesh
 
+For most runs `xscan_weights` is enough. Tuning in full runs pays off for long runs on the CPU,
+above all with a solid in a curvilinear PML.
+
 The PML factor usually matters most, then the weight of the solid if the mesh also has fluid.
 
 1. Shorten the run to a few hundred steps (`simulation` section of `config.yaml`) and turn
    off snapshots. Use the number of ranks and nodes of the real run.
-2. Start from the recommended values, or from those of `xscan_weights`, and try the PML factor in steps of about 0.5. For each
-   value, run `xmesh3D` and every later step, then the solver.
+2. Start from the PML factor of `xscan_weights` and also try about 0.75 and 0.5 times that
+   value. For each one, run `xmesh3D` and every later step, then the solver.
 3. Compare the `time elapsed` of the solver. Run each value two or three times, and ignore
    differences below 2%.
-4. Keep the best PML factor and vary the weight of the solid in steps of 2.
+4. Keep the best PML factor and do the same with the weight of the solid.
 5. Check in the log of `xmesh3D` that the line `partition weights: ...` shows your values.
 
 Only ratios count: `{fluid: 10, solid: 12}` and `{fluid: 5, solid: 6}` describe the same costs.
