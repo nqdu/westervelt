@@ -18,9 +18,7 @@ Measured 2026-12-29/30 on Trillium with Newmark time stepping in single precisio
 | PML factor, curvilinear | 5.5 | 2.5 fluid, 2 solid | 1.5 to 2.5 (solid) |
 | Fluid-solid coupling | 1.2 | 1.2 | 1.2 |
 
-The defaults come from a scan of 2026-12-09, before the kernels learned to skip the undamped
-directions of a PML element. That study is in the git history of this folder (commit
-`944ab54`). The tuned values are for isotropic materials without attenuation.
+The tuned values are for isotropic materials without attenuation.
 
 ## Gain of the tuned weights
 
