@@ -142,7 +142,7 @@ The table isolates the mask: commit `4f1719d` against the next one, which adds i
 same mesh and partition. One Trillium node (EPYC 9655), 192 ranks, 1.94M elements, PML 5
 elements thick, 300 Newmark steps, median of three runs in alternating order. The seismograms
 are bit-identical. The last column adds the partition weights of
-[docs/partition_weights.md](../../docs/partition_weights.md).
+[partition_weights](../partition_weights/README.md).
 
 | Case | Before (ms/step) | Mask | Speedup | Mask and tuned weights | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: |

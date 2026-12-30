@@ -17,7 +17,7 @@ namespace WaveSem3D {
  *
  * A weight is the cost of one element per time step, on any scale: only ratios
  * matter. The defaults were measured for the explicit CPU solvers on Trillium
- * (2 x 96-core EPYC 9655), see docs/partition_weights.md. GRAVITY, POROUS and
+ * (2 x 96-core EPYC 9655), see benchmarks/partition_weights. GRAVITY, POROUS and
  * `other` were not measured.
  */
 struct PartitionWeights

@@ -541,36 +541,47 @@ element neighbours and the material types in `external_material.dat`.
 
 ## Partition weights
 
+**This is an advanced option. Most users can skip it:** without the `partition` section,
+`xmesh3D` uses the defaults below. The weights change only the speed, not the solution.
+
 `xmesh3D` uses METIS to give every MPI rank about the same amount of work. The work of an
-element is its *weight*: its cost per time step relative to other elements. The optional
-`partition` section of `mesh.yaml`, for internal and imported meshes alike, sets it. The
-values below are the defaults of a build without `WSEM_USE_CURVSYS`:
+element is its *weight*, its cost per time step relative to other elements. The defaults are:
 
 ```yaml
 partition:
   use_external_weights: false     # true: read MESH/external_weights.dat (external: true only)
   weights: {fluid: 10, solid: 16, porous: 30, gravity: 5, default: 10}
-  pml_factor: {fluid: 3, solid: 3}    # or one number for both
+  pml_factor: {fluid: 3, solid: 3}    # 5.5 for both with WSEM_USE_CURVSYS=ON
   coupling_factor: 1.2
 ```
 
-| Key | Default | Meaning |
-|---|---|---|
-| `use_external_weights` | `false` | `true` takes every weight from [`MESH/external_weights.dat`](#external_weightsdat-optional) and ignores the keys below. Needs `external: true`. |
-| `weights` | as above | Weight of an element of each [material type](#material-types). `default` is for the types not named. |
-| `pml_factor` | 3, or 5.5 with `WSEM_USE_CURVSYS=ON` | Multiplies the weight of PML elements. Types other than the fluid take the `solid` value. |
-| `coupling_factor` | 1.2 | Multiplies the weight of both elements at a fluid-solid face. |
+| Key | Meaning |
+|---|---|
+| `use_external_weights` | `true` takes every weight from [`MESH/external_weights.dat`](#external_weightsdat-optional) and ignores the keys below. Needs `external: true`. |
+| `weights` | Weight of an element of each [material type](#material-types). `default` is for the types not named. |
+| `pml_factor` | Multiplies the weight of PML elements: one number, or one for the fluid and one for all other types (`solid`). |
+| `coupling_factor` | Multiplies the weight of both elements at a fluid-solid face. |
 
-The section and each of its keys may be left out: what is missing keeps its default, so a
-`mesh.yaml` without the section gives the same partition as before the section existed. An
-unknown key or a value that is not a positive number stops the run. The log of `xmesh3D`
-shows the weights used (`partition weights: ...`).
+Only ratios matter, and a key left out keeps its default. An unknown key or a value that is not
+a positive number stops the run. The log of `xmesh3D` shows the weights used (`partition
+weights: ...`).
 
-The weights change only the speed, not the solution. They do change which elements a rank
-owns, so **rerun every later step, and make the [boundary field files](#boundary-field-files)
-again, after changing them.** [Partition weights: recommended values](partition_weights.md)
-says which values to use and how to tune them for your own mesh and machine. The program
-`xscan_weights` gives a quick estimate.
+**To get better weights for your machine**, run `xscan_weights` on the hardware of the real
+run. It needs no input file and takes less than a minute:
+
+```sh
+mpirun -np 192 ./bin/xscan_weights     # CPU, all cores of a node
+./bin/xscan_weights --gpu_mode         # GPU
+```
+
+It times one element of each type and prints four `partition` sections, for runs with and
+without attenuation and anisotropy. Copy the one that fits your run into `mesh.yaml`. On a CPU
+the values for the solid tend to be too high, so smaller ones may be faster still.
+
+After changing the weights, **rerun every step after `xmesh3D` and make the
+[boundary field files](#boundary-field-files) again**, because each rank then owns other
+elements. Measurements are in
+[benchmarks/partition_weights](../benchmarks/partition_weights/README.md).
 
 ## Boundary field files
 

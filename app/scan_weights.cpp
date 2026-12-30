@@ -4,7 +4,7 @@
 // and solid elements, regular and in a PML with 1, 2 or 3 damped directions, with and
 // without attenuation and anisotropy, a gravity (Poisson) element, a heat element and a
 // fluid-solid face. The ratios are printed as `partition` sections for mesh.yaml, one per
-// kind of material, see docs/partition_weights.md.
+// kind of material, see docs/mesh.md.
 //
 // Nothing else of a time step is timed: no field update, no MPI, no iterative solver.
 // With --gpu_mode one launch runs many copies of the element, because a launch with a
@@ -472,7 +472,7 @@ int main(int argc, char **argv)
             }
             fmt::print("\nThis compares kernels only. In full runs the best solid weight and solid PML\n"
                        "factor were lower: start here and try smaller values, see\n"
-                       "docs/partition_weights.md.\n");
+                       "docs/mesh.md.\n");
         }
     }
 

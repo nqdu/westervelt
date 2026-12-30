@@ -3,7 +3,7 @@
 Compares commit `a74cd1f` ("old") with the branch that adds the kernel optimizations of
 `devel`, the PML direction mask of the CPU elastic kernel and the `partition` section of
 `mesh.yaml` ("new"). Measured 2026-12-29 on Trillium CPU nodes (2 x 96-core EPYC 9655), GCC,
-single precision, Newmark. Recommended weights: [docs/partition_weights.md](../../docs/partition_weights.md).
+single precision, Newmark. Tuned weights: [partition_weights](../partition_weights/README.md).
 
 ## Result
 

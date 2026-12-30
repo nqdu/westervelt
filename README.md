@@ -291,7 +291,7 @@ run `xcube2sph` between steps 2 and 3. See the
 | `xgen_database` | Puts the material model on the mesh (`OUTPUT_FILES/database.h5`). |
 | `xcube2sph` | Curvilinear builds only: bends the box-shaped mesh onto a chunk of the sphere. |
 | `xtrans_src_rec` | Curvilinear builds only: converts geographic source and receiver positions to the mesh's frame. |
-| `xscan_weights` | Times one element of each type on this machine and suggests the partition weights for `mesh.yaml` ([partition_weights.md](docs/partition_weights.md#a-quick-estimate-xscan_weights)). |
+| `xscan_weights` | Times one element of each type on this machine and suggests the partition weights for `mesh.yaml` ([mesh.md](docs/mesh.md#partition-weights)). |
 
 ### Solvers
 
@@ -487,7 +487,6 @@ cases.
 | Document | Contents |
 |---|---|
 | [docs/mesh.md](docs/mesh.md) | Mesh, material-model, attenuation and boundary-condition file formats; curvilinear meshes. |
-| [docs/partition_weights.md](docs/partition_weights.md) | Balancing the work between MPI ranks: recommended partition weights and how to tune them. |
 | [docs/example.md](docs/example.md) | Tour of the example run directories; long runs in several jobs; the Westervelt solver. |
 | [docs/adjoint.md](docs/adjoint.md) | Sensitivity kernels: workflow, misfits, save modes, per-solver notes. |
 | [docs/theory/CPML.pdf](docs/theory/CPML.pdf) | Absorbing layers (PML), attenuation, time schemes. |
