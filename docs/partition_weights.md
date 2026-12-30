@@ -135,16 +135,33 @@ mpirun -np 192 ./bin/xscan_weights     # a full node, closer to a real run
 ./bin/xscan_weights --gpu_mode
 ```
 
-It runs the kernel of one element of each type many times, prints the cost of each and ends
-with a `partition` section to copy into `mesh.yaml`. The types are fluid and solid elements,
-regular and in a PML with one, two or three damped directions, a gravity (Poisson) element, a
-heat element and a fluid-solid face. The PML kernels are the Cartesian or curvilinear ones of
-the build. With `--gpu_mode` one launch runs 20000 copies of the element, since a launch with
-one element would only measure the cost of launching. `--nelem` changes that number and
-`--seconds` the time spent per type.
+It runs the kernels of one element of each type many times and prints the time and the weight
+of each type, on a scale where a plain fluid element is 10. Weights measured on Trillium (192
+ranks on one node; one H100), PML elements with one damped direction:
+
+| Element type | CPU | CPU, PML Cartesian | CPU, PML curvilinear | GPU | GPU, PML Cartesian | GPU, PML curvilinear |
+|---|---|---|---|---|---|---|
+| Fluid | 10 | 14 | 29 | 10 | 18 | 32 |
+| Viscoacoustic fluid | 18 | 22 | 37 | 26 | 34 | 48 |
+| Elastic solid | 16 | 34 | 71 | 15 | 33 | 47 |
+| Viscoelastic solid | 24 | as elastic | as elastic | 59 | as elastic | as elastic |
+| Anisotropic elastic solid | 17 | 36 | 73 | 22 | 36 | 50 |
+| Anisotropic viscoelastic solid | 28 | as elastic | as elastic | 64 | as elastic | as elastic |
+
+There is no viscoelastic PML: the PML of an attenuating solid uses the elastic law. The PML of
+an attenuating fluid does attenuate. The program also prints PML elements with two and three
+damped directions, a gravity (Poisson) element, a heat element and a fluid-solid face.
+
+Attenuation and anisotropy hold for the whole run, so `mesh.yaml` has no keys for them. The
+output ends with four `partition` sections, with and without each of the two. Copy the one that
+fits your run.
+
+`--nsls` sets the number of relaxation mechanisms (default 5) and `--seconds` the time spent per
+type. With `--gpu_mode` one launch runs 20000 copies of the element, since a launch with one
+element would only measure the cost of launching. `--nelem` changes that number.
 
 The result is a starting point, because it leaves out field updates, communication and the
-sharing of memory between ranks. On Trillium it compares with the tuned values as follows
+sharing of memory between ranks. Without attenuation and anisotropy it compares with the tuned values as follows
 (192 ranks; one H100):
 
 | Value | CPU, suggested | CPU, tuned | GPU, suggested | GPU, best scanned |
@@ -162,7 +179,7 @@ The solid values tend to be too high, so try smaller ones when you tune.
   iterations the solver needs.
 - **Heat** has no key of its own in `mesh.yaml`, because it runs on top of the other
   materials. Its cost is printed for information, for one product with the stiffness matrix.
-- Runge-Kutta, attenuation, anisotropy and porous elements are not covered.
+- Runge-Kutta, the power-law and nonlinear fluids and porous elements are not covered.
 
 ## Tuning for your own mesh
 
