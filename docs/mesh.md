@@ -569,7 +569,8 @@ shows the weights used (`partition weights: ...`).
 The weights change only the speed, not the solution. They do change which elements a rank
 owns, so **rerun every later step, and make the [boundary field files](#boundary-field-files)
 again, after changing them.** [Partition weights: recommended values](partition_weights.md)
-says which values to use and how to tune them for your own mesh and machine.
+says which values to use and how to tune them for your own mesh and machine. The program
+`xscan_weights` gives a quick estimate.
 
 ## Boundary field files
 

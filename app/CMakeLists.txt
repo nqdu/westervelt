@@ -6,6 +6,10 @@ target_link_libraries(xmesh3D PRIVATE gen_mesh mesh shared ${EXTERNAL_LIBS})
 add_executable(xgen_database gen_database.cpp)
 target_link_libraries(xgen_database PRIVATE database mesh shared ${EXTERNAL_LIBS})
 
+# xscan_weights: time one element of each type and suggest partition weights
+add_executable(xscan_weights scan_weights.cpp)
+target_link_libraries(xscan_weights PRIVATE kernels shared ${EXTERNAL_LIBS})
+
 # cube2sph: transform cube data to spherical data
 add_executable(xcube2sph cube2sph_trans.cpp)
 target_link_libraries(xcube2sph cube2sph database mesh shared ${EXTERNAL_LIBS})

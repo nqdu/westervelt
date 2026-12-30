@@ -63,6 +63,17 @@ add_executable(unit_radial_profile unit_tests/radial_profile.cpp)
 target_link_libraries(unit_radial_profile shared GTest::gtest_main)
 wsem_add_test(unit_radial_profile unit_radial_profile)
 
+# scan_weights : xscan_weights runs through every element type. It checks no timing
+add_test(NAME scan_weights COMMAND xscan_weights --seconds 0.02)
+set_tests_properties(scan_weights PROPERTIES LABELS host PASS_REGULAR_EXPRESSION "coupling_factor: 1")
+if(WSEM_ENABLE_GPU)
+  add_test(NAME scan_weights_device COMMAND xscan_weights --gpu_mode --nelem 100 --seconds 0.02)
+  set_tests_properties(scan_weights_device PROPERTIES LABELS device PASS_REGULAR_EXPRESSION "coupling_factor: 1")
+  if(WSEM_GPU_BACKEND STREQUAL "METAL")
+    set_tests_properties(scan_weights_device PROPERTIES ENVIRONMENT "WSEM_METALLIB=${WSEM_METALLIB_FILE}")
+  endif()
+endif()
+
 # unit_locate_points : mesh point-location (needs MPI)
 add_executable(unit_locate_points unit_tests/locate_points.cpp)
 target_link_libraries(unit_locate_points mesh shared GTest::gtest_main ${MPI_C_LIBRARIES})

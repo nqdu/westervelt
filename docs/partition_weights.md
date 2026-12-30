@@ -9,6 +9,7 @@ which values to use and how to find better ones for your own mesh and machine.
 - [What they gain](#what-they-gain)
 - [Where they apply](#where-they-apply)
 - [How sensitive the speed is](#how-sensitive-the-speed-is)
+- [A quick estimate: `xscan_weights`](#a-quick-estimate-xscan_weights)
 - [Tuning for your own mesh](#tuning-for-your-own-mesh)
 - [One weight per element](#one-weight-per-element)
 
@@ -123,13 +124,53 @@ The optimum is flat, so there is no point in a second decimal. Repeated runs on 
 mostly agree within 1%, but any change of a weight also gives a different partition. That
 alone moves the time by about 2%, and by up to 4% for the acoustic-elastic curvilinear case.
 
+## A quick estimate: `xscan_weights`
+
+On another machine, start with `xscan_weights`. It needs no mesh or input file and takes a
+few seconds:
+
+```sh
+./bin/xscan_weights                    # one core
+mpirun -np 192 ./bin/xscan_weights     # a full node, closer to a real run
+./bin/xscan_weights --gpu_mode
+```
+
+It runs the kernel of one element of each type many times, prints the cost of each and ends
+with a `partition` section to copy into `mesh.yaml`. The types are fluid and solid elements,
+regular and in a PML with one, two or three damped directions, a gravity (Poisson) element, a
+heat element and a fluid-solid face. The PML kernels are the Cartesian or curvilinear ones of
+the build. With `--gpu_mode` one launch runs 20000 copies of the element, since a launch with
+one element would only measure the cost of launching. `--nelem` changes that number and
+`--seconds` the time spent per type.
+
+The result is a starting point, because it leaves out field updates, communication and the
+sharing of memory between ranks. On Trillium it compares with the tuned values as follows
+(192 ranks; one H100):
+
+| Value | CPU, suggested | CPU, tuned | GPU, suggested | GPU, best scanned |
+|---|---|---|---|---|
+| Solid weight (fluid 10) | 16 | 12 | 15 | 16 |
+| PML factor, Cartesian, fluid | 1.4 | 1.5 | 1.8 | 1.5 |
+| PML factor, Cartesian, solid | 2.1 | 1.5 | 2.2 | 1.5 |
+| PML factor, curvilinear, fluid | 2.9 | 2.5 | 3.2 | not measured |
+| PML factor, curvilinear, solid | 4.4 | 2 | 3.1 | 1.5 |
+
+The solid values tend to be too high, so try smaller ones when you tune.
+
+- **Gravity:** the cost is that of one product with the Poisson matrix. `xgasi` does many per
+  step, on every element, so the true weights of all types lie closer together the more
+  iterations the solver needs.
+- **Heat** has no key of its own in `mesh.yaml`, because it runs on top of the other
+  materials. Its cost is printed for information, for one product with the stiffness matrix.
+- Runge-Kutta, attenuation, anisotropy and porous elements are not covered.
+
 ## Tuning for your own mesh
 
 The PML factor usually matters most, then the weight of the solid if the mesh also has fluid.
 
 1. Shorten the run to a few hundred steps (`simulation` section of `config.yaml`) and turn
    off snapshots. Use the number of ranks and nodes of the real run.
-2. Start from the recommended values and try the PML factor in steps of about 0.5. For each
+2. Start from the recommended values, or from those of `xscan_weights`, and try the PML factor in steps of about 0.5. For each
    value, run `xmesh3D` and every later step, then the solver.
 3. Compare the `time elapsed` of the solver. Run each value two or three times, and ignore
    differences below 2%.
