@@ -21,9 +21,9 @@ constexpr int FLUID = (int) MaterialType::FLUID, SOLID = (int) MaterialType::SOL
 constexpr int POROUS = (int) MaterialType::POROUS, GRAVITY = (int) MaterialType::GRAVITY;
 
 #ifdef WSEM_USE_CURVSYS
-constexpr double F_PML = 5.5;
+constexpr double FLUID_PML = 2.5, SOLID_PML = 2.0;
 #else
-constexpr double F_PML = 3.0;
+constexpr double FLUID_PML = 1.5, SOLID_PML = 1.5;
 #endif
 
 PartitionWeights parse(const std::string &text, bool external = false)
@@ -61,17 +61,17 @@ struct Elements {
 
 } // namespace
 
-// Files written before the section existed must give the partition they always gave.
-// The reference is the formula that used to be hard-coded in partition_metis().
-TEST(PartitionWeights, MissingSectionKeepsTheBuiltInWeights)
+// The defaults given in docs/mesh.md: a change here changes the partition of every mesh
+// without a `partition` section.
+TEST(PartitionWeights, MissingSectionGivesTheDefaults)
 {
     const Elements mesh;
-    const std::vector<double> base = {10, 16, 30, 5};
+    const std::vector<double> base = {10, 12, 30, 5};
     std::vector<int64_t> expected;
     for(size_t e = 0; e < mesh.type.size(); ++e) {
         double w = mesh.type[e] == FLUID ? base[0] : mesh.type[e] == SOLID ? base[1]
                  : mesh.type[e] == POROUS ? base[2] : base[3];
-        if(mesh.pml[e]) w *= F_PML;
+        if(mesh.pml[e]) w *= mesh.type[e] == FLUID ? FLUID_PML : SOLID_PML;
         if(e == 8 || e == 9) w *= 1.2;
         expected.push_back(std::lround(10.0 * w));
     }
@@ -101,11 +101,11 @@ TEST(PartitionWeights, MissingKeysKeepTheirDefault)
     auto w = parse("partition: {weights: {solid: 14}}");
     EXPECT_EQ(w.solid, 14);
     EXPECT_EQ(w.fluid, 10);
-    EXPECT_EQ(w.pml_solid, F_PML);
+    EXPECT_EQ(w.pml_solid, SOLID_PML);
 
     w = parse("partition: {pml_factor: {solid: 4}}");
     EXPECT_EQ(w.pml_solid, 4);
-    EXPECT_EQ(w.pml_fluid, F_PML);
+    EXPECT_EQ(w.pml_fluid, FLUID_PML);
 
     w = parse("partition: {pml_factor: 2.5}");
     EXPECT_EQ(w.pml_solid, 2.5);

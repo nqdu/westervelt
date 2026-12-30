@@ -18,7 +18,7 @@ module load fwi/work
 export OMP_NUM_THREADS=1 UCX_VFS_ENABLE=n
 exec 2>&1
 HERE="${SLURM_SUBMIT_DIR}"
-# partition weights of the repository after the weight study (solid 16, PML x3.0,
+# partition weights of the results kept here, not the present defaults (solid 16, PML x3.0,
 # discon x1.2 fluid-solid only), see ../../partition_weights/README.md
 export CASES_DIR="$HERE/cases"
 cd "$HERE/.."; source ./lib.sh

@@ -8,9 +8,12 @@ Measured 2026-12-29 to 30 on Trillium with Newmark time stepping in single preci
 (0.8 million elements). The full runs are made with the scripts of
 [cpu_compare](../cpu_compare/README.md) (`slurm_scan.sh`, `slurm_gpu_scan.sh`).
 
-## Default and tuned weights
+## Default weights
 
-| Weight | Default | CPU, tuned | GPU, best scanned |
+The CPU-tuned values are the defaults of `xmesh3D`. "Before" is the default they replaced, which
+the tables below compare against.
+
+| Weight | Before | Default (CPU, tuned) | GPU, best scanned |
 |---|---|---|---|
 | Fluid | 10 | 10 | 10 |
 | Solid | 16 | 12 | 16 |
@@ -18,15 +21,15 @@ Measured 2026-12-29 to 30 on Trillium with Newmark time stepping in single preci
 | PML factor, curvilinear | 5.5 | 2.5 fluid, 2 solid | 1.5 |
 | Fluid-solid coupling | 1.2 | 1.2 | 1.2 |
 
-The tuned values are for isotropic materials without attenuation. With attenuation on the GPU,
+The values are for isotropic materials without attenuation. With attenuation on the GPU,
 use the values of `xscan_weights` (below).
 
-## Gain of the tuned weights
+## Gain over the weights before
 
-CPU time per step with the same solver, default against tuned weights. PML 5 elements
-thick on the sides and the bottom:
+CPU time per step with the same solver, weights before against the tuned ones (now the default).
+PML 5 elements thick on the sides and the bottom:
 
-| Case | 1 node, default → tuned | Gain | 2 nodes, default → tuned | Gain |
+| Case | 1 node, before → tuned | Gain | 2 nodes, before → tuned | Gain |
 |---|---|---:|---|---:|
 | Elastic, Cartesian PML | 63.0 → 58.4 ms | 1.08x | 60.8 → 57.3 ms | 1.06x |
 | Acoustic, Cartesian PML | 30.7 → 28.5 ms | 1.08x | 29.5 → 27.6 ms | 1.07x |
@@ -41,7 +44,7 @@ A mesh of one material without a PML has equal weights everywhere, so nothing ch
 GPU time per step on 4 H100, isotropic, mean of two runs. "Scan" uses the values suggested by
 `xscan_weights --gpu_mode`, "best" is the fastest of the 2 to 4 settings tried per case:
 
-| Case | Default | Scan | Gain | Best | Gain |
+| Case | Before | Scan | Gain | Best | Gain |
 |---|---|---|---:|---|---:|
 | Elastic, Cartesian PML | 2.58 ms | 2.53 ms | 1.02x | 2.53 ms | 1.02x |
 | Acoustic, Cartesian PML | 1.33 ms | 1.33 ms | 1.00x | 1.32 ms | 1.01x |
@@ -86,10 +89,10 @@ is in bold.
 **Coupling factor**, acoustic-elastic without PML, solid 10: 47.2 (1), **46.1** (1.2), 47.1
 (1.5), 46.9 (2). The default of 1.2 is fine.
 
-**GPU**, 4 H100, ms per step for a PML factor. The last column is the default factor (3
+**GPU**, 4 H100, ms per step for a PML factor. The last column is the factor before (3
 Cartesian, 5.5 curvilinear):
 
-| Case | Factor → ms | Default |
+| Case | Factor → ms | Before |
 |---|---|---|
 | Elastic, Cartesian | 1 → 2.54, 1.5 → **2.53**, 2.2 → **2.53** | 2.58 |
 | Acoustic, Cartesian | 1.2 → **1.32**, 1.5 → **1.32**, 1.8 → 1.33 | 1.33 |

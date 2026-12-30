@@ -550,8 +550,8 @@ element is its *weight*, its cost per time step relative to other elements. The 
 ```yaml
 partition:
   use_external_weights: false     # true: read MESH/external_weights.dat (external: true only)
-  weights: {fluid: 10, solid: 16, porous: 30, gravity: 5, default: 10}
-  pml_factor: {fluid: 3, solid: 3}    # 5.5 for both with WSEM_USE_CURVSYS=ON
+  weights: {fluid: 10, solid: 12, porous: 30, gravity: 5, default: 10}
+  pml_factor: {fluid: 1.5, solid: 1.5}    # {fluid: 2.5, solid: 2} with WSEM_USE_CURVSYS=ON
   coupling_factor: 1.2
 ```
 

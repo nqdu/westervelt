@@ -8,7 +8,8 @@ single precision, Newmark. Tuned weights: [partition_weights](../partition_weigh
 ## Result
 
 Time per step in ms (300 steps, median of 3 runs, PML 5 elements thick on the sides and the
-bottom). "Tuned" is the new solver on a mesh partitioned with `tuned_weights.txt`.
+bottom). "Old" and "new" use solid 16 and a PML factor of 3 (5.5 curvilinear), the defaults at that
+time. "Tuned" is the new solver with `tuned_weights.txt`, which are the defaults of `xmesh3D` now.
 
 | Case | 1 node: old | new | new, tuned | speedup | 2 nodes: old | new | new, tuned | speedup |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -27,10 +28,10 @@ bottom). "Tuned" is the new solver on a mesh partitioned with `tuned_weights.txt
   covers every kernel change since `a74cd1f`, not only the direction mask.
 - On that partition the seismograms of old and new are bit-identical in all nine cases
   (NE=32, 64 ranks, 1500 steps).
-- A different partition changes the rounding of the sums. Between the default and the tuned
+- A different partition changes the rounding of the sums. Between the old and the tuned
   partition the maximum of the field changes by less than 0.02%.
 - The slowest rank has 1.1 to 1.7 times the mean compute time. PML kernels got faster than
-  the default weights assume, so the new solver is less balanced than the old one until the
+  the old weights assume, so the new solver is less balanced than the old one until the
   weights are tuned.
 - Runs of one case agree within 1% in most cases. The worst spread is 5.4%.
 

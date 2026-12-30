@@ -25,17 +25,16 @@ struct PartitionWeights
     // true: every weight comes from MESH/external_weights.dat (external mesh only)
     bool use_external = false;
 
-    double fluid = 10, solid = 16, porous = 30;
+    double fluid = 10, solid = 12, porous = 30;
     double gravity = 5;     // vacuum exterior: only the Poisson operator, no mechanical work
     double other = 10;      // key `default`
 
-    // a PML element costs this many regular ones of its material. The curvilinear
-    // kernels cost about twice the Cartesian ones. Materials other than the fluid
-    // take the solid factor.
+    // a PML element costs this many regular ones of its material, more with the
+    // curvilinear kernels. Materials other than the fluid take the solid factor.
 #ifdef WSEM_USE_CURVSYS
-    double pml_fluid = 5.5, pml_solid = 5.5;
+    double pml_fluid = 2.5, pml_solid = 2.0;
 #else
-    double pml_fluid = 3.0, pml_solid = 3.0;
+    double pml_fluid = 1.5, pml_solid = 1.5;
 #endif
 
     // the fluid-solid coupling, applied to both elements of a pair. Pairs of the
